@@ -17,6 +17,7 @@
 #define MAT_HARD 1u
 #define MAT_LINE 2u
 #define MAT_LOOSE 4u
+#define MAT_PAINT 8u
 
 typedef struct Row
 {
@@ -91,11 +92,11 @@ static void build( int js )
 		const Row* m = &kRow[i];
 		out( "    { \"id\": %d, \"name\": \"%s\", \"texture\": %s, \"law\": %s, \"grip\": %s, \"wet\": %s, \"rolling\": %s, "
 			 "\"rollV\": %s,\n      \"dig\": %s, \"digV\": %s, \"drive\": %s, \"soft\": %s, \"heat\": %s, \"hard\": %s, \"line\": %s, "
-			 "\"loose\": %s,\n      \"picture\": \"%s\", \"pictureStandIn\": %s, \"sound\": [",
+			 "\"loose\": %s, \"painted\": %s,\n      \"picture\": \"%s\", \"pictureStandIn\": %s, \"sound\": [",
 			 i, m->name, num( m->texture ), m->law ? "true" : "false", num( m->grip ), num( m->wet ), num( m->rolling ),
 			 num( m->roll_v ), num( m->dig ), num( m->dig_v ), num( m->drive ), num( m->soft ), num( m->heat ),
 			 ( m->flags & MAT_HARD ) ? "true" : "false", ( m->flags & MAT_LINE ) ? "true" : "false",
-			 ( m->flags & MAT_LOOSE ) ? "true" : "false", m->picture, m->picture_stand_in ? "true" : "false" );
+			 ( m->flags & MAT_LOOSE ) ? "true" : "false", ( m->flags & MAT_PAINT ) ? "true" : "false", m->picture, m->picture_stand_in ? "true" : "false" );
 		// One sound, or one per kind of kerb.
 		const char* s = m->sound;
 		while ( *s != '\0' )

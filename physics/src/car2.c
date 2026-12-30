@@ -72,9 +72,9 @@ int car2_setup( Vehicle* v, const int8_t s[12] )
 	{
 		return 0;
 	}
-	// Pressures (package 3): steps of 0.05 bar, stock on a track without the
-	// tyre of version 3. Nothing is changed when any byte is refused.
-	if ( s[3] < -6 || s[3] > 6 || s[4] < -6 || s[4] > 6 ||
+	// Pressures (package 3): steps of 0.05 bar above the circuit's minimum,
+	// which is stock; stock alone on a track without the tyre of version 3. Nothing is changed when any byte is refused.
+	if ( s[3] < 0 || s[3] > 8 || s[4] < 0 || s[4] > 8 ||
 		 ( ( s[3] != 0 || s[4] != 0 ) && ( v->features & SIM_FEATURE_TYRE2 ) == 0u ) )
 	{
 		return 0;

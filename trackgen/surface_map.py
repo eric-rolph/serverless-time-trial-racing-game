@@ -36,7 +36,11 @@ ROOT = HERE.parent
 FIXTURES = ROOT / "tools" / "fixtures" / "surface"
 SRF1_MAGIC = 0x31465253
 TRX1_MAGIC = 0x31585254
-FEATURE_CONTROLS, FEATURE_SURFACE, FEATURE_CAR2 = 1, 2, 4
+TYR1_MAGIC = 0x31525954
+FEATURE_CONTROLS, FEATURE_SURFACE, FEATURE_CAR2, FEATURE_TYRE2 = 1, 2, 4, 8
+# The circuit's tyres (docs/DRIVING-NEXT.md section 8, package 3b): three of the five dry compounds C1 (hardest) to C5,
+# and the minimum starting pressures in hundredths of a bar at 70 degrees. The reference is Barcelona 2026.
+TYRE_REFERENCE = dict(hard=2, medium=3, soft=4, min_front=172, min_rear=165)
 KERB_FLAT, KERB_TEETH, KERB_RUMBLE, KERB_SAUSAGE = 0, 1, 2, 3
 KERB_SOUND = ["flatKerb", "rampedKerb", "rumbleKerb", "sausageKerb"]
 
@@ -449,10 +453,52 @@ def decode(body):
                 stations=stations, grid=dict(x0=x0, z0=z0, nx=nx, nz=nz, cell=cell / 100, cells=cells), things=things)
 
 
+def tyres(track, plan_):
+    """Which three compounds a circuit gets, and its minimum starting pressures. As the supplier does: the harder
+    three on a rough, hot circuit, the softer three on the smooth, slow roads of a street circuit [choice in every
+    limit; the reference pressures are Barcelona's of 2026, the higher ones are a choice]."""
+    ext = track.get("ext") or {}
+    road = {MATERIAL[k]: k for k in ("asphalt", "asphalt-new", "asphalt-coarse")}
+    width = dict.fromkeys(road.values(), 0.0)
+    for st in plan_["stations"]:
+        left = st["left"]
+        for right, m, _ in st["bands"]:
+            if m in road:
+                width[road[m]] += left - right
+            left = right
+    coarse = width["asphalt-coarse"] / max(1e-9, sum(width.values()))
+    hot = plan_["session"]["road"]
+    severity = min(1.0, max(0.0, (hot - 30.0) / 20.0)) + min(1.0, max(0.0, (coarse - 0.15) / 0.20))
+    if ext.get("character") == "street":
+        return dict(hard=3, medium=4, soft=5, min_front=172, min_rear=165, coarse=coarse, severity=severity)
+    if severity >= 0.5:
+        return dict(hard=1, medium=2, soft=3, min_front=182, min_rear=172, coarse=coarse, severity=severity)
+    return dict(TYRE_REFERENCE, coarse=coarse, severity=severity)
+
+
+def tyre_chunk(t):
+    """The TYR1 chunk (CONTRACTS section 8): format 1, hard, medium, soft, minimum front and rear, zero."""
+    if not (1 <= t["hard"] < t["medium"] < t["soft"] <= 5 and 140 <= t["min_front"] <= 220 and 140 <= t["min_rear"] <= 220):
+        raise SystemExit(f"tyres the kernel refuses: {t}")
+    return struct.pack("<IIHBBBBBB", TYR1_MAGIC, 8, 1, t["hard"], t["medium"], t["soft"], t["min_front"], t["min_rear"], 0)
+
+
+def read_tyres(body):
+    fmt, hard, medium, soft, front, rear, zero = struct.unpack("<HBBBBBB", body)
+    if fmt != 1 or zero:
+        raise SystemExit("an unknown TYR1 chunk")
+    return dict(hard=hard, medium=medium, soft=soft, min_front=front, min_rear=rear)
+
+
 def chunk(track, features=FEATURE_SURFACE):
-    """The whole SRF1 chunk for a track.json dictionary."""
-    body = encode(plan(track), features)
-    return struct.pack("<II", SRF1_MAGIC, len(body)) + body
+    """The SRF1 chunk for a track.json dictionary, and behind it the TYR1 chunk on a track with the tyre of version 3."""
+    plan_ = plan(track)
+    body = encode(plan_, features)
+    made = struct.pack("<II", SRF1_MAGIC, len(body)) + body
+    if features & FEATURE_TYRE2:
+        t = tyres(track, plan_)
+        made += tyre_chunk(t)
+    return made
 
 
 def request(features=("surface",)):
@@ -463,7 +509,7 @@ def request(features=("surface",)):
 
 
 def feature_bits(names):
-    bits = {"surface": FEATURE_SURFACE, "controls": FEATURE_CONTROLS, "car2": FEATURE_CAR2}
+    bits = {"surface": FEATURE_SURFACE, "controls": FEATURE_CONTROLS, "car2": FEATURE_CAR2, "tyre2": FEATURE_TYRE2}
     return sum(bits[x] for x in set(names))
 
 
@@ -542,7 +588,8 @@ def main():
     ap = argparse.ArgumentParser()
     sub = ap.add_subparsers(dest="cmd", required=True)
     u = sub.add_parser("upgrade"); u.add_argument("src", type=pathlib.Path); u.add_argument("out", type=pathlib.Path)
-    u.add_argument("--controls", action="store_true")
+    u.add_argument("--controls", action="store_true"); u.add_argument("--car2", action="store_true")
+    u.add_argument("--tyre2", action="store_true", help="the tyre of version 3; the file then names its compounds and pressures")
     s = sub.add_parser("show"); s.add_argument("src", type=pathlib.Path)
     f = sub.add_parser("folds"); f.add_argument("src", type=pathlib.Path); f.add_argument("--depth", type=float, default=30.0)
     x = sub.add_parser("fixture"); x.add_argument("names", nargs="+")
@@ -557,7 +604,8 @@ def main():
         return
     blob = a.src.read_bytes()
     if a.cmd == "upgrade":
-        out = upgrade(blob, FEATURE_SURFACE | (FEATURE_CONTROLS if a.controls else 0))
+        out = upgrade(blob, FEATURE_SURFACE | (FEATURE_CONTROLS if a.controls else 0) | (FEATURE_CAR2 if a.car2 else 0) |
+                      (FEATURE_TYRE2 if a.tyre2 else 0))
         a.out.parent.mkdir(parents=True, exist_ok=True)
         a.out.write_bytes(out)
         print(f"{a.src} ({len(blob)} bytes) -> {a.out} ({len(out)} bytes, version 3, track_hash={_fnv(out):016x})")

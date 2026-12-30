@@ -23,7 +23,7 @@ const colliders3 = () => built ??= buildWorldColliders({ ...parseTrack(buffer(cl
 
 // The binding names (SYSTEMS.md section 3), in the order of their numbers in a track file.
 const BINDING = ["asphalt", "asphalt-new", "asphalt-coarse", "asphalt-polished", "concrete", "paint", "kerb", "turf", "run-off",
-  "run-off-abrasive", "grass", "gravel", "sand", "dirt", "grass-grid", "cobbles", "metal"];
+  "run-off-abrasive", "grass", "gravel", "sand", "dirt", "grass-grid", "cobbles", "metal", "paint-road"];
 
 describe("the table of materials in the game", () => {
   it("has the binding names, and a picture and a sound for each", () => {
@@ -34,15 +34,17 @@ describe("the table of materials in the game", () => {
       expect(m.sound.length > 0 && m.sound.every(s => /^[a-zA-Z]+$/.test(s)), `${m.name}: sound`).toBe(true);
     }
     // Materials that are shown or heard as something else until their own picture or sound exists.
-    expect(MATERIALS.materials.filter(m => m.pictureStandIn).map(m => m.name)).toEqual(["asphalt-polished", "run-off-abrasive", "grass-grid", "cobbles", "metal"]);
-    expect(MATERIALS.materials.filter(m => m.soundStandIn).map(m => m.name)).toEqual(["asphalt-polished", "grass-grid", "cobbles", "metal"]);
+    expect(MATERIALS.materials.filter(m => m.pictureStandIn).map(m => m.name)).toEqual(["asphalt-polished", "run-off-abrasive", "grass-grid", "cobbles", "metal", "paint-road"]);
+    expect(MATERIALS.materials.filter(m => m.soundStandIn).map(m => m.name)).toEqual(["asphalt-polished", "grass-grid", "cobbles", "metal", "paint-road"]);
+    // Paint and kerbs are painted: wet, they lose a little more with speed (physics/src/surface.c).
+    expect(MATERIALS.materials.filter(m => m.painted).map(m => m.name)).toEqual(["paint", "kerb", "paint-road"]);
   });
 
   it("names what the kernel reports under a tyre", () => {
     expect(materialOf(0)).toMatchObject({ name: "asphalt", picture: "asphalt-old", soundName: "oldAsphalt", kind: null });
     expect(materialOf(MATERIAL_ID.kerb | (1 << 8))).toMatchObject({ name: "kerb", kind: "ramped", soundName: "rampedKerb" });
     expect(materialOf(MATERIAL_ID.kerb)).toMatchObject({ kind: "flat", soundName: "flatKerb" });
-    expect(materialOf(MATERIAL_ID.gravel)).toMatchObject({ name: "gravel", grip: 0.6, dig: 0.3, loose: true });
+    expect(materialOf(MATERIAL_ID.gravel)).toMatchObject({ name: "gravel", grip: 0.48, dig: 0.25, loose: true });
     expect(KERB_KINDS.length).toBe(MATERIALS.materials[MATERIAL_ID.kerb].sound.length);
   });
 });

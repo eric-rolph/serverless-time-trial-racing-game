@@ -26,8 +26,10 @@
 // wet      times grip when the contact is fully wet.
 // rolling  rolling drag as a share of the wheel load (the tyre's own 0.0135
 //          is part of it), roll_v in N per m/s of patch speed on top.
-// dig      digging drag as a share of a quarter of the car's weight, dig_v
-//          the same per m/s.
+// dig      digging drag of a freely rolling wheel as a share of a quarter of
+//          the car's weight, at walking speed; faster, the wheel skims and
+//          the share falls (surface.c). dig_v the same per m/s: 0 everywhere
+//          since package 3b, a bed does not bite harder with speed.
 // drive    share of the tyre's driving force that moves the car, above
 //          crawling speed. On loose stones and sand the rest throws the
 //          ground backwards. 1 on ground that holds together.
@@ -36,9 +38,28 @@
 // flags    MAT_HARD: a water film lies on it and costs grip with speed.
 //          MAT_LINE: rubber and marbles of the driven line count on it.
 //          MAT_LOOSE: the old three-way output calls it grass.
+//          MAT_PAINT: a painted surface; wet, it loses a little more above
+//          70 km/h (surface.c).
 //
 // Where a number comes from: [existing] today's kernel, [lab] the tyre lab,
-// [E] an estimate without a source, [C] a choice. See the table in §6.
+// [S] a source that was read (artifacts/apex/TYRE-DATA.md), [E] an estimate
+// without a source, [C] a choice. See the table in §6.
+//
+// Gravel and sand (package 3b). The digging is the rolling resistance of
+// the design tables: pea gravel 0.25 and sand 0.15 of the weight [S:
+// Caltrans Traffic Safety Bulletin 24, table 1, after AASHTO]; it does not
+// grow with the downforce, so nothing of it stands in `rolling`. Two road
+// cars rolling into a circuit's bed of round gravel lost 0.24 g (0.205 to
+// 0.294) at 40 to 52 km/h, and 0.80 g with the brakes on [S: Ambroz,
+// Trajkovski and Kunc, Sustainability 12 (2020) 1761]: the grip of gravel is
+// set by that braked figure (0.48; it was 0.60 [E]). Sand slows a rolling
+// car less than gravel. `drive`, and the grip of sand, have no source.
+//
+// paint-road is plain road paint with glass beads, as on a street circuit,
+// a crossing or an old line: wet it holds 0.53 of the wet asphalt beside it
+// [S: University of Minnesota for MnDOT, report 2025-30, tables 6.2 and
+// 6.3: 43 to 49 % less]. `paint` and `kerb` are circuit paint with grit and
+// keep 0.67 [C]. Dry, no measurement with a slick was found: 0.935 [E].
 
 //   ident             name                 texture law grip    wet    rolling  roll_v dig    dig_v   drive  soft   heat  flags
 MAT( ASPHALT,          "asphalt",           0.250f, 1,  1.000f, 1.00f, 0.0135f, 0.0f,  0.00f, 0.000f, 1.00f, 1.00f, 1.0f, MAT_HARD | MAT_LINE,
@@ -51,9 +72,9 @@ MAT( ASPHALT_POLISHED, "asphalt-polished",  0.202f, 1,  0.940f, 0.80f, 0.0135f, 
 	 "asphalt-new", 1, "freshAsphalt", 1 )
 MAT( CONCRETE,         "concrete",          0.194f, 1,  0.930f, 0.92f, 0.0135f, 0.0f,  0.00f, 0.000f, 1.00f, 1.00f, 1.0f, MAT_HARD | MAT_LINE,
 	 "concrete", 0, "concrete", 0 )
-MAT( PAINT,            "paint",             0.198f, 1,  0.935f, 0.72f, 0.0135f, 0.0f,  0.00f, 0.000f, 1.00f, 1.00f, 1.0f, MAT_HARD,
+MAT( PAINT,            "paint",             0.198f, 1,  0.935f, 0.72f, 0.0135f, 0.0f,  0.00f, 0.000f, 1.00f, 1.00f, 1.0f, MAT_HARD | MAT_PAINT,
 	 "marking", 0, "paint", 0 )
-MAT( KERB,             "kerb",              0.198f, 1,  0.935f, 0.72f, 0.0135f, 0.0f,  0.00f, 0.000f, 1.00f, 1.00f, 1.0f, MAT_HARD,
+MAT( KERB,             "kerb",              0.198f, 1,  0.935f, 0.72f, 0.0135f, 0.0f,  0.00f, 0.000f, 1.00f, 1.00f, 1.0f, MAT_HARD | MAT_PAINT,
 	 "kerb", 0, "flatKerb,rampedKerb,rumbleKerb,sausageKerb", 0 )
 MAT( TURF,             "turf",              0.000f, 0,  0.800f, 0.45f, 0.0300f, 0.0f,  0.00f, 0.000f, 1.00f, 1.00f, 1.0f, 0,
 	 "artificial-turf", 0, "artificialTurf", 0 )
@@ -63,9 +84,9 @@ MAT( RUNOFF_ABRASIVE,  "run-off-abrasive",  0.400f, 0,  0.950f, 1.00f, 0.0300f, 
 	 "run-off", 1, "abrasiveRunoff", 0 )
 MAT( GRASS,            "grass",             0.000f, 0,  0.550f, 0.62f, 0.0950f, 12.0f, 0.00f, 0.000f, 1.00f, 0.82f, 1.0f, MAT_LOOSE,
 	 "grass", 0, "grass", 0 )
-MAT( GRAVEL,           "gravel",            0.000f, 0,  0.600f, 0.90f, 0.0500f, 0.0f,  0.30f, 0.001f, 0.40f, 0.80f, 1.0f, MAT_LOOSE,
+MAT( GRAVEL,           "gravel",            0.000f, 0,  0.480f, 0.90f, 0.0135f, 0.0f,  0.250f, 0.000f, 0.30f, 0.80f, 1.0f, MAT_LOOSE,
 	 "gravel", 0, "gravel", 0 )
-MAT( SAND,             "sand",              0.000f, 0,  0.500f, 1.05f, 0.0600f, 0.0f,  0.38f, 0.000f, 0.40f, 0.75f, 1.0f, MAT_LOOSE,
+MAT( SAND,             "sand",              0.000f, 0,  0.500f, 1.05f, 0.0135f, 0.0f,  0.145f, 0.000f, 0.20f, 0.75f, 1.0f, MAT_LOOSE,
 	 "sand", 0, "sand", 0 )
 MAT( DIRT,             "dirt",              0.000f, 0,  0.650f, 0.55f, 0.0400f, 0.0f,  0.08f, 0.000f, 1.00f, 0.90f, 1.0f, MAT_LOOSE,
 	 "dirt", 0, "dirt", 0 )
@@ -75,3 +96,5 @@ MAT( COBBLES,          "cobbles",           0.000f, 0,  0.800f, 0.70f, 0.0200f, 
 	 "concrete", 1, "coarseAsphalt", 1 )
 MAT( METAL,            "metal",             0.000f, 0,  0.750f, 0.45f, 0.0135f, 0.0f,  0.00f, 0.000f, 1.00f, 1.00f, 1.0f, MAT_HARD,
 	 "concrete", 1, "paint", 1 )
+MAT( PAINT_ROAD,       "paint-road",        0.198f, 1,  0.935f, 0.567f, 0.0135f, 0.0f, 0.00f, 0.000f, 1.00f, 1.00f, 1.0f, MAT_HARD | MAT_PAINT,
+	 "marking", 1, "paint", 1 )

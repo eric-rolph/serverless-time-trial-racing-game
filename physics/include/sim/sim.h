@@ -536,6 +536,22 @@ float sim_tire_layer( uint32_t wheel, uint32_t layer );
 // Inflation pressure now (bar, gauge).
 float sim_tire_pressure( uint32_t wheel );
 
+// ABI 1.14 (additive): compounds and pressures by circuit, a puncture
+// (SIM_FEATURE_TYRE2; docs/DRIVING-NEXT.md §8, package 3b).
+// Which of the five dry compounds C1 (hardest) to C5 a slot of
+// sim_set_compound is on this circuit: 1..5, 0 on a track without the tyre.
+// The track file names them (TYR1 chunk, CONTRACTS §8); C4, C3 and C2 are
+// soft, medium and hard without it.
+uint32_t sim_compound_name( uint32_t slot );
+// The pressure a tyre was set to at 70 deg C (bar, gauge): the circuit's
+// minimum plus the steps of the setup.
+float sim_tire_set_pressure( uint32_t wheel );
+// A puncture: from now on the tyre loses `rate` of its air per second (0.005
+// is a slow one: a quarter gone in 50 s; at most 0.5). 0 stops the leak; a
+// pit stop and a reset fit tight tyres. A session event like the wetness:
+// not part of a lap log, so never in a ranked lap. Returns 1 when taken.
+int32_t sim_tire_leak( uint32_t wheel, float rate );
+
 // Where a control stands now (SIM_CTL_*). Output only.
 int32_t sim_control( uint32_t which );
 

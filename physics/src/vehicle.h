@@ -88,6 +88,8 @@ typedef struct Tyre2State
 	float gas;
 	float pressure;
 	float share[3];
+	float air;	// share of the air it was filled with that is still in it, 1 = all
+	float leak; // share lost per second (a puncture), 0 = tight
 } Tyre2State;
 
 // What the fast tyre code reads, worked out once per tick from the state.
@@ -202,6 +204,11 @@ typedef struct Vehicle
 	Tyre2State t2[SIM_WHEEL_COUNT];
 	Tyre2Patch t2p[SIM_WHEEL_COUNT];
 	int8_t t2_set[2];
+	// What the circuit names (the TYR1 chunk, or the defaults of tyre2.c):
+	// which of C1..C5 (0..4) is fitted as SIM_COMPOUND_SOFT, _MEDIUM and _HARD,
+	// and the minimum starting pressure of each axle (bar at 70 deg C).
+	uint8_t t2_trio[3];
+	float t2_min[2];
 	float recovered; // J harvested this lap
 	float electric_w; // instantaneous deployment at the motor
 	float energy;

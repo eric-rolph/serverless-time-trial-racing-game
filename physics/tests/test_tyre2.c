@@ -23,6 +23,10 @@ static int g_fail, g_checks;
 #define DEG 0.017453293f
 
 static Vehicle g_v;
+// The reference pressures of tyre2.c: the minimum starting pressures of
+// Barcelona 2026, front and rear (bar at 70 deg C).
+#define P0F 1.72f
+#define P0R 1.65f
 
 // A car with the tyre of version 3, off the blankets.
 static Vehicle* fresh( uint32_t compound )
@@ -30,6 +34,7 @@ static Vehicle* fresh( uint32_t compound )
 	memset( &g_v, 0, sizeof g_v );
 	g_v.features = SIM_FEATURE_TYRE2;
 	g_v.compound = compound;
+	tyre2_circuit_default( &g_v );
 	tyre2_reset( &g_v );
 	for ( int i = 0; i < SIM_WHEEL_COUNT; ++i )
 	{
@@ -115,7 +120,7 @@ static void level_and_shape( void )
 	printf( "1. friction level, load law and the shape of the curve\n" );
 	Vehicle* v = fresh( SIM_COMPOUND_MEDIUM );
 	all_at( v, 85.0f );
-	const Tyre2Patch* p = patch_at( v, 1, 1.50f, 150.0f, 3500.0f );
+	const Tyre2Patch* p = patch_at( v, 1, P0F, 150.0f, 3500.0f );
 	CHECK( p->thermal == 1.0f && fabsf( p->p_term - 1.0f ) < 1e-6f && fabsf( p->spring - 1.0f - 0.08f * ( 150.0f / 340.0f ) * ( 150.0f / 340.0f ) ) < 1e-3f,
 		   "nominal patch: thermal %.4f pressure term %.5f spring %.4f", p->thermal, p->p_term, p->spring );
 	float a_old = 0, a_new = 0, tr_old, tr_new;
@@ -155,16 +160,16 @@ static void level_and_shape( void )
 	printf( "   peak over load at" );
 	for ( int k = 0; k < 6; ++k )
 	{
-		mu[k] = peak( patch_at( v, 1, 1.50f, 150.0f, kLoad[k] ), kLoad[k], 0.0f, NULL ) / kLoad[k];
+		mu[k] = peak( patch_at( v, 1, P0F, 150.0f, kLoad[k] ), kLoad[k], 0.0f, NULL ) / kLoad[k];
 		printf( " %.0f N: %.3f (%.3f)", kLoad[k], mu[k], peak( NULL, kLoad[k], 0.0f, NULL ) / kLoad[k] );
 		CHECK( k == 0 || mu[k] < mu[k - 1], "more load, less friction: %.3f after %.3f", mu[k], mu[k - 1] );
 	}
 	printf( "\n" );
-	float at6 = peak( patch_at( v, 1, 1.50f, 150.0f, 6000.0f ), 6000.0f, 0.0f, NULL ) / 6000.0f;
+	float at6 = peak( patch_at( v, 1, P0F, 150.0f, 6000.0f ), 6000.0f, 0.0f, NULL ) / 6000.0f;
 	CHECK( fabsf( mu[1] - 1.80f ) < 0.06f, "2,000 N: %.3f against 1.80", mu[1] );
 	CHECK( fabsf( at6 - 1.45f ) < 0.05f, "6,000 N: %.3f against 1.45", at6 );
 	// Camber at the limit (the lab's question): 4 degrees of lean at the peak.
-	p = patch_at( v, 1, 1.50f, 150.0f, 3500.0f );
+	p = patch_at( v, 1, P0F, 150.0f, 3500.0f );
 	float lean_in = peak( p, 3500.0f, 4.0f, NULL ) / now, lean_out = peak( p, 3500.0f, -4.0f, NULL ) / now;
 	printf( "   4 deg of camber at the peak: %.3f leaning into the corner, %.3f leaning out\n", lean_in, lean_out );
 	CHECK( lean_in <= 1.011f && lean_out < 1.0f, "camber gives more than 1 %% at the peak: %.3f %.3f", lean_in, lean_out );
@@ -174,13 +179,17 @@ static void pressure( void )
 {
 	printf( "2. pressure, growth, radius, rolling loss\n" );
 	Vehicle* v = fresh( SIM_COMPOUND_MEDIUM );
-	CHECK( fabsf( v->t2[1].pressure - 1.50f ) < 1e-5f && fabsf( v->t2[3].pressure - 1.40f ) < 1e-5f, "nominal %.3f / %.3f bar", v->t2[1].pressure, v->t2[3].pressure );
+	CHECK( fabsf( v->t2[1].pressure - P0F ) < 1e-5f && fabsf( v->t2[3].pressure - P0R ) < 1e-5f, "minimum %.3f / %.3f bar", v->t2[1].pressure, v->t2[3].pressure );
+	CHECK( tyre2_setup( v, -1, 0 ) == 0 && tyre2_setup( v, 0, -1 ) == 0 && tyre2_setup( v, 9, 0 ) == 0 && v->t2_set[0] == 0,
+		   "the minimum is the lowest step of the setup; eight steps up at most" );
+	CHECK( tyre2_setup( v, 8, 2 ) == 1 && fabsf( v->t2[1].pressure - ( P0F + 0.40f ) ) < 1e-5f && fabsf( v->t2[3].pressure - ( P0R + 0.10f ) ) < 1e-5f,
+		   "eight and two steps up: %.3f / %.3f bar", v->t2[1].pressure, v->t2[3].pressure );
 	v->t2[1].gas = 100.0f;
 	tyre2_setup( v, 0, 0 );
-	printf( "   1.50 bar at 70 deg C is %.3f bar at 100\n", v->t2[1].pressure );
-	CHECK( fabsf( v->t2[1].pressure - 1.72f ) <= 0.01f, "gas law: %.3f bar", v->t2[1].pressure );
+	printf( "   1.72 bar at 70 deg C is %.3f bar at 100\n", v->t2[1].pressure );
+	CHECK( fabsf( v->t2[1].pressure - 1.959f ) <= 0.01f, "gas law: %.3f bar", v->t2[1].pressure );
 	all_at( v, 85.0f );
-	static const float kBar[5] = { 1.30f, 1.50f, 1.70f, 1.90f, 2.10f };
+	static const float kBar[5] = { 1.52f, 1.72f, 1.92f, 2.12f, 2.32f };
 	float grip[5], stiff[5], spring[5], len[5];
 	for ( int k = 0; k < 5; ++k )
 	{
@@ -194,38 +203,55 @@ static void pressure( void )
 		if ( k > 0 )
 		{
 			float dk = spring[k] / spring[k - 1] - 1.0f, dg = 1.0f - grip[k] / grip[k - 1], dc = 1.0f - stiff[k] / stiff[k - 1], dl = 1.0f - len[k] / len[k - 1];
-			CHECK( dk >= 0.023f && dk <= 0.035f, "stiffness +%.2f %% per 0.2 bar (2.3 to 3.5)", 100.0f * dk );
-			if ( k > 1 ) // from nominal up; below it the under-inflated tyre has its own check
-			{
-				CHECK( dg >= 0.006f && dg <= 0.012f, "grip -%.2f %% per 0.2 bar (0.6 to 1.2)", 100.0f * dg );
-			}
-			CHECK( dc >= 0.015f && dc <= 0.030f, "cornering stiffness -%.2f %% per 0.2 bar (1.5 to 3)", 100.0f * dc );
-			CHECK( dl >= 0.010f && dl <= 0.020f, "patch -%.2f %% per 0.2 bar (1 to 2)", 100.0f * dl );
+			CHECK( dk >= 0.020f && dk <= 0.035f, "stiffness +%.2f %% per 0.2 bar (2.0 to 3.5)", 100.0f * dk );
+			CHECK( dg >= 0.005f && dg <= 0.012f, "grip -%.2f %% per 0.2 bar (0.5 to 1.2)", 100.0f * dg );
+			CHECK( dc >= 0.012f && dc <= 0.030f, "cornering stiffness -%.2f %% per 0.2 bar (1.2 to 3)", 100.0f * dc );
+			CHECK( dl >= 0.008f && dl <= 0.020f, "patch -%.2f %% per 0.2 bar (0.8 to 2)", 100.0f * dl );
 		}
 	}
-	// The most grip is a little below nominal, not at the end of the range.
-	float best = 0.0f, best_bar = 0.0f, at_low = 0.0f, at_nominal = grip[1];
-	for ( float bar = 1.10f; bar <= 1.9001f; bar += 0.01f )
+	// Lower pressure gives a little more grip at once, as in the lab and in
+	// the sport, down to a quarter below the reference; the rule that took
+	// grip away below 97 % of nominal is gone (TYRE-DATA section 3).
+	int rising = 1;
+	float last = 0.0f, at_min = grip[1];
+	for ( float bar = 2.32f; bar >= 0.75f * P0F; bar -= 0.01f )
 	{
 		float g = peak( patch_at( v, 1, bar, 0.0f, 3500.0f ), 3500.0f, 0.0f, NULL );
-		if ( g > best ) { best = g; best_bar = bar; }
-		if ( at_low == 0.0f ) at_low = g;
+		rising &= g > last;
+		last = g;
 	}
-	printf( "   most grip at %.2f bar: %.2f %% above nominal; at 1.10 bar %.2f %% below nominal\n", best_bar, 100.0f * ( best / at_nominal - 1.0f ), 100.0f * ( 1.0f - at_low / at_nominal ) );
-	CHECK( best_bar >= 1.38f && best_bar <= 1.50f && at_low < 0.98f * at_nominal, "most grip at %.2f bar", best_bar );
-	const Tyre2Patch* lo = patch_at( v, 1, 1.30f, 100.0f, 3500.0f );
+	printf( "   a quarter below the reference (%.2f bar): %.2f %% more grip than at it\n", 0.75f * P0F, 100.0f * ( last / at_min - 1.0f ) );
+	CHECK( rising && last / at_min > 1.01f && last / at_min < 1.03f, "less pressure, more grip, all the way down to a quarter below the reference" );
+	// Far too little air: the tyre moves on the rim.
+	static const float kShare[4] = { 0.75f, 0.50f, 0.25f, 0.0f };
+	float fg[4], fs[4], fk[4], fr[4];
+	for ( int k = 0; k < 4; ++k )
+	{
+		const Tyre2Patch* p = patch_at( v, 1, kShare[k] * P0F, 100.0f, 3500.0f );
+		fg[k] = peak( p, 3500.0f, 0.0f, NULL ) / at_min;
+		fs[k] = side( p, 3500.0f, 0.5f, 0.0f, NULL ) / stiff[1];
+		fk[k] = p->spring;
+		fr[k] = p->rolling / 0.0135f;
+		printf( "   %3.0f %% of the reference pressure: peak x %.3f, side force at 0.5 deg x %.3f, spring x %.3f, rolling loss x %.2f, flexing heat x %.2f\n",
+				100.0f * kShare[k], fg[k], fs[k], fk[k], fr[k], p->flex );
+		CHECK( k == 0 || ( fg[k] < fg[k - 1] - 0.10f && fs[k] < fs[k - 1] && fk[k] < fk[k - 1] && fr[k] > fr[k - 1] ),
+			   "from a quarter below the reference down, every step costs grip, answer and spring" );
+	}
+	CHECK( fg[1] > 0.75f && fg[1] < 0.90f && fg[3] > 0.40f && fg[3] < 0.55f, "half the pressure keeps %.2f of the grip, none of it %.2f", fg[1], fg[3] );
+	CHECK( fk[3] > 0.30f && fk[3] < 0.45f && fr[3] > 3.0f && fr[3] < 6.5f, "without air: spring x %.2f, rolling loss x %.1f", fk[3], fr[3] );
+	const Tyre2Patch* lo = patch_at( v, 1, P0F - 0.20f, 100.0f, 3500.0f );
 	float flex_lo = lo->flex, roll_lo = lo->rolling;
-	const Tyre2Patch* p = patch_at( v, 1, 1.50f, 100.0f, 3500.0f );
+	const Tyre2Patch* p = patch_at( v, 1, P0F, 100.0f, 3500.0f );
 	CHECK( flex_lo / p->flex >= 1.08f && flex_lo / p->flex <= 1.13f, "0.2 bar less: flexing heat x %.3f", flex_lo / p->flex );
 	CHECK( fabsf( p->rolling / 0.0135f - 1.0f ) < 0.05f && roll_lo > p->rolling, "rolling loss %.5f at 100 km/h", p->rolling );
-	p = patch_at( v, 1, 1.50f, 0.0f, 3500.0f );
+	p = patch_at( v, 1, P0F, 0.0f, 3500.0f );
 	CHECK( fabsf( p->radius - 0.33f ) < 1e-6f && p->growth == 0.0f, "the nominal tyre rolls on %.5f m", p->radius );
-	p = patch_at( v, 1, 1.50f, 300.0f, 3500.0f );
+	p = patch_at( v, 1, P0F, 300.0f, 3500.0f );
 	printf( "   300 km/h: radius +%.2f mm, stiffness x %.4f; ", 1000.0f * p->growth, p->spring );
 	CHECK( fabsf( p->growth - 0.0013f ) < 2e-5f, "growth %.5f m at 300 km/h", p->growth );
-	p = patch_at( v, 1, 1.50f, 340.0f, 3500.0f );
+	p = patch_at( v, 1, P0F, 340.0f, 3500.0f );
 	CHECK( fabsf( p->spring - 1.08f ) < 0.002f, "stiffness x %.4f at 340 km/h", p->spring );
-	p = patch_at( v, 1, 1.50f, 0.0f, 9500.0f );
+	p = patch_at( v, 1, P0F, 0.0f, 9500.0f );
 	printf( "9,500 N standing: rolling radius %.2f mm less\n", 1000.0f * ( 0.33f - p->radius ) );
 	CHECK( fabsf( ( 0.33f - p->radius ) - ( 9500.0f - 3500.0f ) / 200000.0f / 3.0f ) < 1e-5f, "a third of the deflection: %.5f m", 0.33f - p->radius );
 }
@@ -326,39 +352,76 @@ static void heat( void )
 	// The floor of the grip rule.
 	v = fresh( SIM_COMPOUND_MEDIUM );
 	all_at( v, 200.0f );
-	tyre2_setup( v, 6, 6 );
+	tyre2_setup( v, 8, 8 );
 	v->t2[1].gas = 110.0f;
-	tyre2_setup( v, 6, 6 );
+	tyre2_setup( v, 8, 8 );
 	tyre2_patch( v, 1, 50.0f, 3500.0f );
 	float before = v->t2p[1].thermal;
 	tyre2_ground( v, 1, 0.955f * 0.90f, 1.0f );
 	float state = 0.955f * 0.90f * v->t2p[1].p_term * v->t2p[1].thermal;
-	printf( "   green, dusty, overheated, 1.8 bar set and hot (%.2f bar): thermal %.3f held at %.3f, state %.3f\n", v->t2[1].pressure, before, v->t2p[1].thermal, state );
+	printf( "   green, dusty, overheated, 2.12 bar set and hot (%.2f bar): thermal %.3f held at %.3f, state %.3f\n", v->t2[1].pressure, before, v->t2p[1].thermal, state );
 	CHECK( before < 0.73f && state >= GRIP_STATE_FLOOR - 1e-4f, "state %.4f under the floor", state );
 }
+
+typedef struct Comp
+{
+	float grip, lo, hi, life, graining, blister, flex, stiff;
+} Comp;
+#define COMPOUND( ident, grip, lo, hi, life, graining, blister, flex, stiff ) { grip, lo, hi, life, graining, blister, flex, stiff },
+static const Comp kComp[TYRE2_COMPOUNDS] = {
+#include "compounds.inc"
+};
+#undef COMPOUND
 
 static void compounds( void )
 {
 	printf( "4. compounds\n" );
-	float grip[3], win[3][3];
-	static const float kAt[3] = { 70.0f, 88.0f, 108.0f };
-	for ( uint32_t c = 0; c < 3; ++c )
+	// C1 to C5, each fitted as the medium of a circuit that names it.
+	float grip[5], cold[5], hot[5], mid[5];
+	int table = 1;
+	for ( uint32_t c = 0; c < TYRE2_COMPOUNDS; ++c )
 	{
-		Vehicle* v = fresh( c );
-		all_at( v, 92.0f );
-		const Tyre2Patch* p = patch_at( v, 1, 1.50f, 150.0f, 3500.0f );
+		Vehicle* v = fresh( SIM_COMPOUND_MEDIUM );
+		v->t2_trio[SIM_COMPOUND_MEDIUM] = (uint8_t)c;
+		all_at( v, 0.5f * ( kComp[c].lo + kComp[c].hi ) );
+		const Tyre2Patch* p = patch_at( v, 1, P0F, 150.0f, 3500.0f );
 		grip[c] = peak( p, 3500.0f, 0.0f, NULL );
-		for ( int k = 0; k < 3; ++k )
-		{
-			all_at( v, kAt[k] );
-			win[c][k] = patch_at( v, 1, 1.50f, 150.0f, 3500.0f )->thermal;
-		}
-		printf( "   %s: peak %.0f N at 92 C; thermal grip at 70, 88, 108 C: %.3f %.3f %.3f; flexing heat %.2f\n", c == 0 ? "soft  " : c == 1 ? "medium" : "hard  ", grip[c], win[c][0], win[c][1], win[c][2], p->flex );
+		mid[c] = p->thermal;
+		float flex = p->flex;
+		all_at( v, 70.0f );
+		cold[c] = patch_at( v, 1, P0F, 150.0f, 3500.0f )->thermal;
+		all_at( v, 112.0f );
+		hot[c] = patch_at( v, 1, P0F, 150.0f, 3500.0f )->thermal;
+		printf( "   C%u: peak %.0f N in its window (%.0f to %.0f C); thermal grip at 70 and 112 C: %.3f %.3f; flexing heat %.2f\n", c + 1u, grip[c],
+				kComp[c].lo, kComp[c].hi, cold[c], hot[c], flex );
+		table &= c == 0u || ( kComp[c].grip > kComp[c - 1].grip && kComp[c].lo < kComp[c - 1].lo && kComp[c].hi < kComp[c - 1].hi &&
+							  kComp[c].life < kComp[c - 1].life && kComp[c].blister < kComp[c - 1].blister && kComp[c].flex > kComp[c - 1].flex );
 	}
-	CHECK( fabsf( grip[0] / grip[1] - 1.014f ) < 0.004f && fabsf( grip[2] / grip[1] - 0.984f ) < 0.004f, "soft %.4f, hard %.4f of the medium", grip[0] / grip[1], grip[2] / grip[1] );
-	CHECK( win[0][0] > win[1][0] && win[1][0] > win[2][0], "cold: the soft works first" );
-	CHECK( win[2][2] > win[1][2] && win[1][2] > win[0][2], "hot: the hard lasts longest" );
-	CHECK( win[1][1] == 1.0f && win[0][1] == 1.0f, "inside the window" );
+	CHECK( table, "each softer compound: more grip, a cooler window, a shorter life, an earlier blister, more flexing heat" );
+	// One lap at Monza 2026 (87 s): C4 0.2 to 0.3 s quicker than C3, C5 0.5 to
+	// 0.6 s quicker than C4, at 0.3 s per per cent of grip: 0.7 to 1.0 % and
+	// 1.7 to 2.0 %. The two harder steps are taken as 0.8 % [E].
+	float s12 = grip[1] / grip[0] - 1.0f, s23 = grip[2] / grip[1] - 1.0f, s34 = grip[3] / grip[2] - 1.0f, s45 = grip[4] / grip[3] - 1.0f;
+	printf( "   grip steps C1 to C5: +%.2f %%, +%.2f %%, +%.2f %%, +%.2f %%\n", 100.0f * s12, 100.0f * s23, 100.0f * s34, 100.0f * s45 );
+	CHECK( s34 >= 0.007f && s34 <= 0.010f && s45 >= 0.017f && s45 <= 0.020f, "C3 to C4 +%.2f %% (0.7 to 1.0), C4 to C5 +%.2f %% (1.7 to 2.0)", 100.0f * s34, 100.0f * s45 );
+	CHECK( s12 >= 0.006f && s12 <= 0.010f && s23 >= 0.006f && s23 <= 0.010f, "C1 to C2 +%.2f %%, C2 to C3 +%.2f %% (0.6 to 1.0)", 100.0f * s12, 100.0f * s23 );
+	CHECK( cold[4] > cold[3] && cold[3] > cold[2] && cold[2] > cold[1] && cold[1] > cold[0], "cold: the softer works first" );
+	CHECK( hot[0] > hot[1] && hot[1] > hot[2] && hot[2] > hot[3] && hot[3] > hot[4], "hot: the harder lasts longer" );
+	CHECK( mid[0] == 1.0f && mid[1] == 1.0f && mid[2] == 1.0f && mid[3] == 1.0f && mid[4] == 1.0f, "each has all its grip in the middle of its window" );
+	// Without a word from the circuit: C4, C3, C2 as soft, medium, hard.
+	Vehicle* v = fresh( SIM_COMPOUND_SOFT );
+	CHECK( tyre2_compound( v, SIM_COMPOUND_SOFT ) == 4u && tyre2_compound( v, SIM_COMPOUND_MEDIUM ) == 3u && tyre2_compound( v, SIM_COMPOUND_HARD ) == 2u,
+		   "C4, C3 and C2 without a word from the circuit" );
+	static const uint8_t hot_circuit[3] = { 1, 2, 3 }, wrong[3] = { 2, 2, 3 }, six[3] = { 4, 5, 6 };
+	CHECK( tyre2_circuit( v, wrong, 172, 165 ) == 0 && tyre2_circuit( v, six, 172, 165 ) == 0 && tyre2_circuit( v, hot_circuit, 139, 165 ) == 0 &&
+			   tyre2_circuit( v, hot_circuit, 172, 221 ) == 0 && tyre2_compound( v, SIM_COMPOUND_SOFT ) == 4u,
+		   "a circuit must name three different compounds of the five, hard first, and pressures from 1.40 to 2.20 bar" );
+	CHECK( tyre2_circuit( v, hot_circuit, 190, 193 ) == 1 && tyre2_compound( v, SIM_COMPOUND_SOFT ) == 3u && tyre2_compound( v, SIM_COMPOUND_HARD ) == 1u &&
+			   fabsf( v->t2[0].pressure - 1.90f ) < 1e-5f && fabsf( v->t2[2].pressure - 1.93f ) < 1e-5f,
+		   "a rough, hot circuit: C1 to C3 at 1.90 and 1.93 bar" );
+	all_at( v, 92.0f );
+	float soft_here = peak( patch_at( v, 1, 1.90f, 150.0f, 3500.0f ), 3500.0f, 0.0f, NULL );
+	CHECK( soft_here < grip[2] * 0.995f, "its soft is C3 on a harder tyre: %.0f N against %.0f N at the reference pressure", soft_here, grip[2] );
 }
 
 static void kernel( void )
@@ -381,10 +444,11 @@ static void kernel( void )
 	{
 		sim_reset();
 		memset( setup, 0, sizeof setup );
-		setup[3] = -4;
+		setup[3] = 4;
 		setup[4] = 3;
-		CHECK( sim_set_setup3( (sim_ptr_t)setup ) == 1, "pressures -4 / +3 are taken" );
-		CHECK( fabsf( sim_tire_pressure( 0 ) - 1.30f ) < 1e-4f && fabsf( sim_tire_pressure( 3 ) - 1.55f ) < 1e-4f, "set: %.3f / %.3f bar", sim_tire_pressure( 0 ), sim_tire_pressure( 3 ) );
+		CHECK( sim_set_setup3( (sim_ptr_t)setup ) == 1, "pressures +4 / +3 are taken" );
+		CHECK( fabsf( sim_tire_pressure( 0 ) - ( P0F + 0.20f ) ) < 1e-4f && fabsf( sim_tire_pressure( 3 ) - ( P0R + 0.15f ) ) < 1e-4f &&
+				   sim_tire_set_pressure( 0 ) == P0F + 0.20f, "set: %.3f / %.3f bar", sim_tire_pressure( 0 ), sim_tire_pressure( 3 ) );
 		g_shift_wait = 0;
 		for ( int t = 0; t < 8000; ++t ) pad_step( t > 4000 && t < 6000 ? 6000 : 0, t < 6500 ? 65535 : 0, t >= 6500 ? 40000 : 0, 0u, 1 );
 		h[pass] = pad_hash();
@@ -395,10 +459,15 @@ static void kernel( void )
 	CHECK( h[0] != without, "the tyre changes the run" );
 	printf( "   20 s of driving: front %.3f bar, zones %.0f %.0f %.0f C, bulk %.0f, carcass %.0f, gas %.0f\n", sim_tire_pressure( 0 ), sim_tire_layer( 0, 0 ), sim_tire_layer( 0, 1 ), sim_tire_layer( 0, 2 ), sim_tire_layer( 0, 3 ), sim_tire_layer( 0, 4 ), sim_tire_layer( 0, 5 ) );
 	CHECK( sim_tire_layer( 0, 6 ) == 0.0f && sim_tire_layer( 9, 0 ) == 0.0f, "unknown layer or wheel" );
-	setup[3] = 7;
+	setup[3] = 9;
 	sim_reset();
-	CHECK( sim_set_setup3( (sim_ptr_t)setup ) == 0, "7 steps are refused" );
-	CHECK( fabsf( sim_tire_pressure( 0 ) - 1.50f ) < 1e-4f, "and a reset is back at nominal: %.3f", sim_tire_pressure( 0 ) );
+	CHECK( sim_set_setup3( (sim_ptr_t)setup ) == 0, "9 steps are refused" );
+	setup[3] = -1;
+	CHECK( sim_set_setup3( (sim_ptr_t)setup ) == 0, "and a step below the minimum" );
+	CHECK( fabsf( sim_tire_pressure( 0 ) - P0F ) < 1e-4f, "and a reset is back at the minimum: %.3f", sim_tire_pressure( 0 ) );
+	CHECK( sim_compound_name( SIM_COMPOUND_SOFT ) == 4u && sim_compound_name( SIM_COMPOUND_MEDIUM ) == 3u && sim_compound_name( SIM_COMPOUND_HARD ) == 2u &&
+			   sim_compound_name( 3u ) == 0u,
+		   "the pad names no tyres: C4, C3, C2" );
 	// The pressure is part of the state: two runs that differ only in it differ.
 	uint64_t hp[2];
 	for ( int pass = 0; pass < 2; ++pass )
@@ -413,6 +482,60 @@ static void kernel( void )
 	CHECK( hp[0] != hp[1], "one step of rear pressure changes the hash" );
 	(void)fz_without;
 
+	// A puncture: the tyre loses its air at the rate named, the others keep
+	// theirs; a reset fits tight tyres; nothing of it without the tyre bit.
+	sim_reset();
+	uint64_t tight = 0, leaking = 0;
+	float before = sim_tire_pressure( 1 );
+	for ( int pass = 0; pass < 2; ++pass )
+	{
+		sim_reset();
+		CHECK( sim_tire_leak( 1, pass ? 0.01f : 0.0f ) == 1, "a leak is taken" );
+		for ( int t = 0; t < 4000; ++t ) sim_step( 0, 0, 65535, 0u );
+		*( pass ? &leaking : &tight ) = pad_hash();
+	}
+	float lost = before - sim_tire_pressure( 1 );
+	printf( "   a leak of 1 %% a second, ten seconds standing: %.3f bar lost of %.3f, the other front tyre at %.3f\n", lost, before, sim_tire_pressure( 0 ) );
+	CHECK( lost > 0.24f && lost < 0.32f && fabsf( sim_tire_pressure( 0 ) - before ) < 0.03f && tight != leaking, "a tenth of the air is a tenth of the absolute pressure" );
+	CHECK( sim_tire_leak( 4, 0.01f ) == 0 && sim_tire_leak( 1, -1.0f ) == 0, "no such wheel, no such rate" );
+	sim_reset();
+	for ( int t = 0; t < 400; ++t ) sim_step( 0, 0, 65535, 0u );
+	CHECK( fabsf( sim_tire_pressure( 1 ) - before ) < 0.01f, "a reset fits tight tyres: %.3f bar", sim_tire_pressure( 1 ) );
+
+	// The circuit's tyres: a TYR1 chunk behind the surface chunk.
+	{
+		Blob b = pad_make( car | SIM_FEATURE_TYRE2, 3 );
+		uint8_t chunk[16] = { 'T', 'Y', 'R', '1', 8, 0, 0, 0, 1, 0, 1, 2, 3, 190, 193, 0 };
+		uint8_t* file = (uint8_t*)malloc( b.len + 32 );
+		memcpy( file, b.p, b.len );
+		memcpy( file + b.len, chunk, 16 );
+		CHECK( sim_load_track( (sim_ptr_t)file, (uint32_t)b.len + 16u ) == 0, "a track that names its tyres loads" );
+		CHECK( sim_compound_name( SIM_COMPOUND_HARD ) == 1u && sim_compound_name( SIM_COMPOUND_MEDIUM ) == 2u && sim_compound_name( SIM_COMPOUND_SOFT ) == 3u,
+			   "C1, C2, C3 as hard, medium, soft" );
+		CHECK( fabsf( sim_tire_pressure( 0 ) - 1.90f ) < 1e-4f && fabsf( sim_tire_pressure( 3 ) - 1.93f ) < 1e-4f, "its minimum: %.2f / %.2f bar", sim_tire_pressure( 0 ), sim_tire_pressure( 3 ) );
+		sim_reset();
+		memset( setup, 0, sizeof setup );
+		setup[3] = 2;
+		CHECK( sim_set_setup3( (sim_ptr_t)setup ) == 1 && fabsf( sim_tire_pressure( 0 ) - 2.00f ) < 1e-4f && fabsf( sim_tire_pressure( 3 ) - 1.93f ) < 1e-4f,
+			   "and the setup counts from there, after a reset too" );
+		file[b.len + 10] = 3; // hard softer than the medium
+		CHECK( sim_load_track( (sim_ptr_t)file, (uint32_t)b.len + 16u ) == SIM_ERR_BAD_CHUNK, "compounds out of order are refused" );
+		file[b.len + 10] = 1;
+		file[b.len + 13] = 120; // 1.20 bar
+		CHECK( sim_load_track( (sim_ptr_t)file, (uint32_t)b.len + 16u ) == SIM_ERR_BAD_CHUNK, "a minimum of 1.20 bar is refused" );
+		file[b.len + 13] = 190;
+		memcpy( file + b.len + 16, chunk, 16 );
+		CHECK( sim_load_track( (sim_ptr_t)file, (uint32_t)b.len + 32u ) == SIM_ERR_BAD_CHUNK, "and a second TYR1" );
+		free( b.p );
+		b = pad_make( car, 3 );
+		memcpy( file, b.p, b.len );
+		memcpy( file + b.len, chunk, 16 );
+		CHECK( sim_load_track( (sim_ptr_t)file, (uint32_t)b.len + 16u ) == SIM_ERR_BAD_FEATURES, "tyres named for a track without the tyre bit are refused" );
+		CHECK( pad_load( car, 3 ) == 0 && sim_tire_leak( 1, 0.01f ) == 0 && sim_compound_name( SIM_COMPOUND_SOFT ) == 0u, "no leak and no names without the tyre bit" );
+		free( b.p );
+		free( file );
+	}
+
 	// Every slow state of the tyre is part of the state hash, and none of it
 	// on a track without the tyre.
 	Vehicle* v = fresh( SIM_COMPOUND_MEDIUM );
@@ -421,8 +544,9 @@ static void kernel( void )
 	for ( int i = 0; i < SIM_WHEEL_COUNT; ++i )
 	{
 		float* field[] = { &v->t2[i].zone[0], &v->t2[i].zone[1], &v->t2[i].zone[2], &v->t2[i].bulk, &v->t2[i].carcass,
-						   &v->t2[i].gas,	  &v->t2[i].pressure, &v->t2[i].share[0], &v->t2[i].share[1], &v->t2[i].share[2] };
-		for ( int k = 0; k < 10; ++k )
+						   &v->t2[i].gas,	  &v->t2[i].pressure, &v->t2[i].share[0], &v->t2[i].share[1], &v->t2[i].share[2],
+						   &v->t2[i].air,	  &v->t2[i].leak };
+		for ( int k = 0; k < 12; ++k )
 		{
 			float keep = *field[k];
 			*field[k] = keep + 0.25f;
@@ -430,7 +554,7 @@ static void kernel( void )
 			*field[k] = keep;
 		}
 	}
-	CHECK( all && tyre2_hash( 1469598103934665603ull, v ) == base, "each of the ten states of each tyre changes the hash" );
+	CHECK( all && tyre2_hash( 1469598103934665603ull, v ) == base, "each of the twelve states of each tyre changes the hash" );
 	v->features = 0u;
 	v->t2[2].gas += 5.0f;
 	CHECK( tyre2_hash( 77ull, v ) == 77ull, "and none of them on a track without the tyre" );

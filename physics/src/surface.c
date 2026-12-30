@@ -20,6 +20,7 @@
 #define MAT_HARD 1u
 #define MAT_LINE 2u
 #define MAT_LOOSE 4u
+#define MAT_PAINT 8u
 
 typedef struct Material
 {
@@ -46,6 +47,35 @@ static const Material kMaterial[SURFACE_MATERIAL_COUNT] = {
 // treated as crawling out, and from which it is treated as a car at speed.
 #define SURFACE_CRAWL 3.0f
 #define SURFACE_SPEED_FULL 9.0f
+// A bed does not bite harder with speed: a car that comes fast skims
+// [S: racing gravel traps slow a car at no more than 0.6 g, and only once it
+// is below about 80 km/h; tests looked at by John Fitch, grandprix.com,
+// 21 August 2000]. The furrow of a rolling wheel is full up to 20 km/h and
+// falls in a straight line to 0.6 of itself at 130 km/h [E in shape and
+// size: set so that a car rolling freely loses 0.27 to 0.33 g in gravel and
+// 0.16 to 0.20 g in sand from 20 to 60 km/h, air and tyres included].
+#define SURFACE_SKIM_FROM 5.56f
+#define SURFACE_SKIM_FULL 36.1f
+#define SURFACE_SKIM 0.60f
+// The floor in the bed. Road cars leave ruts of 35 to 42 mm when they roll
+// into round gravel [S: Ambroz and others 2020]; a Formula One car's floor
+// stands about as high as that above the road [C: 0.055 m, the middle of the
+// 0.04 to 0.07 m it is drawn at]. The rut is taken in proportion to the
+// digging drag (0.040 m in gravel), and to the skim. A bed is not level:
+// the floor begins to plough 15 mm before it reaches the mean depth of the
+// rut and ploughs in full 15 mm below it, with up to a tenth of a quarter
+// of the weight per wheel [E]. At standing height that is nothing; the
+// soft ground, braking and downforce bring the body down.
+#define SURFACE_RUT_PER_DIG 0.16f
+#define SURFACE_FLOOR_HEIGHT 0.055f
+#define SURFACE_FLOOR_FULL 0.030f
+#define SURFACE_FLOOR 0.10f
+// Paint in the wet loses a little more with speed: nothing up to 70 km/h
+// [S: MnDOT report 2025-30, sliders up to 70 km/h, "drops further" above],
+// 10 % at 200 km/h [E in size].
+#define SURFACE_PAINT_FROM 19.4f
+#define SURFACE_PAINT_FULL 55.6f
+#define SURFACE_PAINT_LOSS 0.10f
 #define SURFACE_SESSION_BYTES 16u
 #define SURFACE_GRID_BYTES 16u
 #define SURFACE_SAMPLE_BYTES 12u
@@ -250,6 +280,7 @@ static void sAdd( SurfaceContact* out, uint32_t material, float w )
 	out->hard += ( m->flags & MAT_HARD ) != 0u ? w : 0.0f;
 	out->firm += ( m->flags & MAT_LOOSE ) == 0u ? w : 0.0f;
 	out->line += ( m->flags & MAT_LINE ) != 0u ? w : 0.0f;
+	out->paint += ( m->flags & MAT_PAINT ) != 0u ? w : 0.0f;
 }
 
 void surface_plain( SurfaceContact* out )
@@ -364,6 +395,12 @@ void surface_contact( const Road* r, const RoadQuery* q, int wheel, float speed,
 	GripTerms g = grip_terms_none();
 	g.material = out->grip;
 	g.wet_factor = out->wet_factor;
+	if ( out->paint > 0.0f && speed > SURFACE_PAINT_FROM )
+	{
+		// Only the wet factor moves, so a dry line is untouched.
+		float u = ( speed - SURFACE_PAINT_FROM ) * ( 1.0f / ( SURFACE_PAINT_FULL - SURFACE_PAINT_FROM ) );
+		g.wet_factor *= 1.0f - SURFACE_PAINT_LOSS * out->paint * ( u > 1.0f ? 1.0f : u );
+	}
 	g.rubber = 1.0f + 0.015f * groove * out->line;
 	g.loose_road = 0.035f * marbles * out->line;
 	g.wetness = wetness;
@@ -388,7 +425,15 @@ float surface_drive( const SurfaceContact* s, float speed )
 	return 1.0f - ( 1.0f - s->drive ) * sAtSpeed( speed );
 }
 
-float surface_drag( const SurfaceContact* s, int wheel, float load, float speed, float slip_ratio )
+// What is left of a rolling wheel's furrow at this speed.
+static float sSkim( float speed )
+{
+	float u = ( speed - SURFACE_SKIM_FROM ) * ( 1.0f / ( SURFACE_SKIM_FULL - SURFACE_SKIM_FROM ) );
+	u = u < 0.0f ? 0.0f : ( u > 1.0f ? 1.0f : u );
+	return 1.0f - ( 1.0f - SURFACE_SKIM ) * u;
+}
+
+float surface_drag( const SurfaceContact* s, int wheel, float load, float speed, float slip_ratio, float lowered )
 {
 	(void)wheel;
 	// Rolling: by load, above the tyre's own loss, and by speed (long grass).
@@ -407,9 +452,13 @@ float surface_drag( const SurfaceContact* s, int wheel, float load, float speed,
 	// paid by the tyre's push from 4 % of slip, so that a stuck car gets out
 	// on a third of the throttle. A wheel that spins wildly digs itself in
 	// by a quarter more, at any speed.
-	float dig = s->digging + s->dig_v * speed;
+	float dig = ( s->digging + s->dig_v * speed ) * sSkim( speed );
 	if ( dig > 0.0f )
 	{
+		// The floor: how far it reaches into the rut the wheels leave.
+		float into = 0.5f + ( SURFACE_RUT_PER_DIG * dig - ( SURFACE_FLOOR_HEIGHT - lowered ) ) * ( 1.0f / SURFACE_FLOOR_FULL );
+		into = into < 0.0f ? 0.0f : ( into > 1.0f ? 1.0f : into );
+		force += SURFACE_QUARTER_WEIGHT * SURFACE_FLOOR * into;
 		float slip = slip_ratio < 0.0f ? -slip_ratio : slip_ratio;
 		float held = slip * ( 1.0f / 0.04f );
 		float deep = ( slip - 0.5f ) * 2.0f;

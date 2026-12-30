@@ -151,6 +151,7 @@ typedef struct SurfaceContact
 	float hard;		   // share of the tread on ground that carries a water film
 	float firm;		   // share on ground that holds together: the rubber's friction sets the grip there
 	float line;		   // share on ground where rubber and marbles count
+	float paint;	   // share on paint: wet, it loses a little more with speed
 	float rubber;	   // the terms that went into the grip rule
 	float loose;
 	float water;
@@ -168,8 +169,9 @@ void surface_contact( const Road* r, const RoadQuery* q, int wheel, float speed,
 // Bedded-in asphalt inside the limit: where the map does not apply (pit lane).
 void surface_plain( SurfaceContact* out );
 // Drag of the material against the patch's motion (N): rolling by load,
-// digging by the car's weight and wheel slip.
-float surface_drag( const SurfaceContact* s, int wheel, float load, float speed, float slip_ratio );
+// digging by the car's weight and wheel slip, and the floor in the rut.
+// `lowered`: how far the body stands below its standing height at this wheel (m).
+float surface_drag( const SurfaceContact* s, int wheel, float load, float speed, float slip_ratio, float lowered );
 // Share of a driving force that moves the car on this ground at this patch
 // speed: 1 on firm ground and at crawling speed.
 float surface_drive( const SurfaceContact* s, float speed );
@@ -183,12 +185,27 @@ float surface_session( const Road* r, uint32_t which );
 // tyre2.c — pressure, zones and layers (package 3), wear by zone (package 7)
 // ---------------------------------------------------------------------------
 
+// The dry compounds of physics/src/compounds.inc: C1 (hardest) to C5.
+#define TYRE2_COMPOUNDS 5u
+
 void tyre2_reset( Vehicle* v );
+// What the circuit names: its three compounds as hard, medium, soft (1..5,
+// each softer than the one before) and its minimum starting pressures in
+// hundredths of a bar. 0 = refused with nothing changed. Fits a new set.
+int tyre2_circuit( Vehicle* v, const uint8_t trio[3], uint32_t min_front_cbar, uint32_t min_rear_cbar );
+int tyre2_circuit_ok( const uint8_t trio[3], uint32_t min_front_cbar, uint32_t min_rear_cbar );
+// C2, C3, C4 and the reference pressures: a track without a TYR1 chunk.
+void tyre2_circuit_default( Vehicle* v );
+// Which of C1..C5 (1..5) a compound slot (SIM_COMPOUND_*) is on this circuit.
+uint32_t tyre2_compound( const Vehicle* v, uint32_t slot );
+// A puncture: the tyre loses `rate` of its air per second from now on (0
+// stops it). 1 = taken. A new set and a reset are tight again.
+int tyre2_leak( Vehicle* v, int wheel, float rate );
 void tyre2_rejoin( Vehicle* v, const Vehicle* before );
 uint64_t tyre2_hash( uint64_t h, const Vehicle* v );
-// The two pressure bytes of the setup, in steps of 0.05 bar from nominal
-// (-6..6). 1 = taken, 0 = refused: out of range, or off stock on a track
-// without SIM_FEATURE_TYRE2.
+// The two pressure bytes of the setup, in steps of 0.05 bar above the
+// circuit's minimum (0..8). 1 = taken, 0 = refused: out of range, or off
+// stock on a track without SIM_FEATURE_TYRE2.
 int tyre2_setup( Vehicle* v, int front, int rear );
 // The pressure a tyre was set to at 70 deg C (bar, gauge).
 float tyre2_set_pressure( const Vehicle* v, int wheel );

@@ -48,6 +48,17 @@ sim_tire_layer(wheel: u32, layer: u32) -> f32 // ABI 1.13: a temperature of one 
                                           // of the tread, 3 tread bulk, 4 carcass, 5 gas and rim; output-only
 sim_tire_pressure(wheel: u32) -> f32      // ABI 1.13: inflation pressure now (bar, gauge), 0 without the
                                           // tyre bit; output-only
+sim_tire_set_pressure(wheel: u32) -> f32  // ABI 1.14: the pressure the tyre was set to at 70 deg C (bar):
+                                          // the circuit's minimum plus the steps of the setup; output-only
+sim_compound_name(slot: u32) -> u32       // ABI 1.14: which of the five dry compounds C1 (hardest) to C5 the
+                                          // slot of sim_set_compound is on this circuit (1..5; §8, TYR1),
+                                          // 0 without the tyre bit; output-only
+sim_tire_leak(wheel: u32, rate: f32) -> i32 // ABI 1.14: a puncture: from now on the tyre loses `rate` of its
+                                          // air per second (0.005 is a slow one, at most 0.5; 0 stops it).
+                                          // The air left is state and hashed. A pit stop and a reset fit
+                                          // tight tyres. A session event like the wetness: not in a lap
+                                          // log, so a lap with one does not replay at the referee.
+                                          // 1 = taken, 0 without the tyre bit
 sim_step(steer: i32, throttle: u32, brake: u32, flags: u32) -> u32
                                           // one 400 Hz tick; quantized args (§2)
                                           // returns status bits (§1.3)
@@ -110,7 +121,8 @@ sim_drs_open() -> f32                     // both wings, 0 shut .. 1 open
 sim_energy() -> f32                       // battery charge 0..1, full at reset
 sim_boost() -> f32                        // how hard the motor pushes, 0..1. On a track with feature
                                           // bit 2 (§8) it also pushes without flag bit 4, by a map
-sim_set_compound(c: u32)                  // 0 soft, 1 medium, 2 hard
+sim_set_compound(c: u32)                  // 0 soft, 1 medium, 2 hard: on a track with the tyre bit the three
+                                          // compounds the circuit names (sim_compound_name)
 sim_set_wear(rate: f32)                   // 0 none, 1 normal, 2 twice that
 sim_tire_wear(wheel: u32) -> f32          // 0 new .. 1 worn out
 sim_tire_flat(wheel: u32) -> f32          // flat spot, 0..1
@@ -316,8 +328,10 @@ stock. Apply the recorded setup after reset or grid placement, before tick one.
 
 A v3 log occupies 44 + 8N bytes. Its setup is twelve bytes: the three of v2
 (i8 wing, i8 front brake offset, i8 final drive), i8 front and i8 rear tyre
-pressure (-6..6 steps of 0.05 bar from 1.50 bar front and 1.40 bar rear, set
-at 70 °C; must be 0 on a track without feature bit 3), then the starting
+pressure (0..8 steps of 0.05 bar above the circuit's minimum starting pressure,
+1.72 bar front and 1.65 bar rear at 70 °C unless the track names its own (§8,
+`TYR1`); a step below the minimum is refused, as it is against the rules of the
+sport; must be 0 on a track without feature bit 3), then the starting
 positions of the live controls of §2 in their order from 2 to 7 (i8 brake
 migration, differential entry, middle and exit, recovery, deployment mode,
 each within its range), and one reserved u8 equal to zero. The brake balance
@@ -580,6 +594,26 @@ list before it allocates anything and skips every magic it does not know. At
 most 64 chunks. A chunk cut short, a length that is no multiple of 4 or that
 runs past the file, and a second `SRF1` give `SIM_ERR_BAD_CHUNK` (−7).
 
+`TYR1` (0x31525954) names the circuit's tyres (docs/DRIVING-NEXT.md §8, package
+3b; written by `trackgen/surface_map.py` behind `SRF1` on a track with feature
+bit 3, read by `physics/src/sim.c`):
+
+```
+format     u16   1
+hard       u8    which of the five dry compounds C1 (1, the hardest) to C5 (5) is the hard here,
+medium     u8    the medium,
+soft       u8    and the soft: each softer than the one before
+min_front  u8    minimum starting pressure of the front tyres at 70 °C, 0.01 bar (140..220)
+min_rear   u8    and of the rear tyres
+reserved   u8    0
+```
+
+Without the chunk the compounds are C2, C3 and C4 and the minimum is 1.72 bar
+front and 1.65 bar rear. Another format, a second `TYR1`, compounds out of order
+or out of range and a pressure outside 1.40 to 2.20 bar give `SIM_ERR_BAD_CHUNK`;
+a `TYR1` in a file without feature bit 3 gives `SIM_ERR_BAD_FEATURES`
+(`physics/tests/test_tyre2.c`). The JavaScript readers skip the chunk.
+
 `SRF1` (0x31465253) is the surface chunk:
 
 ```
@@ -639,7 +673,7 @@ lane is exempt as before.
 | 0 | live controls (§2) | yes |
 | 1 | surface map, materials, track limit from the file (needs format 2) | yes |
 | 2 | the car: heave element, energy rule, brake migration, the effect of brake migration, recovery and deployment mode (§2; docs/DRIVING-NEXT.md §11). Its own state is not hashed: like the store and the engine speed it follows from the inputs | yes |
-| 3 | the tyre: friction level and load law, inflation pressure, three tread zones and four layers, growth with speed, compounds (docs/DRIVING-NEXT.md §8). Its temperatures and the two pressure settings are part of the state hash. With bit 2 the brake migration map is the one made for this tyre | yes |
+| 3 | the tyre: friction level and load law, inflation pressure, three tread zones and four layers, growth with speed, the compounds and minimum pressures the circuit names (`TYR1`), a puncture, brakes 1.18 times as strong (docs/DRIVING-NEXT.md §8). Its temperatures, the air left in each tyre and the two pressure settings are part of the state hash. With bit 2 the brake migration map is the one made for this tyre | yes |
 | 4 | kerb kinds, relief by material | no |
 | 5 | road state: rubber, loose, fine | no |
 | 6 | wear by zone, graining, blistering | no |
@@ -678,3 +712,5 @@ layout. ABI 1.11 adds TRK1 v3 with feature bits, LAPLOG v3 and the live
 controls, all additive: version 1 and 2 tracks and logs are read and driven
 as before (`tools/golden-laps.mjs`). A change of kernel bytes changes the
 event key (§7), keeping old and new standings separate even on the same road.
+ABI 1.14 adds the `TYR1` chunk of a version 3 track and three calls for the
+tyre of feature bit 3 (compound names, set pressure, a puncture), all additive.

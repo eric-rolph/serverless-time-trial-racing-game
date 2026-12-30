@@ -43,6 +43,11 @@ typedef struct Track
 
 	// TRK1 v3: feature bits of the SRF1 chunk (sim.h). 0 on version 1 and 2.
 	uint32_t features;
+	// TRK1 v3: the TYR1 chunk, if the file has one: hard, medium, soft as
+	// 1..5 and the minimum starting pressures in hundredths of a bar.
+	int have_tyres;
+	uint8_t tyre_trio[3];
+	uint8_t tyre_min[2];
 } Track;
 
 #define SIM_COL_HASH_SIZE 8192u
@@ -107,6 +112,7 @@ static Sim g_sim; // zero-initialized: world_valid = 0, track_valid = 0
 // TRK1 v3 chunks (CONTRACTS §8).
 #define SIM_MAX_CHUNKS 64u
 #define SIM_CHUNK_SRF1 0x31465253u // "SRF1"
+#define SIM_CHUNK_TYR1 0x31525954u // "TYR1"
 
 #define SIM_MAX_PROPS 4096u
 #define SIM_PROP_RECORD_SIZE 36u
@@ -320,6 +326,10 @@ static void sBuildWorld( void )
 	b3Vec3 spawn_pos = b3MulAdd( spawn->pos, 0.9f, spawn->up );
 	vehicle_create( g_sim.world, &g_sim.vehicle, spawn_pos, t->spawn_yaw );
 	g_sim.vehicle.features = t->features;
+	if ( t->have_tyres )
+	{
+		tyre2_circuit( &g_sim.vehicle, t->tyre_trio, t->tyre_min[0], t->tyre_min[1] );
+	}
 	crash_bind( &g_sim.crash, g_sim.world, &g_sim.vehicle, t->road.ground_y );
 }
 
@@ -413,6 +423,8 @@ int32_t sim_load_track( sim_ptr_t ptr, uint32_t len )
 	const unsigned char* surface_body = NULL;
 	uint32_t surface_len = 0;
 	uint32_t surface_format = 0;
+	int have_tyres = 0;
+	uint8_t tyre_trio[3] = { 0 }, tyre_min[2] = { 0 };
 	if ( version >= 3 )
 	{
 		size_t off = need;
@@ -456,7 +468,30 @@ int32_t sim_load_track( sim_ptr_t ptr, uint32_t len )
 				surface_len = chunk_len - 8u;
 				surface_format = format;
 			}
+			else if ( chunk_magic == SIM_CHUNK_TYR1 )
+			{
+				// The circuit's tyres: format u16 = 1, hard, medium, soft
+				// (1..5), minimum pressure front and rear (0.01 bar), 0.
+				const unsigned char* b = r.p + off + 8;
+				uint16_t format;
+				if ( have_tyres || chunk_len != 8u )
+				{
+					return SIM_ERR_BAD_CHUNK;
+				}
+				memcpy( &format, b, 2 );
+				memcpy( tyre_trio, b + 2, 3 );
+				memcpy( tyre_min, b + 5, 2 );
+				if ( format != 1u || b[7] != 0u || !tyre2_circuit_ok( tyre_trio, tyre_min[0], tyre_min[1] ) )
+				{
+					return SIM_ERR_BAD_CHUNK;
+				}
+				have_tyres = 1;
+			}
 			off += 8 + (size_t)chunk_len;
+		}
+		if ( have_tyres && ( features & SIM_FEATURE_TYRE2 ) == 0u )
+		{
+			return SIM_ERR_BAD_FEATURES; // tyres named for a track that does not drive on them
 		}
 	}
 
@@ -631,6 +666,9 @@ int32_t sim_load_track( sim_ptr_t ptr, uint32_t len )
 		// new modules make. Without an SRF1 chunk the track has no features.
 		t->features = features;
 		t->road.features = features;
+		t->have_tyres = have_tyres;
+		memcpy( t->tyre_trio, tyre_trio, sizeof( tyre_trio ) );
+		memcpy( t->tyre_min, tyre_min, sizeof( tyre_min ) );
 		int32_t rc = surface_body != NULL ? surface_load( &t->road, surface_format, surface_body, surface_len ) : 0;
 		if ( rc == 0 )
 		{
@@ -1017,6 +1055,26 @@ float sim_tire_pressure( uint32_t wheel )
 				   ( g_sim.track.features & SIM_FEATURE_TYRE2 ) != 0u
 			   ? g_sim.vehicle.t2[wheel].pressure
 			   : 0.0f;
+}
+
+uint32_t sim_compound_name( uint32_t slot )
+{
+	return g_sim.track_valid && g_sim.world_valid && ( g_sim.track.features & SIM_FEATURE_TYRE2 ) != 0u
+			   ? tyre2_compound( &g_sim.vehicle, slot )
+			   : 0u;
+}
+
+float sim_tire_set_pressure( uint32_t wheel )
+{
+	return g_sim.track_valid && g_sim.world_valid && wheel < SIM_WHEEL_COUNT &&
+				   ( g_sim.track.features & SIM_FEATURE_TYRE2 ) != 0u
+			   ? tyre2_set_pressure( &g_sim.vehicle, (int)wheel )
+			   : 0.0f;
+}
+
+int32_t sim_tire_leak( uint32_t wheel, float rate )
+{
+	return g_sim.track_valid && g_sim.world_valid && wheel < SIM_WHEEL_COUNT ? tyre2_leak( &g_sim.vehicle, (int)wheel, rate ) : 0;
 }
 
 int32_t sim_set_setup3( sim_ptr_t ptr )

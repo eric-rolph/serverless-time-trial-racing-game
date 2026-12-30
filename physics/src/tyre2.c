@@ -41,12 +41,22 @@
 //    of its dry grip; the tyre lab's slick kept 0.52 in its deepest water.
 //    The water itself is package 8's.
 #define T2_LEVEL 1.33f
-// Nominal pressures at 70 deg C, the temperature the tyres leave the
-// blankets with [C], and the step of the setup.
-#define T2_P_FRONT 1.50f
-#define T2_P_REAR 1.40f
+// Pressure. The sport sets a minimum starting pressure for every circuit,
+// and the teams run it: a larger patch grips more, and the minimum is there
+// to protect the structure [S: Mark Hughes, The Race, 2021 and 2023]. So the
+// minimum is the lowest step of the setup, and the setup only goes up from
+// it. Barcelona 2026: 25.0 psi front and 24.0 rear, 1.72 and 1.65 bar [S: The
+// Race, 13 June 2026]; that is the reference tyre here, at 70 deg C, the
+// temperature the tyres leave the blankets with [C]. A circuit may name its
+// own minimum (the TYR1 chunk; Las Vegas 2026 had 1.90 and 1.93 bar [S]).
+// Stiffness, grip and heat are counted against the reference pressure, so a
+// circuit with a higher minimum runs a harder tyre.
+#define T2_P_FRONT 1.72f
+#define T2_P_REAR 1.65f
 #define T2_P_STEP 0.05f
-#define T2_P_STEPS 6
+#define T2_P_STEPS 8
+#define T2_P_MIN_LO 1.40f // what a track file may name as its minimum (bar)
+#define T2_P_MIN_HI 2.20f
 #define T2_ATM 1.013f
 #define T2_T_SET 70.0f
 // Vertical stiffness: pressure carries 22 % of it [lab: +12 % from 145 to
@@ -65,10 +75,22 @@
 #define T2_FZ0 3500.0f
 // Rolling loss 0.0135 of the load at 100 km/h, +10 % per 100 km/h [E].
 #define T2_ROLLING 0.0135f
-// Under-inflation: from this share of the nominal pressure down the grip
-// falls with the square of the shortfall [E].
-#define T2_UNDER_FROM 0.97f
-#define T2_UNDER 3.0f
+// Far too little air (a slow puncture, damage): from a quarter below the
+// reference pressure the tyre moves on the rim, answers late and loses grip
+// fast; without air it runs on the rim [E, no measurement]. By the share u of
+// the way from there to no pressure at all: grip -55 %, bristle stiffness
+// -60 %, vertical spring -50 %, rolling loss four times. Between the minimum
+// and that point the trends of the lab go on: a little more grip, a softer
+// spring, and more flexing heat, which is the price.
+#define T2_FLAT_FROM 0.75f
+#define T2_FLAT_GRIP 0.55f
+#define T2_FLAT_STIFF 0.60f
+#define T2_FLAT_SPRING 0.50f
+#define T2_FLAT_ROLLING 3.0f
+// A leak lets out this share of the air a second at most; the gauge
+// pressure never falls below nothing.
+#define T2_LEAK_MAX 0.5f
+#define T2_AIR_MIN 0.30f
 // Flexing heat per pressure: 10 % for 0.2 bar [E].
 #define T2_FLEX_PRESSURE 0.75f
 
@@ -116,10 +138,12 @@ typedef struct Compound
 } Compound;
 
 #define COMPOUND( ident, grip, lo, hi, life, graining, blister, flex, stiff ) { grip, lo, hi, life, graining, blister, flex, stiff },
-static const Compound kCompound[SIM_COMPOUND_COUNT] = {
+static const Compound kCompound[TYRE2_COMPOUNDS] = {
 #include "compounds.inc"
 };
 #undef COMPOUND
+// Without a TYR1 chunk: C4, C3 and C2 as soft, medium and hard.
+static const uint8_t kTrio[SIM_COMPOUND_COUNT] = { 3u, 2u, 1u };
 
 static float sClamp( float x, float lo, float hi )
 {
@@ -128,7 +152,8 @@ static float sClamp( float x, float lo, float hi )
 
 static const Compound* sCompound( const Vehicle* v )
 {
-	return &kCompound[v->compound < SIM_COMPOUND_COUNT ? v->compound : SIM_COMPOUND_MEDIUM];
+	uint32_t which = v->t2_trio[v->compound < SIM_COMPOUND_COUNT ? v->compound : SIM_COMPOUND_MEDIUM];
+	return &kCompound[which < TYRE2_COMPOUNDS ? which : 2u];
 }
 
 static int sFront( int wheel )
@@ -138,13 +163,65 @@ static int sFront( int wheel )
 
 float tyre2_set_pressure( const Vehicle* v, int wheel )
 {
-	return ( sFront( wheel ) ? T2_P_FRONT : T2_P_REAR ) + T2_P_STEP * (float)v->t2_set[sFront( wheel ) ? 0 : 1];
+	int axle = sFront( wheel ) ? 0 : 1;
+	return v->t2_min[axle] + T2_P_STEP * (float)v->t2_set[axle];
 }
 
-// Gas law on absolute pressure: set at 70 deg C, read at the gas's own.
-static float sPressure( float set, float gas )
+// Gas law on absolute pressure: set at 70 deg C, read at the gas's own, with
+// the share of the air that is still in the tyre.
+static float sPressure( float set, float gas, float air )
 {
-	return ( set + T2_ATM ) * ( gas + 273.0f ) / ( T2_T_SET + 273.0f ) - T2_ATM;
+	float p = ( set + T2_ATM ) * air * ( gas + 273.0f ) / ( T2_T_SET + 273.0f ) - T2_ATM;
+	return p > 0.0f ? p : 0.0f;
+}
+
+int tyre2_circuit_ok( const uint8_t trio[3], uint32_t min_front_cbar, uint32_t min_rear_cbar )
+{
+	// Hard, medium, soft as 1..5, each softer than the one before.
+	float lo = 100.0f * T2_P_MIN_LO - 0.5f, hi = 100.0f * T2_P_MIN_HI + 0.5f;
+	return trio[0] >= 1u && trio[0] < trio[1] && trio[1] < trio[2] && trio[2] <= TYRE2_COMPOUNDS &&
+		   (float)min_front_cbar > lo && (float)min_front_cbar < hi && (float)min_rear_cbar > lo && (float)min_rear_cbar < hi;
+}
+
+int tyre2_circuit( Vehicle* v, const uint8_t trio[3], uint32_t min_front_cbar, uint32_t min_rear_cbar )
+{
+	if ( !tyre2_circuit_ok( trio, min_front_cbar, min_rear_cbar ) )
+	{
+		return 0;
+	}
+	v->t2_trio[SIM_COMPOUND_HARD] = (uint8_t)( trio[0] - 1u );
+	v->t2_trio[SIM_COMPOUND_MEDIUM] = (uint8_t)( trio[1] - 1u );
+	v->t2_trio[SIM_COMPOUND_SOFT] = (uint8_t)( trio[2] - 1u );
+	v->t2_min[0] = 0.01f * (float)min_front_cbar;
+	v->t2_min[1] = 0.01f * (float)min_rear_cbar;
+	tyre2_new_set( v );
+	return 1;
+}
+
+void tyre2_circuit_default( Vehicle* v )
+{
+	for ( uint32_t i = 0; i < SIM_COMPOUND_COUNT; ++i )
+	{
+		v->t2_trio[i] = kTrio[i];
+	}
+	v->t2_min[0] = T2_P_FRONT;
+	v->t2_min[1] = T2_P_REAR;
+	tyre2_new_set( v );
+}
+
+uint32_t tyre2_compound( const Vehicle* v, uint32_t slot )
+{
+	return slot < SIM_COMPOUND_COUNT ? (uint32_t)v->t2_trio[slot] + 1u : 0u;
+}
+
+int tyre2_leak( Vehicle* v, int wheel, float rate )
+{
+	if ( ( v->features & SIM_FEATURE_TYRE2 ) == 0u || wheel < 0 || wheel >= SIM_WHEEL_COUNT || !( rate >= 0.0f ) )
+	{
+		return 0;
+	}
+	v->t2[wheel].leak = rate > T2_LEAK_MAX ? T2_LEAK_MAX : rate;
+	return 1;
 }
 
 // Grip left by one zone: the version 2 curve on the compound's own window.
@@ -177,7 +254,7 @@ static void sLevel( Tyre2Patch* p, float share )
 int tyre2_setup( Vehicle* v, int front, int rear )
 {
 	int on = ( v->features & SIM_FEATURE_TYRE2 ) != 0u;
-	if ( front < -T2_P_STEPS || front > T2_P_STEPS || rear < -T2_P_STEPS || rear > T2_P_STEPS ||
+	if ( front < 0 || front > T2_P_STEPS || rear < 0 || rear > T2_P_STEPS ||
 		 ( ( front != 0 || rear != 0 ) && !on ) )
 	{
 		return 0;
@@ -186,7 +263,7 @@ int tyre2_setup( Vehicle* v, int front, int rear )
 	v->t2_set[1] = (int8_t)rear;
 	for ( int i = 0; i < SIM_WHEEL_COUNT; ++i )
 	{
-		v->t2[i].pressure = sPressure( tyre2_set_pressure( v, i ), v->t2[i].gas );
+		v->t2[i].pressure = sPressure( tyre2_set_pressure( v, i ), v->t2[i].gas, v->t2[i].air );
 	}
 	return 1;
 }
@@ -199,6 +276,8 @@ void tyre2_new_set( Vehicle* v )
 		s->zone[0] = s->zone[1] = s->zone[2] = T2_T_SET;
 		s->bulk = s->carcass = s->gas = T2_T_SET;
 		s->share[0] = s->share[1] = s->share[2] = 1.0f / 3.0f;
+		s->air = 1.0f;
+		s->leak = 0.0f;
 		s->pressure = tyre2_set_pressure( v, i );
 		v->t2p[i] = ( Tyre2Patch ){ .mu = T2_LEVEL, .p_term = 1.0f, .thermal = 1.0f, .cp = T2_LEVEL, .patch = 1.0f,
 									.spring = 1.0f, .growth = 0.0f, .radius = T2_RADIUS, .rolling = T2_ROLLING, .flex = 1.0f,
@@ -245,27 +324,26 @@ void tyre2_patch( Vehicle* v, int wheel, float speed, float load )
 	const Tyre2State* s = &v->t2[wheel];
 	Tyre2Patch* p = &v->t2p[wheel];
 	float nominal = sFront( wheel ) ? T2_P_FRONT : T2_P_REAR;
-	float ratio = sClamp( s->pressure / nominal, 0.5f, 1.6f );
-	// Stiffness against nominal, from the pressure alone.
+	float ratio = sClamp( s->pressure / nominal, 0.0f, 1.6f );
+	// How far the tyre is on its way from a quarter below the reference to
+	// no pressure at all.
+	float flat = ratio < T2_FLAT_FROM ? ( T2_FLAT_FROM - ratio ) * ( 1.0f / T2_FLAT_FROM ) : 0.0f;
+	// Stiffness against the reference, from the pressure alone; a tyre that
+	// has lost most of its air also loses the help of its walls.
 	float d = T2_K_PRESSURE * ( ratio - 1.0f );
-	float xp = 1.0f + d;
+	float xp = ( 1.0f + d ) * ( 1.0f - T2_FLAT_SPRING * flat );
 	float u = speed / T2_K_SPEED_AT;
 	p->spring = xp * ( 1.0f + T2_K_SPEED * u * u );
 	// Grip (k/k0)^-0.30 [E, the upper end of the lab's 0 to 0.94 % per
 	// 0.2 bar], cornering stiffness (k/k0)^-0.8 [lab: -6 to -12 % from 145 to
 	// 230 kPa], patch length (k/k0)^-0.5.
+	// Lower pressure gives a little more grip at once, as in the lab and in
+	// the sport [S: TYRE-DATA §3]; the rule of package 3 that took grip away
+	// below 97 % of nominal was against the evidence and is gone. What a low
+	// pressure costs is heat (p->flex below) and, far down, the tyre itself.
 	p->p_term = 1.0f - 0.30f * d + 0.195f * d * d;
-	// Below the lowest pressure the lab tried (145 kPa on a tyre like the
-	// front one) the tread no longer lies flat: the middle of the patch
-	// carries less and the gain turns into a loss [E]. Without this the
-	// lowest pressure of the setup was the quickest in every run.
-	float under = T2_UNDER_FROM - ratio;
-	if ( under > 0.0f )
-	{
-		p->p_term *= 1.0f - T2_UNDER * under * under;
-	}
-	p->mu1 = c->grip * p->p_term;
-	p->cp1 = c->stiff * ( 1.0f - 0.80f * d + 0.72f * d * d );
+	p->mu1 = c->grip * p->p_term * ( 1.0f - T2_FLAT_GRIP * flat );
+	p->cp1 = c->stiff * ( 1.0f - 0.80f * d + 0.72f * d * d ) * ( 1.0f - T2_FLAT_STIFF * flat );
 	// Plain asphalt until the surface map says what lies under the tread
 	// (tyre2_ground); the wetness is the session's.
 	p->dry = 1.0f - sClamp( v->wetness, 0.0f, 1.0f );
@@ -283,8 +361,9 @@ void tyre2_patch( Vehicle* v, int wheel, float speed, float load )
 	float squash = sClamp( load, 0.0f, 20000.0f ) / ( T2_K0 * p->spring ) - T2_FZ0 / T2_K0;
 	p->radius = T2_RADIUS + p->growth - ( 1.0f / 3.0f ) * squash;
 	float kmh100 = ( speed < 0.0f ? -speed : speed ) * ( 3.6f / 100.0f );
-	p->rolling = T2_ROLLING * sqrtf( 1.0f / ratio ) * ( 0.9f + 0.1f * kmh100 );
-	p->flex = c->flex * ( 1.0f + T2_FLEX_PRESSURE * ( 1.0f / ratio - 1.0f ) );
+	float soft = ratio < 0.5f ? 0.5f : ratio; // the two laws below are for a tyre that still stands on its air
+	p->rolling = T2_ROLLING * sqrtf( 1.0f / soft ) * ( 0.9f + 0.1f * kmh100 ) * ( 1.0f + T2_FLAT_ROLLING * flat );
+	p->flex = c->flex * ( 1.0f + T2_FLEX_PRESSURE * ( 1.0f / soft - 1.0f ) );
 }
 
 void tyre2_ground( Vehicle* v, int wheel, float surface_state, float firm )
@@ -379,7 +458,12 @@ void tyre2_tick( Vehicle* v, int wheel, int in_contact, float load, float slide_
 	s->bulk += ( q_bulk - bulk_carcass ) * ( T2_DT / T2_C_BULK );
 	s->carcass += q_carcass * ( T2_DT / ( front ? T2_C_CARCASS_FRONT : T2_C_CARCASS_REAR ) );
 	s->gas += q_gas * ( T2_DT / T2_C_GAS );
-	s->pressure = sPressure( tyre2_set_pressure( v, wheel ), s->gas );
+	if ( s->leak > 0.0f )
+	{
+		s->air -= s->leak * T2_DT;
+		s->air = s->air < T2_AIR_MIN ? T2_AIR_MIN : s->air;
+	}
+	s->pressure = sPressure( tyre2_set_pressure( v, wheel ), s->gas, s->air );
 
 	// The older outputs and the fast code keep reading two temperatures: the
 	// tread as the load sees it, and the carcass.

@@ -579,6 +579,10 @@ void vehicle_create( b3WorldId world, Vehicle* v, b3Vec3 pos, float yaw )
 {
 	const VehicleTuning* t = &kTuning;
 
+	// Compounds and minimum pressures until the track names its own.
+	v->t2_set[0] = v->t2_set[1] = 0;
+	tyre2_circuit_default( v );
+
 	b3BodyDef bodyDef = b3DefaultBodyDef();
 	bodyDef.type = b3_dynamicBody;
 	bodyDef.position = pos;
@@ -1449,6 +1453,15 @@ float vehicle_slip_power( float fx, float fy, float tread_minus_ground, float v_
 // carried on to heavier loads than the old clamp allowed (tyre2.c).
 #define TYRE2_K_LOAD 0.183f
 #define TYRE2_LOAD_LO 0.60f
+// Brake torque with that tyre, against versions 1 and 2 (23.5 kN at the four
+// tyres, about 3 g): a full pedal gives 4 to 4.5 g at 280 km/h, where the
+// downforce carries it, and locks the wheels below that without help, as the
+// real cars of 2025 and 2026 do (2.5 to 4.1 g above 200 km/h in their
+// quickest laps, lower bounds; artifacts/apex/f1_2026.txt) [C by the
+// director, 30 December; the size is set by test_tyre2_car].
+#ifndef TYRE2_BRAKE
+#define TYRE2_BRAKE 1.18f
+#endif
 
 // Evaluate the brush patch for one tire with core-coupled bristle stiffness,
 // sliding-velocity Stribeck weakening (v_slip), and road-relative camber
@@ -2708,6 +2721,12 @@ void vehicle_update( b3WorldId world, Vehicle* v, const Road* road, float steer,
 	float transfer = (float)v->bias * 0.01f * ( t->brake_torque_front + t->brake_torque_rear );
 	float front_brake = t->brake_torque_front + transfer;
 	float rear_brake = t->brake_torque_rear - transfer;
+	if ( ( features & SIM_FEATURE_TYRE2 ) != 0u )
+	{
+		// The brakes grow with the tyre (TYRE2_BRAKE).
+		front_brake *= TYRE2_BRAKE;
+		rear_brake *= TYRE2_BRAKE;
+	}
 	int static_hold = ( brake > 0.1f && chassis_speed < 0.15f && throttle <= 0.05f );
 	if ( ( features & SIM_FEATURE_CAR2 ) != 0u )
 	{
@@ -3426,6 +3445,10 @@ void vehicle_update( b3WorldId world, Vehicle* v, const Road* road, float steer,
 		// hold at this speed, with something to spare for a corner. The front axle has
 		// no such limit, so it always locks first and the car stays straight.
 		float hold = ( t->brake_rear_hold + t->brake_rear_aero * v_fwd * v_fwd ) * ( 1.0f - t->brake_rear_wet * v->wetness );
+		if ( tyre2 )
+		{
+			hold *= TYRE2_BRAKE; // only without the car of package 2, which has no such limit
+		}
 		if ( ( features & SIM_FEATURE_CAR2 ) != 0u )
 		{
 			hold = car2_rear_hold( v, v_fwd, hold );
@@ -3645,7 +3668,7 @@ void vehicle_update( b3WorldId world, Vehicle* v, const Road* road, float steer,
 		// Rolling and digging drag of the material under the tyre (surface.c).
 		if ( ( features & SIM_FEATURE_SURFACE ) != 0u && c->ground_speed > 1.0e-4f )
 		{
-			float f_s_mag = surface_drag( &c->surface, i, c->fz, c->ground_speed, w->slip_ratio );
+			float f_s_mag = surface_drag( &c->surface, i, c->fz, c->ground_speed, w->slip_ratio, -dh_w[i] );
 			if ( f_s_mag > 0.0f )
 			{
 				float inv_sp = 1.0f / c->ground_speed;

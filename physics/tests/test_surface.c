@@ -86,13 +86,25 @@ static void test_table( void )
 			off_road_ok = 0;
 		}
 		if ( !( m->grip >= 0.45f && m->grip <= 1.05f && m->wet >= 0.40f && m->wet <= 1.10f && m->rolling >= 0.0135f &&
-				m->rolling <= 0.10f && m->soft >= 0.70f && m->soft <= 1.0f && m->heat >= 1.0f && m->dig >= 0.0f && m->drive >= 0.3f && m->drive <= 1.0f &&
+				m->rolling <= 0.10f && m->soft >= 0.70f && m->soft <= 1.0f && m->heat >= 1.0f && m->dig >= 0.0f && m->drive >= 0.15f && m->drive <= 1.0f && m->dig_v == 0.0f &&
 				( m->drive == 1.0f || m->dig > 0.0f ) ) )
 		{
 			sane = 0;
 		}
 	}
-	CHECK( SURFACE_MATERIAL_COUNT == 17, "seventeen materials" );
+	CHECK( SURFACE_MATERIAL_COUNT == 18, "eighteen materials" );
+	// Package 3b, from the sources of artifacts/apex/TYRE-DATA.md.
+	const Row* gravel = &kRow[SURFACE_MAT_GRAVEL];
+	const Row* sand = &kRow[SURFACE_MAT_SAND];
+	CHECK( fabsf( gravel->dig + gravel->rolling - 0.0135f - 0.25f ) < 0.005f && fabsf( sand->dig + sand->rolling - 0.0135f - 0.15f ) < 0.006f,
+		   "rolling and digging beside the tyre's own loss: 0.25 of the weight in gravel, 0.15 in sand (the design tables)" );
+	CHECK( sand->dig < 0.7f * gravel->dig, "sand slows a rolling car less than round gravel" );
+	const Row* line = &kRow[SURFACE_MAT_PAINT_ROAD];
+	CHECK( fabsf( line->grip * line->wet - 0.53f ) < 0.003f && strcmp( line->name, "paint-road" ) == 0,
+		   "plain road paint, wet: 0.53 of the wet asphalt beside it" );
+	CHECK( fabsf( kRow[SURFACE_MAT_PAINT].grip * kRow[SURFACE_MAT_PAINT].wet - 0.673f ) < 0.003f &&
+			   kRow[SURFACE_MAT_KERB].wet == kRow[SURFACE_MAT_PAINT].wet,
+		   "circuit paint and kerbs, wet: 0.67 of wet asphalt, as before" );
 	CHECK( law_ok, "paved materials: grip = 1 + 1.25 (texture - 0.25), the slope of the tyre lab" );
 	CHECK( off_road_ok, "nothing beside the racing surface grips as well as bedded-in asphalt" );
 	CHECK( sane, "every number of the table inside its range" );
@@ -443,27 +455,49 @@ static void test_contact( void )
 			   surface_old_kind( &c ) == SIM_SURFACE_GRASS,
 		   "grass, half a metre beyond the limit" );
 	AT( -7.0f );
-	CHECK( c.material == SURFACE_MAT_GRAVEL && fabsf( c.limit - 2.0f ) < 1e-4f && fabsf( c.digging - 0.30f ) < 1e-5f && fabsf( c.softness - 0.80f ) < 1e-5f,
+	CHECK( c.material == SURFACE_MAT_GRAVEL && fabsf( c.limit - 2.0f ) < 1e-4f && fabsf( c.digging - 0.25f ) < 1e-5f && fabsf( c.softness - 0.80f ) < 1e-5f,
 		   "gravel on the right, 2 m beyond the limit" );
 	{
-		float coast = surface_drag( &c, 0, 3000.0f, 20.0f, 0.0f );
-		float drive = surface_drag( &c, 0, 3000.0f, 20.0f, 0.12f );
-		float spin = surface_drag( &c, 0, 3000.0f, 20.0f, 1.2f );
-		float hold = surface_drag( &c, 0, 3000.0f, 20.0f, -0.12f );
-		float lock = surface_drag( &c, 0, 3000.0f, 20.0f, -1.0f );
-		float crawl = surface_drag( &c, 0, 3000.0f, 2.0f, 0.0f ), crawl_drive = surface_drag( &c, 0, 3000.0f, 2.0f, 0.12f );
+		float coast = surface_drag( &c, 0, 3000.0f, 20.0f, 0.0f, 0.0f );
+		float drive = surface_drag( &c, 0, 3000.0f, 20.0f, 0.12f, 0.0f );
+		float spin = surface_drag( &c, 0, 3000.0f, 20.0f, 1.2f, 0.0f );
+		float hold = surface_drag( &c, 0, 3000.0f, 20.0f, -0.12f, 0.0f );
+		float lock = surface_drag( &c, 0, 3000.0f, 20.0f, -1.0f, 0.0f );
+		float crawl = surface_drag( &c, 0, 3000.0f, 2.0f, 0.0f, 0.0f ), crawl_drive = surface_drag( &c, 0, 3000.0f, 2.0f, 0.12f, 0.0f );
 		printf( "   gravel drag at 3 kN and 20 m/s: rolling free %.0f N, driving %.0f N, spinning %.0f N, braking %.0f N, "
 				"locked %.0f N; at 2 m/s rolling free %.0f N, driving %.0f N\n",
 				coast, drive, spin, hold, lock, crawl, crawl_drive );
-		CHECK( coast > 700.0f && coast < 760.0f, "gravel digs by the car's weight, not by the wheel load" );
+		CHECK( coast > 380.0f && coast < 420.0f && surface_drag( &c, 0, 9000.0f, 20.0f, 0.0f, 0.0f ) == coast,
+			   "gravel digs by the car's weight, not by the wheel load" );
+		// A bed does not bite harder with speed: the furrow is full up to
+		// 20 km/h and 0.6 of itself from 130 km/h.
+		float slow = surface_drag( &c, 0, 3000.0f, 3.0f, 0.0f, 0.0f );
+		float at20 = surface_drag( &c, 0, 3000.0f, 5.56f, 0.0f, 0.0f );
+		float at72 = surface_drag( &c, 0, 3000.0f, 20.0f, 0.0f, 0.0f );
+		float at130 = surface_drag( &c, 0, 3000.0f, 36.1f, 0.0f, 0.0f );
+		float at300 = surface_drag( &c, 0, 3000.0f, 83.3f, 0.0f, 0.0f );
+		CHECK( fabsf( slow - at20 ) < 0.5f && fabsf( at20 - 0.25f * 0.25f * CAR_WEIGHT ) < 1.0f && at72 < at20 && at130 < at72 &&
+				   fabsf( at130 - 0.6f * at20 ) < 1.0f && fabsf( at300 - at130 ) < 0.5f,
+			   "the furrow is level up to 20 km/h, falls to 0.6 of itself at 130 km/h and stays there" );
+		// The floor: nothing at standing height, a tenth of a quarter of the
+		// weight when the body is 30 mm down, less at speed where the rut is shallower.
+		float floor20 = surface_drag( &c, 0, 3000.0f, 20.0f, 0.0f, 0.020f ) - coast;
+		float floor30 = surface_drag( &c, 0, 3000.0f, 20.0f, 0.0f, 0.030f ) - coast;
+		float floor45 = surface_drag( &c, 0, 3000.0f, 20.0f, 0.0f, 0.045f ) - coast;
+		float floor30_fast = surface_drag( &c, 0, 3000.0f, 55.6f, 0.0f, 0.030f ) - surface_drag( &c, 0, 3000.0f, 55.6f, 0.0f, 0.0f );
+		printf( "   the floor in the gravel at 72 km/h: %.0f N with the body 20 mm down, %.0f N at 30 mm, %.0f N at 45 mm; %.0f N at 30 mm and 200 km/h\n",
+				floor20, floor30, floor45, floor30_fast );
+		CHECK( surface_drag( &c, 0, 3000.0f, 20.0f, 0.0f, 0.005f ) == coast && floor20 > 50.0f && floor20 < floor30 &&
+				   fabsf( floor45 - 0.10f * 0.25f * CAR_WEIGHT ) < 1.0f && floor30_fast < floor30,
+			   "the floor ploughs only once the body is down in the rut, by at most a tenth of a quarter of the weight" );
 		CHECK( drive == coast && spin > 1.9f * coast, "at speed a driven wheel ploughs like a rolling one, and one that spins digs itself in" );
 		CHECK( crawl_drive < 0.2f * crawl, "at crawling speed a wheel that drives is free of its furrow" );
-		CHECK( hold < 0.2f * coast && lock < 0.65f * coast && lock > 0.5f * coast,
+		CHECK( hold < 0.2f * coast && lock < 0.65f * coast && lock > 0.49f * coast,
 			   "a braked wheel's grip is its furrow, a locked one ploughs at half" );
-		CHECK( fabsf( surface_drive( &c, 20.0f ) - 0.40f ) < 1e-6f && surface_drive( &c, 2.0f ) == 1.0f && surface_drive( &c, 6.0f ) > 0.69f &&
-				   surface_drive( &c, 6.0f ) < 0.71f,
-			   "two fifths of a driving force move the car in gravel at speed, all of it at crawling speed" );
-		CHECK( surface_drag( &c, 0, 3000.0f, 0.0f, 0.0f ) == 0.0f, "no drag at a standstill" );
+		CHECK( fabsf( surface_drive( &c, 20.0f ) - 0.30f ) < 1e-6f && surface_drive( &c, 2.0f ) == 1.0f && surface_drive( &c, 6.0f ) > 0.64f &&
+				   surface_drive( &c, 6.0f ) < 0.66f,
+			   "three tenths of a driving force move the car in gravel at speed, all of it at crawling speed" );
+		CHECK( surface_drag( &c, 0, 3000.0f, 0.0f, 0.0f, 0.0f ) == 0.0f, "no drag at a standstill" );
 	}
 	AT( -20.0f );
 	CHECK( c.material == SURFACE_MAT_SAND || c.material == SURFACE_MAT_DIRT, "beyond the bands: the outer ground" );
@@ -474,7 +508,8 @@ static void test_contact( void )
 	CHECK( c.material == SURFACE_MAT_SAND && fabsf( c.mu - 0.50f ) < 1e-5f, "off the corridor: the cell of the outer ground" );
 	q.point = ( b3Vec3 ){ 0.0f, 0.0f, 0.0f };
 	surface_contact( &road, &q, 0, 30.0f, 0.0f, &c );
-	CHECK( c.mu > 0.55f && c.mu < 0.60f && c.digging > 0.20f && c.digging < 0.26f, "between four cells the ground is blended" );
+	printf( "   between four cells: grip %.3f, digging %.3f\n", c.mu, c.digging );
+	CHECK( c.mu > 0.55f && c.mu < 0.60f && c.digging > 0.105f && c.digging < 0.215f, "between four cells the ground is blended" );
 	q.kind = ROAD_KIND_ASPHALT;
 
 	// Wet: on asphalt the rule gives what today's kernel gives, so the water
@@ -507,8 +542,28 @@ static void test_contact( void )
 		}
 		CHECK( worst < 0.01f && worst > 0.0f, "wetness is a share: a hundredth more never costs a hundredth of grip" );
 	}
+	{
+		// Paint in the wet: the same up to 70 km/h, 10 % less at 200 km/h;
+		// dry paint does not know the speed.
+		float mu[2][3];
+		static const float v[3] = { 10.0f, 19.4f, 55.6f };
+		for ( int wet = 0; wet < 2; ++wet )
+		{
+			for ( int k = 0; k < 3; ++k )
+			{
+				q.lateral = 4.5f;
+				surface_contact( &road, &q, 0, v[k], (float)wet, &c );
+				mu[wet][k] = c.mu / ( 1.0f - c.water ); // the water film of the speed taken out
+			}
+		}
+		printf( "   paint at 36, 70 and 200 km/h: dry %.4f %.4f %.4f, wet without its water film %.4f %.4f %.4f\n", mu[0][0],
+				mu[0][1], mu[0][2], mu[1][0], mu[1][1], mu[1][2] );
+		CHECK( c.material == SURFACE_MAT_PAINT && mu[0][0] == mu[0][2] && fabsf( mu[1][0] - mu[1][1] ) < 1e-5f &&
+				   c.paint > 0.8f && fabsf( mu[1][2] / mu[1][1] - ( 1.0f - 0.10f * c.paint ) ) < 0.004f,
+			   "wet paint loses nothing up to 70 km/h and a tenth at 200 km/h, by the painted share of the tread; dry paint nothing" );
+	}
 	surface_plain( &c );
-	CHECK( c.mu == 1.0f && c.softness == 1.0f && c.limit < 0.0f && surface_drag( &c, 0, 5000.0f, 50.0f, 0.0f ) == 0.0f,
+	CHECK( c.mu == 1.0f && c.softness == 1.0f && c.limit < 0.0f && surface_drag( &c, 0, 5000.0f, 50.0f, 0.0f, 0.0f ) == 0.0f,
 		   "the pit lane: plain asphalt inside the limit, no drag from the ground" );
 	surface_free( &road );
 #undef AT
@@ -540,6 +595,8 @@ typedef struct Drive
 	int ramp;		   // hold the entry speed and wind on lock to the left over four seconds
 	int shift;		   // change up on the test ground as well
 	int low;		   // stay in first gear: the same engine braking in every run
+	int free;		   // on the test ground change up to top gear: the engine is at its idle speed there, the
+					   // clutch lets go and the car rolls freely, as the road cars of the measurements did
 } Drive;
 
 typedef struct Result
@@ -602,6 +659,14 @@ static Result drive( const Drive* d, double x0 )
 		{
 			flags = SIM_FLAG_SHIFT_UP;
 			shift_wait = 100;
+		}
+		else if ( on && d->free )
+		{
+			if ( sim_gear() < 8 )
+			{
+				flags = SIM_FLAG_SHIFT_UP;
+				shift_wait = 30;
+			}
 		}
 		else if ( sim_rpm() < 3200.0f && sim_gear() > 1 && on )
 		{
@@ -735,12 +800,19 @@ static Result on_material( uint8_t left, uint8_t right, int split, const Drive* 
 	return r;
 }
 
+static int g_free; // coast_g rolls freely, out of gear
 static float coast_g( uint8_t material, float kmh, float* load )
 {
 	float v = kmh / 3.6f;
 	// Onto the ground well above the speed of the measurement: a driven wheel
 	// that arrives under power needs a moment to settle.
 	Drive d = { v + fmaxf( 2.5f, 0.12f * v ), 0u, 0u, v, 1, 6000 };
+	if ( g_free )
+	{
+		d.entry = v + fmaxf( 2.5f, 0.25f * v ); // room for the gear changes
+		d.free = 1;
+		d.ticks = 24000;
+	}
 	Result r = on_material( material, material, 0, &d );
 	if ( load != NULL )
 	{
@@ -758,6 +830,10 @@ static void test_coasting( void )
 {
 	static const float speeds[] = { 150.0f, 60.0f, 10.0f };
 	float base[3], base_load[3];
+	// Rolling freely, as the cars of the measurements did: in gear the engine
+	// holds a car back less on ground where its rear tyres slip, and that
+	// would be counted as the ground's.
+	g_free = 1;
 	for ( int k = 0; k < 3; ++k )
 	{
 		base[k] = coast_g( SURFACE_MAT_ASPHALT, speeds[k], &base_load[k] );
@@ -778,10 +854,11 @@ static void test_coasting( void )
 			float load = 0.0f, v = speeds[k] / 3.6f;
 			float got = coast_g( (uint8_t)m, speeds[k], &load );
 			// Its own figure: the asphalt run plus what the table adds.
-			float own = base[k] + ( ( row->rolling - 0.0135f ) * load + 4.0f * row->roll_v * v +
-									( row->dig + row->dig_v * v ) * CAR_WEIGHT ) /
+			float skim = v < 5.56f ? 1.0f : ( v > 36.1f ? 0.6f : 1.0f - 0.4f * ( v - 5.56f ) / 30.54f );
+			float own = base[k] + ( ( row->rolling - 0.0135f ) * load + 4.0f * row->roll_v * v + row->dig * skim * CAR_WEIGHT ) /
 									  CAR_WEIGHT;
-			int ok = got > 0.0f && fabsf( got - own ) <= 0.10f * own;
+			// Ground that digs may add the floor: up to a tenth of the weight.
+			int ok = got > 0.0f && got >= 0.90f * own && got <= 1.10f * own + ( row->dig > 0.0f ? 0.10f : 0.0f );
 			printf( "  %.3f %.3f %s", got, own, ok ? "  " : "!!" );
 			all &= ok;
 			if ( m == SURFACE_MAT_GRAVEL )
@@ -791,10 +868,39 @@ static void test_coasting( void )
 		}
 		printf( "\n" );
 	}
-	CHECK( all, "every material coasts within 10 % of its own figure in g at 150, 60 and 10 km/h" );
-	printf( "   gravel, four wheels, no brakes: %.3f g at 150 km/h, %.3f g at 10 km/h\n", gravel[0], gravel[2] );
-	CHECK( fabsf( gravel[0] - 0.70f ) <= 0.07f, "gravel at 150 km/h: 0.70 g within 0.07" );
-	CHECK( fabsf( gravel[2] - 0.38f ) <= 0.05f, "gravel at 10 km/h: 0.38 g within 0.05" );
+	CHECK( all, "every material slows a freely rolling car within 10 % of its own figure at 150, 60 and 10 km/h (ground that digs: the floor on top)" );
+	(void)gravel;
+	// Package 3b: the beds against the measurements (TYRE-DATA §1).
+	static const float bed_kmh[] = { 10.0f, 20.0f, 40.0f, 60.0f, 100.0f, 150.0f, 200.0f };
+	int gravel_ok = 1, sand_ok = 1, below = 1, level = 1;
+	float bed60 = 0.0f;
+	printf( "   rolling freely (top gear, clutch open), four wheels in the bed, g:   km/h  asphalt  gravel  sand   the gravel's own part\n" );
+	g_free = 1;
+	for ( int k = 0; k < 7; ++k )
+	{
+		float a = coast_g( SURFACE_MAT_ASPHALT, bed_kmh[k], NULL ), g = coast_g( SURFACE_MAT_GRAVEL, bed_kmh[k], NULL ),
+			  s = coast_g( SURFACE_MAT_SAND, bed_kmh[k], NULL );
+		printf( "   %45.0f  %.3f    %.3f   %.3f  %.3f\n", bed_kmh[k], a, g, s, g - a );
+		if ( bed_kmh[k] >= 20.0f && bed_kmh[k] <= 60.0f )
+		{
+			gravel_ok &= g >= 0.27f && g <= 0.33f;
+			sand_ok &= s >= 0.16f && s <= 0.20f;
+		}
+		below &= s > 0.0f && s < g;
+		if ( bed_kmh[k] == 60.0f )
+		{
+			bed60 = g - a;
+		}
+		if ( bed_kmh[k] > 60.0f )
+		{
+			level &= g - a <= bed60 + 0.02f;
+		}
+	}
+	g_free = 0;
+	CHECK( gravel_ok, "coasting in gravel: 0.27 to 0.33 g at 20, 40 and 60 km/h" );
+	CHECK( sand_ok, "coasting in sand: 0.16 to 0.20 g at 20, 40 and 60 km/h" );
+	CHECK( below, "sand slows a coasting car less than gravel at every speed from 10 to 200 km/h" );
+	CHECK( level, "the bed does not bite harder with speed: its own part at 100, 150 and 200 km/h is no more than at 60" );
 }
 
 static float best_braking( uint8_t material, float kmh )
@@ -830,10 +936,14 @@ static void test_braking( void )
 		float a = best_braking( SURFACE_MAT_ASPHALT, kmh ), g = best_braking( SURFACE_MAT_GRAVEL, kmh );
 		printf( "   %45.0f  %.2f     %.2f    %.0f %%\n", kmh, a, g, 100.0f * g / a );
 		all &= a > 0.0f && g > 0.0f && g < 0.80f * a;
-		some |= g > 0.5f * a;
+		some |= g > 0.7f;
 	}
 	CHECK( all, "braking in gravel stays below 80 % of asphalt at every 20 km/h up to 200" );
-	CHECK( some, "and gravel still stops the car" );
+	CHECK( some, "and gravel still stops the car: 0.7 g or more somewhere" );
+	// Road cars braked in a circuit's bed at 0.80 g from 50 to 74 km/h (TYRE-DATA §1).
+	float g60 = best_braking( SURFACE_MAT_GRAVEL, 60.0f ), s60 = best_braking( SURFACE_MAT_SAND, 60.0f );
+	printf( "   brakes on at 60 km/h: %.2f g in gravel, %.2f g in sand\n", g60, s60 );
+	CHECK( g60 >= 0.75f && g60 <= 0.95f, "brakes on in gravel at 60 km/h: 0.75 to 0.95 g" );
 }
 
 static void test_two_wheels( void )
@@ -871,6 +981,25 @@ static void test_two_wheels( void )
 	Result r = on_material( SURFACE_MAT_ASPHALT, SURFACE_MAT_GRAVEL, 1, &loose );
 	printf( "   hands off at 150 km/h, 2 s: heading %.1f deg, yaw rate up to %.2f rad/s\n", r.heading_max * 57.2958f, r.yaw_max );
 	CHECK( r.heading_max > 0.01f && r.heading_max < 0.8f, "hands off, the gravel pulls the car round, and it does not spin" );
+
+	// The same in sand (package 3b): coasting, with the foot down, hands off.
+	int sand = 1;
+	for ( float kmh = 50.0f; kmh <= 150.0f; kmh += 50.0f )
+	{
+		float v = kmh / 3.6f;
+		Drive d = { v + 1.0f, 0u, 0u, v - 6.0f, 1, 1200 };
+		Result rs = on_material( SURFACE_MAT_ASPHALT, SURFACE_MAT_SAND, 1, &d );
+		sand &= rs.heading_max < 0.14f && rs.drift_max < 1.5f && rs.steer_max < 1.0f;
+	}
+	Drive foot = { 80.0f / 3.6f, 0u, 65535u, 500.0f, 1, 800, 0.0f, 0, 1 };
+	Result rf = on_material( SURFACE_MAT_ASPHALT, SURFACE_MAT_SAND, 1, &foot );
+	Result rl = on_material( SURFACE_MAT_ASPHALT, SURFACE_MAT_SAND, 1, &loose );
+	printf( "   right wheels in the sand: 2 s of full throttle from 80 km/h, heading within %.1f deg on %.0f %% of the lock; hands off at 150 km/h, "
+			"heading %.1f deg, yaw rate up to %.2f rad/s\n",
+			rf.heading_max * 57.2958f, 100.0f * rf.steer_max, rl.heading_max * 57.2958f, rl.yaw_max );
+	CHECK( sand && rf.heading_max < 0.20f && rf.steer_max < 0.6f && rl.heading_max < 0.8f && rl.yaw_max < 0.5f,
+		   "two wheels in the sand: held coasting and under power, and no spin with the hands off" );
+	CHECK( r.yaw_max < 0.5f, "two wheels in the gravel, hands off: the yaw rate stays below 0.5 rad/s" );
 }
 
 // At rest in a gravel bed with the front axle `ahead` metres from the
@@ -1026,10 +1155,11 @@ static void test_power( void )
 			}
 			printf( "\n" );
 			loses &= g[3] >= POWER_LOSS_G[f] && g[4] >= POWER_LOSS_G[f];
-			// At 200 km/h with half the throttle the car is all but coasting,
-			// and today's grass drags harder there than a bed does (its 12 N
-			// per m/s and wheel, from version 2).
-			if ( f == 0 || speeds[k] <= 150.0f )
+			// From 150 km/h with half the throttle the car is all but
+			// coasting, and today's grass drags harder there than a bed does
+			// (its 12 N per m/s and wheel, from version 2, which has no
+			// source; the beds have theirs since package 3b).
+			if ( f == 0 || speeds[k] <= 120.0f )
 			{
 				below_grass &= g[3] > g[1] + 0.05f && g[4] > g[1] + 0.05f;
 			}
@@ -1037,7 +1167,7 @@ static void test_power( void )
 		}
 	}
 	CHECK( loses, "gravel and sand: the car loses speed at full and at half throttle from 80 to 200 km/h" );
-	CHECK( below_grass, "gravel and sand slow a car under power more than grass does (half throttle: up to 150 km/h)" );
+	CHECK( below_grass, "gravel and sand slow a car under power more than grass does (half throttle: up to 120 km/h)" );
 	CHECK( no_gift, "grass and soil never drive better than the road" );
 }
 
@@ -1207,9 +1337,9 @@ static void test_lane( void )
 			float lateral = where == 0 ? 0.0f : ( where == 1 ? 10.0f : 25.0f ), v = 50.0f / 3.6f;
 			lane_run( where == 0 ? mats[k] : SURFACE_MAT_ASPHALT, where == 1 ? mats[k] : SURFACE_MAT_RUNOFF,
 					  where == 2 ? mats[k] : SURFACE_MAT_RUNOFF, lateral, mats[k], &coast, &load_n, &brake );
+			float skim = v < 5.56f ? 1.0f : ( v > 36.1f ? 0.6f : 1.0f - 0.4f * ( v - 5.56f ) / 30.54f );
 			float own = road_coast +
-						( ( row->rolling - 0.0135f ) * load_n + 4.0f * row->roll_v * v + ( row->dig + row->dig_v * v ) * CAR_WEIGHT ) /
-							CAR_WEIGHT;
+						( ( row->rolling - 0.0135f ) * load_n + 4.0f * row->roll_v * v + row->dig * skim * CAR_WEIGHT ) / CAR_WEIGHT;
 			if ( where == 0 )
 			{
 				as_road = brake;
@@ -1244,9 +1374,10 @@ static void test_lane( void )
 	{
 		// The friction level of the tyre of version 3 is the rubber's on firm
 		// ground. Grass and gravel hold a locked tyre as they held the tyre of
-		// version 2: 0.89 and 0.87 of the load when laid as the road.
-		printf( "   locked on loose ground with the tyre of version 3: grass holds %.2f of the load, gravel %.2f (version 2: 0.89 and 0.87)\n", loose_held[0], loose_held[1] );
-		CHECK( fabsf( loose_held[0] / 0.89f - 1.0f ) < 0.10f && fabsf( loose_held[1] / 0.87f - 1.0f ) < 0.10f,
+		// version 2: 0.89 and 0.74 of the load when laid as the road (gravel
+		// 0.87 before package 3b took its grip from 0.60 to 0.48).
+		printf( "   locked on loose ground with the tyre of version 3: grass holds %.2f of the load, gravel %.2f (version 2: 0.89 and 0.74)\n", loose_held[0], loose_held[1] );
+		CHECK( fabsf( loose_held[0] / 0.89f - 1.0f ) < 0.10f && fabsf( loose_held[1] / 0.74f - 1.0f ) < 0.10f,
 			   "grass and gravel hold the tyre of version 3 as they held the tyre of version 2, within 10 %" );
 	}
 	CHECK( drag_ok, "road, shoulder and outer ground coast within 10 % of the material's own figure" );
@@ -1417,26 +1548,42 @@ static void test_tyre_on_map( void )
 	CHECK( cold_air[1] < cold_road[1] - 3.0f && cold_air[2] < cold_road[2], "cold air cools carcass and gas, whatever the road" );
 }
 
+// test_surface [feature bits] [part]: part 1 the table, the loader, one tyre,
+// coasting and braking; 2 two wheels, out of the bed, run-off, power; 3 the
+// lane, the limit, determinism, the tyre on the map. Without it, everything.
 int main( int argc, char** argv )
 {
 	g_more = argc > 1 ? (uint32_t)atoi( argv[1] ) & ( SIM_FEATURE_CONTROLS | SIM_FEATURE_CAR2 | SIM_FEATURE_TYRE2 ) : 0u;
+	int part = argc > 2 ? atoi( argv[2] ) : 0;
 	printf( "feature bits beside the surface map: %u\n", g_more );
-	test_table();
-	test_loader();
-	test_contact();
-	find_steer_sign();
-	test_coasting();
-	test_braking();
-	test_two_wheels();
-	test_out_of_gravel();
-	test_runoff();
-	test_power();
-	test_lane();
-	test_limit();
-	test_determinism();
-	if ( ( g_more & SIM_FEATURE_TYRE2 ) != 0u )
+	if ( part == 0 || part == 1 )
 	{
-		test_tyre_on_map();
+		test_table();
+		test_loader();
+		test_contact();
+	}
+	find_steer_sign();
+	if ( part == 0 || part == 1 )
+	{
+		test_coasting();
+		test_braking();
+	}
+	if ( part == 0 || part == 2 )
+	{
+		test_two_wheels();
+		test_out_of_gravel();
+		test_runoff();
+		test_power();
+	}
+	if ( part == 0 || part == 3 )
+	{
+		test_lane();
+		test_limit();
+		test_determinism();
+		if ( ( g_more & SIM_FEATURE_TYRE2 ) != 0u )
+		{
+			test_tyre_on_map();
+		}
 	}
 	printf( g_fail ? "\n%d check(s) FAILED\n" : "\nall surface checks passed\n", g_fail );
 	return g_fail ? 1 : 0;

@@ -16,7 +16,7 @@ ROOT = Path(__file__).resolve().parents[1]
 TRACKS = ROOT / "assets" / "tracks"
 STORED = ("club", "gp", "rot-916936", "rot-916937", "rot-916938", "rot-916939")
 BINDING = ["asphalt", "asphalt-new", "asphalt-coarse", "asphalt-polished", "concrete", "paint", "kerb", "turf", "run-off",
-           "run-off-abrasive", "grass", "gravel", "sand", "dirt", "grass-grid", "cobbles", "metal"]
+           "run-off-abrasive", "grass", "gravel", "sand", "dirt", "grass-grid", "cobbles", "metal", "paint-road"]
 
 
 def stored(name):
@@ -40,7 +40,7 @@ class Materials(unittest.TestCase):
         self.assertEqual(stand_ins, [
             "asphalt-polished: picture asphalt-new", "asphalt-polished: sound freshAsphalt", "run-off-abrasive: picture run-off",
             "grass-grid: picture grass", "grass-grid: sound concrete", "cobbles: picture concrete", "cobbles: sound coarseAsphalt",
-            "metal: picture concrete", "metal: sound paint"])
+            "metal: picture concrete", "metal: sound paint", "paint-road: picture marking", "paint-road: sound paint"])
 
     def test_grip_follows_the_texture_where_the_table_says_so(self):
         law = S.TABLE["textureLaw"]
@@ -104,6 +104,32 @@ class Files(unittest.TestCase):
         self.assertTrue(all(len(c) % 4 == 0 for c in r["chunks"].values()))
         with self.assertRaises(SystemExit):
             S.upgrade(v3)
+
+    def test_a_track_with_the_tyre_of_version_3_names_its_tyres(self):
+        raw = (TRACKS / "rot-916939" / "track.bin").read_bytes()
+        every = S.FEATURE_SURFACE | S.FEATURE_CONTROLS | S.FEATURE_CAR2 | S.FEATURE_TYRE2
+        r = S.read_track(S.upgrade(raw, every))
+        self.assertEqual(list(r["chunks"]), [S.TRX1_MAGIC, S.SRF1_MAGIC, S.TYR1_MAGIC])
+        t = S.read_tyres(r["chunks"][S.TYR1_MAGIC])
+        self.assertTrue(1 <= t["hard"] < t["medium"] < t["soft"] <= 5)
+        # A quarter of this mountain road is old, open asphalt: the harder three, at a higher minimum.
+        self.assertEqual(t, dict(hard=1, medium=2, soft=3, min_front=182, min_rear=172))
+        gp = (TRACKS / "gp" / "track.bin").read_bytes()
+        self.assertEqual(S.read_tyres(S.read_track(S.upgrade(gp, every))["chunks"][S.TYR1_MAGIC]), S.TYRE_REFERENCE)
+        # Without the tyre bit the file names no tyres, and its other bytes are the same.
+        plain = S.upgrade(raw, every & ~S.FEATURE_TYRE2)
+        self.assertNotIn(S.TYR1_MAGIC, S.read_track(plain)["chunks"])
+        # The rule: the harder three where the road is hot or rough, the softer three on a street circuit.
+        track = S.read_track(S.upgrade(gp, every))["track"]
+        plan = S.plan(track)
+        self.assertEqual({k: S.tyres(track, plan)[k] for k in S.TYRE_REFERENCE}, S.TYRE_REFERENCE)
+        hot = dict(plan, session=dict(plan["session"], road=45.0))
+        self.assertEqual([S.tyres(track, hot)[k] for k in ("hard", "medium", "soft")], [1, 2, 3])
+        self.assertGreater(S.tyres(track, hot)["min_front"], S.TYRE_REFERENCE["min_front"])
+        street = dict(track, ext=dict(track.get("ext") or {}, character="street"))
+        self.assertEqual([S.tyres(street, plan)[k] for k in ("hard", "medium", "soft")], [3, 4, 5])
+        with self.assertRaises(SystemExit):
+            S.tyre_chunk(dict(hard=2, medium=2, soft=3, min_front=172, min_rear=165))
 
     def test_a_circuit_without_a_landscape_gets_the_one_its_old_file_had(self):
         raw = (TRACKS / "gp" / "track.bin").read_bytes()
