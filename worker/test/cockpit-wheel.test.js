@@ -22,7 +22,7 @@ describe("the measured steering wheel", () => {
     for (const [level, most] of [["high", 45000], ["medium", 24000], ["low", 11000]]) expect(build(level).wheel.triangles()).toBeLessThan(most);
   });
 
-  it("builds the paddles from short faces that follow their bend, and runs the grips out inside the plate", () => {
+  it("builds the paddles from short faces that follow their bend, and finishes both ends of each grip", () => {
     const { rim } = build(), a = new Vector3(), b = new Vector3();
     for (const name of ["left paddle blade", "right paddle blade", "left clutch paddle blade", "right clutch paddle blade"]) {
       const g = named(rim, name).geometry, p = g.attributes.position;
@@ -36,11 +36,19 @@ describe("the measured steering wheel", () => {
       g.computeBoundingBox();
       expect(g.boundingBox.max.z - g.boundingBox.min.z).toBeGreaterThan(.008);
     }
-    // First and last ring of each grip lie within the thickness of the carbon plate
-    const grips = named(rim, "wheel grips").geometry.attributes.position, ends = [0, grips.count / 2 - 1, grips.count / 2, grips.count - 1];
-    for (const k of ends) {
-      expect(grips.getZ(k)).toBeGreaterThan(WHEEL_GRIP.plateFront - .0005);
-      expect(grips.getZ(k)).toBeLessThan(WHEEL_GRIP.plateFront + .0045);
+    // No end of a grip shows: its top lies under the drum on the ear, its foot inside a clamp that stands proud of it
+    const grips = named(rim, "wheel grips").geometry.attributes.position, housings = named(rim, "wheel housings").geometry.attributes.position;
+    const [dx, dy, dr] = WHEEL_GRIP.thumbDrum;
+    for (const [top, foot, side] of [[0, grips.count / 2 - 1, 1], [grips.count / 2, grips.count - 1, -1]]) {
+      expect(Math.hypot(grips.getX(top) - side * dx, grips.getY(top) - dy)).toBeLessThan(dr);
+      a.fromBufferAttribute(grips, foot);
+      let near = 0, far = 0;
+      for (let k = 0; k < housings.count; k++) {
+        const d = b.fromBufferAttribute(housings, k).distanceTo(a);
+        if (d < .022) { near++; far = Math.max(far, d); }
+      }
+      expect(near).toBeGreaterThan(100);
+      expect(far).toBeGreaterThan(.014);
     }
   });
 

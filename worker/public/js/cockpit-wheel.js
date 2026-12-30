@@ -19,19 +19,21 @@ const FLAGS = { u: 58, v: [82, 75.5, 69] };          // two columns of three, 6.
 // Six buttons a side on a line that leans inwards: [u, v, big]. Caps 11 mm, the top one 15 mm; guards 18 and 23 mm.
 const BUTTON_PLACES = [[80, 75, 1], [74, 53, 0], [66, 32, 0], [62, 10, 0], [61, -12, 0], [59, -33, 0]];
 // What each cap says and does: left column first (driver's left), top to bottom. `live` names the game state it follows.
+// Three letters at most, so that they can be read from the seat: OT overtake boost, RAD radio, LCH launch, DRK drink,
+// WNG open wing, PG display page, WET rain light.
 const BUTTONS = [
   { text: "N", hex: 0x2fae4a, ink: "#fff", live: "neutral" },
-  { text: "BOOST", hex: 0x8a3fc4, ink: "#fff", live: "boost" },
-  { text: "RADIO", hex: 0xe8892a, ink: "#111" },
+  { text: "OT", hex: 0x8a3fc4, ink: "#fff", live: "boost" },
+  { text: "RAD", hex: 0xe8892a, ink: "#111" },
   { text: "BB+", hex: 0x9fd7e6, ink: "#111", live: "biasUp" },
-  { text: "START", hex: 0xd9482b, ink: "#fff", live: "launch" },
-  { text: "DRINK", hex: 0xe9ebee, ink: "#111" },
+  { text: "LCH", hex: 0xd9482b, ink: "#fff", live: "launch" },
+  { text: "DRK", hex: 0xe9ebee, ink: "#111" },
   { text: "PIT", hex: 0xf0c81e, ink: "#111", live: "pit" },
-  { text: "WING", hex: 0x2a6fd6, ink: "#fff", live: "wing" },
+  { text: "WNG", hex: 0x2a6fd6, ink: "#fff", live: "wing" },
   { text: "OK", hex: 0xe9ebee, ink: "#111" },
   { text: "BB\u2212", hex: 0x9fd7e6, ink: "#111", live: "biasDown" },
-  { text: "MENU", hex: 0x2fae4a, ink: "#fff", live: "menu" },
-  { text: "RAIN", hex: 0xd0d4da, ink: "#111", live: "rain" },
+  { text: "PG", hex: 0x2fae4a, ink: "#fff", live: "menu" },
+  { text: "WET", hex: 0xd0d4da, ink: "#111", live: "rain" },
 ];
 // Four rotaries around the centre one: [u, v, ring colour, label, rest angle]. Skirt 24 mm, knob 15 mm.
 const ROTARIES = [
@@ -43,12 +45,17 @@ const RING_WORDS = ["TYRE", "DMG", "ERS", "FUEL", "BRK", "DIFF", "AERO", "TC", "
 const RING_HEX = ["#1d1d1f", "#c8281e", "#e8e8e8", "#2f9e44", "#e8e8e8", "#f0c81e", "#2f9e44", "#e8e8e8", "#1b9e77", "#e8e8e8", "#e8e8e8", "#2a6fd6", "#e8e8e8", "#e8892a", "#f0c81e", "#c8281e"];
 const THUMBWHEEL = { u: 80, v: 2, r: 7, w: 8 };      // ribbed wheels in slots beside the fourth button
 const THUMB_ROTARY = { u: 112, v: 56, r: 11 };       // drums on the ears, 24 mm
-// Centre line of a grip [u, v, depth]: 32 mm across and 37 mm deep, a horn turning in under the plate.
-// It leans in under the ear at the top and runs out along the lower edge of the plate.
-const GRIP_LINE = [[119.5, 56, -3], [122.6, 42, 0], [122.5, 20, 1], [123, -15, 2], [121.5, -48, 2], [112, -69, 1], [97, -79, 0], [77, -81, -1], [62, -79.5, -2]];
+// Centre line of a grip [u, v, depth]: 32 mm across and 37 mm deep, a horn turning in under the plate. It bows
+// outwards, widest where the palm lies; its top runs in under the drum on the ear, its foot ends in a clamp on the
+// lower edge of the plate.
+const GRIP_LINE = [[116, 52, -2], [119.5, 40, 0], [121.8, 20, 1], [122.2, -8, 2], [121, -34, 2], [118, -52, 2], [110.5, -69, 1], [96, -79, 0], [80, -81, -1], [68, -80, -1.5]];
+// The oval swells by `palm` mm under the palm and is `slim` thinner towards both ends (from 22 to 50 mm from the palm)
+const GRIP_FORM = { palm: 2.2, palmAt: -8, palmWide: 26, slim: .1 };
 /** Where the hands sit and what they reach, in metres in the frame of the rim (x to the driver's left). The right side mirrors x. */
 export const WHEEL_GRIP = {
   x: .1228, y: -.008, z: .002, halfWidth: .0158, halfDepth: .0186,
+  // Its upright part for the hands: the middle of the oval [y, x] from below upwards, and how the oval changes
+  line: GRIP_LINE.slice(0, 6).reverse().map(([u, v]) => [v * MM, u * MM]), form: GRIP_FORM,
   fingerRidges: [.012, -.008, -.028], thumbRest: [.114, .030, -.014],
   // What the gloves were made for; the hand paths around the rim scale by these
   scaleX: .1228 / .141, lowerArch: .090 / .097,
@@ -90,7 +97,7 @@ class Part {
       if (matrix) { _v.applyMatrix4(matrix); _w.applyMatrix3(_n3).normalize(); }
       this.p.push(_v.x, _v.y, _v.z); this.n.push(_w.x, _w.y, _w.z);
       // The weave lies flat on every face of a plate
-      if (weave) Math.abs(_w.z) > .5 ? this.t.push(_v.x / WEAVE, _v.y / WEAVE) : this.t.push((_v.x + _v.y) / WEAVE, _v.z / WEAVE);
+      if (weave) Math.abs(_w.z) > .5 ? this.t.push(_v.x / WEAVE, _v.y / WEAVE) : Math.abs(_w.x) > Math.abs(_w.y) ? this.t.push(_v.y / WEAVE, _v.z / WEAVE) : this.t.push(_v.x / WEAVE, _v.z / WEAVE);
       else this.t.push(uv ? uv.getX(k) : 0, uv ? uv.getY(k) : 0);
       this.c?.push(_c.r, _c.g, _c.b);
     }
@@ -181,40 +188,43 @@ function facets(g) {
 }
 const box = (w, h, d) => new THREE.BoxGeometry(w * MM, h * MM, d * MM);
 
-/** One moulded grip: an oval that swells under the palm, with a rest for the thumb and ridges between the fingers behind. */
-function grip(s, rings, around) {
-  const curve = new THREE.CatmullRomCurve3(GRIP_LINE.map(([u, v, z]) => new THREE.Vector3(s * u * MM, v * MM, z * MM)), false, "centripetal");
-  const pos = [], uvs = [], idx = [], cols = around + 1, c = new THREE.Vector3(), tan = new THREE.Vector3(), out = new THREE.Vector3(), back = new THREE.Vector3();
-  // Both ends run out into the carbon: the section flattens onto the plate and closes inside it, so that no end shows
-  const rows = [[0, 0]];
-  for (let k = 0; k <= rings; k++) rows.push([k / rings, 1]);
-  rows.push([1, 0]);
-  const TOP = .085, FOOT = .14, plate = (Z_PLATE + PLATE_THICK / 2) * MM;
-  const bump = (x, mid, wide) => Math.exp(-(((x - mid) / wide) ** 2));
-  for (const [t, scale] of rows) {
-    curve.getPointAt(t, c); curve.getTangentAt(t, tan);
-    const merge = 1 - THREE.MathUtils.smoothstep(t, 0, TOP) * (1 - THREE.MathUtils.smoothstep(t, 1 - FOOT, 1));
-    out.set(tan.y, -tan.x, 0).multiplyScalar(-s).normalize();
-    back.set(0, 0, 1).addScaledVector(tan, -tan.z).normalize();
-    const y = c.y / MM, upright = THREE.MathUtils.smoothstep(Math.abs(c.x) / MM, 104, 118);
-    const palm = 1.3 * bump(y, -8, 26) * upright, horn = 1 - .14 * (1 - upright);
-    const a = (WHEEL_GRIP.halfWidth / MM + palm) * horn * (1 - .45 * merge), b = THREE.MathUtils.lerp((WHEEL_GRIP.halfDepth / MM + palm) * horn, PLATE_THICK / 2 + 1.1, merge);
-    c.z += (plate - c.z) * merge;
-    for (let k = 0; k <= around; k++) {
-      const th = k / around * 2 * Math.PI, cos = Math.cos(th), sin = Math.sin(th);
-      // An oval with flatter sides than an ellipse
-      const e = 1 / Math.pow(Math.pow(Math.abs(cos / a), 2.6) + Math.pow(Math.abs(sin / b), 2.6), 1 / 2.6);
-      const thumb = 3.6 * bump(y, 31, 9) * upright * (1 - merge) * Math.max(0, Math.cos(th - 3.95)) ** 3;       // towards the driver and the plate
-      const ridges = WHEEL_GRIP.fingerRidges.reduce((sum, at) => sum + bump(y, at / MM, 3.4), 0);
-      const fingers = 1.9 * ridges * upright * Math.max(0, Math.cos(th - 1.95)) ** 2;              // behind, towards the plate
-      const r = (e + thumb + fingers) * scale * MM;
-      pos.push(c.x + (out.x * cos + back.x * sin) * r, c.y + (out.y * cos + back.y * sin) * r, c.z + (out.z * cos + back.z * sin) * r);
-      uvs.push(k / around, t);
-    }
+/** How thick the grip is at height y (mm): [mm added under the palm, factor towards the ends]. */
+export const gripForm = y => [GRIP_FORM.palm * Math.exp(-(((y - GRIP_FORM.palmAt) / GRIP_FORM.palmWide) ** 2)),
+  1 - GRIP_FORM.slim * THREE.MathUtils.smoothstep(Math.abs(y - GRIP_FORM.palmAt), 22, 50)];
+/** A point on a grip: `t` along its length, `th` round it, `grow` mm outside its surface. */
+function gripPoint(curve, s, t, th, grow, out) {
+  const c = curve.getPointAt(t, _gc), tan = curve.getTangentAt(t, _gt);
+  _go.set(tan.y, -tan.x, 0).multiplyScalar(-s).normalize();
+  _gb.set(0, 0, 1).addScaledVector(tan, -tan.z).normalize();
+  const y = c.y / MM, upright = THREE.MathUtils.smoothstep(Math.abs(c.x) / MM, 104, 118), bump = (x, mid, wide) => Math.exp(-(((x - mid) / wide) ** 2));
+  const [palm, slim] = gripForm(y), horn = 1 - .14 * (1 - upright);
+  const a = (WHEEL_GRIP.halfWidth / MM * slim + palm * upright) * horn, b = (WHEEL_GRIP.halfDepth / MM * slim + palm * upright) * horn;
+  const cos = Math.cos(th), sin = Math.sin(th);
+  // An oval with flatter sides than an ellipse
+  const e = 1 / Math.pow(Math.pow(Math.abs(cos / a), 2.6) + Math.pow(Math.abs(sin / b), 2.6), 1 / 2.6);
+  const thumb = 3.6 * bump(y, 31, 9) * upright * Math.max(0, Math.cos(th - 3.95)) ** 3;       // towards the driver and the plate
+  const ridges = WHEEL_GRIP.fingerRidges.reduce((sum, at) => sum + bump(y, at / MM, 3.4), 0);
+  const fingers = 1.9 * ridges * upright * Math.max(0, Math.cos(th - 1.95)) ** 2;              // behind, towards the plate
+  const r = (e + thumb + fingers + grow) * MM;
+  return out.set(c.x + (_go.x * cos + _gb.x * sin) * r, c.y + (_go.y * cos + _gb.y * sin) * r, c.z + (_go.z * cos + _gb.z * sin) * r);
+}
+const _gc = new THREE.Vector3(), _gt = new THREE.Vector3(), _go = new THREE.Vector3(), _gb = new THREE.Vector3();
+const gripCurve = s => new THREE.CatmullRomCurve3(GRIP_LINE.map(([u, v, z]) => new THREE.Vector3(s * u * MM, v * MM, z * MM)), false, "centripetal");
+/** Rings of points round a grip made into a skin; `rows` are [t, grow, scale], and a row given twice makes a sharp edge. */
+function gripSkin(s, rows, around) {
+  const curve = gripCurve(s), pos = [], uvs = [], idx = [], cols = around + 1, p = new THREE.Vector3();
+  for (const [t, grow, scale = 1] of rows) for (let k = 0; k <= around; k++) {
+    gripPoint(curve, s, t, k / around * 2 * Math.PI, grow, p);
+    if (scale !== 1) p.sub(curve.getPointAt(t, _w)).multiplyScalar(scale).add(_w);
+    pos.push(p.x, p.y, p.z);
+    uvs.push(k / around, t);
   }
-  for (let j = 0; j + 1 < rows.length; j++) for (let k = 0; k < around; k++) {
-    const p = j * cols + k, q = p + cols;
-    s > 0 ? idx.push(p, q + 1, q, p, p + 1, q + 1) : idx.push(p, q, q + 1, p, q + 1, p + 1);
+  for (let j = 0; j + 1 < rows.length; j++) {
+    if (rows[j][0] === rows[j + 1][0] && rows[j][1] === rows[j + 1][1] && (rows[j][2] ?? 1) === (rows[j + 1][2] ?? 1)) continue;
+    for (let k = 0; k < around; k++) {
+      const a = j * cols + k, b = a + cols;
+      s > 0 ? idx.push(a, b + 1, b, a, a + 1, b + 1) : idx.push(a, b, b + 1, a, b + 1, a + 1);
+    }
   }
   const g = new THREE.BufferGeometry();
   g.setAttribute("position", new THREE.Float32BufferAttribute(pos, 3));
@@ -223,11 +233,26 @@ function grip(s, rings, around) {
   g.computeVertexNormals();
   const nor = g.attributes.normal;
   for (let j = 0; j < rows.length; j++) {
-    const p = j * cols, q = p + around;
-    _v.fromBufferAttribute(nor, p).add(_w.fromBufferAttribute(nor, q)).normalize();
-    nor.setXYZ(p, _v.x, _v.y, _v.z); nor.setXYZ(q, _v.x, _v.y, _v.z);
+    const a = j * cols, b = a + around;
+    _v.fromBufferAttribute(nor, a).add(_w.fromBufferAttribute(nor, b)).normalize();
+    nor.setXYZ(a, _v.x, _v.y, _v.z); nor.setXYZ(b, _v.x, _v.y, _v.z);
   }
   return g;
+}
+/**
+ * One moulded grip: an oval that swells under the palm, with a rest for the thumb and ridges between the fingers
+ * behind. Its top is rounded off under the drum; its foot closes inside the clamp.
+ */
+function grip(s, rings, around) {
+  const rows = [[0, 0, 0], [.003, 0, .55], [.01, 0, .86]];
+  for (let k = 0; k <= rings; k++) rows.push([.022 + .978 * k / rings, 0]);
+  rows.push([1, 0, 0]);
+  return gripSkin(s, rows, around);
+}
+/** The clamp that holds the foot of a grip on the plate: a chamfered band 9 mm long and 1.9 mm proud. */
+function gripClamp(s, around) {
+  const long = gripCurve(s).getLength() / MM, from = 1 - 9 / long, to = .999, c = 1.1 / long;
+  return gripSkin(s, [[from, 0], [from, 1.2], [from, 1.2], [from + c, 1.9], [from + c, 1.9], [to - c, 1.9], [to - c, 1.9], [to, 1.2], [to, 1.2], [to, 0]], around);
 }
 
 /**
@@ -293,9 +318,11 @@ const SHIFT_SLOT = [[16, -3.5], [36, -4.5], [36, 5], [16, 3.5]];
 const CLUTCH_BLADE = [[-6, -5], [30, -6], [48, -12], [72, -14], [78, -6], [76, 8], [60, 12], [44, 9], [28, 6], [-6, 5]];
 
 // Outlines of the plates, right half as the driver sees it, in mm.
-const PLATE = [[0, 98], [86, 98], [99, 93], [110, 82], [131, 73], [140, 60], [138, 46], [128, 38], [124, 20], [125, -20], [123, -52], [114, -70], [98, -80], [74, -84], [60, -80], [40, -76], [0, -76]];
-const HOLE_UPPER = [[88, 43], [106, 44], [112, 36], [110, 18], [88, 16], [84, 22], [84, 38]];
-const HOLE_LOWER = [[84, -12], [108, -12], [110, -30], [107, -52], [98, -62], [84, -64], [78, -56], [80, -20]];
+// Its edge crosses a grip only once, level, under the ear; below that it runs inside the rubber
+const PLATE = [[0, 98], [86, 98], [99, 93], [110, 82], [131, 73], [140, 61], [140.5, 46], [136, 40], [122, 40], [122, 20], [122, -20], [120, -52], [112, -70], [98, -80], [74, -84], [60, -80], [40, -76], [0, -76]];
+// The outer edge of both openings lies inside the grip, so that the rubber itself bounds them
+const HOLE_UPPER = [[88, 43], [104, 44], [114, 38], [115, 20], [110, 16], [88, 16], [84, 22], [84, 38]];
+const HOLE_LOWER = [[84, -12], [110, -12], [115, -18], [115, -44], [110, -57], [100, -65], [84, -64], [78, -56], [80, -20]];
 const POD = [[53, 91], [91, 91], [96, 85], [96, 64], [86, 45], [79, 36], [79, 18], [93, 16], [93, -12], [77, -14], [74, -38], [68, -47], [50, -47], [46, -38], [47, 0], [50, 30], [53, 52]];
 const HOUSING = [[0, 86], [72, 86], [80, 78], [80, 18], [74, 8], [74, -52], [62, -66], [0, -66]];
 const PLATE_SCREWS = [[20, -71], [52, -73], [133, 60], [127.5, 66.5]], POD_SCREWS = [[52, -41], [57, 59]];
@@ -386,6 +413,11 @@ function shapes(level) {
 
   const grips = new Part();
   grips.add(grip(1, seg(88, 18), seg(30, 10))).add(grip(-1, seg(88, 18), seg(30, 10)));
+  for (const side of [1, -1]) {
+    matte.add(gripClamp(side, seg(30, 10)), null, 0x17181b);
+    // Moulded cover of the spoke between the two openings, from the housing into the grip
+    if (fine) matte.add(slab(rounded(rect(side * 101, 2, 28, 22), 3, corner), [], Z_PLATE - 1.5, 1.5, .6), null, POD_BLACK);
+  }
 
   // Turning and moving parts, each about its own origin
   // Moulded caps, domed so that a thumb finds their middle
@@ -394,7 +426,7 @@ function shapes(level) {
   const knobParts = (r, h, bar) => {
     const k = new Part(true);
     k.add(turned([[r, 0], [r, h - 1.2], [r - .9, h], [0, h]], seg(28, 10)), null, 0x101113);
-    if (bar) k.add(box(5.4, 2 * r + 5, 6.2), at(0, 0, -h - 2.6), 0x101113).add(box(1.1, r + 1, .3), at(0, r / 2 + 1.5, -h - 5.8), 0xf4f4f4);
+    if (bar) k.add(box(4.6, 2 * r - .6, 4.4), at(0, 0, -h - 1.7), 0x101113).add(box(1.2, r - .8, .3), at(0, r / 2 - .2, -h - 4), 0xf4f4f4);
     else k.add(box(3.6, r + 4.6, h + .4), at(0, (r + 4.6) / 2 - .5, -(h + .4) / 2), 0x101113).add(box(1.1, r + 3, .3), at(0, (r + 3) / 2 + .6, -h - .45), 0xf4f4f4);
     return k.build();
   };
@@ -434,7 +466,7 @@ function labels() {
   // Caps
   BUTTONS.forEach((b, k) => {
     const [u, v, big] = BUTTON_PLACES[k % 6], side = k < 6 ? -1 : 1, d = big ? 12.5 : 9.2;
-    print(side * u, v, Z_POD - 2.75 - .08, d * .86, d * .43, 0, 128, word(b.text, b.ink, 800, .98));
+    print(side * u, v, Z_POD - 2.75 - .08, d * .9, d * .52, 0, 128, word(b.text, b.ink, 900, .94));
   });
   // Scales of the four rotaries, the same print under each
   const scale = cell(256, 256);
@@ -475,10 +507,10 @@ function labels() {
   for (const [u, , , text] of ROTARIES.slice(0, 2)) print(u, 21.6, Z_PLATE - .1, 17, 4.1, 0, 192, word(text, INK, 800));
   print(ROTARIES[2][0], -59.5, Z_PLATE - .1, 14, 4.6, 0, 160, word(ROTARIES[2][3], "#fff", 800, .8, "#8a3fc4"));
   print(ROTARIES[3][0], -59.5, Z_PLATE - .1, 17, 4.6, 0, 192, word(ROTARIES[3][3], "#fff", 800, .8, "#2a6fd6"));
-  print(-85.5, 14.2, Z_POD - .1, 13, 3.2, 0, 160, word("BBAL", INK, 800));
-  print(85.5, 14.2, Z_POD - .1, 13, 3.2, 0, 160, word("ENTRY", INK, 800));
-  print(-118, 73.2, Z_PLATE - .1, 11, 2.8, .42, 128, word("MODE", INK));
-  print(118, 73.2, Z_PLATE - .1, 11, 2.8, -.42, 128, word("FUEL", INK));
+  print(-84.5, 15.2, Z_POD - .1, 12, 4.6, 0, 160, word("BAL", INK, 900));
+  print(84.5, 15.2, Z_POD - .1, 12, 4.6, 0, 160, word("ENT", INK, 900));
+  print(-119, 74, Z_PLATE - .1, 14, 4.2, .42, 128, word("MODE", INK, 900));
+  print(119, 74, Z_PLATE - .1, 14, 4.2, -.42, 128, word("FUEL", INK, 900));
   print(0, -70.5, Z_PLATE - .1, 22, 2.6, 0, 256, word("AR-01 / 03", "#8d939c", 600));
 
   const pos = [], uv = [], nor = [], idx = [];
@@ -519,11 +551,12 @@ function weave() {
     const shoulder = Math.cos(across * Math.PI) * Math.pow(Math.abs(Math.cos(across * Math.PI)), 2.2);
     const dip = Math.cos(along * Math.PI) * .35;
     const fibres = .5 + .5 * Math.sin(across * Math.PI * 10);
-    const shade = (warp ? 40 : 17) + fibres * 6 - Math.abs(shoulder) * 9;
+    // Nearly black both ways: which tows shine is left to the light on their fibres
+    const shade = (warp ? 25 : 15) + fibres * 5 - Math.abs(shoulder) * 7;
     const k = (y * size + x) * 4;
     a.data[k] = shade; a.data[k + 1] = shade * 1.02; a.data[k + 2] = shade * 1.06; a.data[k + 3] = 255;
     const nx = warp ? shoulder : dip, ny = warp ? dip : shoulder;
-    b.data[k] = 128 + nx * 46; b.data[k + 1] = 128 - ny * 46; b.data[k + 2] = 255; b.data[k + 3] = 255;
+    b.data[k] = 128 + nx * 72; b.data[k + 1] = 128 - ny * 72; b.data[k + 2] = 255; b.data[k + 3] = 255;
   }
   colour.ctx.putImageData(a, 0, 0); relief.ctx.putImageData(b, 0, 0);
   const tile = (cv, srgb) => {
@@ -577,7 +610,7 @@ export function buildCockpitWheel({ rim, screen, level = "high", dress = null, l
   const mats = {
     // Carbon under clear lacquer: the cloth scatters, the lacquer above it mirrors
     carbon: named(new (physical ? THREE.MeshPhysicalMaterial : THREE.MeshStandardMaterial)({ color: cloth.map ? 0xffffff : 0x1a1b1e, map: cloth.map ?? null, normalMap: cloth.normalMap ?? null,
-      normalScale: new THREE.Vector2(.5, .5), roughness: .46, metalness: .1, envMapIntensity: .55, ...(physical && { clearcoat: .85, clearcoatRoughness: .05 }) }), "carbon"),
+      normalScale: new THREE.Vector2(.85, .85), roughness: .44, metalness: .2, envMapIntensity: .8, ...(physical && { clearcoat: 1, clearcoatRoughness: .03, specularIntensity: .6 }) }), "carbon"),
     rubber: named(new THREE.MeshStandardMaterial({ color: grain ? 0x2b2b2e : 0x1d1e20, map: grain, roughnessMap: grain, bumpMap: grain, bumpScale: 1.6,
       roughness: 1, metalness: 0, envMapIntensity: .9 }), "rubber"),
     // Parts that are drawn many times at once need materials of their own
@@ -591,7 +624,7 @@ export function buildCockpitWheel({ rim, screen, level = "high", dress = null, l
       polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2 }), "ink"),
     // Clear glass adds only what it mirrors
     glass: named(new (physical ? THREE.MeshPhysicalMaterial : THREE.MeshStandardMaterial)({ color: 0x000000, roughness: .05, metalness: 0, transparent: true, blending: THREE.AdditiveBlending,
-      depthWrite: false, envMapIntensity: .7 }), "glass"),
+      depthWrite: false, envMapIntensity: .32 }), "glass"),
   };
   const root = new THREE.Group();
   root.name = "AR-01 / hero wheel";
