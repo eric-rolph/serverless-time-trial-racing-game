@@ -381,6 +381,7 @@ export class CloudLayer {
     this.uniforms.uShotB.value = this.shots[1].texture;
     this.uniforms.uIce.value = this.ice.texture;
     this.shade.value = this.shadeMap.texture;
+    this.iceDue = true; // a new picture is empty: without this the ice cloud was never drawn and the sky had no fibres
   }
 
   /** "low" halves the pictures. */
