@@ -7,6 +7,7 @@ import { GLTFLoader } from "../public/vendor/GLTFLoader.js";
 import { buildCar, buildWheel, clipGeometryByPlane } from "../public/js/car.js";
 import { Crumple } from "../public/js/crumple.js";
 import { HUB_R, TAIL_LAMP } from "../public/js/car-size.js";
+import { WHEEL_GRIP } from "../public/js/cockpit-wheel.js";
 
 const player = () => buildCar(0xed3b31, 1, false, true);
 const named = (car, name) => car.getObjectByName("AR-01 / " + name);
@@ -447,7 +448,7 @@ describe("AR-01 rendering batches", () => {
     expect(rearWash.material.opacity).toBeGreaterThan(0.04);
     expect(uRearBounce.value).toBeCloseTo(0.025, 4);
 
-    // Conformal molded matte-carbon 3K dorsal glove guard pads mounted on steering rim (ZERO detached knuckle spheres!)
+    // Moulded carbon tabs at the end of the gloves' straps: they hang on the hands, and so on the rim
     const rim = named(car, "rim");
     const knuckleMeshes = [];
     rim.traverse((obj) => {
@@ -462,7 +463,7 @@ describe("AR-01 rendering batches", () => {
       expect(m.material.roughness).toBeCloseTo(0.36, 2);
       expect(m.material.customProgramCacheKey?.()).toContain("cockpit");
     }
-    // Articulated index shift fingers carry clean sculpted fireproof glove meshes only (ZERO detached knuckle balls!)
+    // The index fingers that pull the paddles are bones of the gloves now: each carries its next joint and nothing else
     for (const side of ["left", "right"]) {
       const sf = named(car, side + " shift finger");
       expect(sf).toBeTruthy();
@@ -1088,9 +1089,10 @@ describe("AR-01 rendering batches", () => {
     const pHandL = new Vector3();
     const b4Pos = new Vector3();
     const wSocket = new Vector3();
-    const gripXRef = 0.146;
-    const gripYRef = -0.015;
-    const gripZRef = -0.004;
+    // The hands hold the measured wheel where it says its grips are
+    const gripXRef = WHEEL_GRIP.x;
+    const gripYRef = WHEEL_GRIP.y;
+    const gripZRef = WHEEL_GRIP.z;
     const wRel = driverRig.wristLocal;
     for (const deg of [-390, -315, -240, -180, -160, -136, -132, -115, -90, 0, 90, 115, 132, 136, 160, 180, 240, 315, 390]) {
       const rimAngle = deg * DEG;

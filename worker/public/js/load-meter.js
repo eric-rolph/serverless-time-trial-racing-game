@@ -18,7 +18,7 @@ const DOWNLOADS = new Set(["code", "data", "assets"]);
 const named = (folder, type, names) => names.split(" ").map((n) => `${folder}/${n}.${type}`);
 /** Everything the step "assets" waits for. load-meter.test.js compares it with what the modules ask for. */
 export const FILES = [
-  ...named("models", "glb", "ar01_body f1_helmet f1_wheel"),
+  ...named("models", "glb", "ar01_body f1_helmet"),
   ...named("textures", "webp", "tree_leaf tree_leaf_n tree_bark tree_far_dry_s tree_far_dry_n_s ground_strip ground_props"),
   ...named("textures", "webp", "rail rail_n zinc edge marks kerb kerb_n tram concrete concrete_n wall wall_n"),
 ];
