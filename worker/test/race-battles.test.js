@@ -153,14 +153,18 @@ describe("trouble during a race", () => {
     expect(share(5)).toBeGreaterThan(0.1);
     expect(share(5)).toBeLessThan(0.5);
     const heard = [], said = [], { M, run } = field({ laps: 6, on: { onIncident: (e) => heard.push(`${e.type} ${e.cause}`), onRadio: (m) => said.push(m) } });
-    M._failCar = 1; // the car with room behind it: an engine never fails right in front of somebody
-    M._failAt = M.geom.totalLen * 0.3;
-    expect(run(90, () => M.cars[1].wreck === 2)).toBe(true);
+    // A car with room behind it: an engine never fails right in front of somebody
+    const alone = () => M.cars.findIndex((c) => c.totalDist > M.geom.totalLen * 0.3 && M.cars.every((o) => o === c || o.totalDist > c.totalDist || c.totalDist - o.totalDist > 45));
+    expect(run(90, () => alone() >= 0)).toBe(true);
+    M._failCar = alone();
+    const car = M.cars[M._failCar];
+    M._failAt = 0;
+    expect(run(30, () => car.wreck === 2)).toBe(true);
     expect(heard).toEqual(["ai_retired engine", "ai_stopped "]);
-    expect(said.some((s) => s.includes(M.cars[1].profile.code))).toBe(true);
-    expect(M.cars[1].damage).toBeLessThan(0.3);
-    expect(Math.abs(M.cars[1].lat)).toBeGreaterThan(4);
-    expect(M.cars[1].smoking).toBe(true);
+    expect(said.some((s) => s.includes(car.profile.code))).toBe(true);
+    expect(car.damage).toBeLessThan(0.3);
+    expect(Math.abs(car.lat)).toBeGreaterThan(4);
+    expect(car.smoking).toBe(true);
   });
 
   it("tells the player when the car right ahead makes a mistake, and is quiet when it is far away", () => {
@@ -171,7 +175,7 @@ describe("trouble during a race", () => {
       M._ghostPlayer = false;
       M.playerPrevSpeed = 40;
       M.playerTotalDist = c.totalDist - gap;
-      Object.assign(c, { slipKind: 0, slipNext: 1, slipAt: c.s, rolled: c.apex[5], v: 30, brake: 0 });
+      Object.assign(c, { slipKind: 0, slipNext: 1, slipAt: c.s, rolled: c.apex[5], v: 30, brake: 0, braking: 0 });
       M._obsScratch.sideBlockedL = M._obsScratch.sideBlockedR = false;
       M._obsScratch.hunterDs = gap;
       expect(M._stepMistake(c, 1, { ...M._env, idx: 5, kappa: 0.02, lap1: false }, null, 6, DT)).toBe(1);
