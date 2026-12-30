@@ -57,6 +57,18 @@ describe("straight-line brake reference", () => {
     }
   });
 
+  it("knows the tyre of track version 3: 1.33 times the friction on a dry road, its own load law, nothing more when wet", () => {
+    const tyre = (right, left, features = 13) => ({ ...loads(right, left), features: () => features });
+    expect(brakeReference(30, false, 0, tyre(1500, 1500))).toBeCloseTo(brakePedalForTorque(.33 * 1.30 * 1.33 * (1 - .183 * (1500 / 3500 - 1)) * 1500 / 2250), 8);
+    expect(brakeReference(30, false, 0, tyre(1500, 1500))).toBeGreaterThan(brakeReference(30, false, 0, loads(1500, 1500)));
+    // At the reference load the load law is 1 on both tyres, and the wet road holds both alike.
+    expect(brakeReference(30, true, 0, tyre(3500, 3500))).toBe(brakeReference(30, true, 0, loads(3500, 3500)));
+    // The car bit alone, or the controls, change nothing.
+    expect(brakeReference(30, false, 0, tyre(1500, 1500, 7))).toBe(brakeReference(30, false, 0, loads(1500, 1500)));
+    // The load law reaches further down: 0.60 from 11,150 N on, not 0.70.
+    expect(brakeReference(80, false, 0, tyre(12000, 12000), 9000)).toBeCloseTo(brakePedalForTorque(.33 * 1.30 * 1.33 * .60 * 12000 / 9000), 8);
+  });
+
   it.each(["keyboard", "buttons"])("uses the marker for %s, with no slip feedback on Pro", device => {
     const input = new Input(), source = loads(2600, 2800);
     input.attachSim(source);

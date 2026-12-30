@@ -50,9 +50,14 @@ export function brakeReference(speed, wet, bias = 0, source = null, front = sour
   // Average across the axle. Deliberately leave the inside tyre to the driver
   // in a turn. Load sensitivity and wet speed loss follow vehicle.c and road.c.
   // 1.30 and .73 are calibrated margins for the stock medium on the test oval.
+  // On a circuit with the tyre of track version 3 (feature bit 3,
+  // physics/src/tyre2.c) the tyre holds 1.33 times as much on a dry road and
+  // as before on a wet one, with the steeper load law of vehicle.c
+  // (TYRE2_K_LOAD, TYRE2_LOAD_LO).
   const load = .5 * (right + left);
-  const sensitivity = Math.max(.70, 1 - .138 * (load / 3500 - 1));
-  const surface = wet ? .73 - .12 * Math.min(1, speed * speed / (55 * 55)) : 1;
+  const tyre3 = ((source?.features?.() ?? 0) & 8) !== 0;
+  const sensitivity = tyre3 ? Math.max(.60, 1 - .183 * (load / 3500 - 1)) : Math.max(.70, 1 - .138 * (load / 3500 - 1));
+  const surface = wet ? .73 - .12 * Math.min(1, speed * speed / (55 * 55)) : tyre3 ? 1.33 : 1;
   return brakePedalForTorque(CAR.wheelRadius * 1.30 * sensitivity * surface * load / torque);
 }
 
