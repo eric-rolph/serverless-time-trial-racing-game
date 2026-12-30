@@ -2027,13 +2027,6 @@ function roadReflection(track, group, ribbonMesh, mirror, vp, strength, mirrorPl
     const frac = vLen2 > 1e-4 ? Math.max(0, Math.min(1, ((lx - p0[0]) * vx + (lz - p0[2]) * vz) / vLen2)) : 0;
     return { i: bestI, j: iNext, frac };
   };
-  /** How far the road is from the middle of the view there, squared; _along: how far down the view that is. */
-  let _along = 0;
-  const offAxis = (camera, i) => {
-    next.fromArray(track.center[i]).sub(camera.position);
-    _along = next.dot(camFwd);
-    return next.lengthSq() - _along * _along;
-  };
   /** The plane of the road at one place; how high above it the camera stands. */
   const layPlane = (camera, i, j, frac) => {
     n.fromArray(track.up[i]).lerp(next.fromArray(track.up[j]), frac).normalize();
@@ -2063,30 +2056,26 @@ function roadReflection(track, group, ribbonMesh, mirror, vp, strength, mirrorPl
     let near = seedI;
     const zoom = Math.max(1, camera.projectionMatrix.elements[5] * 0.55);
     if (zoom > 1.6) { // a long lens: the road under what stands in the middle of its picture, up to 450 m away
-      let first = -1, least = 450;
-      for (let i = 0; i < S; i += 2) if (offAxis(camera, i) < 36 && _along > 4 && _along < least) { least = _along; first = i; }
-      if (first >= 0) { // from where the view comes over the road on to where it meets it
-        offAxis(camera, (first + 1) % S);
-        const on = _along > least ? 1 : S - 1;
-        let off = offAxis(camera, first);
-        near = first;
-        for (let k = 0; k < 250; k++) {
-          const i = (near + on) % S, now = offAxis(camera, i);
-          if (now > off) break;
-          off = now;
-          near = i;
-        }
-        lookPt.fromArray(track.center[near]);
+      // A lens on a car runs half a metre above the road there, a little beside its middle. Before the car it is higher,
+      // beyond it lower: that tells the place from others that happen to lie in line.
+      let least = 60;
+      for (let i = 0; i < S; i++) {
+        next.fromArray(track.center[i]).sub(camera.position);
+        const along = next.dot(camFwd);
+        if (along < 4 || along > 450) continue;
+        const above = camFwd.y * along - next.y - 0.5, x = next.x - camFwd.x * along, z = next.z - camFwd.z * along;
+        const off = 4 * above * above + 0.1 * (x * x + z * z) + 0.02 * along;
+        if (off < least) { least = off; near = i; }
       }
+      if (least < 60) lookPt.fromArray(track.center[near]);
     }
     const sample = findNearestTrackSample(lookPt.x, lookPt.z, near);
     let height = layPlane(camera, sample.i, sample.j, sample.frac);
-    if (zoom > 1.6) {
-      // Most of the road in the picture lies before the car. On a rise it may even show its road from below: then nearer
-      // still, to the first place that shows its top.
+    if (zoom > 1.6 && height < 0.3 + 0.004 * delta.length()) {
+      // The car is on a rise or behind a crest and shows its road from below: take the nearest road before it that shows its top
       const own = findNearestTrackSample(camera.position.x, camera.position.z, near).i;
       const way = ((own - near + S * 1.5) % S) - S / 2;
-      for (let k = 2; k === 2 || k <= 8 && height < 0.3 + 0.004 * delta.length(); k++) {
+      for (let k = 1; k <= 8 && height < 0.3 + 0.004 * delta.length(); k++) {
         const i = (((near + Math.round(way * k / 8)) % S) + S) % S;
         height = layPlane(camera, i, i, 0);
       }

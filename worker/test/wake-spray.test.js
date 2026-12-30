@@ -156,3 +156,39 @@ describe("the pass that draws it", () => {
     post.dispose();
   });
 });
+
+describe("the mirror in the wet road", () => {
+  it("lies under the car a long lens looks at, however far away, and is switched on there", async () => {
+    const { readFileSync } = await import("node:fs");
+    const { buildTrackMeshes, parseTrack } = await import("../public/js/track.js");
+    const own = { createImageData: (w, h) => ({ data: new Uint8ClampedArray(w * h * 4) }), getImageData: (_x, _y, w, h) => ({ data: new Uint8ClampedArray(w * h * 4) }), measureText: () => ({ width: 20 }), createPattern: () => ({}), createLinearGradient: () => ({ addColorStop() {} }), createRadialGradient: () => ({ addColorStop() {} }) };
+    vi.stubGlobal("document", { createElement: () => ({ width: 256, height: 256, getContext: () => new Proxy(own, { get: (t, k) => t[k] ?? (() => {}) }) }) });
+    vi.stubGlobal("innerWidth", 1600);
+    const bytes = readFileSync(new URL("../../assets/tracks/rot-916937/track.bin", import.meta.url));
+    const track = parseTrack(bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength)), { userData } = buildTrackMeshes(track);
+    const shader = { uniforms: {}, vertexShader: "", fragmentShader: "" };
+    userData.asphaltMat.onBeforeCompile(shader);
+    const { uMirrorPlane: { value: plane }, uMirrorStrength: strength } = shader.uniforms;
+    const renderer = { capabilities: { isWebGL2: true }, shadowMap: {}, getRenderTarget: () => null, setRenderTarget() {}, clear() {}, render() {} };
+    const S = track.S, step = Math.hypot(track.center[1][0] - track.center[0][0], track.center[1][2] - track.center[0][2]);
+    let seen = 0, lit = 0, under = 0;
+    for (let i = 0; i < S; i += Math.round(S / 40)) {
+      const at = new THREE.Vector3(...track.center[i]), before = (i + Math.round(150 / step)) % S;
+      const camera = new THREE.PerspectiveCamera(8, 16 / 9, 0.1, 2000);
+      camera.position.fromArray(track.center[before]).add(new THREE.Vector3(-track.tangent[before][2] * 8, 3, track.tangent[before][0] * 8));
+      camera.lookAt(at.x, at.y + 0.5, at.z);
+      camera.updateMatrixWorld();
+      userData.reflectSurface(renderer, new THREE.Scene(), camera, 0, 1, i, true);
+      const off = Math.abs(at.x * plane.x + at.y * plane.y + at.z * plane.z + plane.w);
+      const above = camera.position.clone().sub(at).dot(new THREE.Vector3(...track.up[i]));
+      if (strength.value > 0) lit++;
+      if (above < 1.2) continue; // on a rise the road shows itself from below: there the mirror lies before the car
+      seen++;
+      if (off < 0.6) under++;
+    }
+    expect(seen).toBeGreaterThan(25);
+    expect(under / seen).toBeGreaterThan(0.9); // the rest have another stretch of road in line
+    expect(lit).toBeGreaterThan(36); // of 40
+    vi.unstubAllGlobals();
+  }, 60000);
+});
