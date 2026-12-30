@@ -37,7 +37,7 @@ describe("road splashes", () => {
       step(1);
       const u = mesh.material.uniforms;
       const field = { origin: u.uSplashOrigin.value, heights: u.uSplashGrid.value };
-      expect(mesh.count).toBe(240);
+      expect(mesh.count).toBe(720); // small and many, a drop is no wider than a hand
       expect(height(field, 200, 34)).toBeCloseTo(sample(200, 34), 5);
       camera.position.set(-60, 2, 10);
       step(0);
@@ -46,6 +46,40 @@ describe("road splashes", () => {
       step(1);
       expect(mesh.visible).toBe(true);
       expect(height(field, -60, 4)).toBeCloseTo(sample(-60, 4), 5);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("falls before the lens that draws the picture, further out and closer together for a long one", () => {
+    const context = new Proxy({
+      createImageData: (w, h) => ({ data: new Uint8ClampedArray(w * h * 4) }),
+      createLinearGradient: () => ({ addColorStop() {} }),
+      createRadialGradient: () => ({ addColorStop() {} }),
+    }, { get: (target, key) => target[key] ?? (() => {}) });
+    vi.stubGlobal("document", { createElement: () => ({ getContext: () => context }) });
+    try {
+      const scene = new THREE.Scene(), effects = new RaceEffects(scene);
+      const mesh = scene.children.find((o) => o.material?.uniforms?.uRainLens), U = mesh.material.uniforms;
+      const away = (fov) => {
+        const camera = new THREE.PerspectiveCamera(fov, 16 / 9, 0.1, 1000);
+        camera.position.set(40, 6, -20);
+        camera.lookAt(400, 2, 90);
+        camera.updateMatrixWorld();
+        mesh.onBeforeRender(null, scene, camera);
+        const middle = U.uRainCenter.value.clone().project(camera);
+        expect(Math.hypot(middle.x, middle.y)).toBeLessThan(0.01); // always in the middle of the picture
+        return U.uRainCenter.value.distanceTo(camera.position);
+      };
+      expect(away(62)).toBeCloseTo(5.2, 1);
+      expect(U.uRainLens.value).toBeCloseTo(1, 1);
+      // The box of 20 m must reach past the edges of the picture and not lie as a few thick bars before the lens
+      for (const fov of [30, 14, 8]) {
+        const d = away(fov), wide = 2 * d * Math.tan(fov * Math.PI / 360) * 16 / 9;
+        expect(wide).toBeGreaterThan(8);
+        expect(wide).toBeLessThan(20);
+      }
+      effects.dispose?.();
     } finally {
       vi.unstubAllGlobals();
     }
