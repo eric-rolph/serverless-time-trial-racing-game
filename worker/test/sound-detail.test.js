@@ -55,3 +55,20 @@ it("separates temperature, damage and slip without inventing a lock", () => {
   expect(tread({...tyre,lock:1,load:0}).level).toBe(0);
   expect(tread({...tyre,slip:.1}).level).toBe(0);
 });
+
+import {weather} from "../public/js/sound-detail.js";
+it("keeps drying roads independent of rain, turns wind, delays one roll per flash", () => {
+  expect([0,.1,.4,.7,1].map(rain=>weather({rain}).stage)).toEqual(["dry","drizzle","steady","heavy","cloudburst"]);
+  expect(weather({rain:0,waterDepth:.7}).water).toBe(.7);
+  expect(weather({direction:-Math.PI/2}).pan).toBe(-1);
+  const hits = [], a = {ctx:{currentTime:0},channels:{road:{}},burst:(hz)=>hits.push(hz)};
+  const d = new Detail(a), frame = () => d.sky.frame({flash:5,stormDistance:686},0,.125,1,false,false,1);
+  for(let i=0;i<16;i++) frame();
+  expect(hits).toEqual([]);
+  for(let i=0;i<20;i++) frame();
+  expect(hits).toEqual([182,83,117,70]);
+  d.clear();
+  frame();
+  d.clear();
+  expect(d.sky.pending).toEqual([]);
+});

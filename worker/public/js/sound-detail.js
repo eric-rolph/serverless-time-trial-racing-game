@@ -85,6 +85,8 @@ class Grain {
 export class Detail {
   constructor(audio) {
     this.a = audio;
+    this.sky = new Sky(audio);
+    this.sky.reset(audio.ctx?.currentTime ?? 0);
     this.wheels = Array.from({length:4}, (_, c) => ({
       seed: 17243 + c*173, input:{}, bed:{}, patch:{}, ripple:0, carried:0, next:0, joint:0,
     }));
@@ -99,6 +101,7 @@ export class Detail {
       w.last = null;
     }
     this.tick = null;
+    this.sky.reset(t);
   }
   map(c, i, wheel, extras, sim, contact, kerbGain) {
     const a = this.a, g = a.surfaces;
@@ -145,6 +148,9 @@ export class Detail {
     if (!a.noiseBuf || !a.ctx.createStereoPanner) return;
     if (this.tick != null && (state.tick < this.tick || state.tick - this.tick > 100)) this.clear();
     this.tick = state.tick;
+    const sky = extras?.weather;
+    this.sky.frame({rain:wet, waterDepth:wet, draftLevel:extras?.draftLevel, draftPan:extras?.draftPan, ...sky},
+      speed, dt, rate, cockpit, tv, (a._radioDuckActive ? .53 : 1) * (cockpit ? .81 : 1));
     const mix = (cockpit ? 1 : tv ? .32 : .72) * (a._radioDuckActive ? .67 : 1);
     for (let c=0; c<4; ++c) {
       const i = order?.[c] ?? c, x = this.wheels[c].input;
@@ -202,4 +208,74 @@ export function tread(x, out = {}) {
     (.115*edge + .068*ripping + .042*blister + .022*grain + .016*worn + .07*lock + .046*spin);
   out.tear = grip * (1-unit(x.wetness)*.65) * Math.max(lock, .72*spin, .53*blister);
   return out;
+}
+
+// Rain reaching the car and water retained on the road are independent.
+// A flash is a changing event ID, never a random consequence of wet asphalt.
+export function weather(state = {}, out = {}) {
+  const rain = unit(state.rain), water = unit(state.waterDepth);
+  out.rain = rain;
+  out.water = water;
+  out.stage = !rain ? "dry" : rain < .23 ? "drizzle" : rain < .58 ? "steady" : rain < .86 ? "heavy" : "cloudburst";
+  out.wind = unit(Math.abs(state.wind || 0) / 30);
+  out.pan = Math.sin(Number.isFinite(state.direction) ? state.direction : 0);
+  out.delay = Number.isFinite(state.stormDistance) && state.stormDistance >= 0 ? state.stormDistance / 343 : null;
+  return out;
+}
+
+class Sky {
+  constructor(a) {
+    this.a = a;
+    this.state = {};
+    this.layers = [];
+    this.pending = [];
+  }
+  reset(t) {
+    for (const layer of this.layers) layer?.quiet(t);
+    this.pending.length = 0;
+    this.dropAt = this.floorAt = 0;
+    this.time = this.count = 0;
+    this.flash = null;
+  }
+  layer(i, body, grit, level, pan, t) {
+    const a = this.a;
+    if (!level) return this.layers[i]?.quiet(t);
+    const layer = this.layers[i] ??= new Grain(a.ctx, a.channels.road, a.noiseBuf, .25 + i * .72);
+    layer.play({body,grit,level,pan,high:.57}, t, 1);
+  }
+  frame(input, v, dt, rate, cabin, tv, mix) {
+    const s = weather(input, this.state), a = this.a, t = a.ctx.currentTime;
+    this.time += dt * rate;
+    const pace = unit(v/65), wash = (input.spray ?? input.draftLevel) || 0;
+    const rain = s.rain, spray = s.water * pace * unit(wash);
+    const roof = unit(input.stands ?? this.stands), wind = s.wind;
+    const gust = 1 + .19*Math.sin(this.time*1.73) + .12*Math.cos(this.time*4.2);
+    this.layer(0, 510 + 630*rain, 4780, mix * (.024*Math.sqrt(rain) + .061*rain*rain), -.34, t);
+    this.layer(1, 310 + 340*rain, 3170, mix * (.018*Math.sqrt(rain) + .12*rain**3), .44, t);
+    this.layer(2, 205, 2310, mix * roof * rain * (cabin ? .045 : .146), this.standPan ?? 0, t);
+    this.layer(3, 126 + 310*wind, 1260, mix * .135*gust*wind, s.pan*.81, t);
+    this.layer(4, 665, 5550, mix * spray * .18, input.draftPan || 0, t);
+    if (rain && cabin && t >= this.dropAt) {
+      const h = (.5 + .5*Math.sin(++this.count*141.871));
+      // Hollow halo impacts above the sharper independent helmet drops.
+      a.burst(910 + 640*h, .044 + .096*rain, .033, 3.6, 0, a.roadStereo[h>.47?1:0]);
+      this.dropAt = t + (.033 + .12*h*h) / ((.11 + rain*1.85) * rate);
+    }
+    if ((spray || s.water*pace) && !tv && t >= this.floorAt) {
+      a.burst(345 + pace*100, mix * (.054*s.water*pace + .11*spray), .11, 1.33, 0, a.channels.road);
+      this.floorAt = t + (.11 + .033*Math.sin(t*23)) / rate;
+    }
+    if (input.flash != null && this.flash !== input.flash && s.delay != null) {
+      this.flash = input.flash;
+      if (this.pending.length < 6) this.pending.push({at:this.time + s.delay, gain: .51/(1+s.delay*.38)});
+    }
+    for (let i=this.pending.length-1;i>=0;i--) {
+      const event = this.pending[i];
+      if (this.time < event.at) continue;
+      this.pending.splice(i,1);
+      for (const [freq,delay,strength] of [[182,0,1],[83,.14,1.2],[117,.49,.75],[70,.83,.6]]) {
+        a.burst(freq, mix * event.gain * strength, 1.38, .8, delay / rate, a.channels.road);
+      }
+    }
+  }
 }

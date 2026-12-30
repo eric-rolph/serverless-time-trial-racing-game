@@ -3921,6 +3921,10 @@ export class EngineAudio {
     const burst = clamp(this._crowdBurst, 0, 1.45);
     const prox = clamp(finite(opts?.proximity, burst > 0.05 ? 0.92 : 0.5), 0, 1);
     const react = Math.max(gasp, dismay, panic);
+    if (this.detail) {
+      this.detail.sky.stands = prox;
+      this.detail.sky.standPan = clamp(finite(opts?.pan), -1, 1);
+    }
     const basePan = burst > 0.12 ? this._crowdBurstPan * 0.65 + finite(opts?.pan, 0) * 0.35 : finite(opts?.pan, 0);
     const pan = clamp(react > 0.12 ? this._crowdReactPan * 0.6 + basePan * 0.4 : basePan, -1, 1);
     const cockpit = clamp(finite(opts?.cockpit, 0), 0, 1);
@@ -5529,7 +5533,8 @@ export class EngineAudio {
       this._shiftPipGear = gear;
     }
 
-    const wet = this._wet = clamp(finite(wetness));
+    const wet = this._wet = clamp(finite(extras?.weather?.waterDepth, finite(wetness)));
+    const falling = clamp(finite(extras?.weather?.rain, finite(wetness)));
     if (this._roadRetry?.loaded && !this._faded && this.mix.master > 0) {
       const retry = this._roadRetry;
       this._roadRetry = null;
@@ -5588,7 +5593,7 @@ export class EngineAudio {
       // Subtle chassis-transmitted asphalt grain & braking floor-load rumble in cockpit view
       target(this.roadGrain.level, moving * speedNorm * (cockpit ? (0.036 + 0.032 * brake) : 0.012 * brake) * (offTrack ? 0.3 : 1), t, 0.05);
       target(this.roadGrain.frequency, 170 + 135 * speedNorm - 35 * brake, t, 0.05);
-      const rainLevel = wet > 0.35 ? fade(wet, 0.35, 0.9) * (cockpit ? 0.028 : 0.056) : 0;
+      const rainLevel = falling > 0.35 ? fade(falling, 0.35, 0.9) * (cockpit ? 0.028 : 0.056) : 0;
       for (let i = 0; i < this.rain.length; i++) {
         target(this.rain[i].level, rainLevel, t, 0.12);
         target(this.rain[i].frequency, (cockpit ? 980 : 2100) + i * 210 + speedNorm * (cockpit ? 300 : 450), t, 0.12);
@@ -5599,10 +5604,10 @@ export class EngineAudio {
     // Wet Helmet / Carbon Chassis Rain-Patter layer (1.8–4.8 kHz crisp filtered impulses + rooster-tail spray; 0 when dry!)
     if (this.rainPatter) {
       const rainCamW = isHelmet ? 1.0 : cockpit ? 0.88 : tcam ? 0.45 : bumper ? 0.32 : tv ? 0 : 0.14;
-      if (wet > 0.02 && rainCamW > 0.01) {
+      if (falling > 0.02 && rainCamW > 0.01) {
         this._rainPatterActive = true;
         this.dropBranch.wake(t);
-        const wetAmt = fade(wet, 0.02, 0.85);
+        const wetAmt = fade(falling, 0.02, 0.85);
         const roosterBoost = 1 + 0.85 * draft * fade(speed, 15, 55);
         const speedDensity = 0.35 + 0.65 * clamp(speed / 65, 0, 1);
         const bedLvl = clamp(wetAmt * rainCamW * (0.010 + 0.042 * speedNorm) * roosterBoost, 0, 0.11);
