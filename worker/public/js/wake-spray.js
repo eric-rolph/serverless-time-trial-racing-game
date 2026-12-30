@@ -8,8 +8,8 @@ import { WORLD_ATMO } from "./lighting.js";
 /** Only the pass in postprocess.js looks at this layer. */
 export const SPRAY_LAYER = 27;
 const REFLECT_CAR_LAYER = 28; // the wet road and the mirrors of the car show it too
-export const MAX_SPRAY = 6144;
-const PER_METRE = 4; // puffs a car lays down
+export const MAX_SPRAY = 8192;
+const PER_METRE = 5; // puffs a car lays down
 const SLOWEST = 7; // m/s: below it the tyres only push the water aside
 const SEED_WAY = 55; // metres of wake a car already has when the picture cuts to it at speed
 
@@ -20,7 +20,8 @@ attribute vec4 aLook; // width at birth and at the end, cover, a random number
 attribute vec4 aKind; // height of the road, drag, share of the rear lamp in it, 1 = from the player's own car
 uniform float uTime;
 uniform vec3 uWind;
-uniform vec4 uOwnView; // the player's car while a camera rides behind it, and how much of its spray that camera is spared
+uniform mat4 uOwnCar; // from the world to the player's car, while a camera rides behind it
+uniform float uOwnSpare; // how much of its spray that camera is spared before the car itself
 uniform vec3 uSkyHorizonColor;
 uniform vec3 uSkyTopColor;
 uniform vec3 uFogColor;
@@ -39,7 +40,7 @@ varying vec4 vColor;
 varying vec3 vDepth; // distance, depth of the puff, height above the road
 varying float vAge;
 varying vec3 vFine; // where in the grain of the drops, how much of it shows
-varying vec4 vSpare; // own spray before the lens: how much of it the car is spared, how far away the car is, the road here and there below the camera
+varying vec4 vSpare; // own spray before the lens: where it is, seen from the car, and how much of it the car is spared
 void main() {
   float age = uTime - aBorn.w, u = age / aMove.w;
   gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
@@ -55,9 +56,7 @@ void main() {
   float far = -view.z;
   // One the camera flies through must not cover the whole picture in a single step
   float near = smoothstep(0.30, 1.15, far / size) * smoothstep(0.6, 2.6, far);
-  float cover = aLook.z * smoothstep(0.0, 0.10 * aLook.x * aLook.x, age) * pow(1.0 - u, 1.25) * near;
-  // The camera behind the player's car would only see its water: what rises between the two covers the road, hardly the car
-  vSpare = vec4(aKind.w * uOwnView.w, -(viewMatrix * vec4(uOwnView.xyz, 1.0)).z, aKind.x - cameraPosition.y, cameraPosition.y - uOwnView.y + 0.31);
+  float cover = aLook.z * smoothstep(0.0, 0.025 * aLook.x, age) * pow(1.0 - u, 1.25) * near;
   if (cover < 0.003) return;
   // Young water still flies in streaks, a cloud has no direction
   vec2 along = (viewMatrix * vec4(aMove.xyz, 0.0)).xy;
@@ -67,6 +66,9 @@ void main() {
   vec2 corner = position.xy * 2.0;
   vec2 lean = axis * corner.x * (1.0 + 0.9 * young) + vec2(-axis.y, axis.x) * corner.y * (1.0 - 0.25 * young);
   view.xy += lean * size * 0.5;
+  // The camera behind the player's car would only see its water: what rises between the two covers the road, hardly the car
+  vec3 out3 = (vec4(lean * size * 0.5, 0.0, 0.0) * viewMatrix).xyz;
+  vSpare = vec4((uOwnCar * vec4(at + out3, 1.0)).xyz, aKind.w * uOwnSpare);
   gl_Position = projectionMatrix * view;
   vAt = corner;
   vAge = u;
@@ -79,7 +81,7 @@ void main() {
   // The whole sky lights it from above, the dark road does not from below: white on top, grey at the foot
   float open = 0.42 + 0.58 * smoothstep(0.0, 3.0, height);
   vec3 sky = mix(uSkyHorizonColor, uSkyTopColor, 0.30);
-  vec3 light = mix(vec3(dot(sky, vec3(0.30, 0.55, 0.15))), sky, 0.45) * (1.0 * open);
+  vec3 light = mix(vec3(dot(sky, vec3(0.30, 0.55, 0.15))), sky, 0.45) * (0.95 * open);
   vec3 toEye = normalize(cameraPosition - at), sun = normalize(uSunDir);
   float toSun = max(dot(-toEye, sun), 0.0);
   light += uSunGlowColor * (uSunDisc * smoothstep(-0.03, 0.12, sun.y) * open * (0.35 + 1.5 * pow(toSun, 5.0)));
@@ -110,6 +112,7 @@ varying vec3 vDepth;
 varying float vAge;
 varying vec3 vFine;
 varying vec4 vSpare;
+uniform vec3 uOwnEye; // the camera, seen from the car
 void main() {
   vec4 noise = texture2D(uNoise, vNoise);
   vec4 fine = texture2D(uNoise, vFine.xy);
@@ -119,26 +122,30 @@ void main() {
   float body = round * round;
   // It tears at the edge first, and more so with age
   float cloud = smoothstep(0.10 + 0.22 * vAge, 0.95, body * 0.85 + (noise.r * 0.55 + noise.g * 0.30 + fine.r * 0.15) * 0.64 - 0.11);
-  float a = vColor.a * body * mix(0.20, 1.60, cloud) * smoothstep(0.0, 0.10, vDepth.z);
+  float a = vColor.a * body * mix(0.20, 1.60, cloud);
+  float foot = smoothstep(0.0, 0.10, vDepth.z); // it ends softly on the road
   a *= mix(1.0, 0.62 + 0.80 * smoothstep(0.25, 0.78, fine.a * 0.6 + fine.r * 0.4), vFine.z);
   if (uLens.z > 0.0) {
     float d = texelFetch(uDepth, ivec2(gl_FragCoord.xy * uLens.z), 0).x * 2.0 - 1.0;
     float behind = 1.0 / max(uLens.x * d + uLens.y, 1e-6);
     a *= clamp((behind - vDepth.x) / vDepth.y + 0.35, 0.0, 1.0);
-    // What this pixel shows behind the water: does it stand as far away as the car, and higher than the road?
-    float stands = vSpare.w + (vDepth.z + vSpare.z) * behind / vDepth.x;
-    a *= 1.0 - vSpare.x * smoothstep(0.02, 0.34, stands) * (1.0 - smoothstep(2.0, 3.0, abs(vSpare.y - behind)));
+    foot = mix(0.6, 1.0, foot); // that already fades it there, and before a tyre it must reach down to the ground
+    // What this pixel shows behind the water: is it a part of the car, or the road beside, below and behind it?
+    if (vSpare.w > 0.0) {
+      vec3 p = uOwnEye + (vSpare.xyz - uOwnEye) * behind / vDepth.x;
+      a *= 1.0 - vSpare.w * smoothstep(-0.29, -0.16, p.y) * (1.0 - smoothstep(1.0, 1.25, max(abs(p.x), abs(p.z - 0.1) * 0.42)));
+    }
   }
-  a = min(a, 0.92);
+  a = min(a * foot, 0.92);
   if (a < 0.002) discard;
-  gl_FragColor = vec4(vColor.rgb * (0.94 + 0.12 * noise.b), 1.0);
+  gl_FragColor = vec4(vColor.rgb * (0.86 + 0.22 * noise.b + 0.06 * body), 1.0);
   #include <tonemapping_fragment>
   #include <colorspace_fragment>
   gl_FragColor = vec4(gl_FragColor.rgb * a, a);
 }`;
 
 const clamp01 = (x) => Math.max(0, Math.min(1, x));
-const _at = new THREE.Vector3(), _fwd = new THREE.Vector3(), _side = new THREE.Vector3();
+const _at = new THREE.Vector3(), _fwd = new THREE.Vector3(), _side = new THREE.Vector3(), _one = new THREE.Vector3(1, 1, 1);
 
 export class WakeSpray {
   constructor(scene, noise) {
@@ -161,7 +168,8 @@ export class WakeSpray {
     this.material = new THREE.ShaderMaterial({
       uniforms: {
         uNoise: { value: noise }, uDepth: { value: null }, uLens: { value: new THREE.Vector4() },
-        uTime: { value: 0 }, uWind: { value: new THREE.Vector3() }, uOwnView: { value: new THREE.Vector4() },
+        uTime: { value: 0 }, uWind: { value: new THREE.Vector3() },
+        uOwnCar: { value: new THREE.Matrix4() }, uOwnSpare: { value: 0 }, uOwnEye: { value: new THREE.Vector3() },
         ...Object.fromEntries(["uSkyHorizonColor", "uSkyTopColor", "uFogColor", "uSunDir", "uSunDisc", "uSunGlowColor", "uHeadlightPos",
           "uHeadlightDir", "uHeadlightInt", "uNearestPolePos", "uNearestPoleColor", "uNearestPoleInt"].map((name) => [name, WORLD_ATMO[name]])),
       },
@@ -248,12 +256,12 @@ export class WakeSpray {
     const speed = was.speed, fast = clamp01((speed - SLOWEST) / 48);
     if (speed > SLOWEST && water > 0.02 && _fwd.dot(_at.subVectors(at, was.at)) > 0) {
       const behind = first ? Math.min(SEED_WAY, speed * 1.6) : way;
-      const total = was.left + behind * PER_METRE, n = Math.min(Math.floor(total), first ? 220 : 48);
+      const total = was.left + behind * PER_METRE, n = Math.min(Math.floor(total), first ? 275 : 60);
       was.left = total - Math.floor(total);
-      const thick = water * (0.25 + 0.75 * Math.sqrt(fast));
+      const thick = water * (0.35 + 0.65 * Math.sqrt(fast));
       for (let k = 0; k < n; k++) {
         const back = ((n - 1 - k + Math.random()) / n) * behind;
-        const c = was.count++, gust = 1 + 0.22 * Math.sin(c * 0.071) + 0.22 * Math.sin(c * 0.026 + 2); // it never comes evenly
+        const c = was.count++, gust = 1 + 0.16 * Math.sin(c * 0.057) + 0.16 * Math.sin(c * 0.021 + 2); // it never comes evenly
         this._throw(c, at, back, back / speed, speed, fast, thick * gust, road - _fwd.y * back, own ? 1 : 0);
       }
     }
@@ -263,20 +271,20 @@ export class WakeSpray {
   _throw(count, at, back, age, speed, fast, cover, road, own) {
     const r = Math.random, kind = count % 8, sign = kind === 1 || kind === 4 ? 1 : -1, born = this.time - age;
     let out, aft, up, carry, side, life, size0, size1, thick, drag, lamp = 0;
-    if (kind === 7) { // front tyres: low, and soon gone under the car
-      out = (r() < 0.5 ? -1 : 1) * (0.82 + r() * 0.12); aft = -1.25; up = 0.8 + 1.2 * r(); carry = 0.45; side = out * (0.8 + r());
-      life = 0.25 + 0.15 * r(); size0 = 0.25; size1 = 1.1; thick = 0.10; drag = 3;
+    if (kind === 7) { // front tyres: a low sheet out to the side, that the air drags back along the car
+      out = (r() < 0.5 ? -1 : 1) * (0.86 + r() * 0.14); aft = -0.90 + 0.35 * r(); up = (0.8 + 1.5 * r()) * (0.5 + 0.6 * fast); carry = 0.50; side = out * (0.9 + 1.4 * r());
+      life = 0.22 + 0.16 * r(); size0 = 0.22; size1 = 1.0 + 0.5 * fast; thick = 0.26; drag = 3;
     } else if (kind === 0 || kind === 3 || kind === 5) { // the cloud that stays: it climbs behind the rear wing and spreads
       out = (r() - 0.5) * 1.5; aft = 2.0 + r() * 0.8; up = (1.2 + 5.6 * r() * r()) * (0.35 + 0.95 * fast); carry = 0.20 + 0.28 * r();
       side = out * 0.7 + (r() - 0.5) * 2.4;
-      life = (1.25 + 0.9 * r()) * (0.6 + 0.65 * fast); size0 = 0.7 + 0.6 * r(); size1 = 2.3 + 3.0 * r() * r() + 1.6 * fast; thick = 0.13 + 0.12 * r(); drag = 1.7 + 0.5 * r();
+      life = (1.25 + 0.9 * r()) * (0.6 + 0.65 * fast); size0 = 0.7 + 0.6 * r(); size1 = 2.3 + 3.0 * r() * r() + 1.6 * fast; thick = 0.20 + 0.16 * r(); drag = 1.7 + 0.5 * r();
       lamp = Math.abs(out) < 0.4 ? 0.3 : 0;
     } else { // off the rear tyres: thick and in streaks
-      out = sign * (0.78 + (r() - 0.5) * 0.3); aft = 1.85 + r() * 0.5; up = (1.6 + 4.2 * r()) * (0.45 + 0.75 * fast); carry = 0.30 + 0.25 * r();
+      out = sign * (0.84 + (r() - 0.5) * 0.3); aft = 1.52 + r() * 0.4; up = (1.6 + 4.2 * r()) * (0.45 + 0.75 * fast); carry = 0.30 + 0.25 * r();
       side = sign * (1.7 * r() - 0.8) + (r() - 0.5); // out and in: behind the car the two become one
-      life = 0.42 + 0.30 * r(); size0 = 0.35 + 0.5 * r(); size1 = 1.9 + 1.5 * r(); thick = 0.34 + 0.12 * r(); drag = 2.6;
+      life = 0.42 + 0.30 * r(); size0 = 0.45 + 0.6 * r(); size1 = 1.9 + 1.5 * r(); thick = 0.56 + 0.18 * r(); drag = 2.6;
     }
-    const high = kind === 7 ? 0.12 : kind === 0 || kind === 3 || kind === 5 ? 0.35 + 0.75 * r() : 0.08 + 0.28 * r();
+    const high = kind === 7 ? 0.12 : kind === 0 || kind === 3 || kind === 5 ? 0.35 + 0.75 * r() : 0.05 + 0.24 * r();
     const run = -(aft + back);
     this._put(
       at.x + _fwd.x * run + _side.x * out, road + high, at.z + _fwd.z * run + _side.z * out, born,
@@ -285,14 +293,17 @@ export class WakeSpray {
     );
   }
 
-  /** Once a picture, after the cars have been told of. `follow`: where the player's car is if a camera rides behind it. */
-  update(dt, wind, follow = null) {
+  /** Once a picture, after the cars have been told of. `follow`: the player's car if `eye`, a camera, rides behind it. */
+  update(dt, wind, follow = null, eye = null) {
     this.time += dt;
     const U = this.material.uniforms;
     U.uTime.value = this.time;
     U.uWind.value.copy(wind);
-    if (follow) U.uOwnView.value.set(follow.x, follow.y, follow.z, 0.95);
-    else U.uOwnView.value.w = 0;
+    U.uOwnSpare.value = follow ? 0.95 : 0;
+    if (follow) {
+      U.uOwnCar.value.compose(follow.position, follow.quaternion, _one).invert();
+      U.uOwnEye.value.copy(eye.position).applyMatrix4(U.uOwnCar.value);
+    }
     this._send();
   }
 }

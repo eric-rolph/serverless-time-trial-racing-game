@@ -57,6 +57,28 @@ describe("the spray behind a car", () => {
     expect(cover(1.7, 12)).toBeGreaterThan(2 * cover(40, 70));
   });
 
+  it("begins right behind the tyres, at once, and is thick at half speed already", () => {
+    for (const speed of [30, 75]) {
+      const { spray, puffs: now, field } = drive({ speed }), car = field[0].position.z;
+      const fresh = now().filter((p) => car - p.z < 2.6); // the tread ends 1.65 m behind the middle of the car
+      expect(Math.min(...fresh.filter((p) => p.cover > 0.4).map((p) => car - p.z))).toBeLessThan(1.65 + speed / 60 * 0.5);
+      expect(fresh.reduce((sum, p) => sum + p.cover, 0)).toBeGreaterThan(1.5);
+      expect(spray.material.vertexShader).toContain("smoothstep(0.0, 0.025 * aLook.x, age)"); // no slow rise: that would be metres at this speed
+    }
+  });
+
+  it("knows the player's car from the road around it while a camera rides behind", () => {
+    const { spray, field } = drive({ sec: 0.2 }), car = field[0], eye = new THREE.PerspectiveCamera(), U = spray.material.uniforms;
+    car.rotation.set(0.1, 0.8, 0); // on a slope, in a bend
+    car.updateMatrixWorld();
+    eye.position.copy(car.localToWorld(new THREE.Vector3(0, 1.6, -5)));
+    spray.update(DT, still, car, eye);
+    expect(U.uOwnSpare.value).toBeGreaterThan(0.5);
+    expect(U.uOwnEye.value.distanceTo(new THREE.Vector3(0, 1.6, -5))).toBeLessThan(1e-6);
+    spray.update(DT, still);
+    expect(U.uOwnSpare.value).toBe(0);
+  });
+
   it("stands higher than the car at speed and stays low behind a slow one", () => {
     const high = (speed) => { const all = drive({ speed }).puffs().map((p) => p.y - 5).sort((a, b) => a - b); return all[Math.floor(all.length * 0.95)]; };
     expect(high(70)).toBeGreaterThan(1.9); // a car is 0.95 m high

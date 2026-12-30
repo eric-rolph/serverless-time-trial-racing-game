@@ -1441,7 +1441,7 @@ void main() {
           vec2 cell = floor(grid);
           vec2 f = fract(grid) - 0.5;
           float h = fract(sin(dot(cell, vec2(127.1, 311.7)) + float(dl) * 53.1) * 43758.5453);
-          float thresh = dl == 0 ? 0.54 : (dl == 1 ? 0.50 : 0.62);
+          float thresh = dl == 0 ? 0.86 : (dl == 1 ? 0.66 : 0.40); // few large ones, many small
           if (h > thresh) {
             float life = fract(uTime * (0.12 + 0.11 * fract(h * 13.7)) + h * 7.3);
             float fade = smoothstep(0.0, 0.14, life) * (1.0 - smoothstep(0.84, 1.0, life));
@@ -1449,8 +1449,8 @@ void main() {
             vec2 d = f - j;
             d *= vec2(0.80 + 0.45 * fract(h * 31.3), 0.84);
             d.x += d.y * (fract(h * 57.9) - 0.5) * 0.7;
-            float radMin = 0.11;
-            float radSpan = 0.07;
+            float radMin = 0.06;
+            float radSpan = 0.13;
             float rad = (radMin + fract(h * 71.1) * radSpan) * (0.72 + 0.28 * fade);
             float dist = length(d);
             if (dist < rad) {
@@ -1474,7 +1474,7 @@ void main() {
                                 * (1.0 - smoothstep(rad * 0.65, rad * 0.96, dist)) * fade;
               dropCaustic = max(dropCaustic, causticCore * 0.32 * layerW);
               float edgeRing = smoothstep(rad * 0.72, rad * 0.89, dist) * (1.0 - smoothstep(rad * 0.91, rad, dist)) * fade;
-              dropEdge = max(dropEdge, edgeRing * 0.18 * layerW);
+              dropEdge = max(dropEdge, edgeRing * 0.05 * layerW);
             } else if (dl < 2 && d.y > 0.0 && d.y < rad * 2.5 && abs(d.x) < rad * 0.42) {
               // Slender wet trailing filament behind sliding bead (tilted with lateral G)
               float trail = (1.0 - smoothstep(0.0, rad * 0.42, abs(d.x)))
@@ -1538,7 +1538,7 @@ void main() {
                                 * (1.0 - smoothstep(headRad * 0.65, headRad * 0.96, headDist)) * fade * cellFade;
               dropCaustic = max(dropCaustic, causticCore * 0.28 * aeroWeight);
               float edgeRing = smoothstep(headRad * 0.68, headRad * 0.88, headDist) * (1.0 - smoothstep(headRad * 0.90, headRad, headDist)) * fade * cellFade;
-              dropEdge = max(dropEdge, edgeRing * 0.24 * aeroWeight);
+              dropEdge = max(dropEdge, edgeRing * 0.07 * aeroWeight);
             } else if (d.y < 0.0 && d.y > -0.68 && abs(d.x) < headRad * 0.54) {
               // 2. Wind-sheared trailing radial water rivulet streaming behind the head bead
               float tailT = clamp(-d.y / 0.68, 0.0, 1.0);
@@ -1551,7 +1551,7 @@ void main() {
                 sampleUv -= latScreen * (0.009 * tailMask * aeroWeight);
                 dropInside = max(dropInside, tailMask * 0.60 * aeroWeight);
                 float tailRim = smoothstep(0.55, 0.94, latRatio) * (1.0 - smoothstep(0.92, 1.0, latRatio)) * (1.0 - tailT) * fade * cellFade;
-                dropEdge = max(dropEdge, tailRim * 0.20 * aeroWeight);
+                dropEdge = max(dropEdge, tailRim * 0.08 * aeroWeight);
                 float tailGlint = (1.0 - smoothstep(0.0, 0.55, abs(d.x / max(tailHalfW, 1e-4) + 0.25))) * (1.0 - tailT) * fade * cellFade;
                 dropSpec += tailGlint * 0.22 * aeroWeight;
                 dropCaustic = max(dropCaustic, tailMask * 0.16 * aeroWeight);
@@ -1592,7 +1592,7 @@ void main() {
           float specArc = (spLens > 0.0 ? pow(spLens, 1.8) : 0.0)
                         * smoothstep(rad * 0.36, rad * 0.88, dist) * fade;
           dropSpec += specArc * lensRim * 0.64;
-          dropEdge = max(dropEdge, smoothstep(rad * 0.72, rad * 0.90, dist) * (1.0 - smoothstep(rad * 0.90, rad, dist)) * fade * 0.24 * lensRim);
+          dropEdge = max(dropEdge, smoothstep(rad * 0.72, rad * 0.90, dist) * (1.0 - smoothstep(rad * 0.90, rad, dist)) * fade * 0.08 * lensRim);
         }
       }
     }
@@ -1790,7 +1790,7 @@ void main() {
         textureLod(uScene, clamp(dropUv + vec2( bPx.x,  bPx.y), vec2(0.001), vec2(0.999)), 0.0).rgb
       );
       vec3 dropGlow = textureLod(uBloom, baseUv, 0.0).rgb;
-      float lensMix = max(min(dropInside * 0.20, 0.20), lensIn * 0.62);
+      float lensMix = max(min(dropInside * 0.20, 0.20), lensIn * 0.46);
       sceneCol = mix(sceneCol, blurRef * 1.03 + dropGlow * 0.14, lensMix);
     }
     float localLuma = dot(max(sceneCol, vec3(0.0)), vec3(0.2126, 0.7152, 0.0722));

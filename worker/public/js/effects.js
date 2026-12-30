@@ -49,7 +49,7 @@ const MAX_SPARKS = 1200;
 // Fragment hits, wheel loss and damage notifications can all describe the same crash.
 // Reserve most of the burst for the actual metal strike, even in a debris field.
 const IMPACT_CAP = 88, IMPACT_REFILL = 36, HEAVY_RESERVE = 64;
-const MAX_RAIN = 1408;
+const MAX_RAIN = 3200;
 const MAX_RAIN_SPLASH = 720;
 const MAX_MOTES = 160;
 const MAX_PEBBLES = 520;
@@ -1173,7 +1173,7 @@ void main() {
     vec3 side = cross(sDir, toCam);
     float sideLen2 = dot(side, side);
     side = sideLen2 > 1e-6 ? side * inversesqrt(sideLen2) : vec3(1.0, 0.0, 0.0);
-    float len = min(speed * aRainMeta.x * uRainStretch, 0.85);
+    float len = min(speed * aRainMeta.x * uRainStretch, 0.70);
     float camD = length(toCam);
     float rawHalfW = abs(position.x) * mix(0.55, 1.75, fract(aRainMeta.w * 7.31));
     // Too close for the lens: wide and faint. Too far for a pixel: a pixel wide and fainter still.
@@ -1245,9 +1245,9 @@ void main() {
   float nearFade = smoothstep(0.9, 2.2, vCamDist);
   float farFade = 1.0 - smoothstep(10.0, 21.0, vCamDist);
   float bright = fract(vPhase * 5.17);
-  float layerAlpha = 0.40 + 0.60 * bright * bright;
+  float layerAlpha = 0.22 + 0.78 * bright * bright * bright; // a few near drops catch the light, most are only felt
   float across = pow(max(0.0, 1.0 - abs(vUv.x * 2.0 - 1.0)), mix(1.60, 1.05, vSoft));
-  float along = smoothstep(0.0, 0.30, vUv.y) * (1.0 - smoothstep(0.62, 1.0, vUv.y));
+  float along = smoothstep(0.0, 0.45, vUv.y) * (1.0 - smoothstep(0.50, 1.0, vUv.y));
   float baseShape = across * along * nearFade * farFade * layerAlpha * vWidthAtten;
   if (baseShape * uOpacity < 0.002) discard;
 
@@ -1717,7 +1717,7 @@ export class RaceEffects {
       polygonOffsetFactor: -2,
       polygonOffsetUnits: -2,
     });
-    skidMat.customProgramCacheKey = () => "ApexSkidLit2026_v2";
+    skidMat.customProgramCacheKey = () => "ApexSkidLit2026_v3";
     skidMat.onBeforeCompile = (shader) => {
       shader.uniforms.uSkidWetness = WORLD_ATMO.uWetness;
       shader.vertexShader = shader.vertexShader
@@ -1769,6 +1769,14 @@ export class RaceEffects {
             float skidSheen = 0.018 * (1.0 - 0.88 * skidWet) * skidFres;
             reflectedLight.indirectSpecular += mix(vec3(0.22, 0.24, 0.28), uSkyHorizonColor, 0.25) * skidSheen;
           }`,
+        )
+        .replace(
+          "#include <opaque_fragment>",
+          `// Rubber under water: the film over it takes the sky's light away again, so it is a faint dark lane, never a pale one
+          float skidDrowned = clamp(uSkidWetness, 0.0, 1.0) * (1.0 - smoothstep(0.012, 0.03, vColor.r));
+          outgoingLight *= 1.0 - 0.75 * skidDrowned;
+          diffuseColor.a *= 1.0 - 0.72 * skidDrowned;
+          #include <opaque_fragment>`,
         );
       applyWorldAtmosphere(shader, { cloudShadows: true, dualCascade: true, aerialPerspective: true });
     };
@@ -2498,7 +2506,7 @@ export class RaceEffects {
       rainSeedArr[o + 2] = (rainRng() - 0.5) * RAIN_SPAN_Z;
       const drop = rainRng(); // size: many small ones, few big ones
       rainSeedArr[o + 3] = 7.0 + drop * drop * 5.5;
-      rainMetaArr[o] = 0.55 + rainRng() * 0.95; // how long the shutter saw it
+      rainMetaArr[o] = 0.35 + rainRng() * 1.15; // how long the shutter saw it
       rainMetaArr[o + 1] = 1.8 + (rainRng() - 0.5) * 2.2;
       rainMetaArr[o + 2] = 0.9 + (rainRng() - 0.5) * 2.2;
       rainMetaArr[o + 3] = rainRng();
@@ -5267,12 +5275,12 @@ export class RaceEffects {
       const E = camera.matrixWorld.elements, F = this._fwd;
       rides = this._segDir.lengthSq() < 13 * 13 && this._segDir.dot(F) > 2 && -(E[8] * F.x + E[9] * F.y + E[10] * F.z) > 0.85;
     }
-    this.spray.update(poolDt, this._wind, rides ? carGroup.position : null);
+    this.spray.update(poolDt, this._wind, rides ? carGroup : null, camera);
   }
 
   /** The water does not lie evenly: the same long waves as in roadWaterDepth of track.js. */
   _waterAt({ x, z }) {
-    return 0.8 + 0.2 * (0.55 * Math.sin(x * 0.31 + z * 0.24) + 0.45 * Math.sin(z * 0.63 - x * 0.27));
+    return 0.88 + 0.12 * (0.55 * Math.sin(x * 0.31 + z * 0.24) + 0.45 * Math.sin(z * 0.63 - x * 0.27));
   }
 
   /** Return live 4-wheel normalized brake thermal glow array [FL, FR, RL, RR] (0..1, zero alloc). */
@@ -6637,7 +6645,7 @@ export class RaceEffects {
       this._flight.step(camera, fell, rides ? vx : 0, rides ? vz : 0);
 
       const rU = this._rainMat.uniforms;
-      rU.uOpacity.value = rainVis * 0.46;
+      rU.uOpacity.value = rainVis * 0.42;
       rU.uRainWrapMode.value = 1.0;
       rU.uRainTime.value = this._rainTime;
       rU.uRainStretch.value = 0.013; // seconds the shutter is open
