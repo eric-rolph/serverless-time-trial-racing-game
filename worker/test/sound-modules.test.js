@@ -273,7 +273,11 @@ describe("the way to the audio thread", () => {
       writeFileSync(join(dir, "in/index.html"), '<head></head><script type="module" src="js/app.js"></script>');
       const made = await build({ from: join(dir, "in"), to: join(dir, "out"), assets: join(dir, "none") });
       const synths = ["engine-voice.js", "brakes.js", "tires-road.js", "crowd-audio.js", "crash-audio.js", "rival-loops.js", "music.js"];
-      const page = readFileSync(join(dir, "out", made.first.at(-1).url), "utf8"), known = [];
+      let page = readFileSync(join(dir, "out", made.first.at(-1).url), "utf8");
+      // The score is a part of its own that the page loads by address, and it brings the music along
+      const score = made.addresses.get("sound-score.js"), known = [];
+      expect(page).toContain(score);
+      page += readFileSync(join(dir, "out", score), "utf8");
       class AudioWorkletProcessor {}
       const register = (name) => { expect(known, name).not.toContain(name); known.push(name); }; // the browser refuses a second one
       for (const f of synths) {
@@ -284,7 +288,7 @@ describe("the way to the audio thread", () => {
         new Function("registerProcessor", "AudioWorkletProcessor", "sampleRate", "currentTime", code)(register, AudioWorkletProcessor, 48000, 0);
       }
       expect(known.sort()).toEqual(["ar01-brakes", "ar01-crash", "ar01-crowd", "ar01-crowd-places", "ar01-four", "ar01-music", "ar01-rivals", "ar01-tires-road", "ar01-trackside"]);
-      expect(page).not.toMatch(/\.\/(engine-voice|combustion|brakes|tires-road|crowd-audio|crash-audio|rival-loops|music)\.js/);
+      expect(page).not.toMatch(/\.\/(engine-voice|combustion|brakes|tires-road|crowd-audio|crash-audio|rival-loops|music|sound-score|sound-detail)\.js/);
     } finally { rmSync(dir, { recursive: true, force: true }); }
   }, 60_000);
 });
