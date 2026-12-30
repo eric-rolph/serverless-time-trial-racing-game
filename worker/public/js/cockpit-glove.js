@@ -411,7 +411,7 @@ const BODIES = DIGITS.flatMap((d, n) => {
   const at = y => bend(d, GRIP_ANGLES[n], new THREE.Vector3(0, y, 0), y, false).applyMatrix4(d.base), mean = (d.w[0] + d.t[0]) / 2;
   if (!d.thumb) return [{ a: at(-6), b: at(13), ra: mean + .7, rb: d.t[0] - 3.2, k: 8, bone: 0 }];
   const fore = FINGERS[0].at;
-  return [{ a: at(0), b: at(d.ys[1]), ra: 11.5, rb: 12.6, k: 13, bone: 13 }, { a: at(d.ys[1]), b: at(d.ys[1] + 15), ra: 12.6, rb: 5.5, k: 9, bone: 13 },
+  return [{ a: at(0), b: at(d.ys[1]), ra: 11.5, rb: 12.6, k: 13, bone: 13 }, { a: at(d.ys[1]), b: at(d.ys[1] + 15), ra: 12.6, rb: 5.5, k: 9, bone: 14 },
     { a: at(d.ys[1] - 4), b: new THREE.Vector3(fore[0] + 7, fore[1] - 7, fore[2] - 5), ra: 7, rb: 6, k: 11, bone: 0 }];
 });
 const smoothMin = (a, b, k) => { const h = Math.max(k - Math.abs(a - b), 0) / k; return Math.min(a, b) - h * h * k * .25; };
@@ -419,10 +419,12 @@ const _ab = new THREE.Vector3(), _ap = new THREE.Vector3();
 function bodyRoom(body, p) {
   _ab.subVectors(body.b, body.a); _ap.subVectors(p, body.a);
   const h = THREE.MathUtils.clamp(_ap.dot(_ab) / _ab.lengthSq(), 0, 1);
+  body.along = h;
   return _ap.addScaledVector(_ab, -h).length() - lerp(body.ra, body.rb, h);
 }
 const _n = new THREE.Vector3(), _du = new THREE.Vector3(), _dv = new THREE.Vector3(), _q0 = new THREE.Vector3(), _q1 = new THREE.Vector3();
-/** The palm's point moved out along its normal onto whatever lies under the cloth there; returns how much of it goes with the thumb. */
+/** The palm's point moved out along its normal onto whatever lies under the cloth there; returns how much of it goes with the thumb, and in `beyond` how much of that with the bone past its knuckle. */
+let beyond = 0;
 function grown(v, th, p) {
   _du.subVectors(palmPoint(v, th + .03, 0, _q0), palmPoint(v, th - .03, 0, _q1));
   _dv.subVectors(palmPoint(Math.min(1, v + .012), th, 0, _q0), palmPoint(Math.max(0, v - .012), th, 0, _q1));
@@ -437,7 +439,7 @@ function grown(v, th, p) {
     for (const body of BODIES) {
       const r = bodyRoom(body, _q0);
       room = smoothMin(room, r, body.k);
-      if (body.bone) thumb = Math.min(thumb, r);
+      if (body.bone && r < thumb) { thumb = r; beyond = body.bone === 14 ? smooth(body.along * 1.6) : 0; }
     }
     out = THREE.MathUtils.clamp(out - room, 0, 34);
   }
@@ -457,7 +459,7 @@ function palmSkin(skin, f) {
     const thumb = grown(v, th, o.p);
     wristShare(o.p.y, o);
     // The ball of the thumb goes with the thumb's first bone
-    o.b[2] = 13; o.w[2] = thumb; o.w[0] *= 1 - thumb; o.w[1] *= 1 - thumb;
+    o.b[2] = 13; o.w[2] = thumb * (1 - beyond); o.b[3] = 14; o.w[3] = thumb * beyond; o.w[0] *= 1 - thumb; o.w[1] *= 1 - thumb;
     o.p.applyMatrix4(HAND);
     o.u = k / cols; o.v = 1 - v;
   }, { rect: STRIP.palmAt });
