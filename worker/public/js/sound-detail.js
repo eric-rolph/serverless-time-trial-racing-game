@@ -205,10 +205,10 @@ export class Detail {
         w.road.ridges(a.ctx, blocks && b.level ? b.hz * rate : 0, b.level * mix * (m === "grassGrid" ? .69 : b.stepMm / 6), t);
     }
     if (b.level && m === "metal" && w.last !== m) {
-      if (c<2 && this.field.buffers.ground) this.field.hit("rattle",t,.53*mix,rate*(1+c*.058),x.side,a.channels.road);
+      if (c<2 && this.field.buffers.ground) this.field.hit("rattle",t,.173*mix,rate*(1+c*.058),x.side,a.channels.road);
       // One leading lip per contact. A plate is smooth between the edges.
       const side = a.roadStereo[c%2], impact = b.level * mix * b.stepMm / 4;
-      a.knock(244, impact * 1.48, .074, side);
+      a.knock(158, impact * 1.72, .063, side);
       a.burst(2330, impact * 2.4, .099, 7, 0, side);
       if (a.ctx.createOscillator) {
         for (const hz of [684, 1623]) {
@@ -243,11 +243,11 @@ export class Detail {
     if (b.level && w.carried > .045 && t >= w.next) {
       w.seed = Math.imul(w.seed, 1664525) + 1013904223 >>> 0;
       const u = w.seed / 4294967296;
-      const gain = .46 * mix * w.carried * (.4 + u) * unit(x.speed / 12);
+      const gain = .52 * mix * w.carried * (.4 + u) * unit(x.speed / 12);
       const dest = a.roadStereo[c%2];
       // Larger stones bounce off the floor once more after the wheel
       // reaches tarmac. Offset the two sides and leave gaps in the shower.
-      if (u > .68 && c>=2) {
+      if (u > .55 && c>=2) {
         a.knock(187+89*u, gain*.63, .048, dest);
         a.burst(710+420*u, gain*1.25, .021, 3, (.036+.041*u)/rate, dest);
       }
@@ -284,7 +284,7 @@ export class Detail {
     const motor = unit((a.revTarget / rate - 1200)/10800), load = unit(a.loadTarget);
     const throttleOff = (1-load)**2, rolling = unit((speed-4)/16);
     const balance = (a._radioDuckActive ? .35 : 1) * (tv ? .6 : 1);
-    this.field.motor(t,load,rate,cockpit,tv,balance);
+    this.field.motor(t,load,rate,cockpit,tv,balance,dt);
     if (!light) {
       this.field.crowd(t,this.sky,cockpit,tv);
     }
@@ -368,7 +368,7 @@ export class Detail {
         patch.grit *= 1 + .18*Math.sin(w.ripple*1.2);
         patch.level *= 1 + 1.05*skid;
       }
-      w.tyre?.play(patch, t, (1-.5*x.lock) * ground * (tv ? .24 : cockpit ? 1 : .75));
+      w.tyre?.play(patch, t, (1-.3*x.lock) * ground * (tv ? .24 : cockpit ? 1 : .75));
     }
     this.field.finish(t);
   }
@@ -460,7 +460,7 @@ class Sky {
       const h = .5 + .5*Math.sin(++this.count*141.871 + 3*Math.cos(this.count*3.27));
       // Hollow halo impacts above the sharper independent helmet drops.
       a.burst(910 + 640*h, mix * (.275 + .12*rain), .06, 2.4, 0, a.roadStereo[h>.47?1:0]);
-      if (h < .67) a.burst(2700 + 1400*h, mix*.16, .03, 1.9, .026/rate, a.roadStereo[h>.38?0:1]);
+      if (h < .82) a.burst(2700 + 1400*h, mix*.16, .03, 1.9, .026/rate, a.roadStereo[h>.38?0:1]);
       this.dropAt = t + (.033 + .12*h*h) / ((.11 + rain*1.85) * rate);
     }
     if ((spray || s.water*pace) && !tv && t >= this.floorAt) {

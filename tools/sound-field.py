@@ -49,6 +49,12 @@ def cut(key, number, start, end, lo, hi, blend=0, rate=0):
     x = sample(number, start, end, lo, hi)
     if rate:
         x = steady(x, start, rate)
+    if key == "drag":
+        # A microphone hears a passing car come and go. Flatten that
+        # broad swell so wheel load, not the sample loop, sets the level.
+        from scipy.ndimage import uniform_filter1d
+        rms = np.sqrt(np.maximum(0, uniform_filter1d(x*x, round(.079*hz))))
+        x /= np.maximum(rms, .14*rms.max())**.94
     if key == "rasp":
         # Retain the launch's irregular exhaust pulses between harmonic
         # peaks. Leave the strong pitched orders to the engine worklet.
@@ -87,7 +93,7 @@ cut("rasp", 185152, 18.98, 20.135, 175, 6200, .152, 300)
 cut("shift", 669623, 9.355, 9.661, 71, 1890)
 cut("vent", 659544, .994, 1.793, 1580, 8900)
 cut("block", 185152, 16.48, 17.17, 51, 1560, .093)
-cut("drag", 71738, 8.32, 9.41, 390, 7800, .18)
+cut("drag", 71738, 8.14, 9.84, 335, 7800, .208)
 cut("scrub", 71738, 9.57, 10.40, 500, 5800, .139)
 cut("lock", 104026, .175, .82, 365, 7500, .115)
 cut("crumple", 675475, .074, .951, 78, 2860)

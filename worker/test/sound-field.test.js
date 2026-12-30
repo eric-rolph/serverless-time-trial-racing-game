@@ -115,3 +115,40 @@ it("uses only one already decoded source under sustained audio load",()=>{
   expect(f.loops.size).toBe(0);
   expect(f.hits.size).toBe(0);
 });
+
+it("leaves engine RPM in control of pitch while a passing tailpipe gains weight",()=>{
+  const {a,f}=rig();
+  f.buffers.contact={};
+  a._lastRpm=9750;
+  a.revTarget=11600;
+  f.motor(1,1,1,false,true,.6);
+  const v=f.loops.get("power");
+  const before=v.level.value;
+  a.revTarget=8350;
+  f.motor(1.5,1,1,false,true,.6);
+  expect(v.level.value).toBeGreaterThan(before);
+  expect(v.src.playbackRate.value).toBeCloseTo(8350/6000);
+  f.motor(2,1,1,true,false,1);
+  const inside=v.level.value;
+  a._lastRpm=8350;
+  f.motor(3,1,1,true,false,1);
+  expect(v.level.value).toBe(inside);
+});
+
+it("preserves one shift and one pressure release through a changing frame rate",()=>{
+  const {a,f}=rig();
+  f.buffers.contact={};
+  a.channels.gears=a.channels.intake={};
+  a.prevGear=2;
+  a.revTarget=7000;
+  f.motor(1,1,1,true,false,1,1/120);
+  a.prevGear=3;
+  f.motor(1.01,1,1,true,false,1,1/120);
+  f.motor(1.04,1,1,true,false,1,1/30);
+  f.motor(1.08,0,1,true,false,1,1/30);
+  f.motor(1.11,0,1,true,false,1,1/30);
+  expect([...f.hits].map(v=>v.name)).toEqual(["shift","vent"]);
+  f.clear(1.14);
+  f.motor(2,1,1,true,false,1);
+  expect(f.hits.size).toBe(0);
+});

@@ -58,7 +58,7 @@ export class Field {
     this.loops.clear();
     this.hits.clear();
     this.cheerAt = this.crushAt = this.burst = this.liftAt = 0;
-    this.prevGear = this.prevLoad = this.lastRPM = null;
+    this.prevGear = this.prevLoad = this.lastRPM = this.rejoin = null;
   }
   start(name,t,rate,pan,dest,loop,offset) {
     const ctx = this.a.ctx, [bank,start,n] = cuts[name];
@@ -117,14 +117,14 @@ export class Field {
   }
   finish(t) {
     for (const v of this.loops.values()) if (v.at !== t) {
-      set(v.level,0,t,.019);
+      set(v.level,0,t,v.name==="scrub" || v.name==="drag" ? .044 : .019);
       if (t-v.at > .16) {
         this.stop(v,t);
         this.loops.delete(v.key);
       }
     }
   }
-  motor(t,load,rate,cabin,tv,balance) {
+  motor(t,load,rate,cabin,tv,balance,dt = 1/60) {
     const a = this.a, rpm = a.revTarget, awake = unit((rpm/rate-1650)/2100);
     const pressure = awake * balance * (a._cutting ? .29 : .18+.82*load) * (a._misfireMul ?? 1);
     // Reuse one decoded voice if the engine drops to its light mode.
@@ -134,8 +134,10 @@ export class Field {
       return;
     }
     const gear = a.prevGear, level = unit((rpm/rate-3900)/7400);
-    if (this.prevGear>0 && gear>this.prevGear && load>.35)
-      this.hit("shift",t,.29*balance,rate*1.1,0,a.channels.gears);
+    if (this.prevGear>0 && gear>this.prevGear && load>.35) {
+      this.hit("shift",t,.36*balance,rate*1.1,0,a.channels.gears);
+      this.rejoin = t;
+    }
     if (this.prevLoad>.59 && load<.27 && level>.36 && !(this.liftAt>t)) {
       this.hit("vent",t,.38*balance*level,rate*1.21,.17,a.channels.intake);
       this.liftAt=t+.61;
@@ -143,17 +145,22 @@ export class Field {
     this.prevLoad=load;
     this.prevGear=gear;
     const slow = unit((1-rate)*2);
+    // A fixed microphone hears more of the rear-facing pipe as the
+    // car leaves. Use the pitch already computed for this camera.
+    const away = tv && a._lastRpm>0 ? unit((1-rpm/rate/a._lastRpm)*7) : 0;
+    const shift = this.rejoin == null ? 0 : Math.exp(-Math.max(0,t-this.rejoin)*rate/.126);
+    const impact = unit((this.crushAt-t)/.46);
     // V6 firing at 3/rev, normalized to 300 Hz. A second, lower chassis
     // order is felt through the seat and survives slowed replays.
-    const chest = level*(.55+.45*load), rise = Math.max(0,rpm-(this.lastRPM ?? rpm));
+    const chest = level*(.55+.45*load)*(1-.51*impact), rise = Math.max(0,rpm-(this.lastRPM ?? rpm));
     this.lastRPM = rpm;
-    const push = unit(rise/150);
-    const grit = this.loop("rasp","rasp",t,pressure*(.47+.84*chest+.36*slow+.21*push)*(tv ? 2.4 : cabin ? 1.23 : 1.46),
+    const push = unit(rise / (9000 * Math.max(dt,.001)));
+    const grit = this.loop("rasp","rasp",t,pressure*(.47+.84*chest+.36*slow+.21*push+.71*shift+.45*impact)*(tv ? 2.4 : cabin ? 1.23 : 1.46),
       rpm/6000,.05,a.channels.exhaust);
     if (grit?.tone) set(grit.tone,(cabin ? 930 : 1250)+780*chest+390*push,t,.055);
-    this.loop("power","power",t,pressure*(tv ? 1.79 : cabin ? 1.16 : 1.4)*(1-.45*level),
+    this.loop("power","power",t,pressure*(tv ? 1.79+1.38*away : cabin ? 1.16 : 1.4)*(1-.45*level)*(1-.53*shift),
       rpm/6000,0,a.channels.exhaust);
-    this.loop("block","block",t,pressure*(cabin ? .95-.21*slow : tv ? 1.21 : .64),
+    this.loop("block","block",t,pressure*(cabin ? .95-.21*slow+.43*shift : tv ? 1.21+1.38*away : .64),
       rpm/10200,0,a.channels.exhaust);
   }
   contact(c,x,t,rate,mix,scuff) {
@@ -179,12 +186,12 @@ export class Field {
     const texture = drive>.34 ? "drag" : "scrub";
     const wear = unit(x.wear), chip = unit(x.graining), heat = unit(x.blistering);
     const cold = unit((72-x.temperature)/45), hot = unit((x.temperature-100)/36);
-    const rough = .18*chip + .15*heat + .11*wear + .15*cold*unit(x.slip);
+    const rough = .19*chip + .18*heat + .19*wear + .15*cold*unit(x.slip);
     const roll = (x.phase || 0)+c*2;
     const flutter = 1 + (.08*drive+.37*chip)*Math.sin(roll) + .22*spin*Math.sin(roll*2);
     const k = (front ? 1.01 : .59) * (1+.23*cold-.24*hot+.23*chip-.19*heat);
     const torn = .5+.5*Math.cos(roll);
-    const level = rough + .37*warning + drive*(.52+.09*locked+.24*spin);
+    const level = rough + .37*warning + drive*(.39+.11*locked+.19*spin);
     const chatter = 1 + (3.1*wear+1.8*chip)*torn**6 + 2.35*heat*(1-torn)**4;
     if (locked>.21) {
       // A brief stick-release cry above the sustained abrasion. Avoid four
@@ -193,14 +200,14 @@ export class Field {
       this.loop(12+c,"lock",t,.16*scuff*locked*pulse,(front ? .79 : .57)*rate*(.94+.21*v),side,a.tyreRadio,.009);
     }
     this.loop(4+c,texture,t,scuff*level*flutter*chatter,
-      k*rate*(.67+.29*v+.25*spin-.07*locked+.025*Math.sin(t*15+c)),side,a.tyreRadio,.014);
+      k*rate*(.78+.34*v+.19*spin-.08*locked+.027*Math.sin(t*15+c)),side,a.tyreRadio,.014);
   }
   rain(t,s,pace,rate,mix) {
     if (!s.rain && !s.water) return;
     if (!this.wait.storm) this.warm("storm");
     const road = this.a.channels.road;
     const gust = 1+.18*Math.sin(t*1.5)+.11*Math.cos(t*4.17);
-    this.loop("glass","drops",t,mix*gust*(.68*Math.sqrt(s.rain)+.26*s.rain),rate*(.8+.4*pace),-.24,road);
+    this.loop("glass","drops",t,mix*gust*(.99*Math.sqrt(s.rain)+.15*s.rain),rate*(.8+.4*pace),-.24,road);
     this.loop("spray","sheet",t,mix*.42*s.water*pace,(.66+.68*pace)*rate,.24,road,.13);
   }
   crowd(t,sky,cabin,tv) {
@@ -210,13 +217,14 @@ export class Field {
     this.burst = burst;
     const hush = unit(a._crowdMood?.hush);
     for (const v of this.hits) if (cuts[v.name][0] === "stands")
-      set(v.level,v.base*prox*(1-hush),t,.08);
+      set(v.level,v.base*prox*(1-hush)*unit((v.end-t)/v.fade),t,.08);
     if (!newCheer || t<this.cheerAt || !prox || hush>.08 || !this.buffers.stands) return;
     this.cheerAt = t+7;
-    const pan = sky.standPan, gain = burst * (tv ? 1.10 : cabin ? .12 : .39);
-    for (const [name,delay,side,k] of [["ovation",.59,pan,.72],["claps",.12,-pan,.56],["whistle",.69,pan*.7,.57]]) {
+    const pan = sky.standPan, gain = burst * (tv ? 1.03 : cabin ? .12 : .39);
+    for (const [name,delay,side,k] of [["ovation",.59,pan,.72],["claps",.12,-pan,.56],["whistle",1.08,pan*.7,.59]]) {
       if (this.hits.size >= 9) break;
       const v = this.start(name,t+delay,1+.031*Math.sin(t+delay),side,a.crowdBus,false,0);
+      v.fade = name === "whistle" ? .71 : name === "claps" ? 3 : 1.86;
       v.base = gain*k;
       v.level.value = v.base*prox;
     }
