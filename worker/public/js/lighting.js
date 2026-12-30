@@ -67,7 +67,7 @@ const COND = {
     glowC: 0xc6cbd0, haze: 0.18, disc: 0.0,
     cloudCover: 0.98, cirrusCover: 0.08, cloudTint: 0xdadee2, cloudShadow: 0xa9aeb3,
     stars: 0.0, wetness: 1.0, envInt: 0.55,
-    fog: 0xc8cbcd, fogNear: 42, fogFar: 780,
+    fog: 0xc8cbcd, fogNear: 42, fogFar: 900,
     exposure: 1.10, bloomStrength: 0.26, bloomThreshold: 2.0,
     head: 0.0, dark: 0.22, glow: 1.10, pole: 0.40, atmoHaze: 0.12,
     gradeLift: [-0.012, -0.010, -0.007], gradeGain: [0.99, 1.0, 1.01], gradeSat: 1.24,
@@ -1718,6 +1718,8 @@ const LIGHT_STEPS = {
 // Rails, posts and boards that run round the whole lap: on the low step their thin shadows are not worth drawing all of them twice
 const THIN_CASTERS = /^(Valley timber|Perimeter |Armco|Stand front|Fence floodlight|Circuit (marker|flagpoles)|Tire barrier|Pit box)/;
 
+const LAMP_MASTS = ["Circuit floodlight masts", "Circuit floodlights", "Fence floodlight poles", "Fence floodlights"];
+
 const _whole = new WeakMap(); // picture data before it was halved, by texture source
 function halved(image) {
   const w = image.width >> 1, h = image.height >> 1;
@@ -3090,6 +3092,17 @@ export class Lighting {
     const headLevel = this._f("head"), dark = this._f("dark");
     this.headlights = headLevel;
     this.darkness = dark;
+    // By night the light that throws the shadows stands for the lamps: their own heads must not lie on the road as a stain
+    const lampsLit = dark > 0.5;
+    if (lampsLit !== this._lampsLit) {
+      this._lampsLit = lampsLit;
+      for (const name of LAMP_MASTS) {
+        const o = this.scene.getObjectByName(name);
+        if (!o) continue;
+        o.castShadow = !lampsLit;
+        if (!lampsLit) this._casts(o); // small parts stay out of the shadows of the low step
+      }
+    }
     this._workT += Math.min(0.1, Math.max(0, t - this._workLast));
     this._workLast = t;
     this.car?.userData?.setHeadlights?.(headLevel);

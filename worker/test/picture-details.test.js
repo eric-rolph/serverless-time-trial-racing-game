@@ -13,6 +13,12 @@ describe("single wrong pixels", () => {
     expect(trees).toMatch(/#define TREE_TINT clamp\(vTreeTint\.rgb, 0\.0, /);
   });
 
+  it("lets leaves glow against the sun only while there is one, and leaves the floodlit night alone", () => {
+    const trees = source("nature-trees");
+    expect(trees).toMatch(/float tDull = \(1\.0 - clamp\(uSunDisc, 0\.0, 1\.0\)\) \* \(1\.0 - clamp\(uNightDarken, 0\.0, 1\.0\)\);/);
+    expect(trees).toMatch(/vec3 tGlow = .* \* \( 1\.0 - 0\.8 \* tDull \);/);
+  });
+
   it("does not sharpen what the lens or the shutter has softened", () => {
     // The sharpening measures the picture before both: at full strength it stamps the grain of the still road on the smeared one
     const chain = source("postprocess");

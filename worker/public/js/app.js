@@ -575,9 +575,9 @@ const lighting = new Lighting(
     updateSurface: trackGroup.userData.updateSurface,
   },
 );
-const updateShadow = contactPatch(scene);
 const rivalGround = (x, z, station) => trackGroup.userData.ribbonHeight(x, z, station)
   ?? ambience.userData.sampleGroundHeight(x, z);
+const updateShadow = contactPatch(scene, rivalGround, _stationFromXZ);
 // Pre-allocated AI rival contact shadows (zero runtime geometry/material allocs; layer 0 only).
 const aiContactPatches = Array.from({ length: 8 }, () => {
   const patch = createContactPatch(scene, rivalGround);

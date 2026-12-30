@@ -109,11 +109,31 @@ it("keeps a raised or hidden car from leaving a floating dark patch, including a
   shell.position.set(-10, 7.30, 30);
   patch.followRival(shell, 1);
   expect(patch.mesh.visible).toBe(true);
-  expect(patch.mesh.material.opacity).toBeCloseTo(.45, 4);
+  expect(patch.mesh.material.opacity).toBeCloseTo(.75, 4); // a wet road is as dark below a car as a dry one, or it floats
   expect(patch.mesh.position.distanceTo(shell.position)).toBeLessThan(.40);
   shell.visible = false;
   patch.followRival(shell, 0);
   expect(patch.mesh.visible).toBe(false);
   patch.followRival(null, 0);
   expect(patch.mesh.visible).toBe(false);
+});
+
+it("keeps the shade of the player's own car on the drawn road, which lies above the one the kernel rolls on", () => {
+  // In a corner the drawn asphalt stood up to 3 cm above the old place of the sheet and hid all of it
+  const wheels = [[-HUB_X, HUB_F], [HUB_X, HUB_F], [-HUB_X, HUB_R], [HUB_X, HUB_R]].map(([x, z]) => ({ position: new Vector3(x, .33, z) }));
+  const asked = [], drawn = (x, z, station) => { asked.push(station); return .05 + .002 * x; };
+  const patch = createContactPatch(new Scene(), drawn, () => 7);
+  patch(wheels, false, 0);
+  expect(asked.every(s => s === 7)).toBe(true);
+  for (const w of wheels) {
+    const p = contact(patch.mesh, w.position.x, w.position.z), above = p.y - drawn(p.x, p.z);
+    expect(above).toBeGreaterThan(.005);
+    expect(above).toBeLessThan(.02);
+  }
+  // Low ground beside a kerb does not pull it down, a wall of ground does not lift it
+  for (const height of [-.4, .5]) {
+    const other = createContactPatch(new Scene(), () => height, () => 0);
+    other(wheels, false, 0);
+    expect(other.mesh.position.y).toBeCloseTo(.022, 5);
+  }
 });
