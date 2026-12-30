@@ -1137,6 +1137,8 @@ uniform vec3 uRainRake; // the camera's own flight
 uniform vec3 uRainTurn; // and how it turns
 uniform float uRainStretch;
 uniform float uRainLens; // how much the lens draws near, 1 at 60 degrees, less for a longer one
+uniform vec3 uRainBlow; // the wind over the ground in m/s (x, z) and how fast this rain falls against steady rain (y)
+uniform vec3 uRainDrift; // the same, summed over time: where wind and fall have carried the drops
 varying vec2 vUv;
 varying float vCamDist;
 varying vec3 vWorldPos;
@@ -1159,14 +1161,14 @@ void main() {
     vec3 span = vec3(20.0, 11.0, 20.0);
     vec3 origin = uRainCenter - span * 0.5;
     vec3 rawPos = vec3(
-      aRainSeed.x + aRainMeta.y * uRainTime,
-      aRainSeed.y - aRainSeed.w * uRainTime,
-      aRainSeed.z + aRainMeta.z * uRainTime
+      aRainSeed.x + aRainMeta.y * uRainTime + uRainDrift.x,
+      aRainSeed.y - aRainSeed.w * uRainDrift.y,
+      aRainSeed.z + aRainMeta.z * uRainTime + uRainDrift.z
     );
     vec3 center = mod(rawPos - origin, span) + origin;
     // A thread is the way a drop goes past the camera while the shutter is open: short and steep when the
     // camera rests, long and flat when it flies through them. Big drops are few, fall faster and draw thicker.
-    vec3 past = vec3(aRainMeta.y, -aRainSeed.w, aRainMeta.z) - uRainRake - cross(uRainTurn, center - cameraPosition);
+    vec3 past = vec3(aRainMeta.y + uRainBlow.x, -aRainSeed.w * uRainBlow.y, aRainMeta.z + uRainBlow.z) - uRainRake - cross(uRainTurn, center - cameraPosition);
     float speed = length(past);
     vec3 sDir = past / max(speed, 1e-3);
     vec3 toCam = cameraPosition - center;
@@ -2525,6 +2527,8 @@ export class RaceEffects {
         uRainTurn: { value: new THREE.Vector3() },
         uRainStretch: { value: 1.0 },
         uRainLens: { value: 1.0 },
+        uRainBlow: { value: new THREE.Vector3(0, 1, 0) },
+        uRainDrift: { value: new THREE.Vector3() },
         uSunDir: WORLD_ATMO.uSunDir,
         uSunDisc: WORLD_ATMO.uSunDisc,
         uSunGlowColor: WORLD_ATMO.uSunGlowColor,
@@ -5450,6 +5454,8 @@ export class RaceEffects {
     gear = 1,
     offTrack = false,
     wetness = 0,
+    rain = 0.5, // how hard it falls on a wet road, 0 none .. 1 cloudburst; 0.5 is steady rain
+    rainWind = null, // { x, z } m/s over the ground
     sim = null,
     tireLoads = null,
     partFlags = 0,
@@ -6628,12 +6634,19 @@ export class RaceEffects {
     }
 
     // ---- 3D Atmospheric Rain Streaks (GPU camera-relative wrap: zero CPU loop, zero 40 KB/frame upload!)
-    const rainActive = wetness > 0.45 && Boolean(camera);
+    const rainActive = wetness > 0.45 && rain > 0.01 && Boolean(camera);
     this._rainMesh.visible = rainActive;
     if (rainActive) {
       const rainVis = Math.min(1, Math.max(0, (wetness - 0.45) / 0.50));
       const fell = frozen && !state.tick && sim?.playing == null ? frame : dt;
       this._rainTime += fell;
+      // Drizzle is few fine drops that sink, a cloudburst many heavy ones that the wind drives flat
+      const hard = Math.max(0, Math.min(1, (rain - 0.5) * 2)), thin = Math.min(1, rain * 2);
+      const blow = this._rainMat.uniforms.uRainBlow.value.set((rainWind?.x ?? 0) * 0.7, 0.55 + 0.45 * thin + 0.25 * hard, (rainWind?.z ?? 0) * 0.7);
+      const drift = this._rainMat.uniforms.uRainDrift.value;
+      drift.x = (drift.x + blow.x * fell) % RAIN_SPAN_X;
+      drift.y += blow.y * fell;
+      drift.z = (drift.z + blow.z * fell) % RAIN_SPAN_Z;
 
       // Center rain box slightly ahead of camera so visible density is maximized
       camera.getWorldDirection(this._camFwd);
@@ -6645,11 +6658,11 @@ export class RaceEffects {
       this._flight.step(camera, fell, rides ? vx : 0, rides ? vz : 0);
 
       const rU = this._rainMat.uniforms;
-      rU.uOpacity.value = rainVis * 0.42;
+      rU.uOpacity.value = rainVis * 0.42 * (0.62 + 0.38 * thin + 0.5 * hard);
       rU.uRainWrapMode.value = 1.0;
       rU.uRainTime.value = this._rainTime;
       rU.uRainStretch.value = 0.013; // seconds the shutter is open
-      this._rainMesh.count = MAX_RAIN;
+      this._rainMesh.count = Math.round(MAX_RAIN * (0.14 + 0.86 * thin));
 
       // Camera-local splashes follow the road even on hills and in a
       // trackside view. Only scenes without terrain need the wheel plane.
@@ -6664,12 +6677,12 @@ export class RaceEffects {
         if (cntY > 0) splashGroundY = sumY / cntY;
       }
       const spU = this._rainSplashMat.uniforms;
-      spU.uOpacity.value = rainVis * 0.36;
+      spU.uOpacity.value = rainVis * 0.36 * (0.5 + 0.5 * thin + 0.4 * hard);
       spU.uSplashWrapMode.value = 1.0;
       spU.uSplashCenter.value.copy(this._rainBoxCenter);
       this._splashGround.update(this._rainBoxCenter, this._ground, splashGroundY);
       spU.uSplashTime.value = this._rainTime;
-      this._rainSplashMesh.count = MAX_RAIN_SPLASH;
+      this._rainSplashMesh.count = Math.round(MAX_RAIN_SPLASH * (0.1 + 0.9 * thin));
       this._rainSplashMesh.visible = true;
     } else {
       this._rainMat.uniforms.uOpacity.value = 0;

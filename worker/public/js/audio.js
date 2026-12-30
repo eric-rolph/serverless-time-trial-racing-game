@@ -5044,7 +5044,7 @@ export class EngineAudio {
    * Observe the current frame. The audio clock is independent of sim ticks.
    * Optional 15th argument `extras` carries zero-GC physics extensions (all optional):
    *   { tireUtil, tireLoad, latOffset, trackHalfWidth, brakeHeat, absActive, absEnabled,
-   *     handbrake, draftLevel, pitLimiter, allowRevOnGrid, gridRev, gridRpm, drs, camVel, camRight }
+   *     handbrake, draftLevel, pitLimiter, allowRevOnGrid, gridRev, gridRpm, drs, camVel, camRight, rain }
    */
   update(state, throttle, sim = null, dtMs = 16.7, idle = false, offTrack = false,
          brake = 0, camera = "chase", wetness = 0, eye = null, rate = 1, brakeHeat = null, wallProx = 0,
@@ -5523,6 +5523,8 @@ export class EngineAudio {
     }
 
     const wet = this._wet = clamp(finite(wetness));
+    // How loud the rain itself is: nothing once it has stopped on a wet road, steady rain as before, a cloudburst drums
+    const rainGain = extras?.rain == null ? 1 : extras.rain <= 0.01 ? 0 : 0.3 + 1.4 * extras.rain;
     if (this._roadRetry?.loaded && !this._faded && this.mix.master > 0) {
       const retry = this._roadRetry;
       this._roadRetry = null;
@@ -5581,7 +5583,7 @@ export class EngineAudio {
       // Subtle chassis-transmitted asphalt grain & braking floor-load rumble in cockpit view
       target(this.roadGrain.level, moving * speedNorm * (cockpit ? (0.036 + 0.032 * brake) : 0.012 * brake) * (offTrack ? 0.3 : 1), t, 0.05);
       target(this.roadGrain.frequency, 170 + 135 * speedNorm - 35 * brake, t, 0.05);
-      const rainLevel = wet > 0.35 ? fade(wet, 0.35, 0.9) * (cockpit ? 0.028 : 0.056) : 0;
+      const rainLevel = wet > 0.35 ? fade(wet, 0.35, 0.9) * (cockpit ? 0.028 : 0.056) * rainGain : 0;
       for (let i = 0; i < this.rain.length; i++) {
         target(this.rain[i].level, rainLevel, t, 0.12);
         target(this.rain[i].frequency, (cockpit ? 980 : 2100) + i * 210 + speedNorm * (cockpit ? 300 : 450), t, 0.12);
@@ -5591,7 +5593,7 @@ export class EngineAudio {
     }
     // Wet Helmet / Carbon Chassis Rain-Patter layer (1.8–4.8 kHz crisp filtered impulses + rooster-tail spray; 0 when dry!)
     if (this.rainPatter) {
-      const rainCamW = isHelmet ? 1.0 : cockpit ? 0.88 : tcam ? 0.45 : bumper ? 0.32 : tv ? 0 : 0.14;
+      const rainCamW = (isHelmet ? 1.0 : cockpit ? 0.88 : tcam ? 0.45 : bumper ? 0.32 : tv ? 0 : 0.14) * Math.min(1.3, rainGain);
       if (wet > 0.02 && rainCamW > 0.01) {
         this._rainPatterActive = true;
         this.dropBranch.wake(t);
@@ -5615,7 +5617,7 @@ export class EngineAudio {
             setParamAt(rp.env, 0, t, 0, 1);
             rampLin(rp.env, dropPeak, t + 0.0015, 0, 1);
             rampLin(rp.env, 0, t + dropDur, 0, 1);
-            const density = clamp(wetAmt * speedDensity * Math.min(1.4, roosterBoost), 0, 1);
+            const density = clamp(wetAmt * speedDensity * Math.min(1.4, roosterBoost) * rainGain, 0, 1);
             const baseGap = 0.036 + (1 - density) * 0.145;
             this._rainDropAfter[chIdx] = t + baseGap * (0.65 + h2 * 0.85);
           }
