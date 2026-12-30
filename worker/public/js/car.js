@@ -7263,7 +7263,7 @@ export function buildCar(colorOrLivery = SCARLET, opacity = 1, withWheels = fals
   };
 
   // Hero clearcoat metallic livery paint (object-space Top + Dual-Strip Side projection)
-  const PAINT_DRY = 0.06, PAINT_WET = 0.035; // roughness of the lacquer, dry and under a film of water
+  const PAINT_DRY = 0.10, PAINT_WET = 0.035; // roughness of the lacquer, dry and under a film of water
   const paintSolid = (!translucent && typeof THREE.MeshPhysicalMaterial === "function")
     ? applyAutomotivePaintShader(new THREE.MeshPhysicalMaterial({
         color: colorHex === SCARLET ? 0xa4060b : colorHex,
@@ -7271,8 +7271,8 @@ export function buildCar(colorOrLivery = SCARLET, opacity = 1, withWheels = fals
         roughness: 0.16,
         specularIntensity: 0.16,
         clearcoat: 1.0,
-        // Glossy, but short of a mirror: clouds and grandstands stay readable in it, and the rows of the stands do not turn into
-        // hard lines on the flat sides. At 0.12 the mirrored sky lay on the paint like haze.
+        // A soft gloss. Sharper than this (0.06 was tried) the flat sides mirror the rows of stands and garages as wavy lines,
+        // because the skin is cut into triangles of some centimetres; duller, the mirrored sky lies on the paint like haze.
         clearcoatRoughness: PAINT_DRY,
         envMapIntensity: 1.05,
       }), liveryUniforms)

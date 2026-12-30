@@ -206,7 +206,9 @@ export const LIVERY_ZONES = Object.freeze({
     second: { z: -0.03, y: 0.405, len: 0.325, cap: 0.032, tilt: -0.03 },
     crest: { z: 0.910, y: 0.203, len: 0.13, cap: 0.130, tilt: 0 },
     nose: { z: 1.725, y: 0.112, len: 0.32, cap: 0.036, tilt: -0.155 }, // ahead of the arms
-    fin: { z: -1.010, y: 0.506, len: 0.21, cap: 0.030, tilt: 0.56 }, // between the duct and the crest of the spine, falling with both
+    // On the flank of the spine, under its falling crest. The odd last digits keep the place inside a pixel of the side
+    // picture that the mark had on the old fin: there the widest sign clears the rim of its plate on both faces.
+    fin: { z: -1.0045, y: 0.4662, len: 0.21, cap: 0.038, tilt: 0.17 },
     // Ahead of the inboard flap tip and above the outboard dive plane.
     frontPlate: { z: HUB_F + 0.765, y: 0.052 + PLATE_LIFT, len: 0.19, cap: 0.028, tilt: -0.28 },
     // The fasteners at y 0.577 separate the partner from the number and safety mark.
@@ -1235,9 +1237,9 @@ function paintSide(ctx, sCtx, t, dir) {
   drawCrest(pen, t, Z.crest.z, Z.crest.y, Z.crest.cap / 2, 0, on("body", Z.crest), t.custom ? against(on("body", Z.crest), c) : c[CREST_INK[t.id] ?? ink.number], on("body", Z.crest));
   drawPartner(pen, t.partners[3], Z.nose, Z.nose.z, Z.nose.y, tilt(Z.nose), on("body", Z.nose));
   if (ink.fin) {
-    // Clear the contour lines on Norvane and the dots on Amahoshi.
-    if (!t.custom && t.id === "kronos") finPanel(pen, Z.fin, c.sec, t.coat);
-    if (!t.custom && t.id === "kurokawa") finPanel(pen, Z.fin, c.acc, t.coat);
+    // Clear the contour lines on Norvane, the dots on Amahoshi, the edge of the tail on Rossavel and the arrow on Fernlow.
+    const plate = t.custom ? null : { kronos: c.sec, kurokawa: c.acc, valenza: c.acc, thornhill: c.pri }[t.id];
+    if (plate) finPanel(pen, Z.fin, plate, t.coat);
     drawPartner(pen, t.partners[1], Z.fin, Z.fin.z, Z.fin.y, tilt(Z.fin), on("fin", Z.fin));
   }
   const plateInk = (ground, wanted) => {

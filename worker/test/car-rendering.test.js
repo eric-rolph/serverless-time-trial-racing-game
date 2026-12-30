@@ -158,7 +158,7 @@ describe("AR-01 rendering batches", () => {
     const carbonGloss = named(car, "carbon").material;
     expect(paintSolid.isMeshPhysicalMaterial).toBe(true);
     expect(paintSolid.metalness).toBeCloseTo(0.24, 3);
-    expect(paintSolid.clearcoatRoughness).toBeCloseTo(0.06, 4);
+    expect(paintSolid.clearcoatRoughness).toBeCloseTo(0.10, 4);
     expect(paintSolid.envMapIntensity).toBeCloseTo(1.05, 3);
 
     for (const mat of [paintSolid, carbonGloss]) {
