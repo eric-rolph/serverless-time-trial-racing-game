@@ -140,7 +140,7 @@ export function fenceMaterial(panelHeight, { bend = null, tear = null, bars = nu
     alphaTest: 0.004, transparent: true, depthWrite: false, side: THREE.DoubleSide,
   });
   mat.userData.allowTransparentAtmo = true;
-  mat.customProgramCacheKey = () => (bend ? "TracksideFence_5b" : "TracksideFence_5");
+  mat.customProgramCacheKey = () => (bend ? "TracksideFence_6b" : "TracksideFence_6");
   mat.onBeforeCompile = (shader) => {
     shader.uniforms.uFenceHeight = { value: panelHeight };
     shader.uniforms.uFenceBars = { value: new THREE.Vector2(bars?.[0] ?? 0, bars?.[1] ?? 0) };
@@ -203,7 +203,15 @@ export function fenceMaterial(panelHeight, { bend = null, tear = null, bars = nu
           cable = 0.0;
         }
         diffuseColor.a = max( wire, cable );
-        diffuseColor.rgb *= mix( 1.0, 0.42, cable / max( wire + cable, 0.01 ) );`)
+        diffuseColor.rgb *= mix( 1.0, 0.42, cable / max( wire + cable, 0.01 ) );
+        // Close by a wire is round, bright along its middle, and at every other crossing the other one lies on top
+        float wNear = ( 1.0 - smoothstep( 0.10, 0.35, max( wf.x, wf.y ) ) ) * step( uFenceBars.x, 0.0 );
+        if ( wNear > 0.0 ) {
+          vec2 wo = clamp( abs( fract( wp ) / ww * 2.0 - 1.0 ), 0.0, 1.0 );
+          float pick = wa >= 0.5 && wb >= 0.5 ? mod( floor( wp.x ) + floor( wp.y ), 2.0 ) : step( wa, wb );
+          float rim = 1.0 - mix( wo.x * wo.x, wo.y * wo.y, pick );
+          diffuseColor.rgb *= mix( 1.0, 0.60 + 0.58 * rim, wNear );
+        }`)
       // Wire is round: it is lit from above and from the viewer's side wherever the fence faces
       .replace("#include <normal_fragment_maps>", `#include <normal_fragment_maps>
         normal = normalize( normalize( vViewPosition ) * 0.6 + ( viewMatrix * vec4( 0.0, 0.62, 0.0, 0.0 ) ).xyz );`);

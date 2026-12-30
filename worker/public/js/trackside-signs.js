@@ -70,11 +70,14 @@ export function signHardware() {
     box(s - 0.011, s + 0.011, -0.85, 2.16, -0.078, -0.026, 0xffffff, 1, { skip: "b" });
     box(s - 0.009, s + 0.009, -0.22, 1.72, -0.114, -0.078, 0xffffff, 1, { skip: "b", lean: 0.86 });
     box(s - 0.012, s + 0.012, 0.03, 0.065, -0.84, -0.05, 0xffffff, 1);
-    // Sandbag: wider at the bottom, slumped over the foot
-    const b = 0.105, z = -0.70, T = [[s - b * 0.7, 0.155, z + 0.11], [s + b * 0.62, 0.145, z + 0.13], [s + b * 0.7, 0.13, z - 0.12], [s - b * 0.6, 0.15, z - 0.10]];
-    const M = [[s - b, 0.06, z + 0.20], [s + b, 0.055, z + 0.21], [s + b * 0.98, 0.055, z - 0.21], [s - b, 0.06, z - 0.19]], L = M.map(([x, , q]) => [x + (x > s ? -0.01 : 0.01), -0.12, q * 0.99]);
-    face(T[0], T[1], T[2], T[3], 0xb9a27a, 0);
-    for (let i = 0; i < 4; i++) { const j = (i + 1) % 4; face(M[i], M[j], T[j], T[i], 0xb09a74, 0, 0.92); face(L[i], L[j], M[j], M[i], 0xa08b68, 0, 0.72); }
+    // Sandbag slumped over the foot: a rounded sack, widest just above the ground, its crown a little off the middle
+    const z = -0.70, ring = (y, k, dx = 0, dz = 0) => Array.from({ length: 8 }, (_, i) => {
+      const a = ((3 - i) * Math.PI) / 4, c = Math.cos(a), q = Math.sin(a);
+      return [s + dx + 0.118 * k * Math.sign(c) * Math.abs(c) ** 0.6, y + 0.008 * Math.sin(i * 2.4 + s * 9), z + dz + 0.225 * k * Math.sign(q) * Math.abs(q) ** 0.6];
+    });
+    const R = [ring(-0.12, 0.96), ring(0.04, 1), ring(0.105, 0.86, 0.006, -0.01), ring(0.138, 0.52, 0.012 * Math.sign(s), -0.02)];
+    for (let l = 0; l < 3; l++) for (let i = 0; i < 8; i++) { const j = (i + 1) % 8; face(R[l][i], R[l][j], R[l + 1][j], R[l + 1][i], [0xa08b68, 0xb09a74, 0xb9a27a][l], 0, [0.74, 0.90, 1][l]); }
+    for (const [i, j, k, l] of [[0, 1, 2, 3], [0, 3, 4, 7], [7, 4, 5, 6]]) face(R[3][i], R[3][j], R[3][k], R[3][l], 0xb9a27a, 0);
   }
   return done();
 }
@@ -213,6 +216,7 @@ export function fenceCountdowns(track, layout, posts, lamps) {
   return result;
 }
 
+const COUNT_BACK = -0.045; // metres: the tray of a countdown board closes behind its post
 /** All faces in one mesh and one picture; eighteen numbers a board, which the breakage counts on. */
 export function circuitSigns(placements, countdowns = []) {
   // One tile more than there are labels: the primed back of the boards that stand on the fence
@@ -234,7 +238,7 @@ export function circuitSigns(placements, countdowns = []) {
     const x = (labels.length % cols) * TILE_W, y = Math.floor(labels.length / cols) * TILE_H;
     g.fillStyle = "#4f5456"; g.fillRect(x, y, TILE_W, TILE_H);
     g.fillStyle = "#9da1a2"; // folded edge, the two rails it is clamped to, the maker's plate
-    for (const [a, b, w, h] of [[0, 0, TILE_W, 5], [0, TILE_H - 5, TILE_W, 5], [0, 0, 5, TILE_H], [TILE_W - 5, 0, 5, TILE_H], [5, 44, TILE_W - 10, 9], [5, 136, TILE_W - 10, 9]]) g.fillRect(x + a, y + b, w, h);
+    for (const [a, b, w, h] of [[0, 0, TILE_W, 8], [0, TILE_H - 8, TILE_W, 8], [0, 0, 9, TILE_H], [TILE_W - 9, 0, 9, TILE_H], [9, 44, TILE_W - 18, 9], [9, 136, TILE_W - 18, 9]]) g.fillRect(x + a, y + b, w, h);
     g.fillStyle = "#dedcd2"; g.fillRect(x + TILE_W - 70, y + TILE_H - 30, 46, 14);
   }
   const pos = [], nor = [], uv = [], v = new THREE.Vector3();
@@ -255,7 +259,7 @@ export function circuitSigns(placements, countdowns = []) {
     const face = (label, lo, hi, back = false) => {
       const i = back ? labels.length : labels.indexOf(label), named = placements.find((p) => p.label === label)?.name;
       for (const [x, y] of [[0, 1], [0, 0], [1, 1], [0, 0], [1, 0], [1, 1]]) {
-        const dx = (x - 0.5) * (back ? -3.2 : 3.2), dz = back ? 0 : 0.06, sign = back ? -1 : 1;
+        const dx = (x - 0.5) * (back ? -3.2 : 3.2), dz = back ? COUNT_BACK : 0.06, sign = back ? -1 : 1;
         pos.push(foot.x + normal.z * dx + normal.x * dz, foot.y + bottom + lo + (hi - lo) * y, foot.z - normal.x * dx + normal.z * dz);
         nor.push(sign * normal.x, 0, sign * normal.z);
         // Crop the name strip from the short header. The back has its own tile.
@@ -271,7 +275,7 @@ export function circuitSigns(placements, countdowns = []) {
     // Fence impacts and reset move the plates about the very same ground pivot.
     mount.leanSign = (q, bx = 0, bz = 0) => {
       const { position, normal } = geo.attributes;
-      for (let i = start; i < end; i += 3) {
+      for (const [from, to] of [[start, end], mount.tray]) for (let i = from; i < to; i += 3) {
         v.fromArray(pos, i);
         if (q) v.sub(foot).applyQuaternion(q).add(foot);
         position.setXYZ(i / 3, v.x + bx, v.y, v.z + bz);
@@ -281,6 +285,21 @@ export function circuitSigns(placements, countdowns = []) {
       }
       position.needsUpdate = normal.needsUpdate = true;
     };
+  }
+  // After all the faces, which the breakage finds by their number: the folded edge of every tray, in the bare metal
+  // of the frame on its back. A board has a thickness
+  for (const { foot, normal, mount } of countdowns) {
+    const bottom = mount.midLocalY + mount.height / 2 - 0.08, from = pos.length;
+    const io = labels.length, eu = ((io % cols) + 0.5) / cols, ev = 1 - (Math.floor(io / cols) + 0.02) / rows;
+    for (const [ax, ay, bx, by, nx, ny] of [[-1.6, 0, -1.6, 2.82, -1, 0], [1.6, 2.82, 1.6, 0, 1, 0], [-1.6, 2.82, 1.6, 2.82, 0, 1], [1.6, 0, -1.6, 0, 0, -1]]) {
+      for (const [t, d] of [[0, 0], [1, 0], [0, 1], [1, 0], [1, 1], [0, 1]]) {
+        const dx = ax + (bx - ax) * t, dz = d ? COUNT_BACK : 0.06;
+        pos.push(foot.x + normal.z * dx + normal.x * dz, foot.y + bottom + ay + (by - ay) * t, foot.z - normal.x * dx + normal.z * dz);
+        nor.push(normal.z * nx, ny, -normal.x * nx);
+        uv.push(eu, ev);
+      }
+    }
+    mount.tray = [from, pos.length];
   }
   const geo = new THREE.BufferGeometry();
   geo.setAttribute("position", new THREE.Float32BufferAttribute(pos, 3));
@@ -326,8 +345,11 @@ export function circuitSigns(placements, countdowns = []) {
 
 // ---- Advertising boards on the debris fence
 const CLOTH_LONG = 3.75; // metres: one board
-/** Boards stand before the rails; where a guard rail before the fence would hide them, a banner is tied to the wire higher up. [foot, height, metres before the posts] */
-const BOARD_ROWS = [[0.06, 1.04, 0.13], [1.34, 0.92, 0.045]];
+/**
+ * Boards stand before the rails, on a dark sill that reaches into the ground: no light shows below them. Where a guard
+ * rail before the fence would hide them, a row stands on the top course of the rails instead. [foot, height, metres before the posts]
+ */
+const BOARD_ROWS = [[-0.05, 1.15, 0.13], [1.21, 0.92, 0.045]];
 /** [name, board, letters, second colour, style]: the sponsors of the circuit, one to a corner */
 const CLOTHS = [
   ["BRENNMARK", "#9c2b25", "#efe9dc", "#6d1c19", "900 74px Arial"], ["Gripstone", "#2b2d2f", "#dfb02c", "#dfb02c", "italic 700 78px Arial"],
@@ -336,34 +358,38 @@ const CLOTHS = [
   ["Fizzwick", "#3a7a50", "#f0eedf", "#d9c24a", "700 80px Arial"], ["MILLERFEN", "#dedacb", "#2d4a36", "#a03a2c", "900 66px Arial"],
 ];
 let printed = null;
-/** All boards below each other, so that the picture repeats along a fence by itself. */
+/** All boards below each other, two to a sponsor side by side: the usual colours and the same turned round. */
 function clothPrints() {
   if (printed) return printed;
-  const W = 512, H = 128, c = document.createElement("canvas"), g = (c.width = W, c.height = H * CLOTHS.length, c.getContext("2d"));
-  CLOTHS.forEach(([name, cloth, ink, second, font], i) => {
-    const y = i * H;
-    g.fillStyle = cloth; g.fillRect(0, y, W, H);
-    g.fillStyle = second;
-    if (i % 4 === 0) { g.fillRect(0, y + 104, W, 9); g.fillRect(0, y + 17, W, 4); }
-    else if (i % 4 === 1) { g.beginPath(); g.moveTo(26, y + 96); g.lineTo(52, y + 34); g.lineTo(66, y + 34); g.lineTo(40, y + 96); g.closePath(); g.fill(); }
-    else if (i % 4 === 2) { g.beginPath(); g.arc(46, y + 64, 23, 0, Math.PI * 2); g.fill(); g.fillStyle = cloth; g.beginPath(); g.arc(55, y + 56, 16, 0, Math.PI * 2); g.fill(); }
-    else { g.fillRect(0, y, 14, H); g.fillRect(W - 14, y, 14, H); }
-    g.fillStyle = ink; g.font = font; g.textAlign = "center"; g.textBaseline = "middle";
-    g.fillText(name, W / 2 + (i % 4 === 1 || i % 4 === 2 ? 28 : 0), y + 66, 390);
+  const W = 512, H = 128, SILL = 12, c = document.createElement("canvas"), g = (c.width = W * 2, c.height = H * CLOTHS.length, c.getContext("2d"));
+  CLOTHS.forEach(([name, cloth, ink, second, font], i) => [0, 1].forEach((turned) => {
+    const x0 = turned * W, y = i * H, ground = turned ? ink : cloth, letters = turned ? cloth : ink, h = H - SILL;
+    g.save(); g.beginPath(); g.rect(x0, y, W, H); g.clip(); g.translate(x0, 0);
+    g.fillStyle = ground; g.fillRect(0, y, W, H);
+    g.fillStyle = turned && second === ink ? cloth : second;
+    if (i % 4 === 0) { g.fillRect(0, y + 94, W, 8); g.fillRect(0, y + 15, W, 4); }
+    else if (i % 4 === 1) { g.beginPath(); g.moveTo(26, y + 88); g.lineTo(52, y + 30); g.lineTo(66, y + 30); g.lineTo(40, y + 88); g.closePath(); g.fill(); }
+    else if (i % 4 === 2) { g.beginPath(); g.arc(46, y + 58, 21, 0, Math.PI * 2); g.fill(); g.fillStyle = ground; g.beginPath(); g.arc(54, y + 51, 15, 0, Math.PI * 2); g.fill(); }
+    else { g.fillRect(0, y, 14, h); g.fillRect(W - 14, y, 14, h); }
+    g.fillStyle = letters; g.font = font; g.textAlign = "center"; g.textBaseline = "middle";
+    g.fillText(name, W / 2 + (i % 4 === 1 || i % 4 === 2 ? 28 : 0), y + 60, turned ? 330 : 390);
     // A stiff sheet in an aluminium frame: rails above and below, a dark joint to the next board, four clamps
-    g.fillStyle = "#a9adae"; g.fillRect(0, y, W, 5); g.fillRect(0, y + H - 6, W, 6);
-    g.fillStyle = "rgba(0,0,0,0.30)"; g.fillRect(0, y + 5, W, 1.5); g.fillRect(0, y + H - 7.5, W, 1.5);
-    g.fillStyle = "#1b1c1e"; g.fillRect(0, y, 3, H); g.fillRect(W - 3, y, 3, H);
+    g.fillStyle = "#a9adae"; g.fillRect(0, y, W, 5); g.fillRect(0, y + h - 6, W, 6);
+    g.fillStyle = "rgba(0,0,0,0.30)"; g.fillRect(0, y + 5, W, 1.5); g.fillRect(0, y + h - 7.5, W, 1.5);
+    g.fillStyle = "#1b1c1e"; g.fillRect(0, y, 3, h); g.fillRect(W - 3, y, 3, h);
     g.fillStyle = "#6f7374";
-    for (const x of [64, 192, 320, 448]) { g.fillRect(x - 4, y, 8, 8); g.fillRect(x - 4, y + H - 9, 8, 9); }
+    for (const x of [64, 192, 320, 448]) { g.fillRect(x - 4, y, 8, 8); g.fillRect(x - 4, y + h - 9, 8, 9); }
     // dust that rain has washed to the lower edge
-    const dust = g.createLinearGradient(0, y + H * 0.6, 0, y + H);
+    const dust = g.createLinearGradient(0, y + h * 0.6, 0, y + h);
     dust.addColorStop(0, "rgba(120,106,84,0)"); dust.addColorStop(1, "rgba(120,106,84,0.24)");
-    g.fillStyle = dust; g.fillRect(0, y + H * 0.6, W, H * 0.4);
-  });
+    g.fillStyle = dust; g.fillRect(0, y + h * 0.6, W, h * 0.4);
+    // the sill the frame stands on, in its own shade
+    g.fillStyle = "#17181a"; g.fillRect(0, y + h, W, SILL);
+    g.fillStyle = "#2c2e30"; g.fillRect(0, y + h, W, 2);
+    g.restore();
+  }));
   printed = new THREE.CanvasTexture(c);
   printed.colorSpace = THREE.SRGBColorSpace;
-  printed.wrapS = THREE.RepeatWrapping;
   printed.anisotropy = 8;
   return printed;
 }
@@ -371,7 +397,8 @@ function clothPrints() {
 /**
  * Which corner a place beside the road belongs to: one sponsor holds a whole corner, as at a real circuit.
  * inside = on the inner side of a bend: boards face the cameras from the outside, and the view through a bend stays open;
- * railed = a guard rail stands before the fence there; near = a braking board, corner sign or marshal light stands there, and nothing colourful goes behind those.
+ * railed = a guard rail stands before the fence there; near = a braking board, corner sign or marshal light stands there, and nothing colourful goes behind those;
+ * right = on the right of the road: the two sides of a corner are let to different sponsors.
  */
 export function boardZones(track, layout) {
   const rails = new Set(), cell = (x, z) => Math.round(x / 6) * 4096 + Math.round(z / 6);
@@ -393,10 +420,11 @@ export function boardZones(track, layout) {
     let at = 0, best = Infinity;
     for (let i = 0; i < n; i += 4) { const d = (C[i][0] - x) ** 2 + (C[i][2] - z) ** 2; if (d < best) { best = d; at = i; } }
     for (let k = at - 3; k <= at + 3; k++) { const i = (k + n) % n, d = (C[i][0] - x) ** 2 + (C[i][2] - z) ** 2; if (d < best) { best = d; at = i; } }
-    const dx = x - C[at][0], dz = z - C[at][2], t = T[at], tl = Math.hypot(t[0], t[2]) || 1;
+    const dx = x - C[at][0], dz = z - C[at][2], t = T[at], tl = Math.hypot(t[0], t[2]) || 1, cross = dx * t[2] - dz * t[0];
     return {
       id: zone[at],
-      inside: bend[at] * (dx * t[2] - dz * t[0]) < 0,
+      inside: bend[at] * cross < 0,
+      right: cross < 0,
       // a guard rail runs within a few metres, and that is before the fence: nobody builds one behind it
       railed: [-6, 0, 6].some((a) => [-6, 0, 6].some((b) => rails.has(cell(x + a, z + b)))),
       // within 5 m along the road and at most 16 m behind it, seen from the road
@@ -408,10 +436,11 @@ export function boardZones(track, layout) {
 /**
  * Collects the stretches of fence that carry boards. share = how many of the corners have them; free(x, z) = nobody
  * behind the fence looks through there, so a banner may hang; zone = boardZones(). Without zone every 22 m decide for themselves.
- * add() takes the stations of one run of fence, build() returns one mesh that bends with the fence.
+ * add() takes the stations of one run of fence, build() returns one mesh that bends with the fence. A station with
+ * post === false lies between two posts: no row begins or ends there. ends = where a row stops, for its end plate.
  */
 export function fenceCloth({ share = 0.2, free = () => true, seed = 1, zone = null } = {}) {
-  const pos = [], uv = [], idx = [], localH = [], hash = (a, b) => { const v = Math.sin(a * 12.9898 + b * 78.233 + seed) * 43758.5453; return v - Math.floor(v); };
+  const pos = [], uv = [], idx = [], localH = [], ends = [], hash = (a, b) => { const v = Math.sin(a * 12.9898 + b * 78.233 + seed) * 43758.5453; return v - Math.floor(v); };
   let run = 0;
   const add = (stations, dirs, side, fullHeight) => {
     run++;
@@ -425,8 +454,16 @@ export function fenceCloth({ share = 0.2, free = () => true, seed = 1, zone = nu
         if (!full || z?.inside || hash(id, 3) > share) return -1;
         if (z && Boolean(tier) !== z.railed) return -1;
         if (tier && (!open || z?.near)) return -1;
-        return z ? (id * 3 + Math.floor(hash(1, 2) * CLOTHS.length)) % CLOTHS.length : Math.floor(hash(id, 11) * CLOTHS.length);
+        return z ? (id * 3 + (z.right ? 5 : 0) + Math.floor(hash(1, 2) * CLOTHS.length)) % CLOTHS.length : Math.floor(hash(id, 11) * CLOTHS.length);
       });
+      // A row begins, ends and changes hands at a post, which carries its last frame
+      for (let i = 1; i <= row.length; i++) {
+        const next = row[i] ?? -1, between = stations[i]?.post === false;
+        if (next === row[i - 1]) continue;
+        if (next < 0) for (let j = i - 1; j > 0 && stations[j].post === false; j--) row[j] = -1;
+        else if (between) row[i] = row[i - 1];
+      }
+      const end = (i) => ends.push({ pt: stations[i].pt, dir: dirs[i], side, foot, high, before });
       const strip = (a, b) => {
         // No name is cut off where the boards end: a whole number of them, stretched or squeezed a little
         const from = stations[a].dist, length = stations[b].dist - from, prints = Math.round(length / CLOTH_LONG), first = pos.length / 3;
@@ -448,7 +485,12 @@ export function fenceCloth({ share = 0.2, free = () => true, seed = 1, zone = nu
       // Where the sponsor changes the next row starts at the very post the last one ends at
       for (let a = 0, i = 1; i <= stations.length; i++) {
         if (i < stations.length && row[i] === row[a]) continue;
-        if (row[a] >= 0) strip(a, i < stations.length && row[i] >= 0 ? i : i - 1);
+        if (row[a] >= 0) {
+          const on = i < stations.length && row[i] >= 0;
+          if (!a || row[a - 1] < 0) end(a);
+          if (!on) end(i - 1);
+          strip(a, on ? i : i - 1);
+        }
         a = i;
       }
     });
@@ -462,7 +504,7 @@ export function fenceCloth({ share = 0.2, free = () => true, seed = 1, zone = nu
     g.computeVertexNormals();
     g.computeBoundingSphere();
     const mat = new THREE.MeshStandardMaterial({ map: typeof document === "undefined" ? null : clothPrints(), roughness: 0.58, metalness: 0, envMapIntensity: 0.6, side: THREE.DoubleSide, polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -4 });
-    mat.customProgramCacheKey = () => "TracksideCloth_2";
+    mat.customProgramCacheKey = () => "TracksideCloth_3";
     mat.onBeforeCompile = (shader) => {
       bend?.(shader);
       shader.uniforms.uClothTear = tear?.at ?? { value: [0, 1, 2].map(() => new THREE.Vector4(0, -9999, 0, 0)) };
@@ -470,7 +512,28 @@ export function fenceCloth({ share = 0.2, free = () => true, seed = 1, zone = nu
       boardDents(shader);
       shader.fragmentShader = shader.fragmentShader
         .replace("#include <common>", "#include <common>\nuniform vec4 uClothTear[ 3 ];")
-        .replace("#include <map_fragment>", `#include <map_fragment>
+        .replace("#include <map_fragment>", `
+        #ifdef USE_MAP
+        {
+          // Every third board is printed in the colours turned round, and no two have had the same season: one is
+          // bleached, one dusty to the knee, one carries the rubber of a car that slid along it
+          #define CH( a, b ) fract( sin( dot( vec2( a, b ), vec2( 127.1, 311.7 ) ) ) * 43758.5453 )
+          float cRow = floor( vMapUv.y * ${CLOTHS.length}.0 ), cNo = floor( vMapUv.x ), cx = fract( vMapUv.x ), cy = fract( vMapUv.y * ${CLOTHS.length}.0 );
+          float turned = step( 2.0, mod( cNo + floor( CH( cRow, 5.0 ) * 3.0 ), 3.0 ) );
+          vec4 print = textureGrad( map, vec2( ( cx + turned ) * 0.5, vMapUv.y ), dFdx( vMapUv ) * vec2( 0.5, 1.0 ), dFdy( vMapUv ) * vec2( 0.5, 1.0 ) );
+          vec3 own = vec3( CH( cNo, cRow + 11.0 ), CH( cNo, cRow + 23.0 ), CH( cNo, cRow + 37.0 ) );
+          print.rgb = mix( print.rgb, vec3( dot( print.rgb, vec3( 0.36 ) ) ), 0.20 * own.x ) * ( 0.88 + 0.12 * own.y );
+          float sill = step( cy, ${(12 / 128).toFixed(4)} ), knee = 0.16 + 0.30 * own.z * ( 0.6 + 0.4 * sin( cx * 9.0 + own.x * 20.0 ) );
+          print.rgb = mix( print.rgb, vec3( 0.36, 0.31, 0.24 ), ( 1.0 - sill ) * 0.42 * own.z * smoothstep( knee, 0.09, cy ) );
+          if ( own.y > 0.62 ) {
+            float mid = 0.25 + 0.5 * own.x, wide = 0.10 + 0.30 * own.z, u = ( cx - mid ) / wide, at = 0.30 + 0.28 * own.z + 0.05 * u;
+            float thick = ( 0.012 + 0.03 * own.x ) * max( 0.0, 1.0 - u * u * u * u ), soft = max( fwidth( cy ), thick * 0.4 );
+            print.rgb = mix( print.rgb, vec3( 0.02 ), 0.62 * ( 1.0 - sill ) * smoothstep( thick + soft, max( 0.0, thick - soft ), abs( cy - at ) ) * step( abs( u ), 1.0 ) );
+          }
+          #undef CH
+          diffuseColor *= print;
+        }
+        #endif
         // Where the fence is torn open the boards are gone too
         for ( int i = 0; i < 3; i ++ ) {
           vec3 ct = vAtmoWorldPos - uClothTear[ i ].xyz;
@@ -479,7 +542,7 @@ export function fenceCloth({ share = 0.2, free = () => true, seed = 1, zone = nu
         #ifdef USE_MAP
         if ( ! gl_FrontFacing ) {
           // The back is the bare sheet in its frame, with a batten down the middle and the cable ties to the wire
-          vec2 bq = vec2( fract( vMapUv.x ), fract( vMapUv.y * ${CLOTHS.length}.0 ) ), bw = fwidth( vMapUv ) * vec2( 1.0, ${CLOTHS.length}.0 ) + 1e-5;
+          vec2 bq = vec2( fract( vMapUv.x ), fract( vMapUv.y * ${CLOTHS.length}.0 ) * ${(128 / 116).toFixed(4)} - ${(12 / 116).toFixed(4)} ), bw = fwidth( vMapUv ) * vec2( 1.0, ${CLOTHS.length}.0 ) + 1e-5;
           float frame = max( max( smoothstep( 0.014 + bw.x, 0.014, bq.x ), smoothstep( 0.986 - bw.x, 0.986, bq.x ) ), max( smoothstep( 0.07 + bw.y, 0.07, bq.y ), smoothstep( 0.93 - bw.y, 0.93, bq.y ) ) );
           frame = max( frame, smoothstep( 0.009 + bw.x, 0.009, abs( bq.x - 0.5 ) ) );
           diffuseColor.rgb = mix( vec3( 0.47, 0.48, 0.47 ) * ( 0.94 + 0.06 * dot( diffuseColor.rgb, vec3( 0.333 ) ) ), vec3( 0.30, 0.31, 0.32 ), frame );
@@ -494,7 +557,7 @@ export function fenceCloth({ share = 0.2, free = () => true, seed = 1, zone = nu
     mesh.userData.perimDeform = { localH: new Float32Array(localH), isRail: false };
     return mesh;
   };
-  return { add, build };
+  return { add, build, ends };
 }
 
 /** Nobody hangs cloth where people stand and look: false in front of rail crowds, banks and stands. */

@@ -1971,9 +1971,10 @@ function fiaFasciaPBRMaps() {
       let bolt = false;
       for (const by of bolts) for (const bx of [7, PANEL - 5]) if ((at - bx) ** 2 + (y - by) ** 2 < 9) bolt = true;
       // the belt bulges a little between its seams
-      height[idx] = 0.5 + 0.05 * Math.sin((Math.PI * at) / PANEL) + (lip ? 0.1 : 0) - (seam ? 0.22 : 0) + (bolt ? 0.2 : 0);
+      // and lies in shallow folds where it is pulled tight over the tyres
+      height[idx] = 0.5 + 0.05 * Math.sin((Math.PI * at) / PANEL) + 0.035 * Math.sin((x / W) * Math.PI * 22 + 2.5 * Math.sin((y / H) * 5)) + (lip ? 0.1 : 0) - (seam ? 0.22 : 0) + (bolt ? 0.2 : 0);
       const red = x < PANEL * 3;
-      let c = lip ? [35, 37, 42] : red ? [176, 36, 31] : [214, 215, 211];
+      let c = lip ? [35, 37, 42] : red ? [158, 37, 32] : [199, 199, 191];
       // one length of belt is lapped over the next; between its bolts it is one piece
       if (joint) c = [30, 31, 34]; else if (seam) c = c.map((v) => v * 0.8); else if (bolt) c = [142, 146, 150]; else if (edge && !lip) c = c.map((v) => v * 0.94);
       for (let k = 0; k < 3; k++) d[idx * 4 + k] = Math.max(14, Math.min(235, c[k] + grit));
@@ -2002,7 +2003,7 @@ const FASCIA_WEAR = /* glsl */`
   vec2 b = vec2(vMapUv.x * 4.0, vMapUv.y), fw = fwidth(b) + 1e-5;
   #define BH(p) fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453)
   float panel = floor(b.x), own = BH(vec2(panel, 3.0)), pale = dot(diffuseColor.rgb, vec3(0.33));
-  diffuseColor.rgb = mix(diffuseColor.rgb, vec3(pale) * vec3(1.04, 1.0, 0.95), 0.16 * own) * (0.86 + 0.16 * BH(vec2(panel, 9.0)));
+  diffuseColor.rgb = mix(diffuseColor.rgb, vec3(pale) * vec3(1.04, 1.0, 0.95), 0.10 + 0.26 * own) * (0.80 + 0.20 * BH(vec2(panel, 9.0)));
   vec2 n = vec2(b.x * 2.3, 0.0), f = fract(n); f = f * f * (3.0 - 2.0 * f);
   float high = 0.10 + 0.22 * mix(BH(vec2(floor(n.x), 21.0)), BH(vec2(floor(n.x) + 1.0, 21.0)), f.x);
   diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.075, 0.055, 0.036), 0.62 * smoothstep(high, 0.0, b.y));
@@ -2531,6 +2532,7 @@ function straightFencing(group, spans, steel, zinc, groundHit = null, precompute
         stations.push({
           pt,
           dist: d,
+          post: s === 0,
           u: (sheets + quarters * frac) * 0.25,
           extraH: perimeterMeshHeight(room[k] + (room[k + 1] - room[k]) * frac),
         });
@@ -2636,6 +2638,28 @@ function straightFencing(group, spans, steel, zinc, groundHit = null, precompute
         const j = (c + 1) % topStride;
         tRailIdx.push(base + c, base + j, base + topStride + c, base + j, base + topStride + j, base + topStride + c);
       }
+      tRailIdx.push(base + 4, base + 5, base + 6, base + 4, base + 6, base + 7); // welded shut at the tip
+    }
+
+    // The cable the mesh is clipped to along the tips of the arms: without it the wire would end in the air
+    {
+      let prevRing = -1;
+      for (let si = 0; si < sCount; si++) {
+        const st = stations[si], lean = crankOf(st.extraH);
+        if (lean < 0.05) { prevRing = -1; continue; }
+        const dir = sDirs[si], base = tRailPos.length / 3, out = (0.03 + CRANK_OUT * lean) * side, h = MESH_BASE_Y + st.extraH + CRANK_UP * lean;
+        for (const [ly, lz] of topLoop) {
+          tRailPos.push(st.pt.x - dir.z * (out + lz * 0.011), st.pt.y + h + ly * 0.011, st.pt.z + dir.x * (out + lz * 0.011));
+          tRailUv.push(st.dist * 0.25, (1 + ly) * 0.5);
+          tRailLocalH.push(h + ly * 0.011);
+          tRailCrank.push(-dir.z * CRANK_OUT * lean * side, CRANK_UP * lean, dir.x * CRANK_OUT * lean * side);
+        }
+        if (prevRing >= 0) for (let k = 0; k < topStride; k++) {
+          const j = (k + 1) % topStride;
+          tRailIdx.push(prevRing + k, prevRing + j, base + k, prevRing + j, base + j, base + k);
+        }
+        prevRing = base;
+      }
     }
 
     cloth?.add(stations, sDirs, side, MESH_FULL_H);
@@ -2675,6 +2699,18 @@ function straightFencing(group, spans, steel, zinc, groundHit = null, precompute
         prevCol = base;
       }
     }
+  }
+
+  // Where a row of advertising boards stops, a plate closes its frame back to the post
+  for (const { pt, dir, side, foot, high, before } of cloth?.ends ?? []) {
+    const base = tRailPos.length / 3;
+    for (const out of [0, before + 0.004]) for (const h of [foot, foot + high]) {
+      tRailPos.push(pt.x - dir.z * out * side, pt.y + h, pt.z + dir.x * out * side);
+      tRailUv.push(out, h);
+      tRailLocalH.push(h);
+      tRailCrank.push(0, 0, 0);
+    }
+    tRailIdx.push(base, base + 1, base + 2, base + 2, base + 1, base + 3);
   }
 
   let uprightsMesh = null;
@@ -5933,7 +5969,9 @@ export function* buildScenery(track, hash = null, heroAssets = null, { prepare, 
           }
           const fHit = groundHit(pt.x, pt.z);
           const beltBotY = Math.min(pt.botY, fHit ? fHit.point.y - 0.06 : pt.botY);
-          const beltTopY = Math.max(pt.topY - 0.03, fHit ? fHit.point.y + 0.16 : pt.topY - 0.03);
+          // The belt hangs from its bolts: its upper edge is never a ruled line
+          const hang = 0.03 + 0.018 * (1 + Math.sin(uAcc * 1.9 + own * 2.4)) + 0.008 * Math.sin(uAcc * 5.3 + own);
+          const beltTopY = Math.max(pt.topY - hang, fHit ? fHit.point.y + 0.16 : pt.topY - hang);
           const uCoord = own + uAcc / 4.2;
           fPos.push(pt.x, beltBotY, pt.z, pt.x, beltTopY, pt.z);
           fUv.push(uCoord, 0.0, uCoord, 1.0);
