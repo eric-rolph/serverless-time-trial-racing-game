@@ -157,6 +157,7 @@ and one table (`physics/src/materials.inc`) says what each material does:
 |---|---|
 | Grip | dry grip and wet factor, through the one rule for combining grip losses (`grip_combine.c`), with the rubbered groove (+1.5 %) and the marbles (−3.5 %) of §7 as the rule's rubber and contamination terms. Paint, kerb, grass and verge are materials and are counted nowhere else |
 | Drag | rolling by wheel load above the tyre's own 1.35 %, long grass by speed, digging by a quarter of the car's weight |
+| Drive | the share of a driving force that moves the car above crawling speed: 0.40 in gravel and sand, 1 elsewhere |
 | Tyre spring | softness of the ground (grass 0.82 as before) |
 | Tread heat | an abrasive strip doubles the sliding power that heats the tread |
 | Track limit | the line of the file, per sample and side |
@@ -176,13 +177,24 @@ the abrasive strip have grip numbers of their own.
 
 **Digging.** A wheel that rolls freely through gravel, sand or soil ploughs a
 furrow: a drag of a share of a quarter of the car's weight, not of the wheel
-load. From 4 % of slip either way the tyre's own force is the furrow's, and the
-drag is gone: a third of the throttle crawls out of a bed, and braking in a bed
-is the tyre's grip there. A wheel spinning beyond 50 % of slip digs a quarter
-deeper, a locked one ploughs at half. Measured (`test_surface.c`): four wheels
-in gravel coast at 0.725 g at 150 km/h and 0.357 g at 10 km/h; best braking in
-gravel is 65 to 80 % of asphalt from 20 to 200 km/h; out of 5 m of gravel from
-rest takes 4.2 s at a third of the throttle, 2.3 s at half, 4.1 s flat.
+load. Under braking, from 4 % of slip the tyre's own force is the furrow's and
+the drag is gone: braking in a bed is the tyre's grip there, and a locked wheel
+ploughs at half on top. Under power the same holds only at crawling speed (in
+full below 3 m/s, gone from 9 m/s), so that a third of the throttle crawls out
+of a bed. At speed a driven wheel ploughs like any other, one spinning beyond
+50 % of slip digs a quarter deeper, and gravel and sand pass only two fifths
+of the tyre's driving force to the car (`drive` in the table; the wheel feels
+the smaller force and spins up). Measured (`test_surface.c`): four wheels in
+gravel coast at 0.726 g at 150 km/h and 0.357 g at 10 km/h; best braking in
+gravel is 64 to 80 % of asphalt from 20 to 200 km/h; with the throttle flat a
+car in gravel loses 0.31 to 0.41 g from 80 to 200 km/h, in sand 0.53 to
+0.58 g; out of 5 m of gravel from rest takes 4.2 s at a third of the throttle,
+2.6 s at half, 4.1 s flat.
+
+**The pit road** is not in the map: the game lays it by the hash of the file,
+which the generator cannot know. The kernel takes it as plain asphalt only
+while pit service is on; otherwise it is the map's grass or soil
+([DRIVING-NEXT §5](DRIVING-NEXT.md)).
 
 ## 7. Wet practice
 

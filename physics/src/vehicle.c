@@ -3180,6 +3180,13 @@ void vehicle_update( b3WorldId world, Vehicle* v, const Road* road, float steer,
 				c->utilization_sum += sBrushPatchEx( w->sigma_x_rel, w->sigma_y_rel, fz, w->t_surf, w->t_core, mu_scale,
 													 v_slip, c->gamma, v->wetness,
 													 front ? t->stiff_front : t->stiff_rear, &fx, &fy, &trail );
+				if ( ( features & SIM_FEATURE_SURFACE ) != 0u && fx > 0.0f && c->surface.digging > 0.0f )
+				{
+					// Loose ground gives way under a driven tyre: part of the
+					// shear throws stones and does not push the car. The wheel
+					// feels the smaller force too, and spins up.
+					fx *= surface_drive( &c->surface, c->ground_speed );
+				}
 				c->fx_sum += fx;
 				c->fy_sum += fy;
 				fx_k[i] = fx;

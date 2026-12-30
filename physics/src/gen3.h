@@ -82,8 +82,8 @@ void car2_motor( Vehicle* v, float steer, float throttle, float brake, uint32_t 
 // ---------------------------------------------------------------------------
 
 // The materials of physics/src/materials.inc, by their number in a track file.
-#define MAT( ident, name, texture, law, grip, wet, rolling, roll_v, dig, dig_v, soft, heat, flags, pic, pic_s, snd,    \
-			 snd_s )                                                                                                   \
+#define MAT( ident, name, texture, law, grip, wet, rolling, roll_v, dig, dig_v, drive, soft, heat, flags, pic, pic_s,   \
+			 snd, snd_s )                                                                                              \
 	SURFACE_MAT_##ident,
 enum
 {
@@ -111,6 +111,7 @@ typedef struct SurfaceContact
 	float roll_v;	   // and N per m/s of patch speed
 	float digging;	   // digging drag, share of a quarter of the car's weight
 	float dig_v;	   // and the same per m/s
+	float drive;	   // share of the tyre's driving force that moves the car, above crawling speed
 	float softness;	   // scale of the tyre spring, 1 on hard ground
 	float heat;		   // times the sliding power that heats the tread
 	float hard;		   // share of the tread on ground that carries a water film
@@ -133,6 +134,9 @@ void surface_plain( SurfaceContact* out );
 // Drag of the material against the patch's motion (N): rolling by load,
 // digging by the car's weight and wheel slip.
 float surface_drag( const SurfaceContact* s, int wheel, float load, float speed, float slip_ratio );
+// Share of a driving force that moves the car on this ground at this patch
+// speed: 1 on firm ground and at crawling speed.
+float surface_drive( const SurfaceContact* s, float speed );
 // SIM_SURFACE_ROAD, _KERB or _GRASS for the older output sim_tire_surface.
 uint32_t surface_old_kind( const SurfaceContact* s );
 // Session values of the file: 0 air and 1 road temperature (deg C), 2 rubber

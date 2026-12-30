@@ -46,15 +46,15 @@ typedef struct Row
 	const char* name;
 	float texture;
 	int law;
-	float grip, wet, rolling, roll_v, dig, dig_v, soft, heat;
+	float grip, wet, rolling, roll_v, dig, dig_v, drive, soft, heat;
 } Row;
 
 #define MAT_HARD 1u
 #define MAT_LINE 2u
 #define MAT_LOOSE 4u
-#define MAT( ident, name, texture, law, grip, wet, rolling, roll_v, dig, dig_v, soft, heat, flags, pic, pic_s, snd,    \
-			 snd_s )                                                                                                   \
-	{ name, texture, law, grip, wet, rolling, roll_v, dig, dig_v, soft, heat },
+#define MAT( ident, name, texture, law, grip, wet, rolling, roll_v, dig, dig_v, drive, soft, heat, flags, pic, pic_s,   \
+			 snd, snd_s )                                                                                              \
+	{ name, texture, law, grip, wet, rolling, roll_v, dig, dig_v, drive, soft, heat },
 static const Row kRow[SURFACE_MATERIAL_COUNT] = {
 #include "materials.inc"
 };
@@ -81,7 +81,8 @@ static void test_table( void )
 			off_road_ok = 0;
 		}
 		if ( !( m->grip >= 0.45f && m->grip <= 1.05f && m->wet >= 0.40f && m->wet <= 1.10f && m->rolling >= 0.0135f &&
-				m->rolling <= 0.10f && m->soft >= 0.70f && m->soft <= 1.0f && m->heat >= 1.0f && m->dig >= 0.0f ) )
+				m->rolling <= 0.10f && m->soft >= 0.70f && m->soft <= 1.0f && m->heat >= 1.0f && m->dig >= 0.0f && m->drive >= 0.3f && m->drive <= 1.0f &&
+				( m->drive == 1.0f || m->dig > 0.0f ) ) )
 		{
 			sane = 0;
 		}
@@ -440,12 +441,20 @@ static void test_contact( void )
 		float coast = surface_drag( &c, 0, 3000.0f, 20.0f, 0.0f );
 		float drive = surface_drag( &c, 0, 3000.0f, 20.0f, 0.12f );
 		float spin = surface_drag( &c, 0, 3000.0f, 20.0f, 1.2f );
+		float hold = surface_drag( &c, 0, 3000.0f, 20.0f, -0.12f );
 		float lock = surface_drag( &c, 0, 3000.0f, 20.0f, -1.0f );
-		printf( "   gravel drag at 3 kN and 20 m/s: rolling free %.0f N, driving %.0f N, spinning %.0f N, locked %.0f N\n",
-				coast, drive, spin, lock );
+		float crawl = surface_drag( &c, 0, 3000.0f, 2.0f, 0.0f ), crawl_drive = surface_drag( &c, 0, 3000.0f, 2.0f, 0.12f );
+		printf( "   gravel drag at 3 kN and 20 m/s: rolling free %.0f N, driving %.0f N, spinning %.0f N, braking %.0f N, "
+				"locked %.0f N; at 2 m/s rolling free %.0f N, driving %.0f N\n",
+				coast, drive, spin, hold, lock, crawl, crawl_drive );
 		CHECK( coast > 700.0f && coast < 760.0f, "gravel digs by the car's weight, not by the wheel load" );
-		CHECK( drive < 0.2f * coast && spin > 1.15f * coast && lock < 0.65f * coast && lock > 0.5f * coast,
-			   "a wheel that drives is free of its furrow, one that spins digs itself in, a locked one ploughs at half" );
+		CHECK( drive == coast && spin > 1.9f * coast, "at speed a driven wheel ploughs like a rolling one, and one that spins digs itself in" );
+		CHECK( crawl_drive < 0.2f * crawl, "at crawling speed a wheel that drives is free of its furrow" );
+		CHECK( hold < 0.2f * coast && lock < 0.65f * coast && lock > 0.5f * coast,
+			   "a braked wheel's grip is its furrow, a locked one ploughs at half" );
+		CHECK( fabsf( surface_drive( &c, 20.0f ) - 0.40f ) < 1e-6f && surface_drive( &c, 2.0f ) == 1.0f && surface_drive( &c, 6.0f ) > 0.69f &&
+				   surface_drive( &c, 6.0f ) < 0.71f,
+			   "two fifths of a driving force move the car in gravel at speed, all of it at crawling speed" );
 		CHECK( surface_drag( &c, 0, 3000.0f, 0.0f, 0.0f ) == 0.0f, "no drag at a standstill" );
 	}
 	AT( -20.0f );
@@ -502,6 +511,10 @@ static void test_contact( void )
 // ---------------------------------------------------------------------------
 
 static int g_steer_left = 1; // sign of a steering input that turns left
+// The straight line the test driver holds, and where the car is put down:
+// z = 200 is the centreline at the start, a smaller z lies left of it.
+static float g_line_z = (float)PAD_RZ;
+static float g_line_drop; // how far the ground there lies below the road (m)
 
 // A brake value above the pedal's range: hold the most slipping wheel at
 // (value - BRAKE_HOLD) per cent of slip.
@@ -517,6 +530,8 @@ typedef struct Drive
 	int ticks;		   // on the test ground
 	float window;	   // the deceleration is taken from `measure` plus to minus this share (0: 3 %)
 	int ramp;		   // hold the entry speed and wind on lock to the left over four seconds
+	int shift;		   // change up on the test ground as well
+	int low;		   // stay in first gear: the same engine braking in every run
 } Drive;
 
 typedef struct Result
@@ -530,6 +545,9 @@ typedef struct Result
 	float lat_max; // largest sideways acceleration (m/s2)
 	uint32_t materials[4];
 	int reached;
+	float v_on, v_end; // speed onto the test ground and at the end of the run (m/s)
+	float seconds;	   // on the test ground
+	float slip_rear;   // mean slip of the rear wheels there
 } Result;
 
 static float heading_of( const SimStateV1* s )
@@ -547,6 +565,10 @@ static Result drive( const Drive* d, double x0 )
 	memset( &r, 0, sizeof r );
 	r.decel = -1.0f;
 	sim_reset();
+	if ( g_line_z != (float)PAD_RZ )
+	{
+		sim_set_grid_pose( 2.0f, sim_state()->pos[1] - g_line_drop + 0.03f, g_line_z, 1.5707963f );
+	}
 	int shift_wait = 0, on = 0, on_ticks = 0;
 	float span = fmaxf( 0.3f, ( d->window > 0.0f ? d->window : 0.03f ) * d->measure );
 	float v_hi = d->measure + span, v_lo = d->measure - span, v_last = 0.0f, t_hi_exact = 0.0f;
@@ -562,12 +584,13 @@ static Result drive( const Drive* d, double x0 )
 		if ( !on && s->pos[0] >= (float)x0 + 3.0f )
 		{
 			on = 1;
+			r.v_on = v;
 		}
 		if ( shift_wait > 0 )
 		{
 			shift_wait--;
 		}
-		else if ( sim_rpm() > 6900.0f && !on )
+		else if ( sim_rpm() > 6900.0f && ( !on || d->shift ) && !d->low )
 		{
 			flags = SIM_FLAG_SHIFT_UP;
 			shift_wait = 100;
@@ -600,7 +623,10 @@ static Result drive( const Drive* d, double x0 )
 			{
 				break;
 			}
-			float psi = heading_of( s ), off = s->pos[2] - (float)PAD_RZ;
+			r.v_end = v;
+			r.seconds = (float)on_ticks / 400.0f;
+			r.slip_rear += ( 0.5f * ( s->wheels[2].slip_ratio + s->wheels[3].slip_ratio ) - r.slip_rear ) / (float)on_ticks;
+			float psi = heading_of( s ), off = s->pos[2] - g_line_z;
 			r.heading_max = fmaxf( r.heading_max, fabsf( psi ) );
 			r.drift_max = fmaxf( r.drift_max, fabsf( off ) );
 			r.yaw_max = fmaxf( r.yaw_max, fabsf( s->ang_vel[1] ) );
@@ -646,7 +672,7 @@ static Result drive( const Drive* d, double x0 )
 		if ( ( d->hold && !d->ramp ) || !on )
 		{
 			// Keep the nose along +x and the car on the line z = 200.
-			const float psi = heading_of( s ), off = s->pos[2] - (float)PAD_RZ; // + = right of the line
+			const float psi = heading_of( s ), off = s->pos[2] - g_line_z; // + = right of the line
 			float want = -2.2f * psi - 0.35f * s->ang_vel[1] * ( g_steer_left ? 1.0f : 1.0f ) + 0.05f * off;
 			want = want > 1.0f ? 1.0f : ( want < -1.0f ? -1.0f : want );
 			if ( on )
@@ -697,7 +723,9 @@ static Result on_material( uint8_t left, uint8_t right, int split, const Drive* 
 static float coast_g( uint8_t material, float kmh, float* load )
 {
 	float v = kmh / 3.6f;
-	Drive d = { v + fmaxf( 1.2f, 0.07f * v ), 0u, 0u, v, 1, 6000 };
+	// Onto the ground well above the speed of the measurement: a driven wheel
+	// that arrives under power needs a moment to settle.
+	Drive d = { v + fmaxf( 2.5f, 0.12f * v ), 0u, 0u, v, 1, 6000 };
 	Result r = on_material( material, material, 0, &d );
 	if ( load != NULL )
 	{
@@ -809,6 +837,20 @@ static void test_two_wheels( void )
 	}
 	CHECK( all, "two wheels in the gravel up to 150 km/h: the steering holds the car inside full lock" );
 
+	// The same with the foot down: the wheel in the bed spins and digs, the
+	// one on the road drives.
+	int power = 1;
+	for ( float kmh = 80.0f; kmh <= 160.0f; kmh += 80.0f )
+	{
+		Drive d = { kmh / 3.6f, 0u, 65535u, 500.0f, 1, 800, 0.0f, 0, 1 };
+		Result r = on_material( SURFACE_MAT_ASPHALT, SURFACE_MAT_GRAVEL, 1, &d );
+		printf( "   right wheels in the gravel from %.0f km/h, 2 s of full throttle: heading within %.1f deg, %.2f m off the line, "
+				"%.0f %% of full lock, %.0f to %.0f km/h\n",
+				kmh, r.heading_max * 57.2958f, r.drift_max, 100.0f * r.steer_max, 3.6f * r.v_on, 3.6f * r.v_end );
+		power &= r.heading_max < 0.20f && r.drift_max < 1.5f && r.steer_max < 0.6f;
+	}
+	CHECK( power, "two wheels in the gravel at full throttle: the steering holds the car within 11.5 degrees on 60 % of the lock" );
+
 	// Nobody steering: the car is pulled toward the gravel, and does not spin.
 	Drive loose = { 150.0f / 3.6f + 1.0f, 0u, 0u, 20.0f, 0, 800 };
 	Result r = on_material( SURFACE_MAT_ASPHALT, SURFACE_MAT_GRAVEL, 1, &loose );
@@ -910,8 +952,279 @@ static void test_runoff( void )
 	CHECK( ordered, "cornering at 120 km/h follows the grip of the table within 9 points" );
 }
 
+// Under power on loose ground. Net thrust in soil is the shear of the tyre
+// minus the furrow it ploughs: a driver who keeps the foot down in a bed must
+// still lose speed.
+// What a car in gravel or sand must lose at least, in g, at full and at half
+// throttle [C].
+static const float POWER_LOSS_G[2] = { 0.10f, 0.10f };
+
+static float power_g( uint8_t material, float kmh, uint32_t throttle, Result* out )
+{
+	Drive d = { kmh / 3.6f, 0u, throttle, 500.0f, 1, 800, 0.0f, 0, 1 };
+	Result r = on_material( material, material, 0, &d );
+	if ( out != NULL )
+	{
+		*out = r;
+	}
+	// + = the car lost speed
+	return r.seconds > 0.0f ? ( r.v_on - r.v_end ) / ( r.seconds * G ) : -100.0f;
+}
+
+static void test_power( void )
+{
+	static const uint8_t mats[] = { SURFACE_MAT_ASPHALT, SURFACE_MAT_GRASS, SURFACE_MAT_DIRT, SURFACE_MAT_GRAVEL, SURFACE_MAT_SAND };
+	static const float speeds[] = { 80.0f, 120.0f, 150.0f, 200.0f };
+	static const uint32_t feet[] = { 65535u, 32768u };
+	int loses = 1, below_grass = 1, no_gift = 1;
+	for ( int f = 0; f < 2; ++f )
+	{
+		printf( "   %s throttle for 2 s, loss of speed in g (- = the car gains), in brackets the mean slip of the rear wheels\n",
+				f == 0 ? "full" : "half" );
+		printf( "   %-8s", "km/h" );
+		for ( int m = 0; m < 5; ++m )
+		{
+			printf( "  %-14s", kRow[mats[m]].name );
+		}
+		printf( "\n" );
+		for ( int k = 0; k < 4; ++k )
+		{
+			float g[5];
+			printf( "   %-8.0f", speeds[k] );
+			for ( int m = 0; m < 5; ++m )
+			{
+				Result r;
+				g[m] = power_g( mats[m], speeds[k], feet[f], &r );
+				printf( "  %+.3f (%4.2f) ", g[m], r.slip_rear );
+			}
+			printf( "\n" );
+			loses &= g[3] >= POWER_LOSS_G[f] && g[4] >= POWER_LOSS_G[f];
+			// At 200 km/h with half the throttle the car is all but coasting,
+			// and today's grass drags harder there than a bed does (its 12 N
+			// per m/s and wheel, from version 2).
+			if ( f == 0 || speeds[k] <= 150.0f )
+			{
+				below_grass &= g[3] > g[1] + 0.05f && g[4] > g[1] + 0.05f;
+			}
+			no_gift &= g[1] > g[0] && g[2] > g[0];
+		}
+	}
+	CHECK( loses, "gravel and sand: the car loses speed at full and at half throttle from 80 to 200 km/h" );
+	CHECK( below_grass, "gravel and sand slow a car under power more than grass does (half throttle: up to 150 km/h)" );
+	CHECK( no_gift, "grass and soil never drive better than the road" );
+}
+
+// ---------------------------------------------------------------------------
+// 5. A road of normal width: shoulder, outer ground, a limit of its own on
+//    each side
+// ---------------------------------------------------------------------------
+//
+// The pad above is a road 240 m wide, so nothing driven on it reaches the
+// shoulder or leaves the corridor. This one is 12 m wide and almost straight
+// (an ellipse 8 km long): asphalt to 6 m, a shoulder to 14 m where the bands
+// end (it slopes away from the road at 15 %), the outer ground grid beyond. Everything off the road is paved run-off
+// up to `x0` along the straight, so that the car can reach its speed there,
+// and the test ground from x0 on.
+
+#define LANE_RX 4000.0
+#define LANE_SAMPLES 8192u
+#define LANE_HALF 6.0f
+#define LANE_BANDS 14.0f
+// The collision mesh lies under the road alone: beside it the ground is the
+// kernel's own shoulder, which falls 1.2 m over its 8 m, and the plain beyond.
+#define LANE_MESH 5.0f
+
+typedef struct Lane
+{
+	uint8_t left, right, outer; // shoulder left and right, outer ground, from x0 on
+	uint8_t road;				// and the road itself there
+	float limit_l, limit_r;		// track limit on each side (m from the centreline)
+	double x0;
+} Lane;
+
+static Blob lane_track( const Lane* L )
+{
+	const uint32_t nx = 1100, nz = 90; // cells of 8 m
+	size_t v1_len = 0;
+	uint8_t* v1 = make_test_track_ex( &v1_len, (float)LANE_RX, (float)PAD_RZ, LANE_SAMPLES, 2.0f * LANE_HALF, LANE_MESH );
+	size_t cap = v1_len + 12 + 8 + 16 + 16 + (size_t)LANE_SAMPLES * ( 12 + 3 * 4 ) + nx * nz + 4;
+	Blob b = { (uint8_t*)calloc( 1, cap ), 0 };
+	memcpy( b.p, v1, v1_len );
+	free( v1 );
+	b.p[4] = 3;
+	uint8_t* p = b.p + v1_len;
+	put32( p, 0 ); // prop count
+	put32( p + 4, SRF1 );
+	uint8_t* body = p + 12;
+	p = body;
+	put16( p, 2 );
+	put16( p + 2, 1 );
+	put32( p + 4, SIM_FEATURE_SURFACE );
+	p += 8;
+	put16( p, 250 );
+	put16( p + 2, 300 );
+	p[4] = 128;
+	put32( p + 8, LANE_SAMPLES );
+	put32( p + 12, 0 );
+	p += 16;
+	putf( p, -4400.0f );
+	putf( p + 4, -360.0f );
+	put16( p + 8, (int)nx );
+	put16( p + 10, (int)nz );
+	put16( p + 12, 800 );
+	p += 16;
+	uint32_t from = (uint32_t)lround( asin( L->x0 / LANE_RX ) / ( 2.0 * 3.14159265358979323846 ) * (double)LANE_SAMPLES );
+	uint32_t to = (uint32_t)lround( asin( ( L->x0 + 600.0 ) / LANE_RX ) / ( 2.0 * 3.14159265358979323846 ) * (double)LANE_SAMPLES );
+	for ( uint32_t i = 0; i < LANE_SAMPLES; ++i )
+	{
+		int test = i >= from && i < to;
+		p[0] = 3;
+		put16( p + 2, (int)( LANE_BANDS * 100.0f ) );
+		put16( p + 4, (int)lroundf( L->limit_l * 100.0f ) );
+		put16( p + 6, (int)lroundf( L->limit_r * 100.0f ) );
+		put16( p + 12, (int)( LANE_HALF * 100.0f ) );
+		p[14] = test ? L->left : SURFACE_MAT_RUNOFF;
+		put16( p + 16, (int)( -LANE_HALF * 100.0f ) );
+		p[18] = test ? L->road : SURFACE_MAT_ASPHALT;
+		put16( p + 20, (int)( -LANE_BANDS * 100.0f ) );
+		p[22] = test ? L->right : SURFACE_MAT_RUNOFF;
+		p += 24;
+	}
+	for ( uint32_t iz = 0; iz < nz; ++iz )
+	{
+		for ( uint32_t ix = 0; ix < nx; ++ix )
+		{
+			double cx = -4400.0 + 8.0 * ( (double)ix + 0.5 ), cz = -360.0 + 8.0 * ( (double)iz + 0.5 );
+			p[iz * nx + ix] = cz > 0.0 && cx >= L->x0 && cx < L->x0 + 600.0 ? L->outer : SURFACE_MAT_RUNOFF;
+		}
+	}
+	p += ( nx * nz + 3u ) & ~3u;
+	put32( body - 4, (uint32_t)( p - body ) );
+	b.len = (size_t)( p - b.p );
+	return b;
+}
+
+// A run on the lane with the car's middle `lateral` metres left of the
+// centreline at the start.
+static Result on_lane( const Lane* L, float lateral, const Drive* d )
+{
+	Blob b = lane_track( L );
+	Result r;
+	memset( &r, 0, sizeof r );
+	if ( load( b ) == 0 )
+	{
+		float out = fabsf( lateral ) - LANE_HALF;
+		g_line_z = (float)PAD_RZ - lateral;
+		g_line_drop = out <= 0.0f ? 0.0f : ( out < 8.0f ? 0.025f + 1.175f * out / 8.0f : 1.35f );
+		r = drive( d, L->x0 );
+		g_line_z = (float)PAD_RZ;
+		g_line_drop = 0.0f;
+	}
+	else
+	{
+		printf( "   (the lane did not load)\n" );
+	}
+	free( b.p );
+	return r;
+}
+
+static int all_on( const Result* r, uint8_t material )
+{
+	return r->materials[0] == material && r->materials[1] == material && r->materials[2] == material && r->materials[3] == material;
+}
+
+// Coasting at 50 km/h and braking with locked wheels from 50 km/h with all four
+// wheels `lateral` metres left of the centreline, in g. First gear throughout.
+static void lane_run( uint8_t road, uint8_t shoulder, uint8_t outer, float lateral, uint8_t expect, float* coast, float* load_n,
+					  float* brake )
+{
+	const float v = 50.0f / 3.6f;
+	Lane L = { shoulder, shoulder, outer, road, LANE_HALF, LANE_HALF, 160.0 };
+	Drive c = { v + 2.5f, 0u, 0u, v, 1, 6000, 0.0f, 0, 0, 1 };
+	Result r = on_lane( &L, lateral, &c );
+	*coast = r.reached && r.decel > 0.0f && all_on( &r, expect ) ? r.decel / G : -1.0f;
+	*load_n = r.load;
+	Drive b = { v + 6.0f, 65535u, 0u, v, 1, 3000, 0.10f, 0, 0, 1 };
+	r = on_lane( &L, lateral, &b );
+	*brake = r.reached && r.decel > 0.0f && all_on( &r, expect ) ? r.decel / G : -1.0f;
+}
+
+static void test_lane( void )
+{
+	// On the road itself, for comparison.
+	float road_coast, road_load, road_brake, coast, load_n, brake;
+	lane_run( SURFACE_MAT_ASPHALT, SURFACE_MAT_RUNOFF, SURFACE_MAT_RUNOFF, 0.0f, SURFACE_MAT_ASPHALT, &road_coast, &road_load,
+			  &road_brake );
+	printf( "   on the road of the lane: coasting %.3f g at 50 km/h, locked wheels %.2f g\n", road_coast, road_brake );
+	CHECK( road_coast > 0.05f && road_brake > 0.9f, "the lane's road gives a coast-down and a braking figure" );
+
+	// The same ground laid as the road, on the shoulder (10 m out) and off
+	// the corridor (25 m out) must drag as the table says and hold the tyre
+	// alike. Shoulder and plain are rough (their height is version 2's), so
+	// the grip is taken with locked wheels, which do not care.
+	static const uint8_t mats[] = { SURFACE_MAT_RUNOFF, SURFACE_MAT_TURF, SURFACE_MAT_GRASS, SURFACE_MAT_GRAVEL };
+	int drag_ok = 1, grip_ok = 1, free_ok = 1;
+	for ( int k = 0; k < 4; ++k )
+	{
+		const Row* row = &kRow[mats[k]];
+		float as_road = 0.0f;
+		for ( int where = 0; where < 3; ++where )
+		{
+			float lateral = where == 0 ? 0.0f : ( where == 1 ? 10.0f : 25.0f ), v = 50.0f / 3.6f;
+			lane_run( where == 0 ? mats[k] : SURFACE_MAT_ASPHALT, where == 1 ? mats[k] : SURFACE_MAT_RUNOFF,
+					  where == 2 ? mats[k] : SURFACE_MAT_RUNOFF, lateral, mats[k], &coast, &load_n, &brake );
+			float own = road_coast +
+						( ( row->rolling - 0.0135f ) * load_n + 4.0f * row->roll_v * v + ( row->dig + row->dig_v * v ) * CAR_WEIGHT ) /
+							CAR_WEIGHT;
+			if ( where == 0 )
+			{
+				as_road = brake;
+			}
+			printf( "   %-8s %s: coasting %.3f g (its own figure %.3f), locked wheels %.2f g (%.0f %% of the same ground as road)\n",
+					row->name, where == 0 ? "laid as the road          " : ( where == 1 ? "on the shoulder, 10 m out " : "off the corridor, 25 m out" ),
+					coast, own, brake, 100.0f * brake / as_road );
+			drag_ok &= coast > 0.0f && fabsf( coast - own ) <= 0.10f * own;
+			if ( mats[k] == SURFACE_MAT_RUNOFF )
+			{
+				// No drag of its own: nothing of version 2's verge may be left beside it.
+				free_ok &= fabsf( coast - road_coast ) <= 0.04f * road_coast;
+			}
+			grip_ok &= brake > 0.0f && as_road > 0.0f && fabsf( brake / as_road - 1.0f ) < 0.10f;
+		}
+	}
+	CHECK( drag_ok, "road, shoulder and outer ground coast within 10 % of the material's own figure" );
+	CHECK( free_ok, "paved run-off beside the road and off the corridor drags like the road: version 2's verge is not counted beside the map" );
+	CHECK( grip_ok, "a material holds a sliding tyre alike as road, as shoulder and as outer ground, within 10 %" );
+
+	// A limit of its own on each side: 7 m on the left, 10 m on the right.
+	Lane L = { SURFACE_MAT_RUNOFF, SURFACE_MAT_RUNOFF, SURFACE_MAT_RUNOFF, SURFACE_MAT_ASPHALT, 7.0f, 10.0f, 160.0 };
+	Blob b = lane_track( &L );
+	CHECK( load( b ) == 0, "a lane with its limit 7 m to the left and 10 m to the right loads" );
+	float y = sim_state()->pos[1];
+	static const float lateral[4] = { 8.5f, -8.5f, -11.5f, 11.5f };
+	static const int beyond[4] = { 1, 0, 1, 1 };
+	int sides = 1;
+	for ( int k = 0; k < 4; ++k )
+	{
+		uint32_t status = 0;
+		sim_reset();
+		sim_set_grid_pose( 20.0f, y, (float)PAD_RZ - lateral[k], 1.5707963f );
+		for ( int t = 0; t < 700; ++t )
+		{
+			status |= sim_step( 0, 20000u, 0, 0u );
+		}
+		int got = ( status & SIM_STATUS_LIMITS ) != 0u;
+		printf( "   all four wheels %.1f m %s of the centreline: %s\n", fabsf( lateral[k] ), lateral[k] > 0.0f ? "left" : "right",
+				got ? "beyond the limit" : "inside" );
+		sides &= got == beyond[k];
+	}
+	CHECK( sides, "each side's limit voids the lap at its own distance" );
+	free( b.p );
+}
+
 static void test_limit( void )
 {
+
 	// The limit of the file at 5 m on both sides of a road 240 m wide.
 	Layout L = kPlain;
 	L.limit = 5.0f;
@@ -1001,6 +1314,8 @@ int main( void )
 	test_two_wheels();
 	test_out_of_gravel();
 	test_runoff();
+	test_power();
+	test_lane();
 	test_limit();
 	test_determinism();
 	printf( g_fail ? "\n%d check(s) FAILED\n" : "\nall surface checks passed\n", g_fail );

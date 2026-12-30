@@ -37,15 +37,15 @@ static int g_rows, g_moved, g_pair_bad;
 static float g_ground = 1.0f;
 
 // The names of the materials, for the first column of B16.
-#define MAT( ident, name, texture, law, grip, wet, rolling, roll_v, dig, dig_v, soft, heat, flags, pic, pic_s, snd,    \
-			 snd_s )                                                                                                   \
+#define MAT( ident, name, texture, law, grip, wet, rolling, roll_v, dig, dig_v, drive, soft, heat, flags, pic, pic_s,   \
+			 snd, snd_s )                                                                                              \
 	name,
 static const char* const kMaterialName[SURFACE_MATERIAL_COUNT] = {
 #include "../src/materials.inc"
 };
 #undef MAT
-#define MAT( ident, name, texture, law, grip, wet, rolling, roll_v, dig, dig_v, soft, heat, flags, pic, pic_s, snd,    \
-			 snd_s )                                                                                                   \
+#define MAT( ident, name, texture, law, grip, wet, rolling, roll_v, dig, dig_v, drive, soft, heat, flags, pic, pic_s,   \
+			 snd, snd_s )                                                                                              \
 	texture,
 static const float kMaterialTexture[SURFACE_MATERIAL_COUNT] = {
 #include "../src/materials.inc"

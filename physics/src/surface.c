@@ -23,13 +23,13 @@
 
 typedef struct Material
 {
-	float grip, wet, rolling, roll_v, dig, dig_v, soft, heat;
+	float grip, wet, rolling, roll_v, dig, dig_v, drive, soft, heat;
 	uint32_t flags;
 } Material;
 
-#define MAT( ident, name, texture, law, grip, wet, rolling, roll_v, dig, dig_v, soft, heat, flags, pic, pic_s, snd,    \
-			 snd_s )                                                                                                   \
-	{ grip, wet, rolling, roll_v, dig, dig_v, soft, heat, flags },
+#define MAT( ident, name, texture, law, grip, wet, rolling, roll_v, dig, dig_v, drive, soft, heat, flags, pic, pic_s,   \
+			 snd, snd_s )                                                                                              \
+	{ grip, wet, rolling, roll_v, dig, dig_v, drive, soft, heat, flags },
 static const Material kMaterial[SURFACE_MATERIAL_COUNT] = {
 #include "materials.inc"
 };
@@ -42,6 +42,10 @@ static const Material kMaterial[SURFACE_MATERIAL_COUNT] = {
 // A quarter of the car's weight (N): digging drag is a share of it, not of
 // the wheel load, which the downforce more than doubles at speed.
 #define SURFACE_QUARTER_WEIGHT ( 0.25f * 800.0f * 9.81f )
+// Patch speed over the ground (m/s) up to which a driven wheel in a bed is
+// treated as crawling out, and from which it is treated as a car at speed.
+#define SURFACE_CRAWL 3.0f
+#define SURFACE_SPEED_FULL 9.0f
 #define SURFACE_SESSION_BYTES 16u
 #define SURFACE_GRID_BYTES 16u
 #define SURFACE_SAMPLE_BYTES 12u
@@ -240,6 +244,7 @@ static void sAdd( SurfaceContact* out, uint32_t material, float w )
 	out->roll_v += w * m->roll_v;
 	out->digging += w * m->dig;
 	out->dig_v += w * m->dig_v;
+	out->drive += w * m->drive;
 	out->softness += w * m->soft;
 	out->heat += w * m->heat;
 	out->hard += ( m->flags & MAT_HARD ) != 0u ? w : 0.0f;
@@ -367,19 +372,38 @@ void surface_contact( const Road* r, const RoadQuery* q, int wheel, float speed,
 	out->mu = grip_combine( &g );
 }
 
+// 0 at crawling speed, 1 from SURFACE_SPEED_FULL on: how far the rules of a
+// car at speed hold over those that let a stuck car crawl out of a bed.
+static float sAtSpeed( float speed )
+{
+	float u = ( speed - SURFACE_CRAWL ) * ( 1.0f / ( SURFACE_SPEED_FULL - SURFACE_CRAWL ) );
+	return u < 0.0f ? 0.0f : ( u > 1.0f ? 1.0f : u );
+}
+
+float surface_drive( const SurfaceContact* s, float speed )
+{
+	return 1.0f - ( 1.0f - s->drive ) * sAtSpeed( speed );
+}
+
 float surface_drag( const SurfaceContact* s, int wheel, float load, float speed, float slip_ratio )
 {
 	(void)wheel;
 	// Rolling: by load, above the tyre's own loss, and by speed (long grass).
 	float rolling = s->rolling - SURFACE_TYRE_ROLLING;
 	float force = ( rolling > 0.0f ? rolling * load : 0.0f ) + s->roll_v * speed;
-	// Digging: a rolling wheel ploughs a furrow by the car's weight. Once the
-	// tyre itself pushes or holds against the ground (4 % of slip either
-	// way) that force is the furrow's, and is not counted beside it: a third
-	// of the throttle crawls out, and braking in a bed is the tyre's grip
-	// alone. A wheel that spins wildly digs itself in by a quarter more. A
-	// locked one ploughs at half: the other half of its furrow is already in
-	// the friction of the sliding tyre.
+	// Digging: a rolling wheel ploughs a furrow by the car's weight.
+	//
+	// Braking: once the tyre holds against the ground (4 % of slip) that
+	// force is the furrow's and is not counted beside it, so braking in a bed
+	// is the tyre's grip alone. A locked wheel ploughs at half: the other
+	// half of its furrow is already in the friction of the sliding tyre.
+	//
+	// Driving: at speed the driven wheel ploughs like any other, and its
+	// thrust is what is left of the shear after the furrow (the material's
+	// `drive`, surface_drive). Only at crawling speed is the furrow taken as
+	// paid by the tyre's push from 4 % of slip, so that a stuck car gets out
+	// on a third of the throttle. A wheel that spins wildly digs itself in
+	// by a quarter more, at any speed.
 	float dig = s->digging + s->dig_v * speed;
 	if ( dig > 0.0f )
 	{
@@ -388,6 +412,10 @@ float surface_drag( const SurfaceContact* s, int wheel, float load, float speed,
 		float deep = ( slip - 0.5f ) * 2.0f;
 		held = held > 1.0f ? 1.0f : held;
 		deep = deep < 0.0f ? 0.0f : ( deep > 1.0f ? 1.0f : deep );
+		if ( slip_ratio > 0.0f )
+		{
+			held *= 1.0f - sAtSpeed( speed );
+		}
 		force += SURFACE_QUARTER_WEIGHT * dig * ( 1.0f - held + ( slip_ratio > 0.0f ? 1.25f : 0.5f ) * deep );
 	}
 	// As the tyre's own loss: nothing at a standstill.

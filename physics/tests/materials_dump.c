@@ -23,7 +23,7 @@ typedef struct Row
 	const char* name;
 	float texture;
 	int law;
-	float grip, wet, rolling, roll_v, dig, dig_v, soft, heat;
+	float grip, wet, rolling, roll_v, dig, dig_v, drive, soft, heat;
 	unsigned flags;
 	const char* picture;
 	int picture_stand_in;
@@ -31,9 +31,9 @@ typedef struct Row
 	int sound_stand_in;
 } Row;
 
-#define MAT( ident, name, texture, law, grip, wet, rolling, roll_v, dig, dig_v, soft, heat, flags, pic, pic_s, snd,    \
-			 snd_s )                                                                                                   \
-	{ name, texture, law, grip, wet, rolling, roll_v, dig, dig_v, soft, heat, flags, pic, pic_s, snd, snd_s },
+#define MAT( ident, name, texture, law, grip, wet, rolling, roll_v, dig, dig_v, drive, soft, heat, flags, pic, pic_s,   \
+			 snd, snd_s )                                                                                              \
+	{ name, texture, law, grip, wet, rolling, roll_v, dig, dig_v, drive, soft, heat, flags, pic, pic_s, snd, snd_s },
 static const Row kRow[SURFACE_MATERIAL_COUNT] = {
 #include "materials.inc"
 };
@@ -90,10 +90,10 @@ static void build( int js )
 	{
 		const Row* m = &kRow[i];
 		out( "    { \"id\": %d, \"name\": \"%s\", \"texture\": %s, \"law\": %s, \"grip\": %s, \"wet\": %s, \"rolling\": %s, "
-			 "\"rollV\": %s,\n      \"dig\": %s, \"digV\": %s, \"soft\": %s, \"heat\": %s, \"hard\": %s, \"line\": %s, "
+			 "\"rollV\": %s,\n      \"dig\": %s, \"digV\": %s, \"drive\": %s, \"soft\": %s, \"heat\": %s, \"hard\": %s, \"line\": %s, "
 			 "\"loose\": %s,\n      \"picture\": \"%s\", \"pictureStandIn\": %s, \"sound\": [",
 			 i, m->name, num( m->texture ), m->law ? "true" : "false", num( m->grip ), num( m->wet ), num( m->rolling ),
-			 num( m->roll_v ), num( m->dig ), num( m->dig_v ), num( m->soft ), num( m->heat ),
+			 num( m->roll_v ), num( m->dig ), num( m->dig_v ), num( m->drive ), num( m->soft ), num( m->heat ),
 			 ( m->flags & MAT_HARD ) ? "true" : "false", ( m->flags & MAT_LINE ) ? "true" : "false",
 			 ( m->flags & MAT_LOOSE ) ? "true" : "false", m->picture, m->picture_stand_in ? "true" : "false" );
 		// One sound, or one per kind of kerb.
