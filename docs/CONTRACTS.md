@@ -105,7 +105,12 @@ sim_set_compound(c: u32)                  // 0 soft, 1 medium, 2 hard
 sim_set_wear(rate: f32)                   // 0 none, 1 normal, 2 twice that
 sim_tire_wear(wheel: u32) -> f32          // 0 new .. 1 worn out
 sim_tire_flat(wheel: u32) -> f32          // flat spot, 0..1
-sim_tire_surface(wheel: u32) -> u32       // 0 road, 1 kerb, 2 grass
+sim_tire_surface(wheel: u32) -> u32       // 0 road, 1 kerb, 2 grass (on a surface map: by material)
+sim_tire_material(wheel: u32) -> u32      // ABI 1.12: on a track with a surface map (§8), bits 0-7
+                                          // the material's number in physics/src/materials.inc,
+                                          // bits 8-15 the band's own byte (the kind of a kerb).
+                                          // 0 = bedded-in asphalt, also on every other track.
+                                          // Output only, outside the state hash
 sim_limits(which: u32) -> u32             // excursions this lap, longest one, the one
                                           // under way (both in ticks), all since reset
 sim_brake_temp(wheel: u32) -> f32         // rotor temperature (°C; 25 if unavailable)
@@ -568,16 +573,61 @@ runs past the file, and a second `SRF1` give `SIM_ERR_BAD_CHUNK` (−7).
 `SRF1` (0x31465253) is the surface chunk:
 
 ```
-format   u16   1
-edition  u16   materials table edition, 0 while there is no table
+format   u16   1: the header alone. 2: the surface map follows
+edition  u16   edition of the materials table the map was made for: 0 with format 1, 1 with format 2
 features u32   feature bits
-…              the surface map (docs/DRIVING-NEXT.md §5). Format 1 has nothing here.
 ```
+
+Format 2 continues with the surface map (docs/DRIVING-NEXT.md §5; written by
+`trackgen/surface_map.py`, read by `physics/src/surface.c` and
+`worker/public/js/surface-map.js`). Lengths in centimetres from the centreline,
+positive to the left, unless said otherwise:
+
+```
+session   16 bytes
+  air      i16   air temperature, 0.1 °C
+  road     i16   road temperature, 0.1 °C
+  rubber   u8    session level of rubber, 0..255
+  dust     u8    session level of dust, 0..255
+  weather  u8    0 (a timeline is package 9's)
+  reserved u8    0
+  samples  u32   must equal the track's sample count
+  things   u32   single bumps and covers behind the cells; 0 unless bit 4 is set
+ground    16 bytes: the outer ground
+  x0, z0   f32   world position of the corner of cell (0, 0), m
+  nx, nz   u16   cells along x and z, nx · nz at most 4096²
+  cell     u16   side of a cell, cm (at least 50; the generator writes 200)
+  reserved u16   0
+per sample, 12 bytes and its bands:
+  bands    u8    1..16
+  reserved u8    0
+  left     i16   where the first band begins
+  limit_l  i16   track limit on the left, > 0, at most `left`
+  limit_r  i16   track limit on the right, > 0, as a distance
+  crown    i16   0.1 mm (stored; the relief of package 4 reads it)
+  reserved u16   0
+  bands × { right i16, material u8, parameter u8 }
+                 from left to right: each band runs from the right edge of the one
+                 before it (the first from `left`) to its own `right`, at least 1 cm.
+                 The last must reach -limit_r. `parameter` is the kind of a kerb:
+                 0 flat painted, 1 ramp with teeth, 2 sunk rumble strip, 3 sausage
+cells     nx · nz bytes, one material each, row by row along x; padded with zeros to 4
+things    things × 16 bytes (none read before package 4)
+```
+
+Under each tyre the kernel takes the bands of the nearer sample and blends the
+materials over the 23 cm of the tread. Beyond the bands, and off the corridor of
+the road, it reads the outer ground: four cells weighted by distance. The
+materials, their numbers and names are `physics/src/materials.inc`; the build
+writes the table to `trackgen/materials.json` and `worker/public/js/materials.js`
+and the test `materials` fails when a copy differs. A lap is off the track when
+all four wheels are beyond `limit_l` or `limit_r` (§1.3 for how long); the pit
+lane is exempt as before.
 
 | Bit | Feature | Kernel has it |
 |---|---|---|
 | 0 | live controls (§2) | yes |
-| 1 | surface map, materials, track limit from the file | no |
+| 1 | surface map, materials, track limit from the file (needs format 2) | yes |
 | 2 | energy rule, brake migration | no |
 | 3 | tyre pressure, tread zones and layers | no |
 | 4 | kerb kinds, relief by material | no |
@@ -588,16 +638,28 @@ features u32   feature bits
 
 Kernel: a file that asks for a bit the kernel has not built, or names another
 materials edition, is refused with `SIM_ERR_BAD_FEATURES` (−8), so a bit never
-means two things; another `format`, or bytes behind the header of format 1,
-give `SIM_ERR_BAD_CHUNK`. Without an `SRF1` chunk the track has no features.
+means two things; bit 1 with format 1 is refused the same way. Another `format`,
+bytes behind the header of format 1, and a map of format 2 that is cut short,
+names a material the table does not have, has bands that do not run from left
+to right or do not reach both limits, give `SIM_ERR_BAD_CHUNK`
+(`physics/tests/test_surface.c`). Without an `SRF1` chunk the track has no features.
 **A version 3 track with every feature bit off drives tick for tick, hash for
 hash, like the same bytes marked version 2** (`physics/tests/test_gen3_gate.c`).
 Versions 1 and 2 parse and drive exactly as before: bytes behind the props of
 a version 2 file stay unread, chunk or not. `sim_features()` returns the bits.
 
-Not done yet: `pack_track.py` writes versions 1 and 2 only, and the JavaScript
-readers (`track.js`, `world-colliders.js`) refuse version 3. Until they read
-it, no version 3 circuit can be played or refereed with its world objects.
+`pack_track.py` writes version 3 for a track that asks for it
+(`"surface": {"features": [...]}`), with `TRX1` in front of `SRF1`, and
+`surface_map.py upgrade` turns a version 2 file into version 3 without touching
+its other bytes. The JavaScript readers (`track.js`, `world-colliders.js`), the
+track gate and the referee read version 3: they find `TRX1` by walking the
+chunks. A file without `TRX1` takes its landscape from the hash of its bytes,
+and version 3 is another file: the generator therefore writes a `TRX1` of
+`{"v":1,"biome":…}` into such a file, with the landscape its version 2 bytes
+had. The world beside the road is seeded by the file's hash as before, so a
+version 3 file has its own scenery, the same in the game and at the referee.
+No live circuit is version 3: the generator writes it only with
+`APEX_TRACK_VERSION=3`.
 
 ## 9. Versioning
 

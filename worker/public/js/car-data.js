@@ -5,7 +5,7 @@
 // warm new tyres. Read them through the functions at the end (no allocation).
 
 /** SHA-256 of the kernel these numbers were measured in. */
-export const KERNEL = "e6f79146de9175f0699947d6e8a3d5b818b57315df7523de46b674a00339df74";
+export const KERNEL = "d9061ec5e9a2fcdcabe106f3e10e0925120ba7ae47b66c10165e2740d6c4e764";
 export const SPEED_STEP = 5;
 
 export const CAR = Object.freeze({

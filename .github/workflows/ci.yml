@@ -170,3 +170,5 @@ jobs:
         run: python trackgen/test_quality.py
       - name: Designer circuit tests
         run: python trackgen/test_designer.py
+      - name: Surface map tests
+        run: python trackgen/test_surface_map.py

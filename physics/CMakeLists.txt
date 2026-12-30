@@ -162,6 +162,12 @@ target_include_directories(test_surface PRIVATE src)
 set_target_properties(test_surface PROPERTIES C_STANDARD 17 C_STANDARD_REQUIRED YES)
 add_test(NAME surface COMMAND test_surface)
 
+# Replays tick records on a track file and prints the state hashes, for
+# tools/native-agree.mjs: native against wasm on a surface track.
+add_executable(harness_replay tests/harness_replay.c)
+target_link_libraries(harness_replay PRIVATE sim)
+set_target_properties(harness_replay PROPERTIES C_STANDARD 17 C_STANDARD_REQUIRED YES)
+
 # The table of materials as the game and the generator read it. After a change
 # of src/materials.inc write both copies again:
 #   materials_dump > ../trackgen/materials.json
