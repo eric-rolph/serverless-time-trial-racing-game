@@ -49,8 +49,8 @@ const NONE = [0, 0, 0, 0, 0];
  */
 export const SHAPES = Object.freeze({
   valenza: { house: "needle nose on the wing, long undercut, three-cornered intake", nose: [0.78, -0.012, 0], wingLe: NONE, wingTe: [0, 0.030, 0.045, 0.012, -0.016], plate: [0.016, 0.024],
-    podOut: [0.020, 0.020, 0.030, 0.070, 0.030], podTop: [0.030, 0.020, 0.010, 0, -0.010], podLow: [0.050, 0.090, 0.110, 0.080, 0.020], tilt: NONE, tuck: [0.04, 0.10, 0.13, 0.10, 0.03], lip: [0, 0.06],
-    cover: [0.90, 0.84, 0.88, 1], fin: [0, 0.010, 0.015, 0.015, 0.010], air: [0.86, 0.94, 0.55], rear: [0.020, 0], boards: 1, mirror: "wing" },
+    podOut: [0.010, 0.010, 0.020, 0.030, 0.010], podTop: [0.020, 0.010, -0.005, -0.022, -0.012], podLow: [0.050, 0.090, 0.110, 0.080, 0.020], tilt: NONE, tuck: [0.04, 0.10, 0.13, 0.10, 0.03], lip: [0, 0.06],
+    cover: [0.90, 0.84, 0.88, 1], fin: [0, 0.005, 0.010, 0.010, 0.010], air: [0.82, 0.94, 0.50], rear: [0.020, 0], boards: 1, mirror: "wing" },
   kronos: { house: "short high nose, deck level to the rear wheels", nose: [1.10, 0.060, 0.130], wingLe: [0, 0.010, 0, 0, 0], wingTe: [0, -0.008, 0.016, 0.030, 0.016], plate: [0, 0],
     podOut: [0.020, 0.010, 0.020, 0.080, 0.070], podTop: [0.040, 0.040, 0.060, 0.100, 0.090], podLow: [0.070, 0.090, 0.100, 0.090, 0.040], tilt: NONE, tuck: [0.04, 0.08, 0.10, 0.09, 0.03], lip: [0, 0.02],
     cover: [0.90, 0.86, 0.88, 1], fin: [0, 0.040, 0.080, 0.100, 0.090], air: [1.00, 1.05, 0], rear: [0.110, 0], boards: 0.75, mirror: "twin" },
@@ -65,7 +65,7 @@ export const SHAPES = Object.freeze({
     cover: [1.06, 1.10, 1.06, 1], fin: [0, 0, 0.005, 0.005, 0.005], air: [1.30, 0.84, -0.50], rear: [0, 0.050], boards: 1, mirror: "arch" },
   kurokawa: { house: "thin high nose, tube pods over the deepest undercut", nose: [0.78, 0.040, 0], wingLe: [0, -0.010, 0.020, -0.006, 0], wingTe: [0, 0.060, -0.026, 0.060, -0.010], plate: [0, 0.032],
     podOut: [-0.030, -0.040, -0.060, -0.080, -0.020], podTop: [0.030, 0.035, 0.030, 0, -0.020], podLow: [0.100, 0.140, 0.160, 0.130, 0.050], tilt: [0, 0, -0.010, -0.010, 0], tuck: [0.09, 0.14, 0.15, 0.13, 0.05], lip: [0.030, 0.040],
-    cover: [0.84, 0.74, 0.78, 0.95], fin: [0.010, 0.030, 0.050, 0.060, 0.050], air: [0.76, 1.16, 0], rear: [0.120, -0.040], boards: 0.9, mirror: "wing" },
+    cover: [0.84, 0.74, 0.78, 0.95], fin: [0.010, 0.030, 0.055, 0.060, 0.050], air: [0.76, 1.16, 0], rear: [0.120, -0.040], boards: 0.9, mirror: "wing" },
   nocturne: { house: "cooling over the driver, pods that fall away at once", nose: [1.25, 0.012, 0], wingLe: NONE, wingTe: [0, 0.060, 0.032, -0.018, -0.025], plate: [-0.040, -0.035],
     podOut: [-0.020, -0.010, -0.040, -0.140, -0.060], podTop: [0, -0.030, -0.110, -0.130, -0.060], podLow: [0.050, 0.030, 0, 0, 0], tilt: [0, 0, -0.012, 0, 0], tuck: [0.03, 0.04, 0.03, 0.06, 0.03], lip: [0.050, -0.040],
     cover: [1.18, 1.32, 1.24, 1.08], fin: [0.005, 0.010, 0.015, 0.015, 0.010], air: [1.40, 1.18, 0.20], rear: [0.100, 0], boards: 0.85, mirror: "arch" },
@@ -144,7 +144,7 @@ export function makeBend(t) {
       dx += (read(cover, z) - 1) * Math.min(a, 0.33) * (1 - smooth(0.33, 0.52, a)) * smooth(-0.42, -0.60, z) * smooth(HUB_R + 0.04, HUB_R + 0.20, z) * smooth(0.06, 0.22, y) * (1 - 0.7 * air * smooth(0.50, 0.62, y));
       if (a < 0.16) dy += read(fin, z) * Math.min(1, Math.max(0, (y - top) / Math.max(0.02, read(BASE.fin, z) - top))) * (1 - smooth(0.03, 0.16, a));
     } else if (z < HUB_R - 0.10) {
-      if (a > 0.553) dy -= cut * smooth(0.55, 0.715, y) * smooth(HUB_R - 0.42, HUB_R - 0.18, z); // endplate, ahead of the moving flap
+      if (a > 0.553) dy -= cut * smooth(0.55, 0.715, y) * smooth(HUB_R - 0.30, HUB_R - 0.17, z); // endplate: its corner ahead of the partner's mark and of the moving flap
       else if (apart && a < 0.22) dx += apart * smooth(0.028, 0.065, a) * (1 - smooth(0.095, 0.22, a)) * smooth(0.15, 0.36, y) * (1 - smooth(0.56, 0.585, y)); // rear wing pylons
     }
     o[0] = x + (x < 0 ? -dx : dx);
@@ -191,7 +191,7 @@ export function teamZones(id, zones) {
   T.tilt += at.reduce((s, q) => s + q[0] * q[1], 0) / zz;
   T.cap *= room;
   T.len *= Math.max(0.75, Math.min(1, room * 1.12));
-  const F = side.fin, tall = SHAPES[id].fin[2];
+  const F = side.fin, tall = Math.min(0.125, SHAPES[id].fin[2]); // the mark grows with the fin, but stays behind the number
   F.y += tall * 0.55;
   F.cap *= 1 + 3 * tall;
   F.len *= 1 + 3 * tall;

@@ -78,8 +78,8 @@ export const TEAM_LIVERIES = Object.freeze([
     partners: ["GRIPSTONE", "AMPERLINE", "OLDERGATE", "BITHARROW"],
     primaryHex: 0x3f7d2c, secondaryHex: 0x18301b, accentHex: 0xf2ead2, highlightHex: 0xa9cf63,
     tcamHex: 0xa9cf63, rimLipHex: 0xf2ead2, helmetHex: 0x3f7d2c, suitPipingHex: 0x57a03c,
-    flakeTint: [0.78, 1.0, 0.52], flopTint: [0.06, 0.20, 0.05], flopStrength: 0.42,
-    finish: "deep_metallic", coat: [0.30, 0.16, 1.0],
+    flakeTint: [0.78, 1.0, 0.52], flopTint: [0.06, 0.20, 0.05], flopStrength: 0.16,
+    finish: "gloss_solid", coat: [0.06, 0.14, 1.0],
     swatch: "radial-gradient(ellipse 34% 90% at 70% 100%, #f2ead2 0 99%, transparent 100%), radial-gradient(ellipse 26% 80% at 100% 60%, #a9cf63 0 99%, transparent 100%), linear-gradient(#3f7d2c, #3f7d2c)",
     tagline: "Fern green with birch leaves",
   }),
@@ -102,8 +102,8 @@ export const TEAM_LIVERIES = Object.freeze([
     partners: ["MILLERFEN", "BRENNMARK", "GRIPSTONE", "LUMENFOX"],
     primaryHex: 0x24262d, secondaryHex: 0x131419, accentHex: 0xff2f7d, highlightHex: 0xf6f3f7,
     tcamHex: 0xff2f7d, rimLipHex: 0xff2f7d, helmetHex: 0x2c2f38, suitPipingHex: 0xff2f7d,
-    flakeTint: [1.0, 0.62, 0.80], flopTint: [0.05, 0.05, 0.08], flopStrength: 0.36,
-    finish: "satin", coat: [0.16, 0.40, 0.34],
+    flakeTint: [1.0, 0.62, 0.80], flopTint: [0.05, 0.05, 0.08], flopStrength: 0.12,
+    finish: "satin", coat: [0.06, 0.60, 0.08], // matte
     swatch: "linear-gradient(170deg, #24262d 0 36%, #ff2f7d 37% 66%, #24262d 67% 72%, #ff2f7d 72% 77%, #24262d 77%)",
     tagline: "Charcoal with a magenta light beam",
   }),
@@ -114,8 +114,8 @@ export const TEAM_LIVERIES = Object.freeze([
     partners: ["HALLOWAVE", "LUMENFOX", "TORQWELL", "TINTHOLM"],
     primaryHex: 0x5b2a96, secondaryHex: 0x26103f, accentHex: 0xffb347, highlightHex: 0xf3e9ff,
     tcamHex: 0xffb347, rimLipHex: 0xffb347, helmetHex: 0x5b2a96, suitPipingHex: 0x8a4fd0,
-    flakeTint: [0.86, 0.70, 1.0], flopTint: [0.16, 0.04, 0.26], flopStrength: 0.46,
-    finish: "gloss_metallic", coat: [0.30, 0.13, 1.0],
+    flakeTint: [0.86, 0.70, 1.0], flopTint: [0.16, 0.04, 0.26], flopStrength: 0.40,
+    finish: "satin", coat: [0.26, 0.36, 0.42],
     swatch: "conic-gradient(from 30deg at 46% 54%, #7a44bd 0 14%, #5b2a96 0 30%, #ffb347 0 43%, #e08a2a 0 52%, #431a75 0 70%, #6a35a8 0 86%, #9566d6 0), linear-gradient(#5b2a96, #5b2a96)",
     tagline: "Violet and amber cut like a gem",
   }),
@@ -1087,6 +1087,16 @@ const WINGS = {
   hyperion: { rear: "sec", rearPlate: "acc", front: "pri", frontPlate: "acc", mirror: "acc" },
 };
 
+/**
+ * Where a house leaves the carbon bare to save the weight of the paint: outlines in the side view (z, y) and from above (x, z, on
+ * both sides). They keep clear of the name, the number and the partners' marks.
+ */
+const BARE = {
+  kronos: { side: [[[2.55, -0.30], [2.55, -0.10], [0.75, 0.020], [0.40, 0.050], [-1.30, 0.030], [-1.30, -0.30]]], top: [] },
+  kurokawa: { side: [[[-0.62, -0.30], [-0.78, 0.160], [-1.00, 0.330], [-1.32, 0.330], [-1.32, -0.30]]], top: [] },
+  hyperion: { side: [[[-0.86, 0.96], [-0.86, 0.560], [-1.32, 0.330], [-1.32, 0.96]]], top: [] },
+};
+
 /** Second colour of a crest, where it needs one that reads on the first. */
 const CREST_INK = { marlin: "pri", thornhill: "hi", kurokawa: "hi", valenza: "pri", solara: "pri" };
 
@@ -1155,6 +1165,7 @@ function paintTop(ctx, sCtx, t) {
   const rect = (x0, x1, z0, z1, col, finish = t.coat) => pen.fill([[x0, z0], [x1, z0], [x1, z1], [x0, z1]], col, finish);
   rect(-1.02, 1.02, Z_REAR - 0.1, Z_FRONT + 0.1, c.pri);
   drawDesign(pen, false, c, t);
+  if (!t.custom) for (const area of BARE[t.id]?.top ?? []) for (const s of [-1, 1]) pen.fill(area.map(([x, z]) => [x * s, z]), "#14161b", CARBON);
   for (const s of [-1, 1]) {
     rect(0.16 * s, 1.02 * s, 1.80, 2.30, c[wing.front]);
     // A line along the trailing edge, which runs back towards the endplates.
@@ -1220,6 +1231,7 @@ function paintSide(ctx, sCtx, t, dir) {
   const rect = (z0, z1, a, b, col, finish = t.coat) => pen.fill([[z0, a], [z1, a], [z1, b], [z0, b]], col, finish);
   rect(Z_REAR - 0.1, Z_FRONT + 0.1, Y_BOTTOM - 0.1, Y_TOP + 0.1, c.pri);
   drawDesign(pen, true, c, t);
+  if (!t.custom) for (const area of BARE[t.id]?.side ?? []) pen.fill(area, "#14161b", CARBON);
   pen.fill([[2.55, -0.30], [2.55, -0.12], [0.75, -0.065], [0.40, -0.050], [-2.35, -0.050], [-2.35, -0.30]], "#14161b", CARBON);
   // Plates of both wings and the mirror housings stand clear of the body in this view.
   rect(HUB_R - 0.155, Z_REAR - 0.1, Y_BOTTOM - 0.1, Y_TOP + 0.1, c[wing.rearPlate]);

@@ -4581,22 +4581,22 @@ function buildHouseParts(skin, want, fine) {
       if (up.dot(ray.ray.direction) > 0) up.negate();
       across.set(0, 0, -1).cross(up).normalize();
       along.crossVectors(across, up);
-      basis.makeBasis(across, up, along).setPosition(hit.point.addScaledVector(up, 0.0035));
-      slats.push(new THREE.BoxGeometry(wide, 0.004, long).rotateX(0.26).applyMatrix4(basis));
+      basis.makeBasis(across, up, along).setPosition(hit.point.addScaledVector(up, 0.005));
+      slats.push(new THREE.BoxGeometry(wide, 0.005, long).rotateX(0.40).applyMatrix4(basis));
     }
     return slats.length ? buildMergedGeometry(slats) : null;
   };
   if (want("horns")) {
     // From inside the intake's flank outwards, rising a little and swept back.
-    const left = houseVane([[0.095, 0.690, -0.415, 0.090, 0.010], [0.180, 0.700, -0.428, 0.074, 0.008], [0.262, 0.716, -0.450, 0.050, 0.005]]);
+    const left = houseVane([[0.090, 0.705, -0.470, 0.110, 0.012], [0.190, 0.722, -0.490, 0.090, 0.009], [0.300, 0.745, -0.520, 0.060, 0.006]]);
     out.push({ kind: "horns", geo: buildMergedGeometry([left, mirroredPart(left)]), part: "engine_cover" });
   }
   if (want("podGills")) {
-    const n = fine ? 7 : 5, left = gills(Array.from({ length: n }, (_, i) => [[0.575 - 0.006 * i, 0.60, 0.12 - 0.42 * i / (n - 1)], [0, -1, 0]]), 0.120, 0.030);
+    const n = fine ? 7 : 5, left = gills(Array.from({ length: n }, (_, i) => [[0.530 - 0.070 * i / (n - 1), 0.60, -0.36 - 0.30 * i / (n - 1)], [0, -1, 0]]), 0.100, 0.034); // behind the name on the deck
     if (left) out.push({ kind: "podGills", geo: left, carbon: true, part: "sidepod_L" }, { kind: "podGills", geo: mirroredPart(left), carbon: true, part: "sidepod_R" });
   }
   if (want("coverGills")) {
-    const n = fine ? 6 : 4, left = gills(Array.from({ length: n }, (_, i) => [[0.60, 0.455 - 0.05 * i / (n - 1), -0.62 - 0.34 * i / (n - 1)], [-1, 0, 0]]), 0.085, 0.030);
+    const n = fine ? 6 : 4, left = gills(Array.from({ length: n }, (_, i) => [[0.60, 0.455 - 0.05 * i / (n - 1), -0.58 - 0.30 * i / (n - 1)], [-1, 0, 0]]), 0.095, 0.036); // below the number, ahead of the partner's mark
     if (left) out.push({ kind: "coverGills", geo: buildMergedGeometry([left, mirroredPart(left)]), carbon: true, part: "engine_cover" });
   }
   both.dispose();

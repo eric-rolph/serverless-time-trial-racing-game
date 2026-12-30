@@ -3,7 +3,7 @@ import { fileURLToPath } from "node:url";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { BufferGeometry, Float32BufferAttribute, Mesh, Raycaster, Vector3 } from "../public/vendor/three.module.js";
 import { GLTFLoader } from "../public/vendor/GLTFLoader.js";
-import { SHAPES, teamBend, teamZones } from "../public/js/car-shape.js";
+import { HOUSE_PARTS, SHAPES, teamBend, teamZones } from "../public/js/car-shape.js";
 import { buildCar, evenVertexNormals } from "../public/js/car.js";
 import { HUB_F, HUB_R, HUB_X } from "../public/js/car-size.js";
 import { Crumple } from "../public/js/crumple.js";
@@ -259,6 +259,23 @@ describe("the cars of the teams", () => {
     expect(apart(points(a), before)).toBe(0);
     expect(apart(points(again), before)).toBe(0);
     expect(apart(points(b), before)).toBeGreaterThan(0.05);
+  }, 60_000);
+
+  it("show the parts only some houses have on those houses alone", () => {
+    const shown = (car) => { const all = new Set(); car.traverse((m) => { if (m.isMesh && m.visible && m.name.startsWith("AR-01 / house ")) all.add(m.name.slice(14)); }); return [...all].sort(); };
+    const own = (id) => Object.keys(HOUSE_PARTS).filter((k) => HOUSE_PARTS[k].includes(id)).sort();
+    for (const houses of Object.values(HOUSE_PARTS)) for (const id of houses) expect(teams).toContain(id);
+    const car = buildCar(teams[0], 1, false, true, body);
+    for (const id of [...teams.slice(1), teams[0]]) {
+      car.userData.setShape(id);
+      expect(shown(car), id).toEqual(own(id));
+    }
+    // They come off and are dented with the part they stand on.
+    for (const m of car.userData.bodyMeshes) if (m.name.startsWith("AR-01 / house ")) expect(m.parent.userData.partName).toBe(m.userData.whole);
+    expect(car.userData.bodyMeshes.filter((m) => m.name.startsWith("AR-01 / house ")).length).toBeGreaterThan(3);
+    // A rival is one batch: it holds its own parts and no others, so a house with none has fewer corners.
+    const count = (id) => { let n = 0; buildCar(id, 1, true, false, body, { rival: true }).traverse((m) => { if (m.isMesh && m.name === "AR-01 / rival body batch") n += m.geometry.attributes.position.count; }); return n; };
+    expect(count("kronos")).toBeGreaterThan(count("kurokawa"));
   }, 60_000);
 
   it("give the ghost the shape of the player's team", () => {
