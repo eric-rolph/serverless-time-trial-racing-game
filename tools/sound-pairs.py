@@ -48,7 +48,7 @@ selection = [
 
 
 if onboard:
-    selection = [(name, name, 0, 6) for name in ("barrier", "traffic", "shifts")] + [
+    selection = [(name, name, 0, 6) for name in ("bend", "coast", "braking", "barrier", "traffic", "shifts")] + [
         row for row in selection if row[0] in {"skid", "accel", "load", "R1", "R2"}
     ]
 

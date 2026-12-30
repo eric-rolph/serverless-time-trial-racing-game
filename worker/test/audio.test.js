@@ -2750,6 +2750,27 @@ describe("material-aware crash, part-detach, debris & continuous damage audio", 
     expect(audio.steamGain.value).toBe(0);
   });
 
+  it("anchors the first gain ramp at engagement without resetting an overlapping cut", () => {
+    const {StrictContext} = makeStrictContext();
+    vi.stubGlobal("AudioContext",StrictContext);
+    const audio=new EngineAudio();
+    audio.start();
+    const duck=audio.engineDuck.gain;
+    duck.cancelAndHoldAtTime=vi.fn();
+    audio.ctx.currentTime=12;
+    audio.shiftCut(false);
+    expect(duck.events[0]).toEqual({op:"set",v:1,t:12});
+    expect(duck.events[1].t).toBeCloseTo(12.002);
+    duck.events.length=0;
+    audio._duckEngine(.7,.125,12.01);
+    expect(duck.cancelAndHoldAtTime).toHaveBeenLastCalledWith(12.01);
+    expect(duck.events[0].op).toBe("lin");
+    expect(duck.events[0].v).toBeCloseTo(.7);
+    duck.events.length=0;
+    audio._duckEngine(.72,.125,13);
+    expect(duck.events[0]).toEqual({op:"set",v:1,t:13});
+  });
+
   it("clamps shiftCut() duck safely in [0, 1] and clamps update() filter frequencies strictly within nyquistCap(ctx)", () => {
     // Test low sample rate (16000 Hz -> nyquistCap = 7200 Hz) to verify strict upper clamps
     const { StrictContext } = makeStrictContext(16000, true);

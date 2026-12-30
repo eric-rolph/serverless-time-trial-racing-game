@@ -457,7 +457,7 @@ export class Detail {
     this.motion.layer("coast",0,t,rolling * motor * throttleOff * balance * (cockpit ? 1.25 : .82),
       rpmRate,0,a.channels.exhaust);
     const shock = this.field.unload(t);
-    this.motion.layer("gear",1,t,rolling * (.13 + .29*throttleOff + .095*load) * balance *
+    this.motion.layer("gear",1,t,rolling * (.13 + .13*throttleOff + .095*load) * balance *
       (cockpit ? 1 : .42)*(1-.92*shock), (.65+speed/116)*rate,0,a.channels.gears);
     if (cockpit) {
       this.controls.inside = true;
@@ -496,6 +496,12 @@ export class Detail {
         !x.wear && !x.graining && !x.blistering;
       const ground = 1 - .8 * g.off[c];
       const scuff = rolling * unit(x.load/1350) * balance * ground * (1-.49*x.wetness);
+      // Keep adhesion pulses moving even when the wheel itself stops.
+      // Both the recording and the tread filter share the same pressure.
+      if (!light && (x.slip>1 || x.lock || x.spin || x.blistering)) {
+        w.ripple += dt * rate * (19 + .51*speed + 2*c + 11*unit(x.spin) - 6*unit(x.lock));
+        x.pulse = Math.sin(w.ripple) + .45*Math.sin(w.ripple*1.71);
+      } else x.pulse = 0;
       let angular;
       if (!light) {
         // Integrate speed. Multiplying uptime by the current speed creates
@@ -578,16 +584,15 @@ export class Detail {
       }
       if (patch.tear) {
         // A locked contact chatters. Avoid a clean, fixed oscillator note.
-        w.ripple += dt * rate * (27 + .72*speed + 3*c);
-        const shiver = Math.sin(w.ripple) + .45*Math.sin(w.ripple*1.71);
+        const shiver = x.pulse;
         patch.grit *= 1 + .13*shiver*patch.tear;
-        patch.level *= 1 + .24*shiver*patch.tear;
+        patch.level *= 1 + .43*shiver*patch.tear;
       }
       const skid = Math.max(x.spin,x.lock,unit(x.slip-1));
       if (skid) {
         patch.body *= 1 + .17*Math.sin(w.ripple*.47);
         patch.grit *= 1 + .18*Math.sin(w.ripple*1.2);
-        patch.level *= 1 + 1.37*skid;
+        patch.level *= 1 + .94*skid;
       }
       w.tyre?.play(patch, t, (1-.3*x.lock) * ground * (tv ? .24 : cockpit ? 1 : .75));
     }

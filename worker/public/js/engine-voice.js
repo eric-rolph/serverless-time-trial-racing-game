@@ -274,7 +274,7 @@ export class EngineVoice {
 
       // Turbocharger, motor on the shaft, gears going in
       let small = (this.whistle.step(wB) * 0.7 + this.whistle2.step(wA) * 0.3) * (0.02 + 0.30 * this.boost * (0.35 + 0.65 * open));
-      if (this.surge > 0.01) { this.surge *= 1 - 1 / (0.16 * r); this.surgePh += (11 + 17 * this.surge) / r; const c = 0.5 + 0.5 * sin(TAU * this.surgePh); small += this.flutter.step(wB) * c * c * c * this.surge * (1.5 + high * 2.1); }
+      if (this.surge > 0.01) { this.surge *= 1 - 1 / (0.112 * r); this.surgePh += (11 + 17 * this.surge) / r; const c = 0.5 + 0.5 * sin(TAU * this.surgePh); small += this.flutter.step(wB) * c * c * c * this.surge * (1.17 + high * 1.25); }
       if (this.clunkEnv > 1e-3) { this.clunkEnv *= 1 - 1 / (0.012 * r); small += (this.clunk.step(wA) * 2.2 + this.clack.step(wB) * 1.2) * this.clunkEnv; }
       // Valves and gears of the camshafts: quiet metallic ticks, only to be made out while the engine idles. Each is a knock
       // that rings, not a burst of noise: dozens of those a second run together into static.
@@ -286,8 +286,8 @@ export class EngineVoice {
       this.motorPh += (cyc * 15.6) / r; if (this.motorPh >= 1) this.motorPh -= Math.floor(this.motorPh);
       this.regenPh += ((this.speed * 20.5 + 90) * this.dop) / r; if (this.regenPh >= 1) this.regenPh -= Math.floor(this.regenPh);
       const m = TAU * this.motorPh, q = TAU * this.regenPh;
-      const hum = this.motor * 0.055 * (sin(m) + 0.45 * sin(2 * m + 0.4)) + this.regen * 0.075 * (sin(q) + 0.4 * sin(2 * q + 0.6) + 0.18 * sin(3 * q));
-      small += this.motorBody.step(hum * (1 + 0.5 * wA)) + (0.5 + high * .61) * hum;
+      const hum = this.motor * 0.033 * (sin(m) + 0.45 * sin(2 * m + 0.4)) + this.regen * 0.034 * (sin(q) + 0.4 * sin(2 * q + 0.6) + 0.18 * sin(3 * q));
+      small += this.motorBody.step(hum * (1 + 0.5 * wA)) + (.43 + high * .36) * hum;
       this.hp[2] += this.kHp * (small - this.hp[2]); aux[i] = tanh((small - this.hp[2]) * 1.4) * 0.88;
     }
   }

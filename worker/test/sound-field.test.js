@@ -312,3 +312,70 @@ it("opens a torque gap and restores the steady combustion order after engagement
   f.motor(2.5,.96,1,true,false,1);
   expect(block.level.value).toBeCloseTo(level);
 });
+
+it("holds the same two contact recordings through corrections at the slip peak",()=>{
+  const {f}=rig();
+  f.buffers.contact={};
+  const x={material:"paint",temperature:88,load:1900,side:-.8,speed:40,bite:.3};
+  const step=(slip,t)=>f.contact(0,{...x,slip},t,1,1,1);
+  const voice=()=>f.loops.get(4);
+  step(.96,1);
+  const quiet=voice();
+  for (const s of [1.11,1.13,1.08,1.16]) step(s,1.1);
+  expect(voice()).toBe(quiet);
+  step(1.3,1.2);
+  const drag=voice();
+  expect(drag.name).toBe("drag");
+  expect(quiet.src.stop).toHaveBeenCalledTimes(1);
+  for (const s of [1.11,1.13,1.08,1.16]) step(s,1.3);
+  expect(voice()).toBe(drag);
+  step(.97,1.4);
+  expect(voice().name).toBe("scrub");
+  expect(drag.src.stop).toHaveBeenCalledTimes(1);
+});
+
+it("keeps a locked patch breaking away even with the axle stopped",()=>{
+  const {f}=rig();
+  f.buffers.contact={};
+  const x={material:"paint",temperature:88,load:2200,side:.8,phase:0,speed:35,slip:3,lock:1};
+  f.contact(1,{...x,pulse:-1},1,1,1,1);
+  const v=f.loops.get(5), low=v.level.value, pitch=v.src.playbackRate.value;
+  f.contact(1,{...x,pulse:1},1.1,1,1,1);
+  expect(v.level.value).toBeGreaterThan(1.8*low);
+  expect(v.src.playbackRate.value).toBe(pitch);
+  expect(f.hits.size).toBe(1);
+});
+
+it("keeps the lower order turning through the gap and allows a short intake release",()=>{
+  const {a,f}=rig();
+  f.buffers.contact={};
+  a.channels.intake=a.channels.gears={};
+  a.revTarget=9900;
+  a.prevGear=3;
+  f.motor(1,.95,1,true,false,1);
+  const body=f.loops.get("block"),pipe=f.loops.get("power"),b=body.level.value,p=pipe.level.value;
+  a.prevGear=4;
+  f.motor(1.1,.95,1,true,false,1);
+  expect(body.level.value/b).toBeGreaterThan(2*pipe.level.value/p);
+  expect(body.level.value/b).toBeLessThan(.4);
+  f.motor(2,0,1,true,false,1);
+  expect([...f.hits].find(v=>v.name==="vent").level.value).toBe(0);
+  f.motor(3.4,0,1,true,false,1,1.4);
+  expect(body.level.value/b).toBeGreaterThan(.55);
+  expect(body.src.playbackRate.value).toBeCloseTo(9900/10200);
+});
+
+it("spaces the secondary body response behind the synthetic wall without weakening shaft unloading",()=>{
+  const strike=dry=>{
+    const {f}=rig();
+    f.buffers={contact:{},ground:{}};
+    f.impact(.92,2,-.6,18,dry);
+    const [hit,shiver]=[...f.hits];
+    return {hit:hit.level.value,delay:shiver.src.start.mock.calls[0][0]-1,shock:f.unload(1.08)};
+  };
+  const bank=strike(.115),fallback=strike(1);
+  expect(fallback.delay-bank.delay).toBeGreaterThan(.045);
+  expect(fallback.hit).toBeLessThan(.24);
+  expect(fallback.hit).toBeGreaterThan(bank.hit);
+  expect(fallback.shock).toBe(bank.shock);
+});

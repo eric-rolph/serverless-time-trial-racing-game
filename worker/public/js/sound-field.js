@@ -102,7 +102,8 @@ export class Field {
     if (this.hits.size >= 9) return false;
     const v = this.start(name,t,rate,pan,dest,false,0);
     v.level.value = gain;
-    if (name === "lock") v.level.setTargetAtTime(0,t+.028/rate,.057/rate);
+    if (name === "lock") v.level.setTargetAtTime(0,t+.018/rate,.041/rate);
+    if (name === "vent") v.level.setTargetAtTime(0,t+.048/rate,.069/rate);
     return true;
   }
   loop(key,name,t,gain,rate,pan,dest,tau=.026) {
@@ -159,11 +160,11 @@ export class Field {
     }
     const gear = a.prevGear, level = unit((rpm/rate-3900)/7400);
     if (this.prevGear>0 && gear>this.prevGear && load>.35) {
-      this.hit("shift",t,.69*balance,rate*1.1,0,a.channels.gears);
+      this.hit("shift",t,.49*balance,rate*1.1,0,a.channels.gears);
       this.rejoin = t;
     }
     if (this.prevLoad>.59 && load<.27 && level>.26 && !(this.liftAt>t)) {
-      this.hit("vent",t,.38*balance*level,rate*1.21,.17,a.channels.intake);
+      this.hit("vent",t,.16*balance*level,rate*1.21,.17,a.channels.intake);
       this.liftAt=t+.61;
     }
     this.prevLoad=load;
@@ -176,18 +177,22 @@ export class Field {
     // The airbox, exhaust and the mechanical catch settle at different rates.
     const since = this.rejoin == null ? 2 : Math.max(0,t-this.rejoin)*rate;
     const shift = since < 1.2 ? Math.exp(-since/.165) : 0;
-    const flow = pressure * (1 - .82*unit(1-since/.085));
+    const gap = unit(1-since/.125);
+    const flow = pressure * (1 - .84*gap*gap);
     // V6 firing at 3/rev, normalized to 300 Hz. A second, lower chassis
     // order is felt through the seat and survives slowed replays.
     const chest = level*(.55+.45*load)*(1-.51*impact), rise = Math.max(0,rpm-(this.lastRPM ?? rpm));
     this.lastRPM = rpm;
     const push = unit(rise / (9000 * Math.max(dt,.001)));
-    const grit = this.loop("rasp","rasp",t,flow*(.52+1.03*chest+.34*slow+.39*push+.61*shift+.36*pumping+.73*impact)*(tv ? 2.4 : cabin ? 1.23 : 1.46),
+    const grit = this.loop("rasp","rasp",t,flow*(.52+1.03*chest+.34*slow+.39*push+.28*shift+.36*pumping+.73*impact)*(tv ? 2.4 : cabin ? 1.23 : 1.46),
       rpm/6000,.05,a.channels.exhaust);
     if (grit?.tone) set(grit.tone,(cabin ? 990 : 1250)+810*chest+550*push-530*impact-185*pumping,t,.055);
     this.loop("power","power",t,flow*(tv ? 1.29+1.34*away : cabin ? .91 : 1.14)*(1-.47*level)*(1-.71*shift),
       rpm/6000,0,a.channels.exhaust);
-    this.loop("block","block",t,flow*(cabin ? 1.45-.49*slow+.68*shift+.57*pumping+.96*impact : tv ? 1.46+1.9*away : .95),
+    // The case still turns through a torque cut. On the overrun the
+    // lower order outlasts the short rush of compressed air.
+    const caseFlow = pressure * (1-.69*gap*gap);
+    this.loop("block","block",t,caseFlow*(cabin ? 1.45-.49*slow+.21*shift+1.42*pumping+.96*impact : tv ? 1.46+1.9*away : .95),
       // The short case resonance drops under the impulse. Keep the
       // combustion order on measured RPM throughout.
       rpm/10200*(1-.105*impact),0,a.channels.exhaust);
@@ -225,23 +230,26 @@ export class Field {
     if (!warning && !drive && !x.wear && !x.graining && !x.blistering && !(x.temperature<72 && x.slip>0)) return;
     // The direct front contact has a short bright rub. Rear contact
     // travels through the chassis and drops in pitch, on the same side.
-    const texture = drive>.34 ? "drag" : "scrub";
+    // A correction at the limit must not restart both recordings at
+    // every crossing. Stay on the current patch until grip has returned.
+    const dragging = drive>.43 || (drive>.21 && this.loops.get(4+c)?.name==="drag");
+    const texture = dragging ? "drag" : "scrub";
     const wear = unit(x.wear), chip = unit(x.graining), heat = unit(x.blistering);
     const cold = unit((72-x.temperature)/45), hot = unit((x.temperature-100)/36);
     const rough = .19*chip + .18*heat + .19*wear + .15*cold*unit(x.slip);
     const roll = (x.phase || 0)+c*2;
-    const flutter = 1 + (drive || chip ? (.08*drive+.37*chip)*Math.sin(roll) : 0) +
-      (spin ? .22*spin*Math.sin(roll*2) : 0);
+    const flutter = 1 + (drive || chip ? (.08*drive+.37*chip)*Math.sin(roll) : 0)
+      + drive*(.37+.08*spin)*(x.pulse || 0);
     const k = (front ? 1.01 : .59+.162*spin) * (1+.23*cold-.24*hot+.23*chip-.19*heat);
     const torn = wear || chip || heat ? .5+.5*Math.cos(roll) : 0;
     // Grip repeatedly breaks and recovers near peak slip. Let the
     // wavering recorded squeal through as the footprint tears away.
     const shear = unit((x.slip-1)/1.3) * (1-locked) * (1-spin);
-    const level = rough + .37*warning + drive*(.35+.11*locked+.35*spin+.24*shear);
+    const level = rough + .32*warning + drive*(.44+.18*locked+.32*spin+.25*shear);
     const chatter = 1 + (wear || chip ? (3.1*wear+1.8*chip)*torn**6 : 0) +
       (heat ? 2.35*heat*(1-torn)**4 : 0);
     if (attack) {
-      this.hit("lock",t,.061*scuff*locked,(front ? 1.16 : .89)*rate*(.94+.21*v+.026*c),side,a.tyreRadio);
+      this.hit("lock",t,.032*scuff*locked,(front ? 1.16 : .89)*rate*(.94+.21*v+.026*c),side,a.tyreRadio);
     }
     // Slip changes the strength of this broadband layer far more than
     // its pitch. Keep neighbouring contact patches out of unison.
@@ -283,11 +291,16 @@ export class Field {
     const fresh = t >= this.crushAt;
     this.shock = impulse;
     this.crushAt = t+.54;
-    if (fresh && (mat === 1 || mat === 2))
-      this.hit("crumple",t+.033,.395*sev*dry,.79+.18*sev,Math.max(-1,Math.min(1,pan||0)),a.impactBus);
+    if (!fresh || (mat!==1 && mat!==2)) return;
+    const side = Math.max(-1,Math.min(1,pan||0));
+    // With no wall recording the crash synthesizer already supplies
+    // the leading crack. Leave space for the chassis to answer it.
+    const synthetic = unit((dry-.2)/.8);
+    this.hit("crumple",t+.033+.022*synthetic,(.395-.19*synthetic)*sev*dry,
+      .79+.18*sev-.11*synthetic,side,a.impactBus);
     // The dry mix controls the direct hit. A second, lower shiver
     // reaches the driver through the tub even with a recorded strike.
-    if (fresh && impulse>.34 && (mat===1 || mat===2))
-      this.hit("rattle",t+.094,.35*impulse,.83-.17*impulse,.52*Math.max(-1,Math.min(1,pan||0)),a.impactBus);
+    if (impulse>.34)
+      this.hit("rattle",t+.094+.057*synthetic,.35*impulse,.83-.17*impulse,.52*side,a.impactBus);
   }
 }

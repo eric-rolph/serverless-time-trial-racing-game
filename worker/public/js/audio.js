@@ -452,6 +452,14 @@ function hold(param, t, lo = -1e6, hi = 1e6) {
     param.setValueAtTime(v, t);
   }
 }
+// A first linear ramp with no earlier automation can start at the
+// beginning of a render. Anchor at unity unless we're mid-recovery.
+function duckFromHere(duck, t, end) {
+  hold(duck, t, 0, 1);
+  if (!(duck._recover > t)) setParamAt(duck, 1, t);
+  duck._recover = end;
+}
+
 /** Glides to `value`. A change under half a percent (`tol`) of the last goal is not worth a message to the audio thread. */
 function target(param, value, now, time = 0.035, tol = 0.005) {
   const c = about(param);
@@ -3932,7 +3940,7 @@ export class EngineAudio {
   _duckEngine(dip, seconds, t) {
     if (!this.engineDuck) return;
     const duck = this.engineDuck.gain;
-    hold(duck, t, 0, 1);
+    duckFromHere(duck,t,t+seconds);
     rampLin(duck, clamp(dip, 0.5, 1), t + 0.004, 0, 1);
     rampLin(duck, 1, t + seconds, 0, 1);
   }
@@ -4788,7 +4796,6 @@ export class EngineAudio {
     if (!this.audible) return;
     const t = this.ctx.currentTime;
     const duck = this.engineDuck.gain;
-    hold(duck, t, 0, 1);
     const cam = this._lastCam || "chase";
     const paddleMul = (cam === "cockpit" || cam === "helmet") ? 1.0 : cam === "tcam" ? 0.72 : cam === "bumper" ? 0.35 : 0.18;
     const fromG = Number.isFinite(this._shiftFromGear) ? this._shiftFromGear : -1;
@@ -4798,6 +4805,7 @@ export class EngineAudio {
     // Millisecond torque-overlap dip (wider 24 ms on 1->2 down to tight 14 ms on 5->6; pneumatic N->1st engagement bite)
     const dipDur = isNeutralToFirst ? 0.028 : isDownshift ? 0.020 : (0.024 - 0.010 * hiGearNorm);
     const cutDone = !isDownshift && t > 0 && this._gripAt === t; // the cut is over: only the spark comes back
+    duckFromHere(duck,t,t+(cutDone ? .006 : dipDur));
     rampLin(duck, cutDone ? .9 : isNeutralToFirst ? .78 : isDownshift ? .72 : (.32 + .08 * hiGearNorm), t + .002, 0, 1);
     if (!cutDone && !isNeutralToFirst && !isDownshift)
       rampLin(duck, .46, t + dipDur * .72, 0, 1);
@@ -4992,7 +5000,7 @@ export class EngineAudio {
     if (throttle > 0.56 && rpm > 4200) this.liftArmed = true;
     if (this.liftArmed && (throttle < 0.16 || rpm < 4000)) {
       if (rpm >= 4000 && t >= this.popAfter && playbackRate <= 1.5) {
-        const liftTrim = (this.engine ? 0.30 : 1.0) * 1.35;
+        const liftTrim = this.engine ? .16 : 1.35;
         this.knock(163, 0.34 * rev * liftTrim, 0.15, exhaustPopDest);
         this.burst(330, 0.83 * rev * liftTrim, 0.14, 1.1, 0, exhaustPopDest);
         if (rpm > 6000) this.burst(720, 0.42 * rev * liftTrim, 0.076, 0.74, 0.089, exhaustPopDest);
@@ -5317,7 +5325,7 @@ export class EngineAudio {
     const camGearMul = cockpit ? 3.0 : tcam ? 1.05 : bumper ? 0.56 : tv ? 0.48 + 0.9 * front : 0.46;
     const gearProgMul = gIdx >= 1 ? (0.86 + 0.07 * (gIdx - 1)) : 1.0;
     const meshing = tracked ? Math.min(moving, fade(rearOmega * WHEEL_M, .8, 2.8)) : moving;
-    const meshLevel = meshing * (0.017 + 0.026 * load + 0.014 * overrun) * gearProgMul * camGearMul;
+    const meshLevel = meshing * (0.017 + 0.026 * load + 0.003 * overrun) * gearProgMul * camGearMul;
 
     // Unified shiftCueRpm (default 7180) & manual-shift over-rev 2950 Hz double-chirp warning
     const shiftCueRpm = clamp(finite(extras?.shiftCueRpm, 7180 * scale), 4000, redline + 700);

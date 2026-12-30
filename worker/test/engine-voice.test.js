@@ -267,3 +267,13 @@ it("groups combustion on a hot lift, preserves crank time and settles when the p
   expect(power(a,SR*55/100,SR*9/10)).toBeLessThan(power(a,SR*11/10));
   expect(power(b)).toBeCloseTo(power(a),8);
 });
+
+it("lets the air release decay while the crank continues under braking",()=>{
+  const engine=new EngineVoice(SR);
+  run(.08,()=>({rpm:7100,load:.92,manifold:.94,gear:4,vent:0}),{engine});
+  const before=engine.strokes;
+  run(.3,t=>({rpm:7100-t*2050,gear:4,load:0,engineBrake:.7,vent:t<.08?.93:0}),{engine});
+  expect(engine.surge).toBeGreaterThan(.025);
+  expect(engine.surge).toBeLessThan(.08);
+  expect(engine.strokes-before).toBeGreaterThan(90);
+});

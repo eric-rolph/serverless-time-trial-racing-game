@@ -7,7 +7,7 @@ const grip = process.argv[3] === "--grip";
 const onboard = process.argv[3] === "--onboard";
 const out = resolve(process.argv[2] || "audition");
 await mkdir(out,{recursive:true});
-const {server,url} = await studio(0, onboard && process.argv[4] ? resolve(process.argv[4]) : undefined);
+const {server,url} = await studio(0, process.env.APEX_SOUND_ROOT || (onboard && process.argv[4] ? resolve(process.argv[4]) : undefined));
 const browser = await chromium.launch({channel:"chrome",args:["--disable-gpu","--mute-audio"]});
 try {
   const p = await browser.newPage();
@@ -33,6 +33,9 @@ try {
   });
   if (onboard) {
     for(const name of Object.keys(scenes)) delete scenes[name];
+    scenes.bend = [{mode:"bend",redline:7500}];
+    scenes.coast = [{mode:"coast",redline:7500}];
+    scenes.braking = [{mode:"braking",redline:7500}];
     scenes.shifts = [{mode:"power",redline:7500}];
     scenes.barrier = [{strike:true,redline:7500}];
     scenes.traffic = [{mode:"stress",strike:true,redline:7500,sky:"heavy",tyre:"slight slip",corner:1}];
@@ -67,13 +70,26 @@ try {
       // Preserve past frames until startRendering actually consumes them.
       a._rest = () => {};
       const frames=Math.round(seconds*60);
+      // In a live session a ramp cannot rewrite audio the driver has
+      // already heard. On the offline clock, scheduling the first gear or
+      // impact duck at frame zero can turn a 2 ms dip into a 2 s fade.
+      // Advance Chrome through each step for drives with those events.
+      const advance = items.some(o=>o.strike || ["stress","night","power"].includes(o.mode));
+      let render;
       for(let i=0;i<items.length;i++)for(let f=0;f<frames;f++) {
         now=(i*frames+f)/60;
+        if (advance && now) {
+          const pause=ctx.suspend(now);
+          if (!render) render=ctx.startRendering();
+          else await ctx.resume();
+          await pause;
+        }
         const t = f/60 - (items[0].abs!=null ? .75 : 0);
         step(items[i],t,1/60);
       }
       if (items[0].mode==="stands" && (!a.trackside.bed || !a.trackside.shots.length)) throw Error("Missing spectator loop or response");
-      const pcm=await ctx.startRendering(),l=pcm.getChannelData(0),r=pcm.getChannelData(1);
+      if (render) await ctx.resume();
+      const pcm=await (render || ctx.startRendering()),l=pcm.getChannelData(0),r=pcm.getChannelData(1);
       let peak=0,sum=0;
       const data=new Int16Array(n*2),blocks=[];
       for(let i=0;i<n;i++){
