@@ -203,6 +203,8 @@ export class Sim {
 
   /** Feature bits of the loaded circuit (bit 0: live controls). 0 on older kernels and old circuits. */
   features() { return this.e.sim_features?.() ?? 0; }
+  /** Torque of each front brake at full pressure in the last tick (N·m) on a circuit with the car bit, else 0. */
+  brakeFront() { return this.e.sim_brake_front?.() ?? 0; }
   /** Where a live control stands now (CONTROL in car-setup.js), in steps from stock. */
   control(which) { return this.e.sim_control?.(which) ?? 0; }
 

@@ -1005,7 +1005,7 @@ export class Input {
       const pressed = out.source === "keyboard" && this.levels.get("keyboard") === "pro" &&
         this.stockSetup && this.simHandle?.wet === false && !this.gearAuto && !out.onlineAids &&
         !this.kFine && !out.handbrake && this.bindings.pressed(this.keys, "brake");
-      const limit = this.queuedBrake.limit(dt, state, pressed);
+      const limit = this.queuedBrake.limit(dt, state, pressed, this.sim()?.brakeFront?.() ?? 0);
       // Start the usual release ramp at the pressure actually committed.
       if (pressed && out.brake > limit) this.kBrake = this.kBrakeDemand = out.brake = limit;
       return out;
@@ -1361,7 +1361,7 @@ export class Input {
     // Online commits several 25 ms commands ahead. A load dip seen now can
     // be over by the time that brake is applied, so start from its speed table.
     const best = !direct && brHeld && !(enabled && abs)
-      ? brakeReference(tel.speed, wet, this.brakeBias, this._deferPedals ? null : this.sim())
+      ? brakeReference(tel.speed, wet, this.brakeBias, this._deferPedals ? null : this.sim(), this.sim()?.brakeFront?.() ?? 0)
       : 1;
     const press = !brPressed ? 0 : direct ? (fine ? this.kbAssist.fineBrake : 1)
       : travel * (enabled && abs ? 1 : tel.speed > 2.5 ? Math.min(1, 0.98 * best) : 1);
