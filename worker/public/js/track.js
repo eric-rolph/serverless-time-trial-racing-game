@@ -15,6 +15,7 @@ import * as THREE from "../vendor/three.module.js";
 import { edgeGeometry, edgeMaterial, EDGE_FACES, gridBoxTexture, marksGeometry, PAINT_ROWS, paintedKerbs, rimRule, tramGeometry, TRAM_FACES } from "./trackside-edge.js";
 import { STONE_GLSL, stoneTexture } from "./trackside-road.js";
 import { tracksideTexture } from "./trackside-tex.js";
+import { BOOK, BOOK_GLSL, roadBook, roadSurfaces, surfaceLook, wornLine } from "./surface-looks.js";
 import { applyWorldAtmosphere, WORLD_ATMO } from "./lighting.js";
 import { nameTurns } from "./corner-names.js";
 import { onlineGridSlot } from "./online-grid-layout.js";
@@ -1328,7 +1329,7 @@ uniform float uTime;
 uniform float uMoabDesert;
 uniform float uTrackLength;
 uniform float uSeamCount;
-uniform sampler2D uSeamHashTex;
+uniform sampler2D uRoadBook;
 uniform sampler2D uPuddleMap;
 uniform sampler2D uStoneMap;
 uniform sampler2D uTrackEvoMap;
@@ -1347,6 +1348,7 @@ varying vec2 vRoadUv;
 varying vec4 vRoadData;
 varying vec3 vRoadPhys;
 
+${BOOK_GLSL}
 const mat2 APEX_ROT_A = mat2( 0.80, -0.60, 0.60, 0.80 );
 const mat2 APEX_ROT_B = mat2( -0.45, 0.89, -0.89, -0.45 );
 
@@ -1420,7 +1422,7 @@ float apexNear    = 1.0 - smoothstep( 20.0, 90.0, apexViewDist );
 float apexBrakeRange = 1.0 - smoothstep( 58.0, 165.0, apexViewDist );
 
 // Multi-frequency world-space asphalt breakup (eliminates straightaway tiling)
-float apexPatch = ( apexMacro.g - 0.5 ) * 0.24 + ( apexMed.g - 0.5 ) * 0.14 + ( apexFine.g - 0.5 ) * 0.08;
+float apexPatch = ( apexMacro.g - 0.5 ) * 0.12 + ( apexMed.g - 0.5 ) * 0.10 + ( apexFine.g - 0.5 ) * 0.07;
 // Smooth organic basalt/granite micro-aggregate variation + dual-scale stochastic quartz/basalt sparkle
 float apexAggFade = 1.0 - smoothstep( 10.0, 52.0, apexViewDist );
 float apexMicroGrain = ( ( apexMicroA.a - 0.5 ) * 0.12 + ( apexMicroB.a - 0.5 ) * 0.07 + ( apexMicroB.b - 0.5 ) * 0.04 ) * apexAggFade;
@@ -1452,8 +1454,13 @@ float apexBasaltFacet = smoothstep( 0.48, 0.90, apexBasaltHash ) * apexBasaltSha
 vec2 apexQuartzTilt = ( vec2( apexHash21( apexQuartzCell + vec2( 17.3, 41.9 ) ), apexHash21( apexQuartzCell + vec2( 73.1, 29.7 ) ) ) - 0.5 ) * 0.86;
 vec2 apexBasaltTilt = ( vec2( apexHash21( apexBasaltCell + vec2( 31.4, 89.2 ) ), apexHash21( apexBasaltCell + vec2( 53.8, 19.6 ) ) ) - 0.5 ) * 0.66;
 float apexSparkle = clamp( apexSilicaFacet * 0.88 + apexBasaltFacet * 0.58, 0.0, 1.0 );
+// The piece of asphalt that lies here, and how the line on it is worn
+float apexAlong = apexArcS / max( uTrackLength, 1.0 );
+float lane = 3.0 * vRoadUv.y + ( apexMed.b - 0.5 ) * 0.008;
+vec4 apexLaid = bookLane( apexAlong, floor( lane ), fwidth( apexArcS ) / max( uTrackLength, 1.0 ) );
+vec4 apexLineHere = bookLine( apexAlong );
 // Sharp light and dark stones; rubber and water even them out
-float apexStoneShow = ( 1.0 - 0.55 * apexRubber ) * ( 1.0 - 0.35 * clamp( uWetness, 0.0, 1.0 ) );
+float apexStoneShow = ( 1.0 - 0.55 * apexRubber ) * ( 1.0 - 0.35 * clamp( uWetness, 0.0, 1.0 ) ) * apexLaid.b * 2.0;
 diffuseColor.rgb *= 1.0 + ( vec3( stoneTone ) - 1.0 ) * apexStoneShow;
 diffuseColor.rgb *= 1.0 + stoneWarm * apexStoneShow * vec3( 0.55, 0.06, -0.50 );
 diffuseColor.rgb *= ( 1.0 + apexPatch + apexMicroGrain );
@@ -1464,7 +1471,7 @@ float station = apexArcS;
 float apexJointCount = max( 1.0, uSeamCount );
 float apexJointSpan  = uTrackLength / apexJointCount;
 float apexJointCell  = clamp( floor( apexArcS / apexJointSpan ), 0.0, apexJointCount - 1.0 );
-vec3 apexHashRGB     = texture2D( uSeamHashTex, vec2( ( apexJointCell + 0.5 ) / apexJointCount, 0.5 ) ).rgb;
+vec3 apexHashRGB     = texelFetch( uRoadBook, ivec2( int( apexJointCell ), 0 ), 0 ).rgb;
 float apexJointHash  = dot( floor( apexHashRGB * 255.0 + 0.5 ), vec3( 65536.0, 256.0, 1.0 ) ) / 16777216.0;
 float apexJointMaxJ  = min( 4.5, 0.12 * apexJointSpan );
 float apexJointJit   = ( apexJointHash - 0.5 ) * 2.0 * apexJointMaxJ;
@@ -1477,72 +1484,66 @@ float apexTarJoint   = ( 1.0 - smoothstep( 0.008, 0.022 + apexJointAA, apexJoint
 float apexJointBevel = -sign( apexJointSigned )
   * ( 1.0 - smoothstep( 0.024, 0.095, abs( apexJointSigned ) ) ) * smoothstep( 0.005, 0.020, abs( apexJointSigned ) )
   * apexNear;
-float lane = 3.0 * vRoadUv.y + ( apexMed.b - 0.5 ) * 0.008;
 float laneSigned = fract( lane + 0.5 ) - 0.5;
 float seamDist = abs( laneSigned );
 float aa = max( 0.0005, fwidth( lane ) );
 float seam = ( 1.0 - smoothstep( 0.0025, 0.004 + aa, seamDist ) ) * 0.004 / ( 0.004 + aa );
-float stripe = apexHash21( vec2( floor( lane ), floor( station / 64.0 ) ) );
-float panel = step( 0.78, stripe ) * smoothstep( 0.005, 0.03, seamDist );
-float patchTone = ( apexMacro.r - 0.5 ) * 0.37 + ( apexFine.b - 0.5 ) * 0.16;
-diffuseColor.rgb *= 1.0 + patchTone - panel * 0.135 - seam * 0.44 - apexTarJoint * 0.16;
+// Compatible with both direct updateSurface(wetness, timeSec) and legacy lighting.js roughness drive
+float apexEffWet = max( uWetness, clamp( ( 0.82 - roughness ) / 0.56, 0.0, 1.0 ) );
+// Everything a paver, rain and years draw on a road runs along it: tones of a lane, long pale and dark drifts
+vec4 apexDrift = texture2D( uPuddleMap, vec2( station * 0.0043, apexRoadLat * 0.052 + 0.31 ) );
+vec4 apexRolled = texture2D( uPuddleMap, vec2( station * 0.0021 + 0.13 * floor( lane ), apexRoadLat * 0.37 ) );
+float patchTone = ( apexDrift.g - 0.5 ) * 0.30 + ( apexRolled.b - 0.5 ) * 0.13 + ( apexMacro.r - 0.5 ) * 0.10 + ( apexFine.b - 0.5 ) * 0.10;
+diffuseColor.rgb *= apexLaid.r * 2.0 * ( 1.0 + vec3( 0.5, 0.0, -0.5 ) * ( apexLaid.g - 0.50196 ) );
+diffuseColor.rgb *= 1.0 + patchTone - seam * 0.44 - apexTarJoint * 0.16;
 vec4 fibers = texture2D( uPuddleMap, vec2( station * 0.019, apexLine * 1.23 + 0.07 * apexMacro.g ) );
 float thread = fibers.b;
-// Richer worn dark racing-line marbling & pronounced off-line granular vulcanized rubber marbles/clags
 // Swept along by the cars: streaks in the direction of travel. Two of the short tiles alone would show as a chequered road
 float apexMarbleClump  = smoothstep( 0.38, 0.70, fibers.a * 0.30 + apexFine.a * 0.28 + apexMicroA.b * 0.24 + apexMicroB.a * 0.18 );
 float apexMarbleSpec   = smoothstep( 0.42, 0.70, apexMicroB.a * 0.42 + apexMicroA.a * 0.30 + fibers.b * 0.28 );
 float apexMarblePellet = smoothstep( 0.58, 0.80, apexFacetTap.b * 0.58 + apexFacetTap.a * 0.42 ) * apexFacetAA;
-float apexGrooveRim = smoothstep( 0.90, 1.75, abs( apexLine ) ) * ( 1.0 - smoothstep( 2.6, 4.6, abs( apexLine ) ) );
-float apexLineMarbling = apexGrooveRim * smoothstep( 0.38, 0.74, apexFine.r * 0.55 + apexMicroA.g * 0.45 ) * apexNear;
 float apexGranuleMarbles = clamp( apexMarbles * ( apexMarbleClump * 0.62 + apexMarbleSpec * 0.58 + apexMarblePellet * 0.74 ), 0.0, 1.0 ) * apexAggFade;
-float chips = clamp( apexMarbles * ( apexMarbleClump * 0.88 + apexMarblePellet * 0.45 ) + apexLineMarbling * 0.58, 0.0, 1.0 ) * apexAggFade;
 
-float apexStreakTex = clamp( fibers.a * 0.65 + apexMed.b * 0.35, 0.0, 1.0 );
-// Disperse worn tire paths more in fast sections than under braking.
-float drift = ( ( apexMacro.r - 0.5 ) * 1.07 + ( apexMed.b - 0.5 ) * 0.42 ) * ( 1.0 - apexBrake * 0.84 );
-float apexTire = abs( abs( apexLine + drift ) - 0.78 );
-float apexBands = ( 1.0 - smoothstep( 0.06, 0.48, apexTire ) )
-  * ( 1.0 - smoothstep( 58.0, 165.0, apexViewDist ) );
-// Compatible with both direct updateSurface(wetness, timeSec) and legacy lighting.js roughness drive
-float apexEffWet = max( uWetness, clamp( ( 0.82 - roughness ) / 0.56, 0.0, 1.0 ) );
-float apexRubAmt = clamp( apexRubber * 0.94 + apexBands * ( 0.30 + apexBrake * 0.78 )
-  * ( 0.48 + apexStreakTex ), 0.0, 0.96 );
-float apexRubDark = mix( 0.42, 0.50, apexEffWet );
-diffuseColor.rgb = mix( diffuseColor.rgb, diffuseColor.rgb * vec3( apexRubDark, apexRubDark + 0.005, apexRubDark + 0.010 + 0.018 * apexEffWet ), apexRubAmt );
-// Pronounced dual-track braking-zone vulcanized rubber streaks & subtle twin +/-0.72m threshold lockup smears
-float striation = 0.5 + 0.5 * sin( 96.0 * apexLine + apexMed.r * 2.0 + apexMacro.g * 4.0 )
-  * ( 1.0 - smoothstep( 0.008, 0.035, fwidth( apexLine ) ) );
-// Water lies over the fine threads of the rubber: only the broad marks show through it
-float dark = ( 0.72 + apexBrake * 0.54 ) * mix( 0.48 + thread * 0.52 + striation * 0.18, 0.62, 0.85 * apexEffWet ) * ( 1.0 - 0.35 * apexEffWet );
-float brakeShift = 0.40 * drift + 0.32 * ( apexMacro.b - 0.5 );
-float brakingTrack = 1.0 - smoothstep( 0.05, 0.25, abs( abs( apexLine + brakeShift ) - 0.80 ) );
-float brakingInner = 1.0 - smoothstep( 0.04, 0.18, abs( abs( apexLine + brakeShift * 0.65 ) - 0.64 ) );
-float brakingOuter = 1.0 - smoothstep( 0.04, 0.17, abs( abs( apexLine + brakeShift * 1.15 ) - 0.96 ) );
-float apexLockupZone = smoothstep( 0.25, 0.72, apexBrake );
-float apexLockupTwin = 1.0 - smoothstep( 0.032, 0.145, abs( abs( apexLine + brakeShift * 0.48 ) - 0.72 ) );
-float apexLockupStreak = apexLockupZone * apexLockupTwin * ( 0.46 + 0.54 * apexStreakTex ) * ( 0.62 + 0.38 * thread );
-float brakeStreaks = clamp( brakingTrack + ( brakingInner * 0.72 + brakingOuter * 0.48 ) * apexBrake + apexLockupStreak * 0.55, 0.0, 1.0 );
-diffuseColor.rgb *= 1.0 - apexBrakeRange * ( brakeStreaks * dark * ( 0.10 + 0.78 * apexBrake ) + apexLockupStreak * 0.24 );
-
-// Fold dry rubber deposit, off-line marbles & paver seam darkening directly into ALBEDO
-// before lighting so laid racing-line rubber keeps vivid sunlit specular highlights!
-float wander = apexLine + 0.58 * ( apexMacro.b - 0.5 ) + 0.2 * ( apexMed.g - 0.5 );
-float rubberPass = 1.0 - smoothstep( 0.035, 0.32, abs( abs( wander ) - 0.80 ) );
-float dryDeposit = apexBrakeRange * ( 1.0 - apexEffWet ) * ( 1.0 - 0.14 * apexBrake ) * (
-    0.22 * apexRubber + 0.095 * apexBands + rubberPass * ( 0.075 + 0.20 * apexBrake )
-  + ( 0.40 * apexRubber + 0.20 * apexBands ) * ( thread - 0.5 )
-  + 0.095 * polish * ( fibers.r - 0.5 ) );
-float apexAlbedoWear = clamp( dryDeposit * 0.95 + chips * 0.40 + 0.16 * seam * apexNear, 0.0, 0.74 );
-diffuseColor.rgb *= ( 1.0 - apexAlbedoWear )
-  * ( 1.0 - 0.08 * ( 1.0 - apexEffWet ) * apexRubber * smoothstep( 0.20, 0.85, apexBrake ) )
-  * ( 1.0 - apexEvoRubber * 0.22 * ( 1.0 - apexEffWet * 0.52 ) );
+// ---- The worn line. A film of rubber as wide as the cars spread, darkest where most of them drive, made of the single
+// tracks of many tyres. apexQ is the place in it, 0 in the middle, 1 at its rim: where the line opens like a fan at the
+// exit of a corner, every streak in it opens with it and runs out to the kerb.
+float apexBraking = clamp( apexLineHere.y + apexEvoBrake * 0.55, 0.0, 1.0 ), apexPower = apexLineHere.z;
+float apexOff = apexLine - apexLineHere.w + ( ( apexMacro.r - 0.5 ) * 0.9 + ( apexMed.b - 0.5 ) * 0.36 ) * ( 1.0 - 0.7 * apexBraking );
+float apexQ = apexOff / max( apexLineHere.x, 0.5 );
+float apexFilm = exp( - apexQ * apexQ * 1.25 );
+// A track thinner than a pixel is no track: fade by what a pixel covers across the road, so that a long lens keeps them
+float apexAcross = fwidth( apexRoadLat );
+float apexTracksShow = 1.0 - smoothstep( 0.12, 0.55, apexAcross );
+vec4 apexTrackA = texture2D( uPuddleMap, vec2( station * 0.0057, apexQ * 0.41 + 0.23 ) );
+vec4 apexTrackB = texture2D( uPuddleMap, vec2( station * 0.0131 + 0.4, apexQ * 0.97 ) );
+float apexStreakTex = clamp( 0.5 + ( apexTrackA.b - 0.5 ) * 1.9 + ( apexTrackB.b - 0.5 ) * 1.1, 0.0, 1.0 );
+float apexStreaks = smoothstep( 0.44, 0.92, apexStreakTex ) * apexTracksShow;
+// Two tyres under one car: the deepest marks come in pairs
+float apexPair = abs( apexOff + 0.35 * ( apexDrift.b - 0.5 ) );
+float apexTire = abs( apexPair - 0.79 );
+float apexBands = ( 1.0 - smoothstep( 0.05, 0.42, apexTire ) ) * apexTracksShow;
+float apexLockupZone = smoothstep( 0.25, 0.72, apexBraking );
+float apexLockupTwin = 1.0 - smoothstep( 0.05, 0.16, abs( abs( apexOff + 0.9 * ( apexTrackA.r - 0.5 ) ) - 0.75 ) );
+float apexLockupStreak = apexLockupZone * apexLockupTwin * smoothstep( 0.42, 0.72, apexDrift.a * 0.5 + fibers.a * 0.5 ) * apexTracksShow;
+float brakeStreaks = clamp( apexBands * ( 0.35 + 0.65 * apexStreakTex ) + apexStreaks * 0.6, 0.0, 1.0 );
+float striation = ( thread - 0.5 ) * apexFilm * ( 1.0 - smoothstep( 0.02, 0.10, apexAcross ) );
+float apexWear = apexFilm * ( 0.17 + 0.13 * apexBraking + 0.10 * apexPower + 0.10 * apexEvoRubber )
+  + apexFilm * apexStreaks * ( 0.17 + 0.17 * apexBraking + 0.24 * apexPower )
+  + apexBands * sqrt( apexFilm ) * ( 0.05 + 0.22 * apexBraking + 0.06 * apexPower ) * ( 0.45 + 0.75 * apexStreakTex )
+  + apexLockupStreak * 0.20 + striation * 0.16;
+apexWear = clamp( apexWear, 0.0, 0.66 ) * ( 1.0 - 0.30 * apexEffWet );
+diffuseColor.rgb *= 1.0 - apexWear;
+// Rubber is a neutral black: it takes the warmth out of old stone
+diffuseColor.rgb = mix( diffuseColor.rgb, vec3( dot( diffuseColor.rgb, vec3( 0.2126, 0.7152, 0.0722 ) ) ), 0.6 * apexWear );
+// Beside it nobody cleans the road: dust lies pale between the stones
+float apexSwept = smoothstep( 1.0, 1.9, abs( apexQ ) ) * ( 1.0 - apexEffWet );
+diffuseColor.rgb *= 1.0 + apexSwept * vec3( 0.13, 0.115, 0.085 ) * ( 0.6 + 0.8 * apexDrift.r );
 
 // Visible darker granular rubber marbles & clags along off-line outer edges
 float apexOuterMarbleEdge = smoothstep( 0.48, 0.92, apexLatEdge );
 float apexMarbleDark = clamp( apexGranuleMarbles * ( 0.58 + 0.48 * apexOuterMarbleEdge ) + apexMarblePellet * apexMarbles * 0.42, 0.0, 1.0 );
 diffuseColor.rgb = mix( diffuseColor.rgb, vec3( 0.018, 0.019, 0.022 ), apexMarbleDark * 0.40 * ( 1.0 - apexEffWet * 0.42 ) );
-float apexDust = apexMarbles * ( 0.07 + 0.10 * apexFine.g ) * ( 1.0 - apexEffWet * 0.92 );
+float apexDust = apexMarbles * ( 0.09 + 0.10 * apexFine.g ) * ( 1.0 - apexEffWet * 0.92 );
 vec3 apexDustCol = mix( vec3( 0.21, 0.22, 0.23 ), vec3( 0.30, 0.235, 0.165 ), uMoabDesert );
 diffuseColor.rgb = mix( diffuseColor.rgb, apexDustCol, apexDust );
 
@@ -1624,13 +1625,11 @@ diffuseColor.rgb = mix( diffuseColor.rgb, vec3( 0.30, 0.35, 0.42 ), apexWakeFoam
 const ASPHALT_FRAG_ROUGHNESS = /* glsl */ `
 // The binder between the stones is rougher than their worn tops
 float apexDryRough = clamp( 0.862 - ( sampledDiffuseColor.g - 0.098 ) * 0.9 - ( stoneTone - 1.0 ) * 0.05 + ( apexMed.g - 0.5 ) * 0.08 - apexMicroGrain * 0.20, 0.68, 0.96 );
-// Laid rubber fills stone macro-pores -> rich dark satin vulcanized rubber (0.56-0.68, clamped >= 0.54, zero icy-blue glaze!)
-float apexGrooveFactor = clamp( apexRubber * 0.92 + apexBands * 0.44 + brakeStreaks * apexBrake * 0.46 + apexLockupStreak * 0.32 + apexEvoRubber * 0.34 + apexEvoBrake * 0.30, 0.0, 1.0 );
-float apexRubberRoughTarget = mix( 0.68, 0.56, clamp( apexBrake * 0.72 + apexStreakTex * 0.28, 0.0, 1.0 ) );
-apexDryRough = mix( apexDryRough, apexRubberRoughTarget, apexGrooveFactor );
-// Heavy braking-zone satin heat polish into hairpins (LiveTrack A channel)
-apexDryRough = mix( apexDryRough, 0.54, apexEvoBrake * 0.42 * ( 1.0 - apexEffWet * 0.80 ) );
-apexDryRough = max( 0.54, apexDryRough - 0.04 * panel - seam * 0.05 - apexTarJoint * 0.08 );
+// Laid rubber fills the pores of the stone: a dark satin (0.56-0.68, never a glaze). Every piece of asphalt has its own sheen
+float apexGrooveFactor = clamp( apexFilm * ( 0.62 + 0.30 * apexBraking ) + brakeStreaks * apexBraking * 0.30 + apexLockupStreak * 0.2 + apexEvoRubber * apexFilm * 0.3 + apexEvoBrake * 0.24, 0.0, 1.0 );
+apexDryRough += ( 0.5 - apexLaid.a ) * 0.22;
+apexDryRough = mix( apexDryRough, mix( 0.68, 0.58, clamp( apexBraking * 0.72 + apexStreakTex * 0.28, 0.0, 1.0 ) ), apexGrooveFactor );
+apexDryRough = max( 0.54, apexDryRough - seam * 0.05 - apexTarJoint * 0.08 );
 apexDryRough = mix( apexDryRough, 0.96, clamp( apexMarbles * 0.64 + apexMarbleDark * 0.42 + apexEvoMarble * 0.38 + apexSandDust * 0.55, 0.0, 1.0 ) );
 // Dry bare-stone mineral micro-facet roughness contrast (suppressed when wet or rubbered)
 apexDryRough = clamp( apexDryRough - apexSparkle * 0.09 * ( 1.0 - apexEffWet * 0.85 ) * ( 1.0 - apexGrooveFactor * 0.70 ), 0.54, 0.96 );
@@ -1808,6 +1807,13 @@ if ( apexEffWet < 0.45 && apexGrooveFactor > 0.08 && spSunVis > 0.01 ) {
   reflectedLight.directSpecular += directionalLights[ 0 ].color * vec3( 1.04, 0.98, 0.90 ) * ( grSheen * 0.24 * spSunVis );
 }
 #endif
+// Seen flat along the ground a dry road shines a little too: the stones worn flat by the cars most, new asphalt least.
+// From a long lens this is what shows the lanes of the paver
+if ( apexEffWet < 0.95 ) {
+  float dryNdv = clamp( dot( nonPerturbedNormal, normalize( vViewPosition ) ), 0.0, 1.0 );
+  float drySheen = pow( 1.0 - dryNdv, 9.0 ) * ( apexLaid.a * ( 0.55 + 0.9 * apexRolled.b ) + 0.30 * apexGrooveFactor );
+  reflectedLight.indirectSpecular += uWetSky * ( 0.12 * drySheen * ( 1.0 - apexEffWet ) * ( 1.0 - apexMarbles * 0.6 ) );
+}
 if ( apexEffWet > 0.01 ) {
   float wetIblScale = mix( 1.0, mix( 0.58, 0.82, apexPuddle ), apexEffWet );
   reflectedLight.indirectSpecular *= wetIblScale;
@@ -2520,13 +2526,18 @@ export function* buildTrackSections(track) {
   yield 0.31;
   const pbrMaps = yield* asphaltPBRMaps(biome);
   yield 0.78;
-  const seamHashTex = new THREE.DataTexture(microSync.seamHashBytes, microSync.seamCount, 1, THREE.RGBAFormat);
-  seamHashTex.wrapS = THREE.ClampToEdgeWrapping;
-  seamHashTex.wrapT = THREE.ClampToEdgeWrapping;
-  seamHashTex.minFilter = THREE.NearestFilter;
-  seamHashTex.magFilter = THREE.NearestFilter;
-  seamHashTex.generateMipmaps = false;
-  seamHashTex.needsUpdate = true;
+  const book = roadBook({
+    length: microSync.totalLen, joints: microSync.seamHashBytes,
+    surfaces: roadSurfaces({ length: microSync.totalLen, seed: n }),
+    line: wornLine({ n, distance: microSync.sCum, turns: guide.turns, brake, lineOff, half: (s) => track.width[Math.min(n - 1, Math.floor((s / microSync.totalLen) * n))] / 2 }),
+  });
+  const roadBookTex = new THREE.DataTexture(book, BOOK.cells, BOOK.rows, THREE.RGBAFormat);
+  roadBookTex.wrapS = THREE.ClampToEdgeWrapping;
+  roadBookTex.wrapT = THREE.ClampToEdgeWrapping;
+  roadBookTex.minFilter = THREE.NearestFilter;
+  roadBookTex.magFilter = THREE.NearestFilter;
+  roadBookTex.generateMipmaps = false;
+  roadBookTex.needsUpdate = true;
 
   // ---- LiveTrack Real-Time Session Track Evolution Texture (512 × 32 RGBA8 = 64 KB VRAM, ~6m texels, zero GC)
   //   R: Dynamic session rubber buildup (0 green -> 1 heavily rubbered satin racing groove)
@@ -2772,7 +2783,7 @@ export function* buildTrackSections(track) {
     uMoabDesert: { value: biome === "moab" ? 1.0 : 0.0 },
     uTrackLength: { value: Math.max(1, microSync.totalLen || 1000) },
     uSeamCount: { value: microSync.seamCount },
-    uSeamHashTex: { value: seamHashTex },
+    uRoadBook: { value: roadBookTex },
     uPuddleMap: { value: pbrMaps.puddleMap },
     uStoneMap: { value: stoneTexture() },
     uTrackEvoMap: { value: trackEvoTex },
@@ -2824,7 +2835,7 @@ export function* buildTrackSections(track) {
     envMapIntensity: 0.52,
     side: THREE.DoubleSide,
   });
-  asphaltMat.customProgramCacheKey = () => "ApexAsphalt2026_v19";
+  asphaltMat.customProgramCacheKey = () => "ApexAsphalt2026_v20";
   asphaltMat.onBeforeCompile = (shader) => {
     shader.vertexShader = shader.vertexShader
       .replace("#include <common>", `#include <common>\n${ASPHALT_VERT_PARS}`)
@@ -3054,7 +3065,7 @@ varying float vMarkFraction;`,
     const flat = marksGeometry({ n, distance, half, on, rim, city: town, turns: guide.turns, grid: gridPlaces(track), lineOff: guide.lineOff, seed: n });
     if (flat) {
       marksMat = new THREE.MeshStandardMaterial({
-        map: tracksideTexture("marks"), transparent: true, depthWrite: false, roughness: 0.74, metalness: 0, envMapIntensity: 0.45,
+        map: tracksideTexture("marks"), vertexColors: true, transparent: true, depthWrite: false, roughness: 0.74, metalness: 0, envMapIntensity: 0.45,
         polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -1,
       });
       marksMat.customProgramCacheKey = () => "ApexWetRoadMarking2026_v3";
@@ -3075,6 +3086,7 @@ varying float vMarkFraction;`,
     if (line) {
       tramMat = marksMat.clone();
       tramMat.map = tracksideTexture("tram");
+      tramMat.vertexColors = false;
       tramMat.onBeforeCompile = marksMat.onBeforeCompile;
       tramMat.customProgramCacheKey = marksMat.customProgramCacheKey;
       const tram = new THREE.Mesh(line, tramMat);
@@ -3099,7 +3111,7 @@ varying float vMarkFraction;`,
     envMapIntensity: 0.95,
     side: THREE.DoubleSide,
   });
-  kerbMat.customProgramCacheKey = () => "TracksideKerb_2";
+  kerbMat.customProgramCacheKey = () => "TracksideKerb_3";
   kerbMat.onBeforeCompile = (shader) => {
     shader.uniforms.uKerbNoise = { value: pbrMaps.puddleMap };
     shader.uniforms.uKerbWetness = asphaltUniforms.uWetness;
@@ -3119,10 +3131,22 @@ varying float vMarkFraction;`,
         vec2 kerbWp = vKerbWorld.xz;
         vec4 kMacro = texture2D(uKerbNoise, kerbWp * 0.048 + vec2(0.19, 0.37));
         vec4 kFine  = texture2D(uKerbNoise, kerbWp * 0.24 - vec2(0.41, 0.13));
-        // World-space paint weathering & sun/dust variation so no two kerb blocks look identical
-        float kWear = (kMacro.g - 0.5) * 0.30 + (kFine.a - 0.5) * 0.12;
-        diffuseColor.rgb *= (1.0 + kWear);
-        diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.16, 0.13, 0.095), 0.34 * smoothstep(0.52, 0.86, kMacro.b * 0.7 + kFine.g * 0.3));
+        // Painted before every race: clean blocks with a straight cut, 24 teeth to four of them, bare concrete behind
+        float kBlock = vKerbUv.x * 2.0, kCut = clamp((0.25 - abs(fract(kBlock) - 0.25)) / max(fwidth(kBlock), 1e-4) + 0.5, 0.0, 1.0);
+        kCut = mix(kCut, 0.5, smoothstep(0.25, 0.5, fwidth(kBlock)));
+        vec3 kPaint = mix(vec3(0.70, 0.70, 0.68), vec3(0.50, 0.020, 0.018), kCut);
+        float kBack = smoothstep(0.855, 0.855 + max(fwidth(vKerbUv.y), 0.008), vKerbUv.y);
+        kPaint = mix(kPaint, vec3(0.33, 0.315, 0.285), kBack);
+        float kTooth = 0.5 + 0.5 * sin(vKerbUv.x * 24.0 * 6.2831853), kTeethShow = 1.0 - smoothstep(0.12, 0.45, fwidth(vKerbUv.x) * 24.0);
+        // Tyres leave their rubber on top of the ridges, most of it on the side of the road, in long smears that come and go
+        float kSmear = smoothstep(0.42, 0.74, kMacro.b * 0.55 + kFine.a * 0.25 + 0.24 * (1.0 - smoothstep(0.10, 0.62, vKerbUv.y)));
+        float kRidged = kTeethShow * smoothstep(0.04, 0.14, vKerbUv.y) * (1.0 - smoothstep(0.62, 0.80, vKerbUv.y));
+        float kRubber = (0.16 + 0.84 * kSmear) * (1.0 - smoothstep(0.42, 0.80, vKerbUv.y)) * mix(0.5, smoothstep(0.45, 0.95, kTooth), kTeethShow);
+        kPaint *= 1.0 - 0.30 * kRidged * (1.0 - kTooth);
+        diffuseColor.rgb = mix(kPaint, diffuseColor.rgb, 0.16) * (1.0 + (kMacro.g - 0.5) * 0.16 + (kFine.a - 0.5) * 0.10);
+        diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.030, 0.029, 0.029), kRubber * 0.70);
+        // Dust settles between the ridges and along the back
+        diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.20, 0.165, 0.12), (0.16 * (1.0 - kTooth) * kTeethShow + 0.10) * smoothstep(0.35, 0.75, kFine.g) + 0.22 * kBack * kMacro.b);
         // Phase-locked sawtooth flute trough mask (24 teeth per UV repeat) for wet pooling
         float kWet = clamp(max(uKerbWetness, uAtmoWetness), 0.0, 1.0);
         float kSawPhi = vKerbUv.x * 24.0 * 6.2831853;
@@ -3272,6 +3296,30 @@ varying float vMarkFraction;`,
     const kerbTotalLen = Math.max(1, microSync.totalLen);
     const kerbCyclesLoop = Math.max(1, Math.floor(kerbTotalLen / 0.42 + 0.5));
 
+    // Artificial turf behind a kerb, as clean and as wide as on a Grand Prix circuit: rounded at both ends, it follows the
+    // ground in steps of half a station and ends in a straight border. The physics has grass there and the grip of grass.
+    const layTurf = ({ start, count, closed, sign, lip, width }) => {
+      const span = Math.min(2.8, (count - 1) * 0.45), points = closed ? count * ASTRO_SUBDIV : count * ASTRO_SUBDIV - 1, base = astroPos.length / 3;
+      const V = [0.0, 0.06, 0.28, 0.42], SHOW = [1.0, 1.0, 1.0, 0.0];
+      for (let k = 0; k < points; k++) {
+        const kf = k / ASTRO_SUBDIV, whole = Math.floor(kf), frac = kf - whole, s = ((start + whole) % n + n) % n, toEnd = Math.min(kf, count - 1 - kf);
+        const ramp = closed ? 1 : smooth01(toEnd / Math.max(1, span)), raw = closed ? 1 : Math.min(1, Math.max(0, (toEnd - 0.5) / Math.max(1, span)));
+        const open = Math.sin(raw * Math.PI * 0.5), edge = lip * (0.04 + 0.96 * ramp ** 0.78), wide = width * open;
+        const lift = 0.014 * open - 0.025 * (1 - open), lifts = [lift, lift + 0.002 * open, lift, -0.055], fade = smooth01(raw * 1.35);
+        [Math.max(0.03, edge - 0.10), edge + Math.min(0.06, wide * 0.25), edge + wide * 0.90, edge + wide + 0.06 * (0.2 + 0.8 * open)].forEach((d, q) => {
+          const p = sampleShoulderFrac(s, frac, sign, d, 0.85);
+          astroPos.push(p.x, p.terrY + lifts[q], p.z);
+          astroUv.push((start + kf) * 0.45, V[q]);
+          astroFade.push(SHOW[q] * fade);
+          astroLift.push(lifts[q]);
+        });
+      }
+      for (let k = 0; k < (closed ? points : points - 1); k++) for (let q = 0; q < A - 1; q++) {
+        const a0 = base + k * A + q, b0 = base + ((k + 1) % points) * A + q;
+        if (sign > 0) astroIdx.push(a0, b0, a0 + 1, b0, b0 + 1, a0 + 1); else astroIdx.push(a0, a0 + 1, b0, b0, a0 + 1, b0 + 1);
+      }
+    };
+
     // Run by run, both sides of each: the kerbs in view then lie close together in the list of triangles
     for (const run of runs) {
       for (const sign of [-1, 1]) {
@@ -3352,80 +3400,15 @@ varying float vMarkFraction;`,
           pushKerbCap(rings[kerbPts - 1], uVals[kerbPts - 1], sign, true);
         }
 
-        // 2. Rounded, smoothly tapered Astroturf pad tucked under outer kerb lip (2x smooth curve)
-        const astroPts = run.closed ? totalStations * ASTRO_SUBDIV : totalStations * ASTRO_SUBDIV - 1;
-        const astroSegs = run.closed ? astroPts : astroPts - 1;
-        const astroRings = [];
-        const astroUVs = [];
-        const astroEndFades = [];
-
-        for (let ah = 0; ah < astroPts; ah++) {
-          const kFloat = ah / ASTRO_SUBDIV;
-          const kInt = Math.floor(kFloat);
-          const frac = kFloat - kInt;
-          const sA = ((run.start - pad + kInt) % n + n) % n;
-          let ramp = 1.0;
-          if (!run.closed) {
-            const dEnd = Math.min(kFloat, totalStations - 1 - kFloat);
-            ramp = smooth01(dEnd / Math.max(1, rampSpan));
-          }
-          const wScale = 0.04 + 0.96 * Math.pow(ramp, 0.78);
-          const astroRaw = run.closed
-            ? 1.0
-            : Math.min(1, Math.max(0, (Math.min(kFloat, totalStations - 1 - kFloat) - 0.5) / Math.max(1, rampSpan)));
-          const astroRamp = Math.sin(astroRaw * Math.PI * 0.5);
-          const outerLipD = PROF_D[4] * wScale;
-          const astroW = 0.66 * astroRamp;
-          const d0 = Math.max(0.03, outerLipD - 0.10);
-          const d1 = outerLipD + Math.min(0.06, astroW * 0.25);
-          const d2 = outerLipD + astroW * 0.72;
-          const d3 = outerLipD + astroW + 0.18 * (0.2 + 0.8 * astroRamp);
-          const s0 = sampleShoulderFrac(sA, frac, sign, d0, 0.85);
-          const s1 = sampleShoulderFrac(sA, frac, sign, d1, 0.85);
-          const s2 = sampleShoulderFrac(sA, frac, sign, d2, 0.85);
-          const s3 = sampleShoulderFrac(sA, frac, sign, d3, 0.85);
-          const lift = 0.014 * astroRamp - 0.025 * (1 - astroRamp);
-          const inner = lift + 0.002 * astroRamp, buried = -0.055;
-          astroLift.push(lift, inner, lift, buried);
-          astroRings.push([
-            new THREE.Vector3(s0.x, s0.terrY + lift, s0.z),
-            new THREE.Vector3(s1.x, s1.terrY + inner, s1.z),
-            new THREE.Vector3(s2.x, s2.terrY + lift, s2.z),
-            new THREE.Vector3(s3.x, s3.terrY + buried, s3.z),
-          ]);
-          astroUVs.push((run.start - pad + kFloat) * 0.45);
-          astroEndFades.push(smooth01(astroRaw * 1.35));
-        }
-
-        // Emit continuous terrain-hugging Astroturf apron strip with feathered alpha fade
-        const aBase = astroPos.length / 3;
-        const ASTRO_V = [0.0, 0.06, 0.28, 0.42];
-        const ASTRO_EDGE_ALPHA = [1.0, 1.0, 0.72, 0.0];
-        for (let k = 0; k < astroPts; k++) {
-          const ring = astroRings[k];
-          const u = astroUVs[k];
-          const ef = astroEndFades[k];
-          for (let q = 0; q < A; q++) {
-            astroPos.push(ring[q].x, ring[q].y, ring[q].z);
-            astroUv.push(u, ASTRO_V[q]);
-            astroFade.push(ASTRO_EDGE_ALPHA[q] * ef);
-          }
-        }
-        for (let k = 0; k < astroSegs; k++) {
-          const rA = aBase + k * A;
-          const rB = aBase + ((k + 1) % astroPts) * A;
-          for (let q = 0; q < A - 1; q++) {
-            const a0 = rA + q, a1 = rA + q + 1, b0 = rB + q, b1 = rB + q + 1;
-            if (sign > 0) astroIdx.push(a0, b0, a1, b0, b1, a1);
-            else astroIdx.push(a0, a1, b0, b0, a1, b1);
-          }
-        }
+        // 2. The green mat tucked under its outer lip
+        layTurf({ start: run.start - pad, count: totalStations, closed: run.closed, sign, lip: PROF_D[4], width: 1.0 });
       }
     }
 
     // The painted ones go into the same mesh: no draw call more
     const PAINT_SUB = 2, PR = PAINT_ROWS.length;
     for (const { start, len, sign } of painted) {
+      layTurf({ start, count: len, closed: false, sign, lip: 1.08, width: 0.92 });
       const count = (len - 1) * PAINT_SUB + 1, base = kerbPos.length / 3;
       let along = 0, before = 0;
       for (let k = 0; k < count; k++) {
@@ -3488,7 +3471,7 @@ varying float vMarkFraction;`,
         forceSinglePass: true,
       });
       // Feather outer & tapered Astroturf margins organically into surrounding mowed turf
-      astroMat.customProgramCacheKey = () => "apex_astroturf_feather_2026_v3";
+      astroMat.customProgramCacheKey = () => "apex_astroturf_feather_2026_v4";
       astroMat.onBeforeCompile = (shader) => {
         shader.vertexShader = shader.vertexShader
           .replace("#include <common>", "#include <common>\nattribute float aFade;\nvarying float vAstroFade;")
@@ -3499,8 +3482,8 @@ varying float vMarkFraction;`,
             "#include <map_fragment>",
             `#include <map_fragment>
             float edgeNoise = (diffuseColor.g - 0.28) * 0.45;
-            // Faded by the sun, brown with what cars throw on it
-            diffuseColor.rgb = mix(vec3(dot(diffuseColor.rgb, vec3(0.3, 0.6, 0.1))), diffuseColor.rgb, 0.62) * vec3(0.78, 0.70, 0.60);
+            // One green for every mat of the circuit
+            diffuseColor.rgb = vec3(${surfaceLook("artificial-turf").colour.map((v) => v.toFixed(3)).join(", ")}) * (0.35 + 0.65 * diffuseColor.g / 0.115);
             diffuseColor.a *= smoothstep(0.05, 0.72, vAstroFade + edgeNoise * (1.0 - vAstroFade));`,
           );
         applyWorldAtmosphere?.(shader, {
@@ -3514,7 +3497,7 @@ varying float vMarkFraction;`,
       };
       const am = new THREE.Mesh(ag, astroMat);
       am.name = "Astroturf";
-      am.renderOrder = 3;
+      am.renderOrder = 3.1; // over the edge of the road and its soil
       am.receiveShadow = true;
       group.add(am);
     }

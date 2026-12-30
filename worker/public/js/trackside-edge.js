@@ -16,7 +16,7 @@ export function edgeMaterial(biome, wetMarking, town = false) {
     color: 0xffffff, map: tracksideTexture("edge"), roughness: 0.80, metalness: 0, envMapIntensity: 0.5,
     transparent: true, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -2,
   });
-  mat.customProgramCacheKey = () => `TracksideEdge_4_${biome === "moab" ? "d" : "m"}${town ? "t" : ""}`;
+  mat.customProgramCacheKey = () => `TracksideEdge_5_${biome === "moab" ? "d" : "m"}${town ? "t" : ""}`;
   mat.onBeforeCompile = (shader) => {
     shader.uniforms.uEdgeNoise = { value: tracksideTexture("zinc") };
     shader.vertexShader = shader.vertexShader
@@ -38,10 +38,12 @@ varying vec3 vEdge;
         vec4 eBig = texture2D(uEdgeNoise, vAtmoWorldPos.xz * 0.017), eMid = texture2D(uEdgeNoise, vAtmoWorldPos.zx * 0.083);
         float eShift = (eBig.g + eMid.g) - 0.76, eSoil = smoothstep(0.30, 0.62, eOut);
         // No two stretches alike: the line is fresher here and thinner there, the grass comes closer or stays away
-        diffuseColor.a *= eOut < -0.05 ? clamp(1.0 + eShift * 1.4, 0.55, 1.0) : 1.0;
+        // The line itself is painted for every race: white from end to end, only rubbed grey where cars cross it
+        float eLine = smoothstep(-0.345, -0.330, eOut) * (1.0 - smoothstep(-0.150, -0.135, eOut)), eRubbed = smoothstep(0.42, 0.62, eMid.b + eShift * 0.5);
+        diffuseColor = mix(diffuseColor, vec4(mix(vec3(0.78, 0.78, 0.76), vec3(0.34), 0.45 * eRubbed) * (0.92 + 0.08 * eTex.g), 0.96), eLine * (1.0 - 0.45 * eRubbed));
         // The soil thins out in patches of two metres, half a metre and a hand, and is gone before the ribbon ends
         vec2 eAt = vAtmoWorldPos.xz; float eWide = eSpots(eAt * 0.53 + 7.3), eHand = eSpots(eAt * 11.0) * (1.0 - smoothstep(0.35, 1.0, max(fwidth(eAt.x), fwidth(eAt.y)) * 11.0)), eRag = 0.46 * eWide + 0.36 * eSpots(eAt * 2.3) + 0.24 * eHand;
-        diffuseColor.a = mix(diffuseColor.a, smoothstep(0.0, 0.55, diffuseColor.a * 0.6 + 0.62 - 0.86 * eOut + 0.62 * eRag) * (1.0 - smoothstep(1.18, 1.46, eOut)), eSoil);
+        diffuseColor.a = mix(diffuseColor.a, smoothstep(0.0, 0.55, diffuseColor.a * 0.6 + 0.44 - 0.86 * eOut + 0.62 * eRag) * (1.0 - smoothstep(1.18, 1.46, eOut)), eSoil);
         diffuseColor.rgb *= 1.0 + mix(eShift * 0.55, 0.30 * eRag + 0.22 * eHand - 0.10, eSoil);
         diffuseColor.rgb *= mix(vec3(1.0), vec3(0.70, 0.61, 0.49), eSoil * smoothstep(-0.35, 0.55, eSpots(eAt * 1.7 + 3.1) + 0.5 * eHand));
         ${town ? "diffuseColor.a *= 1.0 - smoothstep(0.402, 0.402 + max(fwidth(eOut), 0.006), eOut);" : ""}
@@ -146,7 +148,7 @@ export function gridBoxTexture() {
 export function marksGeometry({ n, distance, half, on, turns = [], grid = [], lineOff = null, city = false, rim, seed = 1 }) {
   const strips = [], step = distance[n] / n, wrap = (s) => ((s % n) + n) % n;
   /** A strip along the road from station s, `long` metres, at lat (m from the middle, may drift) */
-  const along = (s, long, lat0, lat1, wide, uv, lift = 0.008) => strips.push({ s: wrap(Math.floor(s)), from: s, long, lat0, lat1, wide, uv, lift });
+  const along = (s, long, lat0, lat1, wide, uv, lift = 0.008, show = 1) => strips.push({ s: wrap(Math.floor(s)), from: s, long, lat0, lat1, wide, uv, lift, show });
   turns.forEach((turn, t) => {
     if (turn.peak < 0.006) return;
     const hard = Math.min(1, turn.peak / 0.03), count = Math.round(3 + 7 * hard), reach = 26 + 60 * hard;
@@ -156,6 +158,15 @@ export function marksGeometry({ n, distance, half, on, turns = [], grid = [], li
       if (Math.abs(mid) > half(wrap(Math.round(s))) - 1.6) continue;
       along(s, long, mid - 0.80, mid - 0.80 + drift, 0.34, u);
       if (hash(k, t + 4) < 0.62) along(s + 0.4 * hash(k), long * (0.7 + 0.3 * hash(t, k + 2)), mid + 0.80, mid + 0.80 + drift, 0.34, SKIDS[Math.floor(hash(k + 8, t) * 4)]);
+    }
+    // Out of the corner on the throttle: long thin marks that leave the line and run out towards the outside, each on its own way
+    if (turn.peakIdx == null) return;
+    for (let k = 0, m = Math.round(4 + 9 * hard); k < m; k++) {
+      const s = turn.peakIdx + (4 + 34 * hash(k, t + 21)) / step, long = 26 + 44 * hash(t + 22, k), end = wrap(Math.round(s + long / step)), room = half(end) - 1.0;
+      const from = (lineOff ? lineOff[wrap(Math.round(s))] : 0) + (hash(k + 23, t) - 0.5) * 1.3, to = Math.max(-room, Math.min(room, turn.direction * room * (0.25 + 0.75 * hash(t, k + 24)))), show = 0.30 + 0.45 * hash(k, t + 25);
+      if (Math.abs(from) > half(wrap(Math.round(s))) - 1.6) continue;
+      along(s, long, from - 0.80, Math.max(-room - 0.4, to - 0.80), 0.32, SKIDS[k % 3], 0.008, show);
+      if (hash(k, t + 26) < 0.7) along(s, long, from + 0.80, Math.min(room + 0.4, to + 0.80), 0.32, SKIDS[(k + 1) % 3], 0.008, show * 0.8);
     }
   });
   // Every start leaves its rubber: from the rear wheels of each place on the grid, blackest where the car stood
@@ -195,15 +206,18 @@ export function marksGeometry({ n, distance, half, on, turns = [], grid = [], li
   }
   if (!strips.length) return null;
   strips.sort((a, b) => a.s - b.s);
-  const pos = [], uvs = [], lateral = [], idx = [], p = [0, 0, 0];
+  const pos = [], uvs = [], lateral = [], tint = [], idx = [], p = [0, 0, 0];
+  let show = 1;
   const point = (f, lat, lift) => { // between two stations
     const a = wrap(Math.floor(f)), t = f - Math.floor(f), A = on(a, lat, lift), B = on((a + 1) % n, lat, lift);
     lateral.push(lat / (half(a) * (1 - t) + half((a + 1) % n) * t));
+    tint.push(1, 1, 1, show);
     for (let i = 0; i < 3; i++) p[i] = A[i] + (B[i] - A[i]) * t;
     return p;
   };
   for (const q of strips) {
     const first = pos.length / 3, [u0, v0, u1, v1] = q.uv;
+    show = q.show ?? 1;
     if (q.across) {
       const h = half(q.s) - 0.5, m = 8;
       for (let i = 0; i <= m; i++) for (const e of [0, 1]) { pos.push(...point(q.from + ((e - 0.5) * q.wide) / step, -h + (2 * h * i) / m, q.lift)); uvs.push(u0 + ((u1 - u0) * i) / m, v0 + (v1 - v0) * e); }
@@ -222,6 +236,7 @@ export function marksGeometry({ n, distance, half, on, turns = [], grid = [], li
   g.setAttribute("position", new THREE.BufferAttribute(new Float32Array(pos), 3));
   g.setAttribute("uv", new THREE.BufferAttribute(new Float32Array(uvs), 2));
   g.setAttribute("aRoadFraction", new THREE.Float32BufferAttribute(lateral, 1));
+  g.setAttribute("color", new THREE.Float32BufferAttribute(tint, 4)); // how much of a mark is left
   g.setIndex(pos.length / 3 > 65535 ? new THREE.BufferAttribute(new Uint32Array(idx), 1) : idx);
   g.computeVertexNormals();
   return g;

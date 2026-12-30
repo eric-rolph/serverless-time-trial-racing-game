@@ -13,7 +13,7 @@ export const GROUND_REACH = { turf: 27, rough: 46, stones: 20, litter: 75, props
 
 /** Linear colours: grass, its deep and its straw tone, earth, stones, needles. Measured against photographs of circuits. */
 export const TONES = {
-  alpine: { grass: [0.054, 0.063, 0.026], deep: [0.035, 0.046, 0.020], straw: [0.124, 0.107, 0.055], earth: [0.092, 0.068, 0.043], stone: [0.200, 0.186, 0.162], litter: [0.050, 0.034, 0.020], strawy: 0.0 },
+  alpine: { grass: [0.054, 0.063, 0.026], deep: [0.035, 0.046, 0.020], straw: [0.124, 0.107, 0.055], earth: [0.092, 0.068, 0.043], stone: [0.200, 0.186, 0.162], litter: [0.050, 0.034, 0.020], strawy: 0.25 },
   eifel: { grass: [0.047, 0.061, 0.025], deep: [0.031, 0.043, 0.019], straw: [0.112, 0.100, 0.051], earth: [0.078, 0.058, 0.037], stone: [0.170, 0.162, 0.145], litter: [0.044, 0.030, 0.018], strawy: -0.35 },
   moab: { grass: [0.365, 0.232, 0.148], deep: [0.265, 0.146, 0.088], straw: [0.470, 0.350, 0.245], earth: [0.300, 0.176, 0.108], stone: [0.390, 0.285, 0.210], litter: [0.150, 0.105, 0.070], strawy: 0.0 },
 };
@@ -46,7 +46,7 @@ const SHARED = /* glsl */ `
   }
   // How bare the ground is, before the single blades decide: edge = m from the asphalt, torn = 0..1 along the road
   float bareGround(float edge, float torn, vec2 broad, vec2 macro, vec2 detail, vec2 fine) {
-    float rim = 1.25 * exp(-max(edge, 0.0) / max(0.12, 0.46 + 0.16 * detail.x + 0.55 * torn));
+    float rim = 1.0 * exp(-max(edge, 0.0) / max(0.12, 0.46 + 0.16 * detail.x + 0.55 * torn));
     float patches = smoothstep(1.25, 2.6, macro.x * 0.55 + detail.x * 0.75 - broad.x * 0.35) * 0.55;
     float wide = torn * smoothstep(-0.7, 1.4, detail.x * 0.8 + fine.x * 0.45 + 1.1 - edge * 0.55);
     return rim + patches + wide * 0.95 + 0.10 * fine.x;
@@ -110,7 +110,7 @@ export function createGround({ track, kappa, kerbKappa, biome = "alpine", seed =
   const paint = (mat, { apron = false } = {}) => {
     if (!mat || mat.userData.ground || !(dry ? textures?.sand : textures?.turf)) return; mat.userData.ground = true;
     const compile = mat.onBeforeCompile, key = mat.customProgramCacheKey;
-    mat.customProgramCacheKey = function () { return `${key?.call(this) ?? ""}_ground4`; };
+    mat.customProgramCacheKey = function () { return `${key?.call(this) ?? ""}_ground5`; };
     mat.onBeforeCompile = function (shader, renderer) {
       compile?.call(this, shader, renderer); const { uSunDir, uSunDisc, ...own } = uniforms; Object.assign(shader.uniforms, own);
       if (apron) shader.vertexShader = shader.vertexShader.replace("#include <common>", "#include <common>\nattribute vec2 aLane;\nvarying vec2 vLane;").replace("#include <begin_vertex>", "#include <begin_vertex>\nvLane = aLane;");
@@ -145,8 +145,10 @@ export function createGround({ track, kappa, kerbKappa, biome = "alpine", seed =
       gGround = mix(gGround, uEarth * gStones, 0.65 * clamp(1.1 * exp(-max(gLane.x, 0.0) / 0.5) + gLane.y * (1.0 - smoothstep(0.0, 4.0, gLane.x)), 0.0, 1.0));
       ${apron ? "" : "#ifdef USE_COLOR\n      gGround *= vColor;\n      #endif"}
       ` : `
-      float gHigh = dot(gBlade, vec3(0.33)), gLaneMow = gLane.x < ${SHOULDER}.0 ? 1.0 : 0.0;
-      vec3 gGround = gTone * gBlade * (1.0 + 0.055 * gLaneMow * sin(gLane.x * 2.4));
+      // Mown up and down along the road: every other stripe leans towards the eye and is the darker one
+      float gHigh = dot(gBlade, vec3(0.33)), gRow = (gLane.x + 0.25 * gDetail.x) * 0.2, gRowSoft = max(0.10, fwidth(gRow) * 1.5);
+      float gStripe = (smoothstep(-gRowSoft, gRowSoft, 0.25 - abs(fract(gRow) - 0.5)) * 2.0 - 1.0) * (1.0 - smoothstep(0.30, 0.6, gRowSoft)) * (1.0 - smoothstep(30.0, 42.0, gLane.x));
+      vec3 gGround = gTone * gBlade * (1.0 + gStripe * vec3(0.20, 0.16, 0.18));
       float gBare = bareGround(gLane.x, gLane.y, gBroad, gMacro, gDetail, gFine);
       gBare = smoothstep(0.24, 0.72, gBare + 0.10 * gFine.y - (gHigh - 1.0) * 0.42);
       vec3 gSoil = mix(uEarth * (0.80 + 0.10 * gFine.y), uStone, clamp(smoothstep(1.10, 1.32, gStones) + (0.75 * gLane.y * (1.0 - smoothstep(0.2, 3.2, gLane.x)) + 0.35 * (1.0 - smoothstep(-0.2, 0.5, gLane.x))) * smoothstep(-1.3, 0.9, gFine.x + 0.6 * gDetail.y), 0.0, 1.0)) * mix(1.0, gStones, 0.9);
@@ -396,7 +398,8 @@ export function createGround({ track, kappa, kerbKappa, biome = "alpine", seed =
           const p = spot(i, side, (k + 0.3 + 0.4 * r()) / m, across + 0.25 * (r() - 0.5)); if (blocked(p[0], p[2], 1.2)) continue;
           // Where the land lies higher than the strip, the land is what is seen (the strip itself is drawn up to 4 cm lower)
           const h = y?.(p[0], p[2]) ?? -Infinity; if (h > p[1] + 0.04 * (1 - across / SHOULDER) + 0.006) { p[1] = h; p[3] = (y(p[0] + 0.4, p[2]) ?? h) - (y(p[0] - 0.4, p[2]) ?? h); p[4] = (y(p[0], p[2] + 0.4) ?? h) - (y(p[0], p[2] - 0.4) ?? h); if (Math.abs(p[3]) > 0.8 || Math.abs(p[4]) > 0.8) continue; }
-          if (turf) { turf.list.push([p[0], p[1], p[2], r(), flip, p[3], p[4], 0.72 + 0.5 * r(), row + 0.55, w, 0.94 + 0.12 * r(), 1]); made.turf++; }
+          if (turf) { turf.list.push([p[0], p[1], p[2], r(), flip, p[3], p[4], (0.72 + 0.5 * r()) * (row ? 1 : 1.6), row + 0.55, w, // what grows against the kerb stones no mower reaches
+            0.94 + 0.12 * r(), 1]); made.turf++; }
           if (row < 4 && (w > 0.3 || dry) && r() < (dry ? 0.16 : w * (1 - row * 0.22))) { stones.list.push([p[0], p[1], p[2], r(), r() * 6.283, p[3], p[4], 0.7 + 0.7 * r(), 0, 0, 1, 0]); made.stones++; }
           if (dry && r() < 0.02 + 0.07 * (row / SHOULDER)) { rough.list.push([p[0], p[1], p[2], r(), flip, p[3], p[4], 0.5 + 0.6 * r(), 9, 0, 0.8 + 0.3 * r(), 0.3 + 0.7 * r()]); made.rough++; }
         }

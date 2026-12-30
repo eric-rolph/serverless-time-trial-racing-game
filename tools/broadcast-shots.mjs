@@ -2,7 +2,7 @@
 // Repeatable pictures of the running game for side-by-side reviews.
 // The guide lap is a recording, so every run shows the same car at the same
 // moment. The pack shot films a rival race through a long trackside lens.
-//   node tools/broadcast-shots.mjs <new folder> [--only dry|wet|pack|drypack] [--track track.bin] [--size 1600x900] [--game other/checkout]
+//   node tools/broadcast-shots.mjs <new folder> [--only dry|wet|pack|drypack|road|wetroad] [--track track.bin] [--size 1600x900] [--game other/checkout]
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { mkdir, writeFile } from "node:fs/promises";
@@ -211,11 +211,74 @@ async function pack(surface) {
   await page.close();
 }
 
+// The ground itself: the sharpest corner, its braking zone and exit, a kerb, gravel and the verge, from where a race
+// is filmed. The guide car drives by for the scale.
+async function road(surface) {
+  const page = await open(surface);
+  await page.evaluate(() => document.getElementById("watchGuide").click());
+  await page.waitForFunction(() => __sttr.replayTape, null, { timeout: 60000 });
+  await page.evaluate(() => {
+    __sttr.replayTape.playing && document.getElementById("playRecording").click();
+    hold();
+    window.mirror = ({ renderer, scene, camera }, { wetness, timeSec }) => {
+      for (const o of scene.children) o.userData.reflectSurface?.(renderer, scene, camera, 0, wetness ?? 0, timeSec ?? 0, true);
+    };
+  });
+  // name: where the camera stands and looks (m along the road from the corner, m to its outside, m up), where the car is, lens
+  const shots = {
+    high: { eye: [-52, 25, 15], aim: [2, 0, 0], car: -12, lens: 30 },
+    brake: { eye: [6, 9, 5.5], aim: [-85, 0, 0.3], car: -88, lens: 13 },
+    line: { eye: [-175, -5, 2.6], aim: [-60, 0, 0], car: -110, lens: 11 },
+    exit: { eye: [118, 11, 6.5], aim: [48, 1, 0], car: 44, lens: 17 },
+    kerb: { eye: [-19, 3, 1.5], aim: [2, -6.5, 0], car: -5, lens: 30 },
+    gravel: { eye: [-16, 12, 3.4], aim: [14, 10.5, 0], car: 26, lens: 38 },
+    verge: { eye: [-150, 4, 1.6], aim: [-128, 7.8, 0], car: -100, lens: 38 },
+  };
+  for (const light of surface === "wet" ? [null] : ["overcast", "midday"]) {
+    if (light) await page.evaluate(mode => __sttr.setLighting(mode), light);
+    for (const [name, shot] of Object.entries(shots)) {
+      await page.evaluate(async shot => {
+        const game = __sttr, { postFx } = game, { camera } = postFx, { center, tangent } = game.track, n = center.length;
+        delete postFx.render;
+        const step = Math.hypot(center[1][0] - center[0][0], center[1][2] - center[0][2]), wrap = i => ((i % n) + n) % n;
+        const turn = (i, w) => { const a = tangent[wrap(i - w)], b = tangent[wrap(i + w)]; return a[0] * b[2] - a[2] * b[0]; };
+        // The sharpest corner after a straight
+        const w = Math.round(12 / step), far = Math.round(130 / step);
+        let top = 0, most = -1;
+        for (let i = 0; i < n; i++) { const v = Math.abs(turn(i, w)) - 0.8 * Math.abs(turn(i - far, w)); if (v > most) { most = v; top = i; } }
+        const outside = turn(top, w) > 0 ? 1 : -1;
+        const at = ([along, across, up]) => { const i = wrap(top + Math.round(along / step)), c = center[i], t = tangent[i]; return [c[0] + outside * t[2] * across, c[1] + up, c[2] - outside * t[0] * across]; };
+        const eye = at(shot.eye), aim = at(shot.aim), there = center[wrap(top + Math.round(shot.car / step))];
+        const seek = document.getElementById("replaySeek"), tape = game.replayTape, max = Number(seek.max);
+        const go = v => { seek.value = v; seek.dispatchEvent(new Event("input")); game.renderOnce(); const p = game.car.position; return Math.hypot(p.x - there[0], p.z - there[2]); };
+        let best = 0, d = Infinity;
+        for (let k = 0; k < 60; k++) { const e = go(max * k / 60); if (e < d) { d = e; best = max * k / 60; } if (k % 10 === 0) await breathe(); }
+        for (let span = max / 60; span > max / 4000; span /= 2) for (const v of [best - span / 2, best + span / 2]) { const e = go(v); if (e < d) { d = e; best = v; } }
+        go(best);
+        const draw = postFx.render.bind(postFx);
+        postFx.render = options => {
+          camera.position.set(...eye); camera.up.set(0, 1, 0); camera.lookAt(...aim);
+          camera.fov = shot.lens; camera.updateProjectionMatrix(); camera.updateMatrixWorld(true);
+          game.ambience.userData.focusVerge?.(camera);
+          mirror(postFx, options);
+          draw({ ...options, speed: 0 });
+        };
+        for (let k = 0; k < 4; k++) { game.renderOnce(); await breathe(); }
+        return { d };
+      }, shot);
+      await save(page, `road-${light ?? "rain"}-${name}`);
+    }
+  }
+  await page.close();
+}
+
 try {
   if (!only || only === "dry") await lap("dry");
   if (!only || only === "wet") await lap("wet");
   if (!only || only === "drypack") await pack("dry");
   if (!only || only === "pack") await pack("wet");
+  if (only === "road") await road("dry");
+  if (only === "wetroad") await road("wet");
   await writeFile(join(out, "report.json"), JSON.stringify({ width, height, issues, report }, null, 2));
   if (issues.length) console.log("Page problems", [...new Set(issues)]);
 } finally {
