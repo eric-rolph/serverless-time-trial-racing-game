@@ -232,6 +232,15 @@ vec3 seeClouds(vec3 d, vec3 sky, float sunCos) {
   float away = 0.5 - 0.5 * dot(normalize(d.xz + 1e-5), normalize(sunDir.xz + 1e-5));
   dark += dot(cloudTint, vec3(0.2126, 0.7152, 0.0722)) * vec3(0.13, 0.045, 0.035) * low * away * away * (1.0 - uIceShare.w);
   vec3 lit = cloudTint * (c.r * c.r * 8.0 * uIceShare.z) + dark * (c.g * c.g);
+  if (uIceShare.w > 0.0) {
+    // A closed deck glows all through: only soft folds, a little darker where it hangs thick, never holes of light in lead
+    vec3 roll = vec3((d.xz / (d.y + 0.10) - vec2(${WIND.map((v) => (v / 1000).toFixed(5)).join(", ")}) * uTime) * 0.11, 0.37);
+    float thick = textureLod(cloudNoise, roll, 0.0).r * 0.62 + textureLod(cloudNoise, roll * 2.7 + 0.31, 0.0).r * 0.38;
+    float thin = smoothstep(0.30, 0.90, c.g * c.g / max(c.a, 0.02)) * 0.4 + smoothstep(0.72, 0.30, thick) * 0.6, up = smoothstep(0.05, 0.85, d.y);
+    thin = mix(0.72, thin, smoothstep(0.0, 0.16, d.y)); // toward the horizon the folds lie too close to tell apart
+    vec3 fold = mix(horizonColor, topColor, 0.15 + 0.35 * up) * mix(vec3(0.42, 0.46, 0.51), vec3(1.42, 1.40, 1.37), thin);
+    lit = mix(lit, fold * c.a, uIceShare.w);
+  }
   return sky * (1.0 - c.a) + lit;
 }
 `;
@@ -268,7 +277,8 @@ export const sightOf = (far, wet = 0) => 16000 * Math.pow(far / 1180, 2.5) * (1 
 /** Sets the air for a light. far and haze (0..1) as in the presets of lighting.js. */
 export function setAir({ far, haze, disc, night, cover, fog, top, wet = 0 }) {
   const sight = Math.max(sightOf(far, wet), 4200 * night), dim = Math.max(0, Math.min(1, (5200 - sight) / 4200)), base = layerFor(cover)[1];
-  AIR.uAir.value.set(1 / sight, 1 / (420 + 900 * (1 - dim)), Math.max(dim * 0.85, haze * 0.8), base);
+  const closed = 0.85 * Math.max(0, Math.min(1, (cover - 0.72) / 0.14)); // without blue sky above it air is grey
+  AIR.uAir.value.set(1 / sight, 1 / (420 + 900 * (1 - dim)), Math.max(dim * 0.85, haze * 0.8, closed), base);
   // Endless air scatters every colour: paler than the light's own haze, and cool on the side away from a low sun
   const bright = fog.r * 0.2126 + fog.g * 0.7152 + fog.b * 0.0722, pale = 0.42 * (1 - night), up = 1 + 0.10 * disc * (1 - night);
   const c = AIR.uAirColor.value, cool = AIR.uAirCool.value;

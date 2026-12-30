@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as THREE from "../public/vendor/three.module.js";
 import { RaceEffects } from "../public/js/effects.js";
 import { Lighting, WORLD_ATMO } from "../public/js/lighting.js";
-import { PostProcessPipeline } from "../public/js/postprocess.js";
+import { PostProcessPipeline, tvBlur } from "../public/js/postprocess.js";
 
 const canvas = () => {
   const pixels = (w, h) => ({ width: w, height: h, data: new Uint8ClampedArray(w * h * 4) });
@@ -87,11 +87,51 @@ describe("picture chain", () => {
     scene.fog = new THREE.Fog(0xffffff, 10, 100);
     scene.add(car);
     const lighting = new Lighting(scene, car, [], null, {}, { updateSurface() {} });
-    const look = (key) => { lighting.override = key; lighting.update(1); return { fog: scene.fog.color.clone(), hemi: lighting.hemi.intensity }; };
+    const look = (key) => { lighting.override = key; lighting.update(1); return { fog: scene.fog.color.clone(), light: lighting.hemi.intensity + lighting.sun.intensity, soft: lighting.sun.shadow.radius, sky: lighting.domeUniforms.horizonColor.value.g, up: lighting.sun.position.clone().sub(lighting.sun.target.position).normalize().y }; };
     const night = look("night"), wet = look("wet");
     expect(wet.fog.g).toBeGreaterThan(night.fog.g * 10);
-    expect(wet.hemi).toBeGreaterThan(1.6);
+    expect(wet.light).toBeGreaterThan(2.5);
     expect(Math.abs(wet.fog.r - wet.fog.b)).toBeLessThan(0.08); // grey, not blue
+    // Under a closed sky the sky is the lamp: brighter than white paint, from above, and no shadow has an edge
+    const sunny = look("midday"), low = look("golden");
+    for (const grey of [wet, look("overcast")]) {
+      expect(grey.sky).toBeGreaterThan(1);
+      expect(grey.up).toBeGreaterThan(0.98);
+      expect(grey.soft).toBeGreaterThan(sunny.soft * 2);
+    }
+    expect(low.soft).toBe(sunny.soft);
+    expect(low.up).toBeLessThan(0.3);
+  });
+
+  it("lets the lamp masts throw shadows by day, but never the shadow of a lamp in its own light", () => {
+    const scene = new THREE.Scene(), car = new THREE.Group(), mast = new THREE.Mesh(new THREE.BoxGeometry(1, 16, 1)), stand = mast.clone();
+    scene.fog = new THREE.Fog(0xffffff, 10, 100);
+    mast.name = "Circuit floodlight masts";
+    mast.castShadow = stand.castShadow = true;
+    scene.add(car, mast, stand);
+    const lighting = new Lighting(scene, car, [], null, {}, { updateSurface() {} });
+    for (const [key, casts] of [["night", false], ["golden", true], ["night", false], ["overcast", true]]) {
+      lighting.override = key; lighting.update(1);
+      expect(mast.castShadow, key).toBe(casts);
+      expect(stand.castShadow, key).toBe(true);
+    }
+  });
+
+  it("gives a long television lens a shallow focus, a wide one hardly any", () => {
+    const long = tvBlur(8, 60), wide = tvBlur(40, 15);
+    expect(long).toBeGreaterThan(3);
+    expect(wide).toBeLessThan(1);
+    expect(tvBlur(8, 120)).toBeCloseTo(long / 2);
+    expect(tvBlur(3, 1)).toBeLessThanOrEqual(6);
+  });
+
+  it("lets a camera beside the road streak its background in a slow corner too", () => {
+    const { chain: c } = chain(), slow = { speedNorm: 0.2, dtSec: 1 / 60, focusDistance: 6, aperture: 0 };
+    const step = (x, options) => { c.camera.position.set(x, 2, 6); c.camera.updateMatrixWorld(true); c.render({ ...slow, ...options }); return c._moveMat.uniforms.uShutter.value.x; };
+    step(0, { speedNorm: 0.9 }); // warms every pass
+    step(0.5, { panning: true, shutter: 0.4 });
+    expect(step(1, { panning: true, shutter: 0.4 })).toBeCloseTo(0.24, 2); // 1/250 s of 1/60 s
+    c.dispose();
   });
 
   it("streaks what flies past, not the car beside the camera, and nothing right after a cut", () => {

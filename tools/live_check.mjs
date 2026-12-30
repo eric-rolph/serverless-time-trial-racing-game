@@ -125,6 +125,8 @@ async function lap(page, faults) {
     for (;;) {
       await wait(1000);
       if (faults.length) throw new Error(faults[0]);
+      // A counted lap first shows its time over the picture; the result page opens from there
+      await page.evaluate(() => { const next = document.querySelector("#toResults"); if (next?.checkVisibility()) next.click(); });
       const now = await page.evaluate(() => ({ ...window.__sttr.info(), verdict: document.querySelector("#menu[open] #verdict")?.textContent ?? "" }));
       // A finished lap opens the result page, whatever it calls it; the others are about laps that do not count
       if (now.verdict && !/invalid|incomplete|limit|paused/i.test(now.verdict)) return { ticks: now.ticks, attempt };

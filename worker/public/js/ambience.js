@@ -38,7 +38,7 @@ import { adoptTown, plantForest } from "./nature-forest.js";
 import { createGround, exclusions } from "./nature-ground.js";
 import { TEAM_LIVERIES } from "./liveries.js";
 import { boardNames } from "./corner-names.js";
-import { boardDents, circuitSigns, fenceCloth, fenceCountdowns, openView, panelPost, signHardware } from "./trackside-signs.js";
+import { boardDents, boardZones, circuitSigns, fenceCloth, fenceCountdowns, openView, panelPost, signHardware } from "./trackside-signs.js";
 import { BARS, buildVenues } from "./trackside-stands.js";
 import { flagMarshal, placeThings, planThings, wornGround } from "./trackside-things.js";
 import { tracksideTexture } from "./trackside-tex.js";
@@ -1949,7 +1949,10 @@ function tireRubberPBRMaps() {
   return { map: setup(cMap, true), normalMap: setup(cNorm, false), roughnessMap: setup(cRough, false) };
 }
 
-/** 512x256 conveyor belt in front of the tyre walls: smooth red and white panels, bolted seams, lips above and below. No marks: they would repeat. */
+/**
+ * 512x256 conveyor belt in front of the tyre walls: a red length of 3.15 m with the name of the tyre walls' sponsor and
+ * a white one of 1.05 m, bolted at the seams, lips above and below. No marks: they would repeat.
+ */
 function fiaFasciaPBRMaps() {
   const W = 512, H = 256, PANEL = 128;
   const height = new Float32Array(W * H);
@@ -1964,19 +1967,23 @@ function fiaFasciaPBRMaps() {
   for (let y = 0; y < H; y++) {
     const lip = y < 12 || y > H - 15;
     for (let x = 0; x < W; x++) {
-      const at = x % PANEL, seam = at < 2, edge = at < 12 || at > PANEL - 9, idx = y * W + x, grit = (rnd() - 0.5) * 5;
+      const at = x % PANEL, seam = at < 2, edge = at < 12 || at > PANEL - 9, idx = y * W + x, grit = (rnd() - 0.5) * 5, joint = at < 2 && (x < PANEL || x >= PANEL * 3);
       let bolt = false;
       for (const by of bolts) for (const bx of [7, PANEL - 5]) if ((at - bx) ** 2 + (y - by) ** 2 < 9) bolt = true;
       // the belt bulges a little between its seams
-      height[idx] = 0.5 + 0.05 * Math.sin((Math.PI * at) / PANEL) + (lip ? 0.1 : 0) - (seam ? 0.22 : 0) + (bolt ? 0.2 : 0);
-      const red = ((x / PANEL) & 1) === 0;
-      let c = lip ? [35, 37, 42] : red ? [184, 38, 33] : [216, 217, 213];
-      if (seam) c = [30, 31, 34]; else if (bolt) c = [142, 146, 150]; else if (edge && !lip) c = c.map((v) => v * 0.94);
+      // and lies in shallow folds where it is pulled tight over the tyres
+      height[idx] = 0.5 + 0.05 * Math.sin((Math.PI * at) / PANEL) + 0.035 * Math.sin((x / W) * Math.PI * 22 + 2.5 * Math.sin((y / H) * 5)) + (lip ? 0.1 : 0) - (seam ? 0.22 : 0) + (bolt ? 0.2 : 0);
+      const red = x < PANEL * 3;
+      let c = lip ? [35, 37, 42] : red ? [158, 37, 32] : [199, 199, 191];
+      // one length of belt is lapped over the next; between its bolts it is one piece
+      if (joint) c = [30, 31, 34]; else if (seam) c = c.map((v) => v * 0.8); else if (bolt) c = [142, 146, 150]; else if (edge && !lip) c = c.map((v) => v * 0.94);
       for (let k = 0; k < 3; k++) d[idx * 4 + k] = Math.max(14, Math.min(235, c[k] + grit));
       d[idx * 4 + 3] = 255;
     }
   }
   g.putImageData(img, 0, 0);
+  g.fillStyle = "#e9e4d8"; g.font = "900 58px Arial"; g.textAlign = "center"; g.textBaseline = "middle";
+  g.fillText("BRENNMARK", PANEL * 1.5, H / 2 + 2, PANEL * 3 - 90);
   const cNorm = sobelNormalCanvas(height, W, H, 1.3);
   const setup = (canvas, srgb) => {
     const t = new THREE.CanvasTexture(canvas);
@@ -1996,7 +2003,7 @@ const FASCIA_WEAR = /* glsl */`
   vec2 b = vec2(vMapUv.x * 4.0, vMapUv.y), fw = fwidth(b) + 1e-5;
   #define BH(p) fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453)
   float panel = floor(b.x), own = BH(vec2(panel, 3.0)), pale = dot(diffuseColor.rgb, vec3(0.33));
-  diffuseColor.rgb = mix(diffuseColor.rgb, vec3(pale) * vec3(1.04, 1.0, 0.95), 0.16 * own) * (0.86 + 0.16 * BH(vec2(panel, 9.0)));
+  diffuseColor.rgb = mix(diffuseColor.rgb, vec3(pale) * vec3(1.04, 1.0, 0.95), 0.10 + 0.26 * own) * (0.80 + 0.20 * BH(vec2(panel, 9.0)));
   vec2 n = vec2(b.x * 2.3, 0.0), f = fract(n); f = f * f * (3.0 - 2.0 * f);
   float high = 0.10 + 0.22 * mix(BH(vec2(floor(n.x), 21.0)), BH(vec2(floor(n.x) + 1.0, 21.0)), f.x);
   diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.075, 0.055, 0.036), 0.62 * smoothstep(high, 0.0, b.y));
@@ -2419,6 +2426,29 @@ function railKnock(run, course, plate, t) {
 // with continuous vertex-indexed W-beam rails, catch-fence mesh & top rails
 // (smooth shared subdivided vertices driven by deterministic world-colliders layout
 // so crash dents bend cleanly with ZERO rectangular stair-step shearing gaps or detached posts).
+const CRANK_OUT = 0.42, CRANK_UP = 0.40; // metres the top of the debris fence reaches over the road, and rises
+/**
+ * Stands the leaning top of the fence upright again around the given posts: a countdown board is bolted on there,
+ * and neither arm nor mesh may pass in front of its numbers. Before the fence is indexed for bending.
+ */
+function straightenCrank(meshes, spots, reach = 4.5) {
+  for (const mesh of meshes) {
+    const crank = mesh?.userData.crank, pos = mesh?.geometry.attributes.position, localH = mesh?.userData.perimDeform.localH;
+    if (!crank || !spots.length) continue;
+    for (let i = 0; i < pos.count; i++) {
+      if (!crank[i * 3 + 1]) continue;
+      const x = pos.getX(i) - crank[i * 3], z = pos.getZ(i) - crank[i * 3 + 2];
+      let keep = 1;
+      for (const s of spots) { const t = Math.min(1, Math.max(0, (Math.hypot(s.x - x, s.z - z) / reach - 0.5) * 2)); keep = Math.min(keep, t * t * (3 - 2 * t)); }
+      if (keep === 1) continue;
+      pos.setXYZ(i, x + crank[i * 3] * keep, pos.getY(i) - crank[i * 3 + 1] * (1 - keep), z + crank[i * 3 + 2] * keep);
+      localH[i] -= crank[i * 3 + 1] * (1 - keep);
+    }
+    pos.needsUpdate = true;
+    mesh.geometry.computeVertexNormals();
+  }
+}
+
 function straightFencing(group, spans, steel, zinc, groundHit = null, precomputedLayout = null, fenceRipple = null, center = null, cloth = null) {
   const pf = precomputedLayout ?? computePerimeterFencingLayout(spans, groundHit);
   if (!pf || !pf.railSpans.length) return null;
@@ -2455,6 +2485,10 @@ function straightFencing(group, spans, steel, zinc, groundHit = null, precompute
     return side;
   };
 
+  // A debris fence leans over the road at its top: what flies up is thrown back. Arm and mesh shrink with the fence
+  // towards the ends of a run. crank = by how much each corner was moved for it, so that it can be taken back.
+  const crankOf = (extraH) => Math.max(0, Math.min(1, (extraH - 1.0) / (MESH_FULL_H - 1.0)));
+  const tRailCrank = [], cfCrank = [];
   const topHalfH = 0.0275;
   const topHalfW = 0.030;
   const topLoop = [[1, 1], [-1, 1], [-1, -1], [1, -1]];
@@ -2498,6 +2532,7 @@ function straightFencing(group, spans, steel, zinc, groundHit = null, precompute
         stations.push({
           pt,
           dist: d,
+          post: s === 0,
           u: (sheets + quarters * frac) * 0.25,
           extraH: perimeterMeshHeight(room[k] + (room[k + 1] - room[k]) * frac),
         });
@@ -2575,6 +2610,7 @@ function straightFencing(group, spans, steel, zinc, groundHit = null, precompute
           );
           tRailUv.push(u, (1 + ly) * 0.5);
           tRailLocalH.push(locH);
+          tRailCrank.push(0, 0, 0);
           if (prevRing >= 0 && hasPrev) {
             const j = (k + 1) % topStride;
             tRailIdx.push(prevRing + k, prevRing + j, base + k, prevRing + j, base + j, base + k);
@@ -2584,11 +2620,66 @@ function straightFencing(group, spans, steel, zinc, groundHit = null, precompute
       }
     }
 
+    // The arm on every post: a square tube from the top rail up and out over the road, eight faces like a piece of rail
+    for (let k = 0; k <= m; k++) {
+      const extraH = perimeterMeshHeight(room[k]), s = crankOf(extraH);
+      if (s < 0.05) continue;
+      const p = rawPts[Math.max(0, k - 1)], q = rawPts[Math.min(m, k + 1)], len = Math.hypot(q.x - p.x, q.z - p.z) || 1;
+      const tx = (q.x - p.x) / len, tz = (q.z - p.z) / len, nx = -tz * side, nz = tx * side, base = tRailPos.length / 3, foot = MESH_BASE_Y + extraH;
+      for (const e of [0, 1]) for (const [a, b] of topLoop) {
+        // across the arm in the upright plane: square to its slope
+        const out = e * CRANK_OUT * s + b * 0.016, up = e * CRANK_UP * s - b * 0.016, h = foot + up;
+        tRailPos.push(rawPts[k].x + tx * a * 0.019 + nx * out, rawPts[k].y + h, rawPts[k].z + tz * a * 0.019 + nz * out);
+        tRailUv.push(k * 0.37 + e * 0.15, (1 + b) * 0.5);
+        tRailLocalH.push(h);
+        tRailCrank.push(nx * out, up, nz * out);
+      }
+      for (let c = 0; c < topStride; c++) {
+        const j = (c + 1) % topStride;
+        tRailIdx.push(base + c, base + j, base + topStride + c, base + j, base + topStride + j, base + topStride + c);
+      }
+      tRailIdx.push(base + 4, base + 5, base + 6, base + 4, base + 6, base + 7); // welded shut at the tip
+      // The clamp that holds the top rail on the post: a collar a finger wider than the rail
+      const clamp = tRailPos.length / 3;
+      for (const e of [-1, 1]) for (const [ly, lz] of topLoop) {
+        tRailPos.push(rawPts[k].x + tx * e * 0.05 + nx * lz * 0.041, rawPts[k].y + foot + 0.01 + ly * 0.038, rawPts[k].z + tz * e * 0.05 + nz * lz * 0.041);
+        tRailUv.push(k * 0.37 + e * 0.05, (1 + ly) * 0.5);
+        tRailLocalH.push(foot + 0.01 + ly * 0.038);
+        tRailCrank.push(0, 0, 0);
+      }
+      for (let c = 0; c < topStride; c++) {
+        const j = (c + 1) % topStride;
+        tRailIdx.push(clamp + c, clamp + j, clamp + topStride + c, clamp + j, clamp + topStride + j, clamp + topStride + c);
+      }
+      tRailIdx.push(clamp, clamp + 2, clamp + 1, clamp, clamp + 3, clamp + 2, clamp + 4, clamp + 5, clamp + 6, clamp + 4, clamp + 6, clamp + 7);
+    }
+
+    // The cable the mesh is clipped to along the tips of the arms: without it the wire would end in the air
+    {
+      let prevRing = -1;
+      for (let si = 0; si < sCount; si++) {
+        const st = stations[si], lean = crankOf(st.extraH);
+        if (lean < 0.05) { prevRing = -1; continue; }
+        const dir = sDirs[si], base = tRailPos.length / 3, out = (0.03 + CRANK_OUT * lean) * side, h = MESH_BASE_Y + st.extraH + CRANK_UP * lean;
+        for (const [ly, lz] of topLoop) {
+          tRailPos.push(st.pt.x - dir.z * (out + lz * 0.011), st.pt.y + h + ly * 0.011, st.pt.z + dir.x * (out + lz * 0.011));
+          tRailUv.push(st.dist * 0.25, (1 + ly) * 0.5);
+          tRailLocalH.push(h + ly * 0.011);
+          tRailCrank.push(-dir.z * CRANK_OUT * lean * side, CRANK_UP * lean, dir.x * CRANK_OUT * lean * side);
+        }
+        if (prevRing >= 0) for (let k = 0; k < topStride; k++) {
+          const j = (k + 1) % topStride;
+          tRailIdx.push(prevRing + k, prevRing + j, base + k, prevRing + j, base + j, base + k);
+        }
+        prevRing = base;
+      }
+    }
+
     cloth?.add(stations, sDirs, side, MESH_FULL_H);
 
     // 3. Continuous diamond chain-link catch-fence mesh (interior full height + smooth tapers)
     {
-      const rows = CF_V_STEPS + 1;
+      const rows = CF_V_STEPS + 2; // the last one is the edge of the mesh on the arms
       let prevCol = -1;
       for (let si = 0; si < sCount; si++) {
         const st = stations[si];
@@ -2601,16 +2692,18 @@ function straightFencing(group, spans, steel, zinc, groundHit = null, precompute
         const base = cfPos.length / 3;
         // Match createCatchFenceMaterial non-instanced UV scale: vFenceUv.x = uv.x * 12.0 -> 3.2 cells/m
         const u = st.dist * (3.2 / 12.0);
+        const lean = crankOf(st.extraH);
         for (let r = 0; r < rows; r++) {
-          const frac = r / CF_V_STEPS;
+          const over = r > CF_V_STEPS ? lean : 0, frac = Math.min(1, r / CF_V_STEPS);
           const hAboveBase = st.extraH * frac;
-          const locH = MESH_BASE_Y + hAboveBase;
-          cfPos.push(st.pt.x - sDirs[si].z * 0.03 * side, st.pt.y + locH, st.pt.z + sDirs[si].x * 0.03 * side); // tied to the front of the posts
-          cfUv.push(u, hAboveBase / MESH_FULL_H);
+          const locH = MESH_BASE_Y + hAboveBase + CRANK_UP * over, out = (0.03 + CRANK_OUT * over) * side;
+          cfPos.push(st.pt.x - sDirs[si].z * out, st.pt.y + locH, st.pt.z + sDirs[si].x * out); // tied to the front of the posts
+          cfUv.push(u, (hAboveBase + Math.hypot(CRANK_OUT, CRANK_UP) * over) / MESH_FULL_H);
           cfLocalH.push(locH);
+          cfCrank.push(-sDirs[si].z * CRANK_OUT * over * side, CRANK_UP * over, sDirs[si].x * CRANK_OUT * over * side);
         }
         if (prevCol >= 0 && hasPrev) {
-          for (let r = 0; r < CF_V_STEPS; r++) {
+          for (let r = 0; r < rows - 1; r++) {
             const a0 = prevCol + r, a1 = prevCol + r + 1;
             const b0 = base + r, b1 = base + r + 1;
             cfIdx.push(a0, b0, b1, a0, b1, a1);
@@ -2621,9 +2714,41 @@ function straightFencing(group, spans, steel, zinc, groundHit = null, precompute
     }
   }
 
+  // Where a row of advertising boards stops, a plate closes its frame back to the post
+  for (const { pt, dir, side, foot, high, before } of cloth?.ends ?? []) {
+    const base = tRailPos.length / 3;
+    for (const out of [0, before + 0.004]) for (const h of [foot, foot + high]) {
+      tRailPos.push(pt.x - dir.z * out * side, pt.y + h, pt.z + dir.x * out * side);
+      tRailUv.push(out, h);
+      tRailLocalH.push(h);
+      tRailCrank.push(0, 0, 0);
+    }
+    tRailIdx.push(base, base + 1, base + 2, base + 2, base + 1, base + 3);
+  }
+
+  // The angle iron a raised row of boards stands on, from post to post
+  for (const { line, side, foot, before } of cloth?.shelves ?? []) {
+    let prevRing = -1;
+    for (const { pt, dir } of line) {
+      const base = tRailPos.length / 3;
+      for (const [ly, lz] of topLoop) {
+        const out = (0.5 + 0.5 * lz) * (before + 0.03) * side, h = foot - 0.02 + ly * 0.02;
+        tRailPos.push(pt.x - dir.z * out, pt.y + h, pt.z + dir.x * out);
+        tRailUv.push(0, (1 + ly) * 0.5);
+        tRailLocalH.push(h);
+        tRailCrank.push(0, 0, 0);
+      }
+      if (prevRing >= 0) for (let k = 0; k < topStride; k++) {
+        const j = (k + 1) % topStride;
+        tRailIdx.push(prevRing + k, prevRing + j, base + k, prevRing + j, base + j, base + k);
+      }
+      prevRing = base;
+    }
+  }
+
   let uprightsMesh = null;
   if (posts.length) {
-    uprightsMesh = new THREE.InstancedMesh(postGeometry(0.1, 0.1, 0.022), steel, posts.length);
+    uprightsMesh = new THREE.InstancedMesh(postGeometry(0.066, 0.09, 0.022), steel, posts.length);
     uprightsMesh.name = "Perimeter uprights";
     uprightsMesh.castShadow = true;
     uprightsMesh.receiveShadow = true;
@@ -2665,6 +2790,7 @@ function straightFencing(group, spans, steel, zinc, groundHit = null, precompute
     topRailMesh.userData.skipProbe = true;
     topRailMesh.receiveShadow = true;
     topRailMesh.userData.perimDeform = { localH: new Float32Array(tRailLocalH), isRail: false };
+    topRailMesh.userData.crank = new Float32Array(tRailCrank);
     group.add(cullLongMesh(topRailMesh, center, 8));
   }
 
@@ -2684,10 +2810,13 @@ function straightFencing(group, spans, steel, zinc, groundHit = null, precompute
     cfMesh.userData.skipShadowCast = true;
     cfMesh.receiveShadow = true;
     cfMesh.userData.perimDeform = { localH: new Float32Array(cfLocalH), isRail: false };
-    group.add(cullLongMesh(cfMesh, center, 8));
+    cfMesh.userData.crank = new Float32Array(cfCrank);
+    group.add(cullLongMesh(cfMesh, center, 10));
   }
   const clothMesh = cloth?.build({ tear: fenceRipple?.tear, bend: (s) => applyFenceRippleShader(s, fenceRipple, 1.45) }) ?? null;
   if (clothMesh) group.add(cullLongMesh(clothMesh, center, 2));
+  const clothShade = cloth?.shade() ?? null;
+  if (clothShade) group.add(cullLongMesh(clothShade, center, 2));
 
   // Smooth 3.2m downward-sloping galvanized W-beam Armco terminal ramps dipping cleanly
   // into turf/gravel (end-cap top >= 12cm below ground) at every open start/end.
@@ -5861,8 +5990,13 @@ export function* buildScenery(track, hash = null, heroAssets = null, { prepare, 
           }
         }
         const baseV = fPos.length / 3;
-        let uAcc = 0;
+        let uAcc = 0, long = 0;
         const own = Math.ceil(baseV / 4); // whole pictures: every wall has weather and marks of its own
+        for (let i = 1; i < pts.length; i++) long += Math.hypot(pts[i].x - pts[i - 1].x, pts[i].z - pts[i - 1].z);
+        // No name is cut off at the end of a wall: the belt is whole lengths of 4.2 m, the last one with or without its
+        // white end, pulled a little longer or shorter. A wall too short for the name gets the white length alone
+        const panels = [3, 4].map((k) => k + 4 * Math.max(0, Math.round((long / 1.05 - k) / 4))).sort((a, b) => Math.abs(a * 1.05 - long) - Math.abs(b * 1.05 - long))[0];
+        const named = long > 2.5, span = named ? panels / 4 : 0.24, lead = named ? 0 : 0.755;
         let windSum = 0;
         for (let i = 0; i < pts.length; i++) {
           const pt = pts[i];
@@ -5875,12 +6009,16 @@ export function* buildScenery(track, hash = null, heroAssets = null, { prepare, 
           }
           const fHit = groundHit(pt.x, pt.z);
           const beltBotY = Math.min(pt.botY, fHit ? fHit.point.y - 0.06 : pt.botY);
-          const beltTopY = Math.max(pt.topY - 0.03, fHit ? fHit.point.y + 0.16 : pt.topY - 0.03);
-          const uCoord = own + uAcc / 4.2;
+          // The belt hangs from its bolts: its upper edge is never a ruled line
+          const hang = 0.03 + 0.018 * (1 + Math.sin(uAcc * 1.9 + own * 2.4)) + 0.008 * Math.sin(uAcc * 5.3 + own);
+          const beltTopY = Math.max(pt.topY - hang, fHit ? fHit.point.y + 0.16 : pt.topY - hang);
+          const uCoord = own + lead + (uAcc / long) * span;
           fPos.push(pt.x, beltBotY, pt.z, pt.x, beltTopY, pt.z);
           fUv.push(uCoord, 0.0, uCoord, 1.0);
         }
         const flipWinding = windSum < 0;
+        // The name on the belt reads from the road: where the strip runs from right to left, so does its picture
+        if (flipWinding) for (let i = baseV * 2; i < fUv.length; i += 2) fUv[i] = 2 * (own + lead) + span - fUv[i];
         for (let i = 0; i < pts.length - 1; i++) {
           const b0 = baseV + i * 2;
           const t0 = b0 + 1;
@@ -6345,7 +6483,7 @@ export function* buildScenery(track, hash = null, heroAssets = null, { prepare, 
 
   if (props) {
     const sfRes = layout.perimeterLayout?.railSpans?.length
-      ? straightFencing(group, null, postSteelMat, armcoMat, groundHit, layout.perimeterLayout, fenceRipple, track.center, fenceCloth({ share: layout.city ? 0.6 : 0.2, free: openView(layout), seed: track.S }))
+      ? straightFencing(group, null, postSteelMat, armcoMat, groundHit, layout.perimeterLayout, fenceRipple, track.center, fenceCloth({ share: 1, free: openView(layout), seed: track.S, zone: boardZones(track, layout) }))
       : null;
     if (sfRes) {
       if (sfRes.railsMesh) {
@@ -6872,6 +7010,7 @@ export function* buildScenery(track, hash = null, heroAssets = null, { prepare, 
       supports.instanceMatrix.needsUpdate = true;
       supports.computeBoundingSphere();
       const countdowns = fenceCountdowns(track, layout, group.getObjectByName("Perimeter uprights"), group.getObjectByName("Fence floodlights"));
+      straightenCrank([group.getObjectByName("Perimeter top rails"), group.getObjectByName("Perimeter catch-fence mesh")], countdowns.map((c) => c.foot));
       const signsMesh = circuitSigns(placements, countdowns);
       group.add(supports, signsMesh);
 
@@ -7315,6 +7454,7 @@ export function* buildScenery(track, hash = null, heroAssets = null, { prepare, 
   for (let i = 0; i < armcoMeshIndices.length; i++) {
     deformEntryByMesh.set(armcoMeshIndices[i].mesh, armcoMeshIndices[i]);
   }
+  const boardEntry = deformEntryByMesh.get(group.getObjectByName("Fence cloth")) ?? null;
   const barrierSegGrid = new Map();
   for (let si = 0; si < barrierSegments.length; si++) {
     const seg = barrierSegments[si];
@@ -7904,6 +8044,23 @@ export function* buildScenery(track, hash = null, heroAssets = null, { prepare, 
             }
           }
         }
+      }
+      // Where advertising boards stand before the rail the mark is on the board, as far as that has been pushed back
+      if (boardEntry && seg.kind === 1) {
+        const at = boardEntry.mesh.geometry.attributes.position.array, was = boardEntry.origPos;
+        let lat = 0, weight = 0;
+        for (let gz = gz0; gz <= gz1; gz++) for (let gx = gx0; gx <= gx1; gx++) {
+          const bucket = boardEntry.grid.get(cellKey(gx, gz));
+          if (!bucket) continue;
+          for (let bi = 0; bi < bucket.length; bi++) {
+            const o = bucket[bi] * 3, rx = was[o] - _nearCx, rz = was[o + 2] - _nearCz, dAlong = rx * seg.tx + rz * seg.tz, before = rx * fnx + rz * fnz;
+            if (Math.abs(dAlong) > 1.55 || before < 0.1 || before > 0.2 || Math.abs(was[o + 1] - _nearCy - 0.58) > 0.6) continue;
+            const w = 1 / (0.12 + dAlong * dAlong);
+            lat += ((at[o] - _nearCx) * fnx + (at[o + 2] - _nearCz) * fnz) * w;
+            weight += w;
+          }
+        }
+        if (weight > 0) snappedLat = Math.max(snappedLat, lat / weight + 0.012);
       }
     }
 

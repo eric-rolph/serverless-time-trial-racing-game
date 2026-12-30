@@ -69,7 +69,7 @@ export const CAR_PIECES = Object.freeze([
   { name: "board tail right", bit: 5, c: [-0.777, -0.04, 0.265], h: [0.027, 0.10, 0.12] },
   { name: "floor", bit: -1, c: [0, -0.13, -0.02], h: [0.78, 0.045, 0.94] },
   { name: "airbox", bit: 8, c: [0, 0.64, -0.50], h: [0.14, 0.24, 0.17] },
-  { name: "headrest", bit: -1, c: [0, 0.325, -0.36], h: [0.35, 0.215, 0.27] },
+  { name: "headrest", bit: -1, c: [0, 0.36, -0.28], h: [0.35, 0.25, 0.35] }, // with the surround that stands beside the helmet
   { name: "engine cover", bit: 8, c: [0, 0.35, -0.82], h: [0.27, 0.09, 0.38], tilt: -0.21 },
   { name: "fin", bit: 8, c: [0, 0.58, -0.92], h: [0.07, 0.17, 0.32], tilt: -0.15 },
   { name: "engine", bit: -1, c: [0, 0.08, -0.77], h: [0.50, 0.23, 0.20] },
