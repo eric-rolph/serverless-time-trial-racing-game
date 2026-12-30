@@ -43,7 +43,9 @@ static inline uint64_t gen3_fnv( uint64_t h, const void* data, size_t len )
 // ---------------------------------------------------------------------------
 
 // Read the control field of this tick's flags against the last tick's and
-// move one setting by one step. Called before the gearbox reads the flags.
+// move one setting by one step. Called before anything in the tick reads a
+// setting and before the gearbox stores the flags, so every control acts in
+// the tick of its command.
 void car2_command( Vehicle* v, uint32_t flags );
 
 // Position of a control, 0 for an unknown one. SIM_CTL_BRAKE_BALANCE reads
@@ -57,7 +59,8 @@ int car2_setup( Vehicle* v, const int8_t setup[12] );
 // Controls back to stock. Called from the vehicle's reset.
 void car2_reset( Vehicle* v );
 
-// A rejoin keeps what the driver had set.
+// A rejoin keeps what the driver had set, and a command still held across it
+// stays held: it does not step a second time.
 void car2_rejoin( Vehicle* v, const Vehicle* before );
 
 // The controls as part of the state hash.
@@ -128,7 +131,7 @@ uint64_t roadstate_hash( uint64_t h, const Road* r );
 typedef struct GripTerms
 {
 	float material;		// the surface, dry: 1 = bedded-in asphalt
-	float wet_factor;	// the surface's own factor when the cell is wet
+	float wet_factor;	// the surface's own factor when the cell is fully wet
 	float rubber;		// rubber on the road: 1 = the session's reference level
 	float loose_road;	// shares of grip lost, 0..1: marbles and stones in the cell,
 	float fine_road;	// dust, sand or mud in the cell,
@@ -141,13 +144,17 @@ typedef struct GripTerms
 	float thermal_held; // share held from graining or blistering
 	float tread;		// tread-left factor
 	float water;		// share lost to the water film and floating
-	int wet;			// the cell is wet
+	float wetness;		// share of the contact that is wet: 0 dry, 1 from a closed damp film on.
+						// Package 8 fills it from the water depth of the cell, never as a switch.
 } GripTerms;
 
 #define GRIP_CONTAMINATION_MAX 0.10f
 #define GRIP_THERMAL_MAX 0.28f
 #define GRIP_RUBBER_MIN 0.955f
 #define GRIP_RUBBER_MAX 1.045f
+// On a wet cell the rubber term is 1 - 0.36 (gain - 1): 1.016 on a green road
+// down to 0.984 on a fully rubbered one, a fall of 3.2 % (tyre lab: 3.1 to 4.0).
+#define GRIP_RUBBER_WET 0.36f
 // Rubber, contamination, pressure and temperature together never take more
 // than this from a tyre on its surface.
 #define GRIP_STATE_FLOOR 0.64f

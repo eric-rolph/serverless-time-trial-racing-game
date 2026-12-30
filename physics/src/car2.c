@@ -108,6 +108,13 @@ void car2_rejoin( Vehicle* v, const Vehicle* before )
 	{
 		v->ctl[which] = before->ctl[which];
 	}
+	// The reset cleared the last tick's flags. A command the driver is still
+	// holding must not count as a new one. Only where commands are read at
+	// all: version 1 and 2 tracks keep their reset as it is.
+	if ( ( v->features & SIM_FEATURE_CONTROLS ) != 0u )
+	{
+		v->prev_flags |= before->prev_flags & SIM_FLAG_CTL_FIELD;
+	}
 }
 
 uint64_t car2_hash( uint64_t h, const Vehicle* v )

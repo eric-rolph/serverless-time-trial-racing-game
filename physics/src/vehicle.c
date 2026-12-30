@@ -2629,18 +2629,19 @@ void vehicle_update( b3WorldId world, Vehicle* v, const Road* road, float steer,
 	b3Vec3 chassis_vel = b3Body_GetLinearVelocity( chassis );
 	float chassis_speed = b3Length( chassis_vel );
 	float v_fwd = b3Dot( chassis_vel, fwd );
-	// Each point of brake balance moves 1% of total torque between axles.
-	float transfer = (float)v->bias * 0.01f * ( t->brake_torque_front + t->brake_torque_rear );
-	float front_brake = t->brake_torque_front + transfer;
-	float rear_brake = t->brake_torque_rear - transfer;
-	int static_hold = ( brake > 0.1f && chassis_speed < 0.15f && throttle <= 0.05f );
-	// Track version 3 (gen3.h). A step on a live control counts from the next
-	// tick: the balance above is the one the tick began with.
+	// Track version 3 (gen3.h). A step on a live control counts in the tick of
+	// its command, for every control alike: the command is read before the
+	// brake balance below and before the differential further down.
 	const uint32_t features = v->features;
 	if ( ( features & SIM_FEATURE_CONTROLS ) != 0u )
 	{
 		car2_command( v, flags );
 	}
+	// Each point of brake balance moves 1% of total torque between axles.
+	float transfer = (float)v->bias * 0.01f * ( t->brake_torque_front + t->brake_torque_rear );
+	float front_brake = t->brake_torque_front + transfer;
+	float rear_brake = t->brake_torque_rear - transfer;
+	int static_hold = ( brake > 0.1f && chassis_speed < 0.15f && throttle <= 0.05f );
 	if ( ( features & SIM_FEATURE_CAR2 ) != 0u )
 	{
 		car2_brake_split( v, v_fwd, brake, &front_brake, &rear_brake );

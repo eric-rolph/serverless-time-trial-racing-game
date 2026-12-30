@@ -6,9 +6,16 @@
 // Each cause is counted once. Marbles under a dirty tyre cost the larger of
 // the two, not their product. A cold tyre that slides is cut by the
 // temperature curve, and its graining shows only when the curve no longer
-// hides it. On a wet cell the contamination term is dropped: the material's
-// wet factor carries the dirt, and the rubber on the road costs grip there
-// instead of giving it.
+// hides it.
+//
+// Wet and dry are the two ends of one scale, not a switch: `wetness` is the
+// share of the contact that is wet, and every term that differs between a dry
+// and a wet cell is blended by it, so a little more water changes the grip a
+// little. At the wet end the contamination term is gone (the material's wet
+// factor carries the dirt) and the rubber on the road costs grip instead of
+// giving it: the more rubber, the less grip, steadily from a green road to a
+// fully rubbered one (tyre lab row B13, 30 December: -3.1 to -4.0 % from green
+// to full at water 0.2).
 //
 // Pure arithmetic: multiply, compare. No state.
 
@@ -39,19 +46,14 @@ GripTerms grip_terms_none( void )
 
 float grip_state( const GripTerms* g )
 {
+	float wetness = sClamp( g->wetness, 0.0f, 1.0f );
 	float rubber = sClamp( g->rubber, GRIP_RUBBER_MIN, GRIP_RUBBER_MAX );
-	float contamination = 0.0f;
-	if ( g->wet )
-	{
-		// Laid rubber is slippery under water: its gain turns into a loss of
-		// the same size (tyre lab, 30 December: -1 to -4 %).
-		rubber = rubber > 1.0f ? 2.0f - rubber : rubber;
-	}
-	else
-	{
-		contamination = sMax( sMax( g->loose_road, g->fine_road ), sMax( g->loose_tyre, g->fine_tyre ) );
-		contamination = sClamp( contamination, 0.0f, GRIP_CONTAMINATION_MAX );
-	}
+	// Laid rubber is slippery under water: the term runs the other way there,
+	// 1 at the session's reference level as in the dry.
+	float rubber_wet = 1.0f - GRIP_RUBBER_WET * ( rubber - 1.0f );
+	rubber += wetness * ( rubber_wet - rubber );
+	float contamination = sMax( sMax( g->loose_road, g->fine_road ), sMax( g->loose_tyre, g->fine_tyre ) );
+	contamination = sClamp( contamination, 0.0f, GRIP_CONTAMINATION_MAX ) * ( 1.0f - wetness );
 	float thermal = sClamp( sMax( g->thermal_now, g->thermal_held ), 0.0f, GRIP_THERMAL_MAX );
 	float state = rubber * ( 1.0f - contamination ) * g->pressure * ( 1.0f - thermal );
 	return state < GRIP_STATE_FLOOR ? GRIP_STATE_FLOOR : state;
@@ -59,7 +61,8 @@ float grip_state( const GripTerms* g )
 
 float grip_combine( const GripTerms* g )
 {
-	float surface = g->material * ( g->wet ? g->wet_factor : 1.0f );
+	float wetness = sClamp( g->wetness, 0.0f, 1.0f );
+	float surface = g->material * ( 1.0f + wetness * ( g->wet_factor - 1.0f ) );
 	float water = sClamp( g->water, 0.0f, 1.0f );
 	return surface * grip_state( g ) * g->load * g->camber * g->tread * ( 1.0f - water );
 }

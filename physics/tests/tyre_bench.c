@@ -267,7 +267,7 @@ int main( int argc, char** argv )
 
 	// B17 pairs: two causes at once through the grip rule (grip_combine.c). Columns: the first
 	// cause alone, the second alone, both together, and how far "both" stands above the floor.
-	// The side force of the base tyre at 6 degrees is scaled by "both" in the last check below.
+	// The rule alone: no tyre force is scaled by it until a package lets it drive the tyre.
 	{
 		GripTerms pairs[5][2];
 		for ( int i = 0; i < 5; i++ )
@@ -275,10 +275,10 @@ int main( int argc, char** argv )
 		pairs[0][0].loose_road = .035f, pairs[0][1].fine_tyre = .06f;	   // marbles in the cell, a dusty tyre
 		pairs[1][0].thermal_now = .20f, pairs[1][1].thermal_held = .08f;   // cold, and grained
 		pairs[2][0].thermal_now = .15f, pairs[2][1].thermal_held = .10f;   // hot, and blistered
-		pairs[3][0].wet = pairs[3][1].wet = 1;							   // a wet cell: dust, and laid rubber
+		pairs[3][0].wetness = pairs[3][1].wetness = 1;							   // a wet cell: dust, and laid rubber
 		pairs[3][0].fine_road = .10f, pairs[3][1].rubber = GRIP_RUBBER_MAX;
 		pairs[4][0].fine_road = 1, pairs[4][0].rubber = 0;				   // everything in the cell at its worst,
-		pairs[4][1].thermal_now = 1, pairs[4][1].pressure = .99f;		   // and everything in the tyre
+		pairs[4][1].thermal_now = 1, pairs[4][1].pressure = .974f;		   // and everything in the tyre
 		for ( int i = 0; i < 5; i++ )
 		{
 			GripTerms both = pairs[i][0];

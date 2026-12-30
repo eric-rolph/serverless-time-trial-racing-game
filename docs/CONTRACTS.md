@@ -262,12 +262,15 @@ and the referee replays it.
 Bit 12 is the direction: 0 one step up, 1 one step down. The kernel acts when
 bits 8–12 differ from the previous tick's: one step per change, holding does
 nothing further, so a client sends the command for one tick and zero in the
-next. The step counts from the tick after the command. A step beyond a limit,
+next. The step counts in the tick of the command, for every control alike: the
+kernel reads the command before anything in that tick reads a setting, so the
+tyre forces of that tick are already those of the new position. A step beyond a limit,
 control 0 and controls 8–15 do nothing and leave the state hash as it is; the
 referee refuses controls 8–15 and a direction bit without a control. On a
 track without the feature (every version 1 and 2 track) the kernel ignores
 bits 8–12 altogether, and the referee refuses a log that uses them. `sim_reset`
-puts every control back to stock; `sim_rejoin` keeps them. On a track with
+puts every control back to stock; `sim_rejoin` keeps them, and a command still
+held across the rejoin stays held and does not step a second time. On a track with
 live controls the state hash also covers the seven positions (§1.4).
 
 The client polls hardware at ~1 kHz; each 400 Hz tick consumes the **latest**

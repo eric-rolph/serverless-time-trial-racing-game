@@ -6,10 +6,12 @@
 //  2. The loader: chunks are walked, unknown ones skipped, broken ones and
 //     features this kernel does not have are refused.
 //  3. Live controls: one step per change of the control field, limits, hash,
-//     setup bytes, reset, rejoin, step equals replay. Brake balance moves the
+//     setup bytes, reset, rejoin (also with a command held across it), every
+//     control in the tick of its command, step equals replay. Brake balance moves the
 //     braking between the axles; the differential changes how the car turns;
 //     migration, recovery and deployment mode are stored and change nothing.
-//  4. The rule for combining grip losses, and its floor.
+//  4. The rule for combining grip losses, its floor, rubber on a dry and on
+//     a wet road at five levels, and wetness as a share instead of a switch.
 
 #include "gen3.h"
 #include "make_test_track.h"
@@ -455,6 +457,36 @@ static void test_commands( void )
 			   sim_control( SIM_CTL_DEPLOY ) == -2,
 		   "a rejoin keeps the controls" );
 
+	// A command held across the rejoin is still the same command.
+	for ( int n = 0; n < 20; ++n )
+	{
+		sim_step( 0, 40000, 0, ctl( SIM_CTL_BRAKE_BALANCE, 0 ) );
+	}
+	int32_t held = sim_control( SIM_CTL_BRAKE_BALANCE );
+	int rejoined = sim_rejoin( 0 );
+	for ( int n = 0; n < 20; ++n )
+	{
+		sim_step( 0, 40000, 0, ctl( SIM_CTL_BRAKE_BALANCE, 0 ) );
+	}
+	CHECK( held == -1 && rejoined == 1 && sim_control( SIM_CTL_BRAKE_BALANCE ) == -1,
+		   "a command held across a rejoin does not step a second time" );
+	idle( 0u );
+	idle( ctl( SIM_CTL_BRAKE_BALANCE, 0 ) );
+	CHECK( sim_control( SIM_CTL_BRAKE_BALANCE ) == 0, "released and pressed again, it steps" );
+	// A different command in the first tick after a rejoin is a new one.
+	sim_reset();
+	for ( int n = 0; n < 400; ++n )
+	{
+		sim_step( 0, 40000, 0, 0u );
+	}
+	for ( int n = 0; n < 5; ++n )
+	{
+		sim_step( 0, 40000, 0, ctl( SIM_CTL_DIFF_MID, 0 ) | SIM_FLAG_SHIFT_UP );
+	}
+	rejoined = sim_rejoin( 0 );
+	sim_step( 0, 40000, 0, ctl( SIM_CTL_DIFF_MID, 1 ) | SIM_FLAG_SHIFT_UP );
+	CHECK( rejoined == 1 && sim_control( SIM_CTL_DIFF_MID ) == 0, "another command right after the rejoin counts at once" );
+
 	// Without the feature: commands ignored, a control off stock in the setup refused.
 	Blob off = make_v3( 0u );
 	load( off );
@@ -545,6 +577,47 @@ static void test_brake_balance( void )
 	CHECK( fore.front_share - aft.front_share > 0.04f && fore.front_share - aft.front_share < 0.12f,
 		   "eight points of balance move 4 to 12 points of force" );
 	CHECK( fore.hash == garage.hash, "set from the wheel before braking or in the garage: the same car, bit for bit" );
+	free( on.p );
+	g_pad = 0;
+}
+
+// One tick with a command against the same tick without it, after the same
+// 1,400 ticks: does a tyre force of that very tick differ?
+static int acts_at_once( uint32_t which, int32_t steer, uint32_t throttle, uint32_t brake )
+{
+	float fx[2][SIM_WHEEL_COUNT];
+	uint64_t hash[2];
+	for ( int with = 0; with < 2; ++with )
+	{
+		sim_reset();
+		for ( int n = 0; n < 1200; ++n )
+		{
+			sim_step( steer, 40000u, 0, 0u );
+		}
+		for ( int n = 0; n < 200; ++n )
+		{
+			sim_step( steer, throttle, brake, 0u );
+		}
+		hash[with] = hash64();
+		sim_step( steer, throttle, brake, with ? ctl( which, 0 ) : 0u );
+		for ( int i = 0; i < SIM_WHEEL_COUNT; ++i )
+		{
+			fx[with][i] = sim_tire_fx( i );
+		}
+	}
+	return hash[0] == hash[1] && memcmp( fx[0], fx[1], sizeof fx[0] ) != 0;
+}
+
+static void test_tick_of_command( void )
+{
+	g_pad = 1;
+	Blob on = make_v3( SIM_FEATURE_CONTROLS );
+	load( on );
+	CHECK( acts_at_once( SIM_CTL_BRAKE_BALANCE, 0, 0u, 29500u ), "brake balance acts in the tick of its command" );
+	CHECK( acts_at_once( SIM_CTL_DIFF_ENTRY, 15000, 0u, 0u ), "differential, entry: in the tick of its command" );
+	CHECK( acts_at_once( SIM_CTL_DIFF_MID, 15000, 40000u, 0u ), "differential, middle: in the tick of its command" );
+	CHECK( acts_at_once( SIM_CTL_DIFF_EXIT, 15000, 40000u, 0u ), "differential, exit: in the tick of its command" );
+	CHECK( !acts_at_once( SIM_CTL_RECOVERY, 15000, 40000u, 0u ), "a stored control changes no force" );
 	free( on.p );
 	g_pad = 0;
 }
@@ -708,20 +781,78 @@ static void test_grip_rule( void )
 	printf( "   stated worst case on dry asphalt, tread left: %.4f\n", stated );
 	CHECK( fabsf( stated - 0.648f ) < 1.0e-4f, "contamination at most 0.10 and temperature at most 0.28: 0.648" );
 	g.rubber = 0.0f;	  // a green track, clamped to its lowest gain
-	g.pressure = 0.99f; // and the highest pressure of the setup
+	g.pressure = 0.974f; // and the highest pressure: 1.8 bar set, gas at 110 degrees (plan, section 2)
 	float worst = grip_combine( &g );
-	float product = GRIP_RUBBER_MIN * 0.90f * 0.99f * 0.72f;
+	float product = GRIP_RUBBER_MIN * 0.90f * 0.974f * 0.72f;
 	printf( "   every state term at its worst: %.4f (the plain product would be %.4f)\n", worst, product );
 	CHECK( worst >= 0.64f, "the worst case as one number is at least 0.64" );
 
 	g = none;
-	g.wet = 1;
+	g.wetness = 1.0f;
 	g.wet_factor = 0.85f;
 	g.fine_road = 0.10f;
 	g.rubber = 1.04f;
 	g.water = 0.30f;
-	CHECK( fabsf( grip_combine( &g ) - 0.85f * 0.96f * 0.70f ) < 1.0e-6f,
-		   "wet: the material's factor carries the dirt, rubber costs what it gave, water once" );
+	CHECK( fabsf( grip_combine( &g ) - 0.85f * ( 1.0f - 0.36f * 0.04f ) * 0.70f ) < 1.0e-6f,
+		   "wet: the material's factor carries the dirt, rubber costs grip, water once" );
+
+	// Rubber at five levels from a green road to a fully rubbered one: in the
+	// dry every level gives more grip, in the wet every level gives less.
+	float dry[5], wet[5];
+	int rising = 1, falling = 1;
+	for ( int i = 0; i < 5; ++i )
+	{
+		g = none;
+		g.rubber = GRIP_RUBBER_MIN + 0.25f * (float)i * ( GRIP_RUBBER_MAX - GRIP_RUBBER_MIN );
+		dry[i] = grip_combine( &g );
+		g.wetness = 1.0f;
+		wet[i] = grip_combine( &g );
+		if ( i > 0 )
+		{
+			rising &= dry[i] > dry[i - 1] + 0.02f;
+			falling &= wet[i] < wet[i - 1] - 0.005f;
+		}
+	}
+	float wet_cost = 1.0f - wet[4] / wet[0];
+	printf( "   rubber 0 to 1, dry: %.4f %.4f %.4f %.4f %.4f; wet: %.4f %.4f %.4f %.4f %.4f (full rubber costs %.2f %%)\n", dry[0],
+			dry[1], dry[2], dry[3], dry[4], wet[0], wet[1], wet[2], wet[3], wet[4], 100.0f * wet_cost );
+	CHECK( rising && fabsf( dry[0] - 0.955f ) < 1.0e-6f && fabsf( dry[4] - 1.045f ) < 1.0e-6f,
+		   "dry: grip rises steadily with the rubber on the road, 0.955 to 1.045" );
+	CHECK( falling, "wet: grip falls steadily with the rubber on the road, at every level" );
+	CHECK( wet_cost > 0.010f && wet_cost < 0.045f, "wet: full rubber costs 1 to 4.5 % against a green road (the plan's B13 limit)" );
+	CHECK( wet_cost > 0.031f && wet_cost < 0.040f, "and stands inside what the tyre lab measured, 3.1 to 4.0 %" );
+	CHECK( fabsf( dry[2] - 1.0f ) < 1.0e-6f && fabsf( wet[2] - 1.0f ) < 1.0e-6f, "the session's reference level is 1, dry and wet" );
+
+	// Wetness is a share, not a switch: a hundredth more of it never moves the
+	// grip by more than a hundredth, on the materials with the largest wet loss
+	// and with dust and full rubber in the cell.
+	static const float kWetFactor[4] = { 0.45f, 0.72f, 0.85f, 1.08f };
+	float largest = 0.0f;
+	int ends = 1;
+	for ( int m = 0; m < 4; ++m )
+	{
+		g = none;
+		g.wet_factor = kWetFactor[m];
+		g.fine_road = 0.10f;
+		g.rubber = GRIP_RUBBER_MAX;
+		float at_dry = grip_combine( &g ), before = at_dry;
+		ends &= fabsf( at_dry - 0.90f * GRIP_RUBBER_MAX ) < 1.0e-6f;
+		for ( int i = 1; i <= 100; ++i )
+		{
+			g.wetness = 0.01f * (float)i;
+			float now = grip_combine( &g );
+			largest = fabsf( now - before ) > largest ? fabsf( now - before ) : largest;
+			before = now;
+		}
+		ends &= fabsf( before - kWetFactor[m] * ( 1.0f - GRIP_RUBBER_WET * ( GRIP_RUBBER_MAX - 1.0f ) ) ) < 1.0e-6f;
+		g.wetness = 7.0f;
+		ends &= grip_combine( &g ) == before;
+		g.wetness = -1.0f;
+		ends &= grip_combine( &g ) == at_dry;
+	}
+	printf( "   largest change of grip for a hundredth of wetness: %.4f\n", largest );
+	CHECK( largest < 0.01f, "a small change of water gives a small change of grip" );
+	CHECK( ends, "and the two ends are the dry cell and the wet cell" );
 
 	g = none;
 	g.material = 0.60f;
@@ -751,6 +882,7 @@ int main( void )
 	test_loader();
 	test_commands();
 	test_brake_balance();
+	test_tick_of_command();
 	test_differential_and_stored();
 	test_replay();
 	test_grip_rule();
