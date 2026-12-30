@@ -274,8 +274,11 @@ vec3 landLights(vec4 land, float level, float many) {
   float town = smoothstep(0.60, 0.80, texture2D(uGrain, vec2(land.x * 5.0, log(out_) * 0.8)).r);
   float lit = step(1.0 - many * (0.012 + 0.30 * town * town), rnd.z) * smoothstep(0.90, 0.97, level) * smoothstep(500.0, 800.0, land.z);
   vec2 off = in_ - 0.25 - 0.5 * rnd.xy;
-  float dot_ = max(0.07, 0.75 * max(wide.x, wide.y)), far = length(off) / dot_;
-  float glow = exp(-far * far * 2.2) * min(1.0, 0.0147 / (dot_ * dot_) + 0.10) * smoothstep(1.4, 0.5, max(wide.x, wide.y));
+  // round in the picture, not on the ground: seen flat, a round patch of ground is a dash
+  vec2 dot_ = max(vec2(0.07), 0.75 * wide);
+  float far = length(off / dot_);
+  float glow = exp(-far * far * 2.2) * min(1.0, 0.0147 / (dot_.x * dot_.y) + 0.10) * smoothstep(1.4, 0.5, max(wide.x, wide.y)) * (0.35 + 1.1 * fract(rnd.z * 17.0));
+
   vec3 lamp = rnd.x > 0.72 ? vec3(0.80, 0.90, 1.0) : mix(vec3(1.0, 0.56, 0.20), vec3(1.0, 0.74, 0.42), rnd.y);
   return lamp * (lit * glow * 5.5 * smoothstep(0.3, 0.75, uNightDarken) * (0.82 + 0.18 * sin(uCloudTime * (2.0 + 5.0 * rnd.y) + rnd.x * 40.0)));
 }

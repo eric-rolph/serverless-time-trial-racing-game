@@ -1933,7 +1933,8 @@ if (uLampGlint[0].w > 0.003) {
   }
   // seen flat along a dry road the stones stand before each other and hide their polished tops
   glSum *= mix(mix(0.25, 1.0, smoothstep(0.0, 0.22, apexViewNdv)), 1.0, apexWetFilm);
-  outgoingLight += vec3(1.0, 0.985, 0.955) * (glSum * (0.45 + 0.55 * apexFine.a) * mix(0.6 * (0.5 + 0.5 * glLine), 9.0 * mix(0.5, 1.0, apexPuddle), apexWetFilm));
+  outgoingLight += vec3(1.0, 0.965, 0.90) * (glSum
+ * (0.45 + 0.55 * apexFine.a) * mix(0.6 * (0.5 + 0.5 * glLine), 9.0 * mix(0.5, 1.0, apexPuddle), apexWetFilm));
 }
 // Fast analytic red rear-rain-light broken puddle glint (wet) + subtle localized
 // dry-night crimson taillight grazing asphalt sheen directly 0.4..3.2 m behind diffuser (0 extra lights)
