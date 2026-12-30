@@ -51,14 +51,14 @@ const COND = {
   overcast: { // a grey day is still a day: the whole sky is the lamp, nearly white and about ten times as bright as the road
     el: 50, az: 68, overhead: 80, sunColor: 0xe9ecef, sunInt: 2.3, soft: 1,
     hemiSky: 0xd3d8dc, hemiGround: 0x55524c, hemiInt: 1.55,
-    skyTop: 0xb4bcc5, skyHorizon: 0xd9dde1, skyBottom: 0x3a3c3f, skyGain: 1.0,
+    skyTop: 0xaeb7c1, skyHorizon: 0xd9dde1, skyBottom: 0x3a3c3f, skyGain: 1.0,
     glowC: 0xc8d0da, haze: 0.14, disc: 0.0,
     cloudCover: 0.86, cirrusCover: 0.25, cloudTint: 0xe6eaee, cloudShadow: 0x8d98a4,
-    stars: 0.0, wetness: 0.0, envInt: 0.55,
+    stars: 0.0, wetness: 0.0, envInt: 0.46,
     fog: 0xd2d7db, fogNear: 88, fogFar: 1000,
     exposure: 1.08, bloomStrength: 0.22, bloomThreshold: 2.2,
     head: 0.0, dark: 0.10, glow: 0.52, pole: 0.0, atmoHaze: 0.06,
-    gradeLift: [-0.004, -0.004, -0.003], gradeGain: [1.0, 1.0, 1.0], gradeSat: 1.20,
+    gradeLift: [-0.006, -0.006, -0.005], gradeGain: [1.0, 1.0, 1.0], gradeSat: 1.28,
   },
   wet: { // the cloud is one bright white-grey lamp from edge to edge, and the distance goes under in it
     el: 52, az: 68, overhead: 80, sunColor: 0xe6e9ec, sunInt: 1.5, soft: 1,

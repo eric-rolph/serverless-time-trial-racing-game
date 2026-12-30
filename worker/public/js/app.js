@@ -8448,8 +8448,8 @@ const _ffbHints = {
   wheelDamage: _wheelDmgArr, flatSpotSev: _flatSpotSev, bumpstop: 0, wheelContact,
 };
 const _tvTel = { speed: 0, brake: 0, lonG: 0, steer: 0 };
-/** Shutter of the television cameras: 1 = 1/100 s. Daylight takes 1/250 s, a floodlit night 1/170 s: the background streaks, the car stays sharp. */
-const tvShutter = () => cameraMode === "tv" ? 0.4 + 0.2 * lighting.darkness : 1;
+/** Shutter of the television cameras: 1 = 1/100 s, on a floodlit night. Daylight takes 1/250 s: the background streaks, the car stays sharp. */
+const tvShutter = () => cameraMode === "tv" ? 0.4 + 0.6 * lighting.darkness : 1;
 const _heatPlume0 = new THREE.Vector4();
 const _heatPlume1 = new THREE.Vector4();
 const _heatWorld = new THREE.Vector3();
@@ -10570,7 +10570,7 @@ function drawRaceReplayFrame(now, dtMs) {
     _postFxParams.focusDistance = camera.position.distanceTo(focusObj.position);
     _postFxParams.aperture = Math.min(tvAp, tvBlur(camera.fov, _postFxParams.focusDistance));
     _postFxParams.shutter = tvShutter();
-    _postFxParams.panning = cameraMode === "tv";
+    _postFxParams.panning = cameraMode === "tv" && lighting.darkness < 0.5;
     _postFxParams.telephotoChroma = tvCh;
     _postFxParams.bloomStrength = lighting.bloomStrength ?? 0.40;
     _postFxParams.bloomThreshold = lighting.bloomThreshold ?? 1.05;
@@ -12353,7 +12353,7 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
     _postFxParams.bloomThreshold = lighting.bloomThreshold ?? 1.05;
     const inChase = started && !photo.active && cameraMode === "chase";
     _postFxParams.shutter = inChase ? chaseAmount : started && !photo.active ? tvShutter() : 1;
-    _postFxParams.panning = started && !photo.active && cameraMode === "tv";
+    _postFxParams.panning = started && !photo.active && cameraMode === "tv" && lighting.darkness < 0.5;
     const filmed = started && !photo.active && cameraMode === "tv" ? _tvTel.speed : curr.speed; // the camera pans with a rival while the own car stands
     _postFxParams.speedNorm = (!started || filmed < 1.0)
       ? 0

@@ -3265,7 +3265,7 @@ export class PostProcessPipeline {
         this._prevViewProj.copy(this._currViewProj);
       }
       const shutterScale = (typeof dtSec === "number" && Number.isFinite(dtSec) && dtSec > 0)
-        ? THREE.MathUtils.clamp(0.008333 / Math.max(dtSec, 0.002), 0.45, 3.2)
+        ? THREE.MathUtils.clamp(0.008333 / Math.max(dtSec, 0.002), panning ? 0.1 : 0.45, 3.2) // a slow picture does not open a real shutter for longer
         : 1.0;
 
       // Read live sun direction/glow safely from scene sky dome or shared WORLD_ATMO

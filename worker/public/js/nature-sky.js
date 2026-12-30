@@ -238,7 +238,7 @@ vec3 seeClouds(vec3 d, vec3 sky, float sunCos) {
     float thick = textureLod(cloudNoise, roll, 0.0).r * 0.62 + textureLod(cloudNoise, roll * 2.7 + 0.31, 0.0).r * 0.38;
     float thin = smoothstep(0.30, 0.90, c.g * c.g / max(c.a, 0.02)) * 0.4 + smoothstep(0.72, 0.30, thick) * 0.6, up = smoothstep(0.05, 0.85, d.y);
     thin = mix(0.72, thin, smoothstep(0.0, 0.16, d.y)); // toward the horizon the folds lie too close to tell apart
-    vec3 fold = mix(horizonColor, topColor, 0.15 + 0.35 * up) * mix(vec3(0.56, 0.60, 0.65), vec3(1.34, 1.32, 1.29), thin);
+    vec3 fold = mix(horizonColor, topColor, 0.15 + 0.35 * up) * mix(vec3(0.42, 0.46, 0.51), vec3(1.42, 1.40, 1.37), thin);
     lit = mix(lit, fold * c.a, uIceShare.w);
   }
   return sky * (1.0 - c.a) + lit;
