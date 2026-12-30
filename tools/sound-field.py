@@ -1,0 +1,128 @@
+"""Make optional banks from HQ previews. Point at the directory of SOUND-SOURCES masters.
+Requires ffmpeg, numpy and scipy. No downloads. Pin hashes before selecting by time.
+"""
+from pathlib import Path
+from hashlib import sha256
+import json
+import re
+import subprocess
+import sys
+
+import numpy as np
+from scipy import signal
+
+root = Path(__file__).resolve().parents[1]
+public = root / "worker/public"
+source = Path(sys.argv[1])
+hz = 48000
+cuts = {}
+docs = (root / "docs/SOUND-SOURCES.md").read_text(encoding="utf8")
+inputs = dict(re.findall(r"/sounds/(\d+)/\).*?([0-9a-f]{64})", docs))
+
+
+def sample(number, start, stop, lo, hi):
+    path = next(p for p in source.rglob("*.mp3") if re.match(rf"(fs-)?{number}([_.])", p.name))
+    if sha256(path.read_bytes()).hexdigest() != inputs[str(number)]:
+        raise ValueError(f"Wrong master for {number}")
+    pcm = subprocess.check_output([
+        "ffmpeg", "-v", "error", "-threads", "1", "-i", str(path), "-ss", str(start),
+        "-t", str(stop-start), "-ar", str(hz), "-ac", "1", "-f", "f32le", "-"
+    ])
+    x = np.frombuffer(pcm, "<f4").astype(float)
+    if abs(len(x) - round((stop-start)*hz)) > 2:
+        raise ValueError(f"Short read for {number}")
+    return signal.sosfiltfilt(signal.butter(3, (lo, hi), "bandpass", fs=hz, output="sos"), x)
+
+
+def steady(x, origin, rate):
+    # Integrate the measured order ridge through the launch. Re-grid at
+    # constant order so the game supplies the acceleration and Doppler.
+    t = origin + np.arange(len(x))/hz
+    inst = np.interp(t,
+        [18.84,18.98,19.12,19.25,19.34,19.48,19.58,19.69,19.81,19.95,20.07,20.16],
+        [215,224,238,252,271,286,294,287,298,309,319,333])
+    phase = np.cumsum(inst/rate)
+    return np.interp(np.arange(int(phase[-1])), phase, x)
+
+
+def cut(key, number, start, end, lo, hi, blend=0, rate=0):
+    x = sample(number, start, end, lo, hi)
+    if rate:
+        x = steady(x, start, rate)
+    if key == "drag":
+        # A microphone hears a passing car come and go. Flatten that
+        # broad swell so wheel load, not the sample loop, sets the level.
+        from scipy.ndimage import uniform_filter1d
+        rms = np.sqrt(np.maximum(0, uniform_filter1d(x*x, round(.079*hz))))
+        x /= np.maximum(rms, .14*rms.max())**.94
+    if key == "rasp":
+        # Retain the launch's irregular exhaust pulses between harmonic
+        # peaks. Leave the strong pitched orders to the engine worklet.
+        from scipy.ndimage import gaussian_filter1d
+        z = np.fft.rfft(x)
+        envelope = gaussian_filter1d(abs(z)**2, 21)**.5
+        x = np.fft.irfft(z / np.maximum(envelope, .012*envelope.max())**.86, n=len(x))
+        x = signal.sosfiltfilt(signal.butter(2, 3550, fs=hz, output="sos"), x)
+    pad = round(.04*hz)
+    n = round(blend*hz)
+    if n:
+        # Constant-power seam. Wrap both sides beyond the loop to keep
+        # decoder pre-echo and fractional interpolation off the boundary.
+        u = np.linspace(0, np.pi/2, n)
+        x[:n] = x[-n:]*np.cos(u) + x[:n]*np.sin(u)
+        x = x[:-n]
+    else:
+        x[:96] *= np.linspace(0, 1, 96)
+        x[-1200:] *= np.linspace(1, 0, 1200)
+    x *= min(.91/abs(x).max(), .17/x.std() if n else .28/x.std())
+    cuts[key] = [bank, sum(map(len, parts)) + pad, len(x)]
+    parts.append(np.pad(x, pad, "wrap" if n else "constant"))
+
+
+def write():
+    path = public / f"sound-controls/{bank}.mp3"
+    subprocess.run(["ffmpeg", "-v", "error", "-y", "-threads", "1", "-f", "f32le",
+        "-ar", str(hz), "-ac", "1", "-i", "-", "-map_metadata", "-1", "-b:a", "112k",
+        "-c:a", "libmp3lame", str(path)], input=np.concatenate(parts).astype("<f4").tobytes(), check=True)
+    print(bank, path.stat().st_size, "bytes", sum(map(len, parts))/hz, "s")
+
+
+bank, parts = "contact", []
+cut("power", 185152, 18.84, 20.15, 124, 5800, .114, 300)
+cut("rasp", 185152, 18.98, 20.135, 175, 6200, .152, 300)
+cut("shift", 669623, 9.355, 9.661, 71, 1890)
+cut("vent", 659544, .994, 1.793, 1580, 8900)
+cut("block", 185152, 16.48, 17.17, 51, 1560, .093)
+cut("drag", 71738, 8.14, 9.84, 335, 7800, .208)
+cut("scrub", 71738, 9.57, 10.40, 500, 5800, .139)
+cut("lock", 104026, .175, .82, 365, 7500, .115)
+cut("crumple", 675475, .074, .951, 78, 2860)
+cut("visor", 328103, .015, .31, 165, 9600)
+cut("rotary", 788043, 1.922, 2.19, 370, 9600)
+write()
+
+bank, parts = "ground", []
+cut("rattle", 675475, .52, .906, 200, 6200)
+cut("stones", 251662, 8.17, 10.96, 117, 8800, .28)
+cut("chips", 529225, 10.23, 12.99, 595, 9900, .24)
+cut("stalks", 340197, 6.46, 7.86, 655, 9500, .17)
+cut("road", 685074, 121.12, 124.45, 55, 4100, .31)
+cut("strip", 176215, 5.923, 6.84, 75, 3200, .12)
+write()
+
+bank, parts = "storm", []
+cut("drops", 535868, 1.19, 5.31, 330, 9800, .33)
+cut("sheet", 399822, 17.11, 18.79, 730, 10600, .25)
+cut("roll", 717845, .21, 6.12, 44, 3200)
+write()
+
+bank, parts = "stands", []
+cut("ovation", 528799, 1.63, 9.81, 179, 8200)
+cut("whistle", 410868, .075, 3.34, 285, 8400)
+cut("claps", 198320, .14, 6.59, 165, 8400)
+write()
+
+lines = [f"  {k}:{json.dumps(v)}," for k,v in cuts.items()]
+(public / "js/sound-cuts.js").write_text(
+    "// Generated by tools/sound-field.py. Bank, offset and length in 48 kHz frames.\n"
+    "export const cuts = {\n" + "\n".join(lines) + "\n};\n", encoding="utf8", newline="\n")

@@ -4,7 +4,7 @@
 //   head tilts inwards   3.1      6.0      7.0 deg     (at the same moment; both drivers alike)
 //   eyes turn inwards    2.8      6.6      8.5 deg     (up to 0.4 s before the hands; the drivers differ by half)
 // The hands stay at nine and three: the tightest corners took about 75 deg. The forearms point almost straight down, 12 deg outwards.
-// On the straights a thumb wanders by 4 to 5 mm and reaches for a button every 2 to 4 s.
+// On the straights a thumb wanders by 4 to 5 mm and reaches for a button every 2 to 4 s; between two reaches it lies still.
 
 export const gearLabel = gear => gear === 0 ? "R" : String(gear ?? 1);
 
@@ -59,14 +59,15 @@ export const headLean = (deg) => curve(deg, 7.4, 21);
 /** Turn of the eyes into the corner, rad. */
 export const headLook = (deg) => curve(deg, 9.4, 30);
 
-const THUMB = 0.05, bump = (x) => (x <= 0 || x >= 1 ? 0 : Math.sin(Math.PI * x) ** 2);
-/** A thumb at time t (s): out[0] = angle along the face of the wheel, rad, + = towards its middle; out[1] = how far it is on its way to a button, 0-1. */
-export function thumbAt(t, side, out) {
-  const p = side > 0 ? 0 : 2.4, wander = (0.0052 * Math.sin(t * 1.7 + p) + 0.0034 * Math.sin(t * 3.9 + 2 * p + 1) + 0.0018 * Math.sin(t * 7.3 + p + 4)) / THUMB;
-  const slot = side > 0 ? 2.6 : 3.2, n = Math.floor(t / slot), h = Math.sin(n * 91.7 + p * 13.1) * 43758.5453, r = h - Math.floor(h); // one reach a slot, at its own moment
-  out[1] = bump((t - (n + 0.1 + 0.55 * r) * slot) / (0.45 + 0.35 * r));
-  out[0] = wander + (0.014 / THUMB) * out[1];
-  return out;
+/**
+ * How a resting thumb lies at time t (s): rad about its knuckle, + = towards the middle of the wheel. It keeps still for
+ * six to eight seconds, then settles a millimetre or two further along the rubber, each hand at its own moment. (A thumb
+ * that keeps moving by the measured 4 to 5 mm looks like one that has lost its hold; a real one only moves to press.)
+ */
+export function thumbRest(t, side) {
+  const slot = side > 0 ? 6.3 : 7.9, n = Math.floor(t / slot), u = Math.min(1, (t / slot - n) * slot / 0.4);
+  const at = (k) => { const h = Math.sin(k * 91.7 + (side > 0 ? 0 : 31.4)) * 43758.5453; return (h - Math.floor(h) - 0.5) * 0.06; };
+  return at(n - 1) + (at(n) - at(n - 1)) * u * u * u * (10 - 15 * u + 6 * u * u);
 }
 
 const WHEELBASE = 3.6, FULL = 30; // m, deg of the front wheels at full lock

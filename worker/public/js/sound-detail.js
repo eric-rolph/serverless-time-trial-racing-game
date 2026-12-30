@@ -1,3 +1,5 @@
+import {Field} from "./sound-field.js";
+
 // Loaded after audio unlock. Native nodes work with or without the road worklet.
 // Low band, grain band, strength, grain share, repeating ridge pitch (m), loose share.
 const beds = {
@@ -140,9 +142,10 @@ class Grain {
 export class Detail {
   constructor(audio) {
     this.a = audio;
-    this.controls = new Cockpit(audio);
+    this.field = new Field(audio);
+    this.controls = new Cockpit(audio, this.field);
     this.motion = new Motion(audio);
-    this.sky = new Sky(audio);
+    this.sky = new Sky(audio, this.field);
     this.sky.reset(audio.ctx?.currentTime ?? 0);
     this.wheels = Array.from({length:4}, (_, c) => ({
       seed: 17243 + c*173, input:{}, bed:{}, patch:{}, ripple:0, carried:0, next:0, joint:0,
@@ -161,6 +164,8 @@ export class Detail {
     this.sky.reset(t);
     this.controls.clear();
     this.motion.clear(t);
+    this.field.clear(t);
+    this.depth = .69;
   }
   map(c, i, wheel, extras, sim, contact, kerbGain) {
     const a = this.a, g = a.surfaces;
@@ -200,17 +205,18 @@ export class Detail {
         w.road.ridges(a.ctx, blocks && b.level ? b.hz * rate : 0, b.level * mix * (m === "grassGrid" ? .69 : b.stepMm / 6), t);
     }
     if (b.level && m === "metal" && w.last !== m) {
+      if (c<2 && this.field.buffers.ground) this.field.hit("rattle",t,.173*mix,rate*(1+c*.058),x.side,a.channels.road);
       // One leading lip per contact. A plate is smooth between the edges.
       const side = a.roadStereo[c%2], impact = b.level * mix * b.stepMm / 4;
-      a.knock(244, impact * 1.48, .074, side);
+      a.knock(158, impact * 1.72, .063, side);
       a.burst(2330, impact * 2.4, .099, 7, 0, side);
       if (a.ctx.createOscillator) {
         for (const hz of [684, 1623]) {
           const panel = a.ctx.createOscillator(), g = a.ctx.createGain();
           panel.frequency.value = hz + 6*c;
           g.gain.setValueAtTime(.0001,t);
-          g.gain.linearRampToValueAtTime(impact * (hz<900 ? .51 : .28), t+.002);
-          g.gain.exponentialRampToValueAtTime(.0001,t+.149);
+          g.gain.linearRampToValueAtTime(impact * (hz<900 ? .243 : .146), t+.002);
+          g.gain.exponentialRampToValueAtTime(.0001,t+.074);
           panel.connect(g).connect(side);
           panel.start(t);
           panel.stop(t+.15);
@@ -220,7 +226,7 @@ export class Detail {
     if (m !== w.last) w.joint = 0;
     const rubble = m === "gravel" || m === "dirt" || m === "abrasiveRunoff";
     if (b.level && rubble) w.carried = Math.max(w.carried, b.loose);
-    else w.carried *= Math.exp(-dt * (1.15 + travel(x.speed) * .023));
+    else w.carried *= Math.exp(-dt * (.76 + travel(x.speed) * .018));
     if (b.level && w.last && w.last !== m && (m === "sausageKerb" || m === "rampedKerb")) {
       const tall = m === "sausageKerb";
       const side = a.roadStereo[c%2];
@@ -237,11 +243,17 @@ export class Detail {
     if (b.level && w.carried > .045 && t >= w.next) {
       w.seed = Math.imul(w.seed, 1664525) + 1013904223 >>> 0;
       const u = w.seed / 4294967296;
-      const gain = .29 * mix * w.carried * (.4 + u) * unit(x.speed / 12);
+      const gain = .52 * mix * w.carried * (.4 + u) * unit(x.speed / 12);
       const dest = a.roadStereo[c%2];
+      // Larger stones bounce off the floor once more after the wheel
+      // reaches tarmac. Offset the two sides and leave gaps in the shower.
+      if (u > .55 && c>=2) {
+        a.knock(187+89*u, gain*.63, .048, dest);
+        a.burst(710+420*u, gain*1.25, .021, 3, (.036+.041*u)/rate, dest);
+      }
       a.burst(1620 + 3050*u, gain, .012 + .009*u, 2.3, 0, dest);
       a.burst(408 + 414*u, gain*.8, .037, 2, .004, dest);
-      w.next = t + (.048 + .19*u) / ((.4 + w.carried) * rate);
+      w.next = t + (.036 + .115*u) / ((.4 + w.carried) * rate);
     }
     w.last = b.level ? m : null;
   }
@@ -254,6 +266,7 @@ export class Detail {
     if (light !== this.light) {
       if (light) {
         this.motion.clear(t);
+        this.field.clear(t);
         for (const w of this.wheels) {
           w.tyre?.release(t);
           w.tyre = null;
@@ -263,12 +276,20 @@ export class Detail {
     }
     if (this.tick != null && (state.tick < this.tick || state.tick - this.tick > 100)) this.clear();
     this.tick = state.tick;
-    if (!light) this.motion.warm();
+    if (!light) {
+      this.motion.warm();
+      this.field.warm("contact");
+    }
+    this.depth = light ? .69 : this.field.buffers.contact ? 1.27 : this.motion.buffer ? .84 : .69;
     const motor = unit((a.revTarget / rate - 1200)/10800), load = unit(a.loadTarget);
     const throttleOff = (1-load)**2, rolling = unit((speed-4)/16);
     const balance = (a._radioDuckActive ? .35 : 1) * (tv ? .6 : 1);
+    this.field.motor(t,load,rate,cockpit,tv,balance,dt);
+    if (!light) {
+      this.field.crowd(t,this.sky,cockpit,tv);
+    }
     const rpmRate = (.61 + .75*motor) * rate;
-    this.motion.layer("coast",0,t,rolling * motor * throttleOff * balance * (cockpit ? 1.72 : .97),
+    this.motion.layer("coast",0,t,rolling * motor * throttleOff * balance * (cockpit ? 1.25 : .82),
       rpmRate,0,a.channels.exhaust);
     this.motion.layer("gear",1,t,rolling * (.13 + .29*throttleOff + .095*load) * balance * (cockpit ? 1 : .42),
       (.65+speed/116)*rate,0,a.channels.gears);
@@ -307,6 +328,12 @@ export class Detail {
       const patch = tread(x, w.patch);
       const ground = 1 - .8 * g.off[c];
       const scuff = rolling * unit(x.load/1350) * balance * ground * (1-.49*x.wetness);
+      if (!light) {
+        // Integrate speed. Multiplying uptime by the current speed creates
+        // a pitch jump at every change in acceleration or replay rate.
+        x.phase = w.phase = ((w.phase || 0) + dt * rate * speed / .33) % (2*Math.PI);
+        this.field.contact(c,x,t,rate,mix,scuff);
+      }
       this.motion.layer(c,2,t,scuff * x.spin * .88,(.59+.43*x.spin+speed*.004)*rate,x.side,a.tyreTrim);
       this.motion.layer(c+4,3,t,scuff * Math.max(x.lock,.57*unit(x.slip-1)) * .46,
         (.63+.48*unit(speed/70)+.13*x.lock)*rate,x.side,a.tyreTrim);
@@ -316,8 +343,14 @@ export class Detail {
       if (w.tyre) {
         // Rubber sticks and releases at the footprint. Torn tread interrupts
         // that band in uneven groups as it rotates back onto the ground.
-        w.phase = ((w.phase || 0) + dt * rate * speed / .33) % (2*Math.PI);
         const chip = unit(x.graining), hot = unit(x.blistering);
+        // Use the audio clock for the high-speed rotating scabs. A frame
+        // envelope alone can miss nearly a whole rotation on slower PCs.
+        const damage = Math.max(hot,chip*.62,unit(x.wear)*.48);
+        if (damage || w.tyre.ridge) {
+          const hz = damage && scuff ? speed*rate/(.33*2*Math.PI) : 0;
+          w.tyre.ridges(a.ctx,hz,damage*scuff*(.153+.15*hot),t);
+        }
         const lift = .5 + .5*Math.cos(w.phase + .81*c);
         patch.level *= 1 + chip * (.23 + .46*Math.sin(2*w.phase)) + hot * (2.3*lift**6 - .3) + x.spin * (.39*Math.sin(.74*w.phase)+.21*lift);
         target(w.tyre.bands[1].q, .84 + chip*2.3 + patch.tear*5.8, t);
@@ -335,8 +368,9 @@ export class Detail {
         patch.grit *= 1 + .18*Math.sin(w.ripple*1.2);
         patch.level *= 1 + 1.05*skid;
       }
-      w.tyre?.play(patch, t, (1-.5*x.lock) * ground * (tv ? .24 : cockpit ? 1 : .75));
+      w.tyre?.play(patch, t, (1-.3*x.lock) * ground * (tv ? .24 : cockpit ? 1 : .75));
     }
+    this.field.finish(t);
   }
 }
 
@@ -383,7 +417,8 @@ export function weather(state = {}, out = {}) {
 }
 
 class Sky {
-  constructor(a) {
+  constructor(a,field) {
+    this.field = field;
     this.a = a;
     this.state = {};
     this.layers = [];
@@ -413,6 +448,7 @@ class Sky {
     const pace = unit(v/65), wash = (input.spray ?? input.draftLevel) || 0;
     this.rain = s.rain >= (this.rain || 0) ? s.rain : s.rain + (this.rain - s.rain) * Math.exp(-dt*rate/.53);
     const rain = this.rain < .001 ? 0 : this.rain, spray = s.water * pace * unit(wash);
+    if (!(a.quality >= 2)) this.field.rain(t,s,pace,rate,mix);
     const roof = unit(input.stands ?? this.stands), wind = s.wind;
     const gust = 1 + .19*Math.sin(this.time*1.73) + .12*Math.cos(this.time*4.2);
     this.layer(0, 510 + 630*rain, 4780, mix * (.024*Math.sqrt(rain) + .061*rain*rain), -.34, t);
@@ -421,10 +457,10 @@ class Sky {
     this.layer(3, 126 + 310*wind, 1260, mix * .135*gust*wind, s.pan*.81, t);
     this.layer(4, 665, 5550, mix * spray * .10, input.draftPan || 0, t);
     if (rain && cabin && t >= this.dropAt) {
-      const h = (.5 + .5*Math.sin(++this.count*141.871));
+      const h = .5 + .5*Math.sin(++this.count*141.871 + 3*Math.cos(this.count*3.27));
       // Hollow halo impacts above the sharper independent helmet drops.
-      a.burst(910 + 640*h, mix * (.19 + .18*rain), .06, 2.4, 0, a.roadStereo[h>.47?1:0]);
-      if (h < .67) a.burst(2700 + 1400*h, mix*.115, .03, 1.9, .026/rate, a.roadStereo[h>.38?0:1]);
+      a.burst(910 + 640*h, mix * (.275 + .12*rain), .06, 2.4, 0, a.roadStereo[h>.47?1:0]);
+      if (h < .82) a.burst(2700 + 1400*h, mix*.16, .03, 1.9, .026/rate, a.roadStereo[h>.38?0:1]);
       this.dropAt = t + (.033 + .12*h*h) / ((.11 + rain*1.85) * rate);
     }
     if ((spray || s.water*pace) && !tv && t >= this.floorAt) {
@@ -440,6 +476,7 @@ class Sky {
       const event = this.pending[i];
       if (this.time < event.at) continue;
       this.pending.splice(i,1);
+      if (this.field.hit("roll",t,mix*event.gain*1.6,rate,s.pan*.36,a.channels.road)) continue;
       for (const [freq,delay,strength] of [[182,0,1],[83,.14,1.2],[117,.49,.75],[70,.83,.6]]) {
         a.burst(freq, mix * event.gain * strength, 1.85, .8, delay / rate, a.channels.road);
       }
@@ -514,7 +551,8 @@ const cuts = {button:[1536,3264],thumb:[6336,2064],rotary:[9936,4080],paddle:[15
   raise:[59861,5077],radio:[66474,4608],drink:[72618,24480]};
 export const controls = Object.keys(cuts);
 export class Cockpit {
-  constructor(audio) {
+  constructor(audio,field) {
+    this.field = field;
     this.a = audio;
     this.last = new Map();
     this.active = new Set();
@@ -570,8 +608,10 @@ export class Cockpit {
     if (t - (this.last.get(kind) ?? -Infinity) < gap) return false;
     this.last.set(kind,t);
     const trim = (a._radioDuckActive ? .38 : 1) *
-      (kind === "glove" ? .063 : kind === "drink" ? .095 : kind === "radio" || kind === "visor" ? .14 : kind === "button" ? .37 : kind === "thumb" ? .32 : .22);
+      (kind === "glove" ? .041 : kind === "belt" ? .148 : kind === "drink" ? .095 : kind === "radio" || kind === "visor" ? .14 : kind === "button" ? .37 : kind === "thumb" ? .32 : .22);
     const dest = a.channels.gears;
+    if ((kind === "visor" || kind === "rotary") &&
+      this.field?.hit(kind,t,trim*(kind==="visor" ? 2.5 : 1.65),1,.44*side,dest)) return true;
     if (!this.buffer) {
       const f = [2130,3370,1330,840,530,735,1170,580,810,2790,380][controls.indexOf(kind)];
       a.burst(f,trim,kind === "drink" ? .37 : kind === "glove" ? .11 : .027,1.9,0,dest);

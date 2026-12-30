@@ -1,21 +1,18 @@
-import { paperHead } from "./driver-heads.js";
-// Rank changes the bare head only. Every look uses the same neck and head
-// bones, eye line, gaze controls, collision envelope and helmet.
+import { blockyHead, caricatureHead, helmetHairHead, paperHead, potatoHead } from "./driver-heads.js";
+// Rank changes the bare head only (0 = none/worst paper bag .. 5 = apex/perfect champion).
+// Every look uses the same neck and head bones, eye line, gaze controls, collision envelope and helmet.
 import { sceneryImage } from "./loader.js";
 
 const INK = "#251918";
-function drawFace(g, stage, skin, hair, iris) {
-  // Head-space coordinates. The eyes are 62 mm apart at y = 1.675 m.
+function drawFace(g, level, skin, hair, iris) {
+  // 256 x 336 canvas texture mapped in 512 x 640 drawing coordinates.
   g.setTransform(0.5, 0, 0, 336 / 640, 0, 0);
-  const wax = stage === 0, comic = stage === 1;
-  let seed = 76;
+  let seed = 76 + level * 31;
   const random = () => ((seed = Math.imul(seed, 1664525) + 1013904223 >>> 0) / 4294967296);
   const oval = (x, y, w, h, fill, angle = 0) => {
     g.fillStyle = fill;
     g.beginPath(); g.ellipse(x, y, w, h, angle, 0, 2 * Math.PI); g.fill();
   };
-  // Build up crayon lines with several broken strokes, each at a
-  // different pressure. The paper shows between the marks.
   const stroke = (color, width, points, rough = false) => {
     g.strokeStyle = color;
     for (let pass = 0; pass < (rough ? 6 : 1); pass++) {
@@ -39,10 +36,9 @@ function drawFace(g, stage, skin, hair, iris) {
   g.lineJoin = g.lineCap = "round";
   g.fillStyle = skin;
   g.fillRect(0, 0, 512, 640);
-  g.fillStyle = wax ? "#ffefc455" : "#ffce8a1c";
-  g.fillRect(0, 0, 512, 640);
-  if (stage === -1) {
-    // The rookie brought wax crayons, one sheet of school paper and tape.
+
+  if (level === 0) {
+    // Level 0 (none): school-paper wax crayon mask taped onto a crumpled bag.
     g.fillStyle = "#bb8352";
     g.fillRect(0, 0, 512, 640);
     g.fillStyle = "#fff2cc";
@@ -60,16 +56,20 @@ function drawFace(g, stage, skin, hair, iris) {
       const x = i * 33 + 63;
       stroke(INK, 13, [x - 4, 189 + random() * 22, x + 13, 78 + random() * 61, x + 38, 180], true);
     }
-    // A shaky, much-too-big eye, its tiny partner and a backwards nose.
+    // Wildly mismatched ripped eye holes, backwards nose, crooked buck-tooth grin.
     stroke("#2d2942", 12, [83, 307, 85, 250, 107, 216, 164, 212, 204, 247, 202, 295, 167, 334, 111, 325, 79, 285], true);
     stroke("#1e3eab", 21, [130, 261, 141, 284, 152, 245, 133, 292, 149, 287, 157, 268, 124, 274], true);
     stroke("#2d2942", 11, [335, 258, 352, 225, 396, 243, 382, 279, 348, 285, 338, 252], true);
     stroke("#1e3eab", 18, [354, 240, 367, 276, 366, 246, 351, 268], true);
     stroke("#b54522", 13, [259, 258, 313, 335, 234, 348], true);
     stroke("#c2142e", 19, [91, 390, 145, 411, 227, 414, 319, 404, 412, 361, 343, 444, 268, 490, 159, 465, 96, 395], true);
-    stroke("#972623", 9, [171, 411, 172, 437, 222, 440, 219, 419, 239, 419, 244, 454, 286, 442, 282, 411], true);
+    // Two goofy buck teeth
+    g.fillStyle = "#fffef4";
+    g.fillRect(216, 414, 30, 34);
+    g.fillRect(252, 414, 28, 31);
+    stroke("#972623", 7, [216, 414, 216, 448, 246, 448, 246, 414, 252, 414, 252, 445, 280, 445, 280, 414]);
     for (let i = 0; i < 5; i++) stroke("#e52c448c", 12, [87, 340 + i * 8, 157, 326 + i * 8], true);
-    for (const [x, y, angle] of [[19, 126, -.65], [381, 9, .57], [28, 543, .29], [371, 591, -.48]]) {
+    for (const [x, y, angle] of [[19, 126, -0.65], [381, 9, 0.57], [28, 543, 0.29], [371, 591, -0.48]]) {
       g.save(); g.translate(x, y); g.rotate(angle);
       g.fillStyle = "#ecd99acc"; g.fillRect(0, 0, 126, 39);
       stroke("#fff9d6ad", 3, [1, 4, 122, 4]);
@@ -77,62 +77,125 @@ function drawFace(g, stage, skin, hair, iris) {
     }
     return;
   }
-  if (wax) {
-    for (let i = 0; i < 145; i++) {
-      const x = random() * 620 - 120, y = random() * 700;
-      stroke(i % 3 ? "#fff4de46" : "#7c29132c", 1 + random() * 8, [x, y, x + 35, y - 25, x + 110, y - 57 - random() * 33]);
+
+  if (level === 1) {
+    // Level 1 (rookie): Lumpy Play-Doh potato face with rosy blotches, goofy brows & crooked derp grin.
+    g.fillStyle = "#ffebc02a";
+    g.fillRect(0, 0, 512, 640);
+    for (let i = 0; i < 95; i++) {
+      const x = random() * 512, y = random() * 640;
+      oval(x, y, 4 + random() * 14, 3 + random() * 10, i % 2 ? "#7a442014" : "#fff5db1a", random() * 3);
     }
-    // A crooked fringe and a cowlick.
-    for (let i = 0; i < 27; i++) {
-      const x = 42 + i * 16;
-      stroke(hair, 17, [x + 10, 120, x + 26, 166 + random() * 35, x + 36, 117], true);
+    // Rosy clay cheeks + freckles
+    for (const [cx, cy] of [[126, 360], [388, 348]]) {
+      const blush = g.createRadialGradient(cx, cy, 4, cx, cy, 62);
+      blush.addColorStop(0, "#f24c48a8"); blush.addColorStop(1, "#f24c4800");
+      oval(cx, cy, 62, 44, blush);
+      for (let i = 0; i < 5; i++) oval(cx + (random() - 0.5) * 65, cy + (random() - 0.5) * 38, 4, 4, "#8b422888");
     }
-    for (const s of [-1, 1]) {
-      const x = 256 + s * 100, y = 280 + 6 * s;
-      stroke(INK, 12, arc(x, y - 56, 39, 12), true);
-      oval(x, y, 25, 32, INK, 0.13 * s);
-      for (let i = 0; i < 5; i++) stroke(INK, 9, [x - 19, y + 19 - i * 8, x + 18, y + 10 - i * 8], true);
-      oval(x - 7, y - 12, 7, 9, "#fffcec");
-      for (let i = 0; i < 5; i++) stroke("#f45347", 11,
-        [x + s * 19, y + 59 + i * 6, x + s * 68, y + 40 + i * 6], true);
-    }
-    stroke("#874128", 10, [253, 306, 241, 344, 272, 347], true);
-    stroke("#c62232", 10, arc(256, 452, 123, -76));
-    stroke("#c62232", 21, arc(256, 452, 123, -76), true);
-    stroke("#9f1826", 9, [126, 379, 145, 371], true);
+    // Lopsided goofy crayon eyebrows (one way higher!)
+    stroke(hair, 18, arc(162, 198, 56, -18), true);
+    stroke(hair, 18, arc(352, 232, 48, 16), true);
+    // Derpy lopsided open smile with tongue peeking out
+    g.fillStyle = "#521a20";
+    g.beginPath(); g.moveTo(132, 434); g.quadraticCurveTo(256, 392, 386, 444);
+    g.bezierCurveTo(364, 528, 178, 540, 132, 434); g.closePath(); g.fill();
+    g.save(); g.clip();
+    oval(206, 424, 24, 28, "#fff8e6");
+    oval(318, 432, 22, 24, "#fff8e6");
+    oval(286, 512, 54, 34, "#f06868");
+    g.restore();
+    stroke(INK, 9, [132, 434, 210, 415, 310, 418, 386, 444]);
     return;
   }
 
+  if (level === 2) {
+    // Level 2 (bronze): Wooden crash-test peg-man with bold unibrow, startled mouth & cheek stripes.
+    g.fillStyle = "#e8be7422";
+    g.fillRect(0, 0, 512, 640);
+    // Subtle woodgrain lines
+    for (let i = 0; i < 28; i++) stroke("#6c421818", 3 + random() * 5, [0, i * 24, 256, i * 24 + (random() - 0.5) * 18, 512, i * 24 + (random() - 0.5) * 12]);
+    // Bold single blocky unibrow across the entire forehead
+    g.fillStyle = hair;
+    g.fillRect(92, 186, 328, 34);
+    stroke(INK, 5, [92, 186, 420, 186, 420, 220, 92, 220, 92, 186]);
+    // Wide startled toy eyes
+    for (const s of [-1, 1]) {
+      const ex = 256 + s * 96, ey = 276;
+      oval(ex, ey, 46, 46, INK);
+      oval(ex, ey, 40, 40, "#fffdf2");
+      oval(ex, ey, 22, 22, iris);
+      oval(ex, ey, 11, 11, INK);
+      oval(ex - 9, ey - 11, 8, 8, "#fff");
+    }
+    // Painted wooden rosy peg-doll spots
+    for (const s of [-1, 1]) oval(256 + s * 138, 360, 32, 22, "#e0483878");
+    // Surprised rectangular O-mouth with crisp black outline & teeth bar
+    g.fillStyle = "#481c20";
+    g.fillRect(184, 422, 144, 72);
+    g.fillStyle = "#fff9e8";
+    g.fillRect(190, 426, 132, 18);
+    g.fillStyle = "#e8645a";
+    g.fillRect(204, 476, 104, 14);
+    stroke(INK, 8, [184, 422, 328, 422, 328, 494, 184, 494, 184, 422]);
+    // Painted crash-test quartered chin marker
+    g.fillStyle = "#f2c41e"; oval(256, 548, 22, 22, "#f2c41e");
+    g.fillStyle = "#1a1a1c"; g.beginPath(); g.moveTo(256, 548); g.arc(256, 548, 22, 0, Math.PI / 2); g.closePath(); g.fill();
+    g.beginPath(); g.moveTo(256, 548); g.arc(256, 548, 22, Math.PI, Math.PI * 1.5); g.closePath(); g.fill();
+    return;
+  }
+
+  if (level === 3) {
+    // Level 3 (silver): Stylized arcade caricature — raised cocky brow, dimples, heroic smirk!
+    g.fillStyle = "#ffd6a01a";
+    g.fillRect(0, 0, 512, 640);
+    for (const s of [-1, 1]) {
+      const x = 256 + s * 98;
+      const blush = g.createRadialGradient(x + s * 28, 355, 2, x + s * 28, 355, 62);
+      blush.addColorStop(0, "#eb4d4488"); blush.addColorStop(1, "#eb4d4400");
+      oval(x + s * 28, 355, 62, 40, blush);
+      // Cheeky asymmetric eyebrows: left raised cockily, right lowered
+      stroke(hair, 19, arc(x, s < 0 ? 196 : 214, 54, s < 0 ? -18 : 12));
+      // Subtle eye rim shadows (3D eyes sit inside the sockets)
+      stroke("#4d251a88", 6, arc(x, 260, 48, 12));
+    }
+    // Strong caricature nose bridge contour
+    stroke("#8a4b3270", 8, [238, 270, 232, 336, 256, 352, 280, 336]);
+    // Confident asymmetric wide toothy smirk
+    g.fillStyle = "#4c1a20";
+    g.beginPath(); g.moveTo(156, 444); g.quadraticCurveTo(265, 456, 378, 412);
+    g.bezierCurveTo(354, 496, 214, 506, 156, 444); g.closePath(); g.fill();
+    g.save(); g.clip();
+    g.fillStyle = "#fff9ec";
+    g.fillRect(160, 418, 224, 34);
+    g.restore();
+    stroke("#381518", 8, [156, 444, 265, 450, 378, 412]);
+    // Dimple crease + heroic cleft chin!
+    stroke("#7b3a2690", 6, [382, 392, 396, 422]);
+    stroke("#7b3a2690", 7, [256, 514, 256, 546]);
+    return;
+  }
+
+  // Level 4 (gold) fallback & Level 5 (apex) offline fallback: clean realistic painted face.
+  g.fillStyle = "#ffce8a18";
+  g.fillRect(0, 0, 512, 640);
   for (const s of [-1, 1]) {
     const x = 256 + s * 100;
     const blush = g.createRadialGradient(x + s * 26, 346, 2, x + s * 26, 346, 67);
-    blush.addColorStop(0, comic ? "#f95748bd" : "#ce3e3477");
-    blush.addColorStop(1, "#ff4b2e00");
+    blush.addColorStop(0, "#ce3e3468"); blush.addColorStop(1, "#ff4b2e00");
     oval(x + s * 26, 346, 68, 46, blush);
-    stroke(hair, comic ? 20 : 16, arc(x, comic ? 211 : 222, 58, 17));
-    const h = comic ? 43 : 25, w = comic ? 52 : 47;
-    oval(x, 279, w + 6, h + 7, INK, -0.13 * s);
-    oval(x, 282, w, h, "#fff5dc", -0.13 * s);
-    const pupil = x - s * 7;
-    oval(pupil, 280, h * 0.72, h, iris);
-    oval(pupil, 279, h * 0.48, h * 0.73, INK);
-    oval(pupil - 7, 268, comic ? 10 : 7, comic ? 11 : 7, "#fff");
-    if (comic) for (let i = 0; i < 3; i++) stroke("#913525", 5, [x + s * (11 + i * 14), 353, x + s * (20 + i * 14), 337]);
+    stroke(hair, 15, arc(x, 222, 56, 14));
+    oval(x, 279, 52, 31, INK, -0.10 * s);
+    oval(x, 281, 46, 25, "#fff8e8", -0.10 * s);
+    const pupil = x - s * 5;
+    oval(pupil, 280, 18, 23, iris);
+    oval(pupil, 279, 11, 15, INK);
+    oval(pupil - 6, 270, 6, 6, "#fff");
   }
-  stroke("#713526", comic ? 8 : 6, comic ? [248, 321, 241, 345, 265, 350] : [233, 351, 246, 356, 266, 356, 279, 351]);
-  if (comic) {
-    g.fillStyle = "#561b21";
-    g.beginPath(); g.moveTo(159, 412); g.quadraticCurveTo(245, 445, 350, 408);
-    g.bezierCurveTo(324, 524, 188, 512, 159, 412); g.closePath(); g.fill();
-    g.save(); g.clip();
-    oval(256, 412, 84, 43, "#fff8e4");
-    oval(266, 499, 56, 28, "#ec635a");
-    g.restore();
-  } else {
-    stroke("#81312a", 21, arc(256, 459, 69, -14));
-    stroke("#401a19", 10, arc(256, 453, 79, -18));
-    stroke("#ffbb83", 5, arc(256, 469, 27, -2));
-  }
+  stroke("#713526", 6, [233, 351, 246, 356, 266, 356, 279, 351]);
+  stroke("#81312a", 20, arc(256, 459, 69, -14));
+  stroke("#401a19", 9, arc(256, 453, 79, -18));
+  stroke("#ffbb83", 5, arc(256, 469, 27, -2));
 }
 
 // Create the additional geometry and its texture only for the unlocked
@@ -156,10 +219,13 @@ function loadChampion(kit) {
   return kit.championReady;
 }
 
+const HEAD_BUILDERS = [paperHead, potatoHead, blockyHead, caricatureHead, helmetHairHead];
+
 export function showPortrait(figure) {
   const active = figure.portraitBare ? figure.portrait ?? -1 : -1;
-  const hero = active === 4 ? figure.champion : null;
-  figure.mesh.geometry = active === 0 && figure.kit.paper ? figure.kit.paper : hero?.geometry ?? figure.kit.geometry;
+  const hero = active === 5 ? figure.champion : null;
+  const custom = active >= 0 && active <= 4 ? figure.kit.heads?.[active] : null;
+  figure.mesh.geometry = hero?.geometry ?? custom ?? figure.kit.geometry;
   figure.u.uPortraitMap.value = hero?.map ?? figure.portraitMap ?? figure.kit.mask;
   figure.u.uPortrait.value.x = active;
 }
@@ -183,18 +249,20 @@ export function paintPortrait(figure) {
   const t = figure.portraitMap, g = t.image.getContext("2d");
   figure.portraitKey = key;
   figure.portraitReady = null;
-  if (level === 0) kit.paper ??= paperHead(kit);
-  drawFace(g, Math.min(2, level - 1), "#" + skin.getHexString(), "#" + hair.getHexString(), "#" + iris.getHexString());
+  if (level >= 0 && level <= 4) {
+    kit.heads ??= [];
+    kit.heads[level] ??= HEAD_BUILDERS[level](kit);
+  }
+  drawFace(g, level, "#" + skin.getHexString(), "#" + hair.getHexString(), "#" + iris.getHexString());
   u.uPortrait.value.y = 0;
   t.needsUpdate = true;
-  if (level < 3 || !doc.defaultView) return;
-  if (level === 4) return figure.portraitReady = loadChampion(kit).then(hero => {
+  if (level < 4 || !doc.defaultView) return;
+  if (level === 5) return figure.portraitReady = loadChampion(kit).then(hero => {
     if (figure.portraitKey !== key || figure.portraitMap !== t || !hero) return;
     figure.champion = hero;
     showPortrait(figure);
   });
-  // Only adult cells. The style is a property of the rank, the person a
-  // property of dress(). Loading can finish after the driver has changed.
+  // Level 4 (gold): adult photo face texture paired with wild static helmet hair.
   const cell = figure.hairB ? (skin.r < 0.25 ? 17 : 14) : (skin.r < 0.25 ? 9 : skin.r < 0.6 ? 4 : 0);
   kit.faces ??= sceneryImage("/textures/people_faces.webp").catch(() => null);
   return figure.portraitReady = kit.faces.then(image => {
@@ -207,8 +275,7 @@ export function paintPortrait(figure) {
   });
 }
 
-// Pull facial relief toward a rounded craft shape in the early drawings.
-// Leave the neck untouched and keep the rest coordinates for the artwork.
+// Keep vertex hooks for fallback geometry when offline on level 5.
 export const PORTRAIT_NORMAL = `
   float portraitRank = max(0.0, uPortrait.x - 1.0);
   bool portraitHead = uPortrait.x >= 0.0 && uPortrait.y >= 0.0 && abs(aLook.x - 3.5) < 1.0;
@@ -236,8 +303,6 @@ export const PORTRAIT_VERTEX = `
     transformed.z = mix(transformed.z, transformed.z * 0.71 + front * (0.038 - abs(position.x) * 0.26), portraitRound);
     transformed.y -= collar * (position.y - 1.65) * 0.09;
     transformed.z -= (transformed.z - 0.08) * front * (0.21 + 0.51 * portraitRound);
-    // Round over the crown into the forehead. Both scalp and hair follow
-    // the same bend so a turn of the head never exposes the scalp.
     float crown = smoothstep(1.70, 1.79, position.y);
     transformed.y -= crown * (0.010 * temple * temple + 0.010 * front);
     transformed.z -= crown * 0.18 * max(0.0, position.z);
@@ -254,24 +319,91 @@ export const PORTRAIT_FRAGMENT = `
   else if (part == 15 || part == 16) {
     float grain = figNoise(vRest * 1370.0);
     float band = 0.035 * sin(vFigUv.x * 368.0);
-    c = part == 15 ? texture2D(uPortraitMap, vFigUv).rgb : vec3(.48, .26, .106) * (.9 + band);
+    c = part == 15 ? texture2D(uPortraitMap, clamp(vFigUv, vec2(0.004), vec2(0.996))).rgb : vec3(.48, .26, .106) * (.9 + band);
     c *= .87 + .24 * grain;
     figRough = .98;
   }
-  else if (part == 17) { c = uSkin; figRough = .62; }
+  else if (part == 17) { c = uSkin * (.96 + .06 * figNoise(vRest * 320.0)); figRough = .62; }
+  else if (part == 18) {
+    // Custom sculpted wacky heads (levels 1..4): blend front canvas face smoothly into skin tone on sides/back.
+    float rank = uPortrait.x;
+    float front = smoothstep(0.005, 0.052, vRest.z) * (1.0 - smoothstep(0.32, 0.48, abs(vFigUv.x - 0.5)));
+    vec3 skinCol = uSkin * (.94 + .12 * figNoise(vRest * 240.0));
+    vec3 painted = texture2D(uPortraitMap, clamp(vFigUv, vec2(0.005), vec2(0.995))).rgb;
+    if (rank > 3.5 && uPortrait.y > 0.5) {
+      // Photo face tinting on level 4 (gold) so skin tone matches the rest of the body seamlessly.
+      vec3 ink = painted;
+      painted = uSkin * painted * 4.45;
+      float ax = abs(vRest.x);
+      float eye = (1.0 - smoothstep(0.011, 0.020, abs(ax - 0.031))) * (1.0 - smoothstep(0.004, 0.012, abs(vRest.y - 1.675)));
+      painted = mix(painted, ink * vec3(1.05, 0.91, 0.80), eye * 0.42 * smoothstep(0.20, 0.50, ink.r));
+      vec2 gp = vRest.xy - uEye.xy * 0.005 * eye;
+      float pupil = length(vec2(abs(gp.x) - 0.031, gp.y - 1.675));
+      painted = mix(painted, uIris, (1.0 - smoothstep(0.0038, 0.0058, pupil)) * 0.34);
+      vec2 glint = vec2(gp.x - sign(vRest.x) * 0.031 + 0.0018, gp.y - 1.6765);
+      painted += vec3(0.55, 0.51, 0.42) * exp(-dot(glint, glint) * 560000.0) * (1.0 - smoothstep(0.1, 0.8, uEye.z));
+      float shut = smoothstep(0.1, 0.85, uEye.z);
+      painted = mix(painted, uSkin * 0.86, eye * shut);
+      figRough = mix(0.52, 0.22, eye * front * (1.0 - shut));
+    } else {
+      figRough = rank < 1.5 ? 0.86 : rank < 2.5 ? 0.56 : 0.62;
+    }
+    if (rank < 1.5) skinCol *= 0.92 + 0.16 * figNoise(vRest * 420.0);
+    if (rank > 1.5 && rank < 2.5) skinCol = mix(skinCol, vec3(0.84, 0.66, 0.44) * (.9 + .1 * sin(vRest.y * 280.0)), 0.35);
+    c = mix(skinCol, painted, front);
+  }
+  else if (part == 19) {
+    // 3D wacky hair props (sprouts, plastic toupee, pompadour, mustache, static helmet-hair spikes).
+    float rank = uPortrait.x;
+    float strand = figNoise(vec3(vRest.x * 580.0, vRest.y * 95.0, vRest.z * 260.0));
+    float lock = 0.5 + 0.5 * sin(vRest.x * 320.0 + vRest.y * 180.0 + 4.0 * figNoise(vRest * 60.0));
+    if (rank < 1.5) { c = uHair * (0.78 + 0.36 * strand); figRough = 0.82; }
+    else if (rank < 2.5) { c = uHair * (0.68 + 0.28 * lock); figRough = 0.34; figCoat = 0.35; }
+    else if (rank < 3.5) { c = uHair * (0.58 + 0.58 * strand + 0.28 * lock); figRough = 0.32; figCoat = 0.32; }
+    else { c = uHair * (0.48 + 0.86 * strand + 0.34 * lock); figRough = 0.48 + 0.16 * strand; }
+  }
+  else if (part == 20) {
+    // Glossy 3D eyeballs / googly eyes with gaze tracking & blink lid.
+    vec2 g = vFigUv - 0.5 - vec2(uEye.x * 0.10, -uEye.y * 0.08);
+    float d = length(g);
+    float shut = smoothstep(0.25, 0.90, uEye.z);
+    vec3 eyeC = vec3(0.96, 0.94, 0.90);
+    eyeC = mix(eyeC, uIris, 1.0 - smoothstep(0.18, 0.22, d));
+    eyeC = mix(eyeC, vec3(0.02, 0.02, 0.03), 1.0 - smoothstep(0.09, 0.12, d));
+    float glint = exp(-dot(g - vec2(-0.07, -0.08), g - vec2(-0.07, -0.08)) * 220.0);
+    eyeC += vec3(0.85) * glint;
+    float lid = smoothstep(0.02, 0.08, (0.5 - shut) - vFigUv.y + 0.5) * step(0.1, shut);
+    c = mix(eyeC, uSkin * 0.86, clamp(lid * 0.95, 0.0, 1.0));
+    figRough = mix(0.10, 0.65, shut);
+    figCoat = 0.72 * (1.0 - shut);
+  }
+  else if (part == 21) {
+    // Accent props: duct tape on level 0, yellow/black crash-test fiducial discs on level 2.
+    if (uPortrait.x < 0.5) {
+      float mesh = 0.92 + 0.08 * sin(vFigUv.x * 90.0) * sin(vFigUv.y * 90.0);
+      c = vec3(0.56, 0.58, 0.60) * mesh;
+      figRough = 0.52;
+      figMetal = 0.18;
+    } else {
+      vec2 q = vFigUv - 0.5;
+      float quad = step(0.0, q.x * q.y);
+      c = mix(vec3(0.95, 0.76, 0.08), vec3(0.05, 0.05, 0.06), quad);
+      figRough = 0.36;
+      figCoat = 0.25;
+    }
+  }
   else if (part >= 11 && part <= 14) {
     vec3 p = vRest;
     float x = p.x * 4000.0, y = vFigUv.y, side = 1230.0 - p.z * 4000.0;
-    // Unfold the two cameras across the temples. The last strip covers
-    // the nape with the back of the hair, never the edge of the sheet.
-    float fx = 371.0 + x + 5.0 * exp(-pow(abs(y - 509.0) / 165.0, 2.0));
-    float sx = min(1496.0, side) - max(0.0, side - 1496.0) * 0.48;
-    float frontY = clamp(y, 22.0, 923.0), profileY = min(897.0, 128.0 + abs(128.0 - y));
+    // Clamp lookups cleanly inside the subject's skin/hair in driver-champion.webp
+    // so rear, nape and ear views never bleed into the light-grey studio backdrop!
+    float fx = clamp(371.0 + x + 5.0 * exp(-pow(abs(y - 509.0) / 165.0, 2.0)), 118.0, 636.0);
+    float sx = clamp(side, 910.0, 1438.0);
+    float frontY = clamp(y, 28.0, 922.0), profileY = clamp(y, 50.0, 900.0);
     float lateral = vFigUv.x;
     float specEye = 0.0;
+    float hairMask = 0.0;
     if (part == 11) {
-      // Move the irises under the lids. Close the top lids along the
-      // curve of the lower lashes instead of blanking the entire socket.
       vec2 iris = vec2(x - sign(x) * 120.0, y - 462.0);
       float eye = (1.0 - smoothstep(47.0, 62.0, abs(iris.x))) * (1.0 - smoothstep(14.0, 21.0, abs(iris.y)));
       float shut = smoothstep(.0, .93, uEye.z);
@@ -282,98 +414,95 @@ export const PORTRAIT_FRAGMENT = `
       float lid = (1.0 - smoothstep(54.0, 66.0, abs(iris.x))) * (1.0 - smoothstep(16.0, 36.0, abs(iris.y)));
       frontY -= lid * shut * (frontY < seam ? 26.0 + .53 * (frontY - 458.0) : -15.0);
       specEye = eye * (1.0 - shut);
+      // Sample rich dark textured hair over the crown and behind the ear/temple
+      // down to a tapered nape hairline — zero jaw-strap line and zero grey bleed!
+      float backEdge = mix(1275.0, 1410.0, smoothstep(260.0, 440.0, y));
+      float backHair = smoothstep(backEdge, backEdge + 65.0, side) * (1.0 - smoothstep(690.0, 775.0, y));
+      float crownHair = 1.0 - smoothstep(145.0, 240.0, y);
+      hairMask = clamp(max(backHair, crownHair), 0.0, 1.0);
+      if (hairMask > 0.01) {
+        sx = clamp(1140.0 + mod(abs(x) * 0.65 + y * 0.35, 250.0), 1120.0, 1410.0);
+        profileY = clamp(95.0 + mod(y * 0.55 + side * 0.25, 195.0), 75.0, 300.0);
+        lateral = max(lateral, hairMask);
+      }
       if (y < 230.0) {
-        // Pull the margins in over the crown.
         fx = mix(fx, 374.0 + .73 * x, 1.0 - smoothstep(115.0, 223.0, y));
-        sx = max(sx, 995.0 + max(0.0, 187.0 - y) * .91);
       }
     } else if (part == 12) {
-      lateral = 1.0;
-      sx = 1310.0 + (sx - 1310.0) * .74;
-      profileY = 865.0 + 130.0 * smoothstep(751.0, 1170.0, y);
-      lateral = smoothstep(.46, .92, abs(x) / 219.0) + step(1310.0, side);
+      // Neck: stay strictly inside warm neck skin (never grey backdrop or harsh stripe).
+      fx = clamp(372.0 + x * .55, 265.0, 480.0);
+      frontY = clamp(935.0 + 68.0 * smoothstep(730.0, 1180.0, y), 925.0, 1008.0);
+      sx = clamp(1185.0 + (side - 1250.0) * 0.38, 1130.0, 1330.0);
+      profileY = clamp(905.0 + 82.0 * smoothstep(740.0, 1180.0, y), 895.0, 995.0);
+      lateral = smoothstep(.20, .82, abs(x) / 210.0 + step(1240.0, side));
       lateral = min(1.0, lateral);
-      fx = 372.0 + x * .78;
-      frontY = 938.0 + 77.0 * smoothstep(750.0, 1170.0, y);
     } else if (part == 13) {
-      lateral = mix(.18, .91, smoothstep(265.0, 307.0, abs(x)));
-      sx = clamp(sx + 17.0, 1328.0, 1468.0);
-      fx = clamp(fx, 67.0, 663.0);
+      // Ears: stay inside ear/cheek skin area.
+      lateral = mix(.35, .95, smoothstep(245.0, 295.0, abs(x)));
+      sx = clamp(1415.0 + (side - 1383.0) * 0.45, 1378.0, 1468.0);
+      profileY = clamp(y, 465.0, 645.0);
+      fx = clamp(fx, 118.0, 628.0);
     } else {
-      // Run strands along the curled tufts from the hair in the same map.
-      fx = 368.0 + 0.62 * x + vFigUv.x * 19.0;
-      frontY = 94.0 + 51.0 * sin(.012 * side + .005 * y);
-      lateral = 0.0;
+      // 3D sculpted hair locks: sample deep dark textured strands from crown hair mass.
+      fx = clamp(1180.0 + 180.0 * vFigUv.x + 35.0 * sin(.015 * side + .009 * y), 1060.0, 1390.0);
+      frontY = clamp(150.0 + 85.0 * sin(.013 * side + .008 * y), 70.0, 280.0);
+      sx = fx; profileY = frontY;
+      lateral = 1.0;
+      hairMask = 1.0;
     }
     vec2 size = vec2(1536.0, 1024.0);
     vec3 a = texture2D(uPortraitMap, vec2(fx, frontY) / size).rgb;
     vec3 b = texture2D(uPortraitMap, vec2(sx, profileY) / size).rgb;
     c = mix(a, b, lateral);
+    if (part == 11 && hairMask > 0.0) {
+      float strand = 0.72 + 0.48 * figNoise(vec3(p.x * 680.0, p.y * 120.0, p.z * 280.0));
+      vec3 deepHair = mix(vec3(0.055, 0.036, 0.025), b * vec3(0.95, 0.88, 0.82), 0.78) * strand;
+      c = mix(c, deepHair, hairMask);
+    }
+    if (part == 14) {
+      float strand = 0.74 + 0.52 * figNoise(vec3(p.x * 620.0 + p.y * 140.0, p.y * 90.0, p.z * 240.0));
+      c = min(c, vec3(0.24, 0.17, 0.12)) * strand * 1.18;
+    }
+    if (part == 12) {
+      // Soft natural hair-edge shadow at top back of nape instead of a hard seam.
+      float napeFade = smoothstep(745.0, 610.0, y) * smoothstep(1275.0, 1385.0, side);
+      c = mix(c, vec3(0.08, 0.055, 0.04) * (.9 + .2 * figNoise(p * 420.0)), napeFade * 0.72);
+    }
     if (part == 11) {
       float irisDist = length(vec2(abs(fx - 376.0) - 120.0, frontY - 462.0));
       c *= 1.0 - .52 * specEye * (1.0 - smoothstep(7.0, 12.0, irisDist));
       float lash = abs(y - 473.0 + pow(abs(abs(x) - 120.0), 2.0) * .0021);
       c *= 1.0 - .84 * step(0.0, p.z) * smoothstep(.5, .9, uEye.z) * (1.0 - smoothstep(1.0, 3.8, lash)) * (1.0 - smoothstep(37.0, 57.0, abs(abs(x) - 120.0)));
     }
-    // Gentle bounce below the visor and a wet cornea. Retain light and
-    // shadow changes as the driver looks from the crew to the stands.
-    float hair = part == 14 ? 1.0 : 1.0 - smoothstep(.023, .11, c.r);
-    figRough = mix(.55 - .075 * figNoise(p * 1600.0), .78, hair);
-    figRough = mix(figRough, .16, specEye);
-    figCoat = .28 * specEye;
-    c *= vec3(1.10, 1.07, 1.06);
-    totalEmissiveRadiance += c * (.085 + .10 * specEye);
+    float isHair = max(hairMask, part == 14 ? 1.0 : 1.0 - smoothstep(.023, .11, c.r));
+    figRough = mix(.54 - .07 * figNoise(p * 1600.0), .62, isHair);
+    figRough = mix(figRough, .15, specEye);
+    figCoat = .30 * specEye + .08 * (part == 14 ? 1.0 : 0.0);
+    c *= vec3(1.08, 1.05, 1.04);
+    totalEmissiveRadiance += c * (.075 + .10 * specEye);
   }
   else if ((part == 3 || part == 4) && uPortrait.x >= 0.0 && uPortrait.y >= 0.0) {
-    float rank = uPortrait.x - 1.0;
+    // Offline fallback on the base figure head when driver-champion.webp fails to load.
     vec3 p = vRest;
     float ax = abs(p.x);
-    float rim = abs(dot(normalize(vNormal), normalize(vViewPosition)));
     float grain = figNoise(p * vec3(800.0, 900.0, 700.0));
     if (part == 4) {
-      // Loose bands in the crayon fringe turn into individual strands.
       float lock = 0.5 + 0.5 * sin(430.0 * p.x + 280.0 * p.y + 40.0 * p.z + 9.0 * figNoise(p * 50.0));
       float strand = figNoise(vec3(p.x * 670.0 + p.y * 175.0, p.y * 49.0, p.z * 225.0));
-      c = uHair * (0.55 + 0.90 * strand + 0.42 * lock);
-      if (rank < 0.5) c = mix(c, vec3(0.45, 0.27, 0.14), (0.1 + 0.6 * step(0.78, lock)) * grain);
-      else if (rank < 1.5) c = mix(c, vec3(0.3, 0.135, 0.06), step(0.89, lock) * smoothstep(1.72, 1.76, p.y) * 0.48);
-      else {
-        float comb = figNoise(vec3(p.x * 790.0 + p.y * 150.0, p.y * 53.0, p.z * 305.0));
-        c = uHair * (0.26 + 1.6 * comb * comb + 1.6 * strand * strand + 0.87 * lock * comb);
-      }
-      figRough = rank < 1.5 ? 0.88 : 0.62 + 0.18 * strand;
+      c = uHair * (0.45 + 0.90 * strand + 0.42 * lock);
+      figRough = 0.62 + 0.18 * strand;
     } else {
       float face = smoothstep(1.535, 1.57, p.y) * smoothstep(0.012, 0.060, p.z);
-      float photo = uPortrait.y;
       float eyeX = ax - 0.031, eyeY = p.y - 1.675;
-      float eyeH = rank < 1.5 ? 0.019 : 0.0072;
-      float eye = (1.0 - smoothstep(0.012, 0.022, abs(eyeX))) * (1.0 - smoothstep(eyeH * 0.5, eyeH * 1.6, abs(eyeY)));
+      float eye = (1.0 - smoothstep(0.012, 0.022, abs(eyeX))) * (1.0 - smoothstep(0.004, 0.012, abs(eyeY)));
       vec2 point = p.xy - uEye.xy * 0.006 * eye;
       vec2 uv = vec2(0.5 + point.x / 0.16, (1.78 - point.y) / 0.24);
-      if (photo > 0.5) {
-        // The centres of the irises are 94 pixels apart in a 256 by 336
-        // cell. Lift the corners of the mouth a little for the podium.
-        float smile = smoothstep(0.005, 0.028, ax) * exp(-pow(abs(p.y - 1.608) * 40.0, 2.0));
-        uv = vec2(0.5 + point.x * 5.94, 0.467 + (1.675 - point.y + 0.008 * smile) * 4.19);
-        face *= 1.0 - smoothstep(0.28, 0.418, abs(uv.x - 0.5));
-      }
       vec3 painting = texture2D(uPortraitMap, clamp(uv, vec2(0.005), vec2(0.995))).rgb;
       c = uSkin * (0.95 + 0.1 * grain);
-      if (photo > 0.5) {
-        vec3 ink = painting;
-        painting = uSkin * painting * 4.45;
-        float pupil = length(vec2(abs(point.x) - 0.031, point.y - 1.675));
-        painting = mix(painting, ink * vec3(1.05, 0.91, 0.80), eye * 0.4 * smoothstep(0.20, 0.5, ink.r));
-        painting = mix(painting, uIris, (1.0 - smoothstep(0.004, 0.006, pupil)) * 0.29);
-        vec2 glint = vec2(point.x - sign(p.x) * 0.031 + 0.0019, point.y - 1.6765);
-        painting += vec3(0.55, 0.51, 0.42) * exp(-dot(glint, glint) * 560000.0);
-      }
       float shut = smoothstep(0.1, 0.85, uEye.z);
       float lid = 1.0 - smoothstep(0.0005, 0.0017, abs(eyeY + 0.001 - eyeX * eyeX * 12.0));
       painting = mix(painting, mix(uSkin, uHair, lid), eye * shut);
-      if (rank < 0.5) painting *= 0.84 + 0.34 * grain;
       c = mix(c, painting, face);
-      figRough = mix(rank < 1.5 ? 0.90 : 0.52, 0.22, face * eye * (1.0 - shut));
+      figRough = mix(0.52, 0.22, face * eye * (1.0 - shut));
     }
-    if (rank < 1.5) c = mix(rank < 0.5 ? vec3(0.10, 0.043, 0.019) : vec3(0.012, 0.008, 0.01), c, smoothstep(0.16, 0.33, rim));
   }`;

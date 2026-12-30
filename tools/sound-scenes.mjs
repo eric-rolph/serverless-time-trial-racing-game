@@ -40,12 +40,16 @@ try {
   await check("menu",true);
   await p.evaluate(()=>sound.setScene("grid","drive"));
   await check("countdown",false);
+  await p.evaluate(async()=>{await sound.detailReady;await sound.detail.field.warm("contact")});
   for(const win of [false,true]) {
     await p.evaluate(win=>{
       score.reset(); sound.setScene("drive");sound.setStill(false);
+      sound.detail.field.loop("test","power",sound.ctx.currentTime,.1,1,0,sound.channels.exhaust);
+      if (!sound.detail.field.loops.size) throw Error("Missing active engine before result");
       if (win) score.classify({result:{reason:"Finish",winner:0},seat:0});
       else score.finish(false);
       sound.setScene("results",score.outcome);
+      if (sound.detail.field.loops.size) throw Error("Stale engine on classification");
       sound.update({tick:0,speed:0,wheels:Array.from({length:4},()=>({compression:.05}))},0,null,16,true);
     },win);
     await check(win?"race win":"time trial",true);

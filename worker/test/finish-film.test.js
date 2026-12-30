@@ -11,16 +11,17 @@ import { Welcome } from "../public/js/finish-crew.js";
 import { PitCrew } from "../public/js/pit-crew.js";
 
 it("rewards today's result without downgrading an already earned face", () => {
-  const events = [{}, { improved: true }, { rival: true }, { tier: "GOLD", ms: 98001, gold: 100000 }, { tier: "GOLD", ms: 98000, gold: 100000 }];
+  const events = [{}, { improved: true }, { tier: "BRONZE" }, { tier: "SILVER" }, { tier: "GOLD", ms: 98001, gold: 100000 }, { tier: "GOLD", ms: 98000, gold: 100000 }];
   const values = events.map(reception);
-  expect(values.map(v => v.level)).toEqual([0, 1, 2, 3, 4]);
-  expect(values.map(v => v.portrait)).toEqual([0, 1, 2, 3, 4]);
+  expect(values.map(v => v.level)).toEqual([0, 1, 2, 3, 4, 5]);
+  expect(values.map(v => v.portrait)).toEqual([0, 1, 2, 3, 4, 5]);
   expect(values.every((v, i) => !i || v.joy > values[i - 1].joy)).toBe(true);
-  expect(reception({ tier: "BRONZE", previous: "4" })).toEqual({ ...values[1], portrait: 4 });
-  expect(reception({ tier: "SILVER", previous: "Infinity" })).toEqual(values[2]);
-  expect(reception({ won: true })).toEqual(values[4]);
-  expect(reception({ record: true })).toEqual(values[4]);
-  expect(reception({ ms: 0, gold: 90000, previous: "5" })).toEqual(values[0]);
+  expect(reception({ tier: "BRONZE", previous: "5" })).toEqual({ ...values[2], portrait: 5 });
+  expect(reception({ tier: "SILVER", previous: "Infinity" })).toEqual(values[3]);
+  expect(reception({ rival: true })).toEqual(values[2]);
+  expect(reception({ won: true })).toEqual(values[5]);
+  expect(reception({ record: true })).toEqual(values[5]);
+  expect(reception({ ms: 0, gold: 90000, previous: "6" })).toEqual(values[0]);
 });
 
 const course = name => {

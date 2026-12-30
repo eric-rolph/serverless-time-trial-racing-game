@@ -2936,6 +2936,7 @@ varying float vMarkFraction;`,
           float mNdv = clamp(abs(dot(normalize(vViewPosition), normalize(normal))), 0.0, 1.0);
           float mFres = 0.04 + 0.96 * pow(1.0 - mNdv, 3.8);
           float mReflW = clamp(mix(uWetness * (0.05 + 0.62 * mFres), 0.28 + 0.58 * mFres, mPuddle), 0.0, 0.84);
+          ${edge ? "mReflW *= 1.0 - 0.94 * eSoil; // soil drinks the water: only the paving mirrors" : ""}
           vec3 mSpec = reflectedLight.directSpecular + reflectedLight.indirectSpecular;
           vec3 mReflCol = mSpec / (vec3(1.0) + mSpec * 0.18);
           if (uMirrorStrength > 0.01 && mReflW > 0.005) {
