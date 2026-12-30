@@ -125,6 +125,7 @@ export const SKIES = {
   towering: { name: "towering clouds", cover: 0.44, high: 0.1, tower: 1 },
   grey: { name: "closed grey", cover: 0.88, high: 0.2 },
   storm: { name: "storm front", cover: 0.92, high: 0, dark: 1, ahead: 1 },
+  thunder: { name: "thundercloud", cover: 0.95, high: 0, dark: 1.4 },
   squall: { name: "shower cloud", cover: 0.9, high: 0, dark: 0.5, behind: 1 },
   breaks: { name: "breaks with sunbeams", cover: 0.72, high: 0.25, breaks: 1 },
 };
@@ -153,6 +154,7 @@ export const RAINS = {
   shower: { name: "passing shower", rate: 0.62, wind: 7 },
   sunshower: { name: "rain in the sun", rate: 0.2, sun: 1, wind: 5 },
   thunder: { name: "thunderstorm", rate: 0.85, lightning: 5, wind: 12 },
+  nightstorm: { name: "cloudburst with lightning", rate: 1, lightning: 4, wind: 11 },
 };
 
 /**
@@ -180,7 +182,7 @@ export const SITUATIONS = [
   { key: "golden-evening", name: "Golden evening", sun: "golden", sky: "fair" },
   { key: "golden-broken", name: "Evening under broken cloud", sun: "golden", sky: "broken" },
   { key: "sunset", name: "Sunset", sun: "sunset", sky: "few", chance: 0.7 },
-  { key: "dusk", name: "Dusk", sun: "dusk", sky: "clear", chance: 0.5 },
+  { key: "dusk", name: "Dusk", sun: "dusk", sky: "high-cloud", chance: 0.5 }, // the ice cloud holds the last red: no morning looks like it,
   { key: "grey-dusk", name: "Grey dusk", sun: "dusk", sky: "grey", chance: 0.4 },
   { key: "floodlit-night", name: "Floodlit night", sun: "floodlit", sky: "clear", chance: 0.8 },
   { key: "moonlit-night", name: "Moonlit night", sun: "moonlit", sky: "broken", chance: 0.6 },
@@ -192,12 +194,12 @@ export const SITUATIONS = [
   { key: "steady-rain", name: "Steady rain", wet: true, sun: "afternoon", sky: "grey", rain: "steady" },
   { key: "heavy-rain", name: "Heavy rain", wet: true, sun: "afternoon", sky: "storm", rain: "heavy" },
   { key: "cloudburst", name: "Cloudburst", wet: true, sun: "afternoon", sky: "storm", rain: "cloudburst", chance: 0.5 },
-  { key: "thunderstorm", name: "Thunderstorm", wet: true, sun: "afternoon", sky: "storm", rain: "thunder", chance: 0.5 },
+  { key: "thunderstorm", name: "Thunderstorm", wet: true, sun: "afternoon", sky: "thunder", rain: "thunder", chance: 0.5 },
   { key: "passing-shower", name: "Passing shower", wet: true, sun: "afternoon", sky: "squall", rain: "light" },
   { key: "wet-low-sun", name: "After the rain, low sun", wet: true, sun: "golden", sky: "broken", air: "clean", chance: 0 }, // by choice only: who asks for a wet day expects rain
   { key: "rain-at-dusk", name: "Rain at dusk", wet: true, sun: "dusk", sky: "grey", rain: "steady", chance: 0.5 },
-  { key: "night-rain", name: "Night rain", wet: true, sun: "floodlit", sky: "grey", rain: "steady", chance: 0.6 },
-  { key: "night-cloudburst", name: "Cloudburst at night", wet: true, sun: "floodlit", sky: "storm", rain: "cloudburst", chance: 0.3 },
+  { key: "night-rain", name: "Night rain", wet: true, sun: "floodlit", sky: "grey", rain: "light", chance: 0.6 },
+  { key: "night-cloudburst", name: "Thunderstorm at night", wet: true, sun: "floodlit", sky: "storm", rain: "nightstorm", chance: 0.3 },
 ];
 
 /** Hours of the day that pass in one second of a session whose time runs: an hour in ten minutes. */
@@ -213,7 +215,7 @@ export const STORIES = {
   "valley-fog": [[150, 300, { sky: "broken", air: "mist" }], [560, 260, { air: "normal" }]],
   "fair-morning": [[300, 300, { sky: "fair" }]],
   "summer-clouds": [[240, 320, { sky: "towering" }]],
-  "grey-sky": [[50, 150, { sky: "breaks" }], [260, 180, { sky: "broken" }], [520, 220, { sky: "fair", air: "clean" }]],
+  "grey-sky": [[60, 280, { sky: "breaks" }], [400, 300, { sky: "broken" }], [760, 320, { sky: "fair", air: "clean" }]], // a sky takes minutes to open
   "broken-cloud": [[200, 260, { sky: "fair" }]],
   "towering-clouds": [[280, 300, { sky: "broken" }]],
   "dust-wind": [[240, 240, { air: "haze" }]],
@@ -230,9 +232,9 @@ export const STORIES = {
   cloudburst: [[170, 170, { rain: "heavy" }], [480, 220, { sky: "grey", rain: "steady" }]],
   thunderstorm: [[300, 220, { rain: "heavy" }]],
   // The cloud that rains comes over, the sun finds the last of its rain, and the damp air clears long after the last drops
-  "passing-shower": [[15, 70, { rain: "shower" }], [150, 110, { sky: "breaks", rain: "sunshower" }], [300, 120, { sky: "broken", air: "damp", rain: "none" }], [440, 200, { air: "clean" }]],
+  "passing-shower": [[15, 70, { rain: "shower" }], [150, 200, { sky: "breaks", rain: "sunshower" }], [380, 220, { sky: "broken", air: "damp", rain: "none" }], [620, 240, { air: "clean" }]],
   "rain-at-dusk": [[200, 220, { rain: "light" }]],
-  "night-rain": [[200, 220, { rain: "light" }], [560, 220, { rain: "steady" }]],
+  "night-rain": [[200, 220, { rain: "steady" }], [560, 220, { rain: "light" }]],
   "night-cloudburst": [[150, 170, { rain: "heavy" }]],
 };
 
@@ -280,7 +282,7 @@ export function composeWeather(parts, place = "alpine", hour = 12, seed = 1) {
     sky: { cover: sky.cover, high: sky.high, tower: sky.tower ?? 0, dark: sky.dark ?? 0, breaks: sky.breaks ?? 0, ahead: sky.ahead ?? 0, behind: sky.behind ?? 0 },
     air: { clean: air.clean ?? 0, haze: air.haze ?? 0, mist: air.mist ?? 0, fog: air.fog ?? 0, dust: air.dust ?? 0, shimmer: air.shimmer ?? 0 },
     rain: { rate: rain.rate, sun: rain.sun ?? 0 },
-    wind: { from: 360 * lot(seed, 311), speed: Math.max(2 + 3 * lot(seed, 313), air.wind ?? 0, rain.wind ?? 0, 9 * (sky.dark ?? 0)) },
+    wind: { from: 360 * lot(seed, 311), speed: Math.max(2 + 3 * lot(seed, 313), air.wind ?? 0, rain.wind ?? 0, 9 * Math.min(1, sky.dark ?? 0)) },
     lightning: { rate: rain.lightning ?? 0 },
     ground: { water: null, grip: null, tyres: null },
   };
@@ -425,7 +427,7 @@ const MORNING = open({ ...PRESETS.midday, sunColor: 0xffecd0, sunInt: 5.0, skyTo
 const BY_SUN = [[-14, NIGHT], [-5, DUSK], [5, LOW], [14.5, P.golden], [27, MORNING], [50, P.midday]];
 // A closed deck after dark: no stars, and the lamps of the circuit light it from below, a dull warm grey
 const NIGHT_CLOSED = open({ ...PRESETS.night, skyTop: 0x1c1b1c, skyHorizon: 0x302c2a, cloudTint: 0x3a3634, cloudShadow: 0x141314, fog: 0x1a1a1c, fogFar: 520, hemiInt: 0.3, sunInt: 0.05 });
-const NIGHT_RAIN = open({ ...PRESETS.night, skyTop: 0x151517, skyHorizon: 0x24231f, cloudTint: 0x2c2a29, cloudShadow: 0x0e0d0e, fog: 0x17191d, fogNear: 34, fogFar: 430,
+const NIGHT_RAIN = open({ ...PRESETS.night, skyTop: 0x151517, skyHorizon: 0x24231f, cloudTint: 0x2c2a29, cloudShadow: 0x0e0d0e, fog: 0x17191d, fogNear: 34, fogFar: 560,
   hemiInt: 0.27, sunInt: 0.05, wetness: 1, glow: 3.4, atmoHaze: 0.7, rain: 0.5 });
 // Under a closed deck the dusk is long and blue-grey: cloud and land keep their outlines well after the lamps are on
 const DUSK_CLOSED = open({ ...PRESETS.night, el: 50, overhead: 80, soft: 1, sunColor: 0x8f9bb4, sunInt: 0.22, hemiSky: 0x66728a, hemiGround: 0x1d1e22, hemiInt: 0.95,
@@ -437,7 +439,9 @@ const DUSK_RAIN = { ...DUSK_CLOSED, fogNear: 40, fogFar: 640, wetness: 1, glow: 
 const under = (night, dusk, noon, el) => el < -5 ? mix(night, dusk, smooth(-13, -5, el)) : mix(dusk, noon, smooth(-5, 7, el));
 const SKY_COLOURS = ["skyTop", "skyHorizon", "cloudTint", "cloudShadow", "fog", "glowC", "hemiSky"];
 const AIR_FIELDS = ["fog", "fogNear", "fogFar", "haze", "disc", "atmoHaze", "glowC", "skyHorizon", "skyTop", "bloomStrength", "bloomThreshold", "gradeSat", "sunInt", "sunColor", "exposure"];
-const SUN_MIN = 6, MOON_MIN = 14, MOON_FROM = [-6.5, -10.5]; // degrees: the lowest light that still draws shadows; between the two heights of MOON_FROM the moon takes over from the sun
+// Degrees: the lowest light that still draws shadows; between the two heights of MOON_FROM the moon takes over from
+// the sun. After dark the lamp is the key of the floodlights and stands as high as their masts, wherever the moon is
+const SUN_MIN = 6, MOON_MIN = 30, MOON_FROM = [-6.5, -10.5];
 /** A direction from its height and bearing, as a vector whose second number points up. */
 const aim = (el, az) => [Math.cos(az * DEG) * Math.cos(el * DEG), Math.sin(el * DEG), Math.sin(az * DEG) * Math.cos(el * DEG)];
 
@@ -476,6 +480,9 @@ export function lookOf(state, { wet = false, north = 0 } = {}) {
   L = mix(L, under(NIGHT_CLOSED, DUSK_CLOSED, P.overcast, el), closed);
   L = mix(L, under(NIGHT_RAIN, DUSK_RAIN, P.wet, el), raining);
   L.cloudCover = Math.max(sky.cover, 0.9 * raining);
+  // After dark a cloud is lit from below and all through: a dark body would leave only its rim glowing, like veins
+  L.cloudShadow = toward(L.cloudShadow, times(L.cloudTint, 0.62), 0.9 * night);
+  L.cloudTint = times(L.cloudTint, 1 - 0.3 * night);
   L.cirrusCover = sky.high * (1 - 0.7 * Math.max(closed, raining));
   // Thin ice cloud takes the edge off the sun and the depth out of the blue
   const veil = sky.high * sky.high * (1 - closed) * day;
@@ -533,6 +540,8 @@ export function lookOf(state, { wet = false, north = 0 } = {}) {
     L.fog = toward(L.fog, times([150, 138, 140], 0.45 + 0.55 * day), 0.6 * evening);
     L.gradeGain = toward(L.gradeGain, [1.02, 1.0, 0.985], 0.8 * evening);
   }
+  // A low sun colours what it shines on. The picture itself keeps its greys, or asphalt and shade turn brown
+  L.gradeGain = toward(L.gradeGain, [1, 1, 1], 0.6 * (1 - smooth(16, 30, el)) * day);
   // A sun that stands high burns: hard light, deep small shadows
   const high = smooth(50, 68, el) * (1 - closed);
   L.sunInt *= 1 + 0.16 * high;

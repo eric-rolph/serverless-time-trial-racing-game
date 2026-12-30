@@ -5999,7 +5999,8 @@ export class RaceEffects {
       }
     }
     this._prevBrake = brake;
-    this._layWakes(dt, poolDt, wetness, carGroup, onRoad, onRoad ? roadY / onRoad : 0, camera);
+    // The harder it rains the more water stands on the road: drizzle leaves a thin mist behind a car, not a wall
+    this._layWakes(dt, poolDt, 0.25 + (wetness - 0.25) * Math.min(1, 0.12 + 1.76 * rain), carGroup, onRoad, onRoad ? roadY / onRoad : 0, camera);
 
     this._updatePlank(dt, carGroup, state, sim, offTrack, wetness);
 
