@@ -1330,7 +1330,7 @@ export class EngineAudio {
     gearPinion.type = "triangle";
     gearPinion.frequency.value = 130;
     gearPinion.start(t);
-    const gearPinionGain = gain(ctx, 0.58);
+    const gearPinionGain = gain(ctx, .83);
     gearPinion.connect(gearPinionGain).connect(gearAmMod);
 
     this.gearPitch = gear1.frequency;
@@ -4778,7 +4778,7 @@ export class EngineAudio {
     }
     this.popAfter = t + (isDownshift ? 0.058 : 0.10);
     this.blipEnd = isDownshift ? t + 0.038 : 0;
-    this._shiftLash = isDownshift ? 0.72 : 0.80;
+    this._shiftLash = isDownshift ? .72 : .73-.53*hiGearNorm;
     if (!isDownshift) this.lastPopIntensity = Math.max(this.lastPopIntensity, 0.38);
   }
 
@@ -5111,7 +5111,7 @@ export class EngineAudio {
     const camCutoffMul = cockpit ? .56 : tcam ? .88 : bumper ? .66 : tv ? clamp(pitch, .78, 1.28) : .95;
     const camPipeMul = (cockpit ? .67 : tcam ? .86 : bumper ? .50 : tv ? (.56 + .46 * tvRecede) : .94)
       * (1 + .42 * fade(1-playbackRate, 0, .6) + (cockpit ? .32 * clamp(finite(extras?.weather?.waterDepth, finite(wetness))) : 0));
-    const camIndBase = cockpit ? .69 : tcam ? .61 : bumper ? .53 : tv ? (.25 - .08 * tvRecede) : .23;
+    const camIndBase = cockpit ? .63 : tcam ? .61 : bumper ? .53 : tv ? (.25 - .08 * tvRecede) : .23;
     // Support the gap before the recorded high-load layer spins up.
     // At closed throttle a coasting car keeps its normal overrun mix.
     const idleBoost = 1 - fade(rpm, 1020, 1720 + (cockpit && this.engine ? 1600 * load : 0));
@@ -5209,7 +5209,7 @@ export class EngineAudio {
     }
     if (this.spaces) {
       const wallMax = Math.max(proxL, proxR, proxTop);
-      const cockSend = cockpit ? 0.18 : tcam ? 0.075 : bumper ? 0.014 : tv ? 0.004 : 0.012;
+      const cockSend = cockpit ? .16 : tcam ? 0.075 : bumper ? 0.014 : tv ? 0.004 : 0.012;
       const trackSend = tv
         ? (0.045 + 0.13 * Math.pow(distNorm, 0.72)) // the space answers 13 dB louder than it is asked: at 100 m the echo comes close to the car itself, no more
         : closed > 0.3 ? 0 // between hard walls that room has taken over: never three at once

@@ -576,3 +576,27 @@ it("sounds the case only once when the shift recording is already playing",()=>{
   f.motor(1.82,1,1,true,false,1);
   expect([...f.hits].map(v=>v.name)).toEqual(["shift"]);
 });
+
+it("reconnects a smaller measured ratio change sooner, even on the same gear pair",()=>{
+  function recovery(rpm){
+    const {a,f}=rig();
+    a.channels.gears={};
+    f.buffers.contact={};
+    a.prevGear=2;
+    a.revTarget=7000;
+    f.motor(1,1,1,true,false,1);
+    a._cutting=true;
+    a.revTarget=6400;
+    f.motor(1.02,1,1,true,false,1);
+    a._cutting=false;
+    a.revTarget=rpm;
+    a.prevGear=3;
+    f.motor(1.08,1,1,true,false,1);
+    f.motor(1.13,1,1,true,false,1);
+    // Compare to the steady note at this rpm, which has its own level.
+    const at50ms=f.loops.get("power").level.value;
+    f.motor(2.5,1,1,true,false,1);
+    return at50ms/f.loops.get("power").level.value;
+  }
+  expect(recovery(6200)).toBeGreaterThan(1.17*recovery(5100));
+});
