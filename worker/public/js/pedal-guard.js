@@ -41,6 +41,35 @@ export function computeAxleLock(sr0, sr1, comp0, comp1) {
   return Math.max(weighted + (peakLock - weighted) * straight, Math.min(INNER_MOST, INNER_SHARE * lightLock));
 }
 
+// A tyre that has lost its air (track version 3, feature bit 3). One pedal
+// feeds both brakes of an axle, so a tyre that holds half of what its
+// neighbour holds locks at half the pressure. Following it would give up the
+// sound tyre's braking: the stop takes twice as long and more. Past the point
+// where that costs more than a dragging wheel, the axle is judged by its
+// sounder tyre, as a driver does who brakes on with one wheel locked.
+// tyre2.c: from a quarter below the reference pressure (T2_P_FRONT,
+// T2_P_REAR, T2_FLAT_FROM) the tyre loses grip in a straight line down to
+// nothing left; `lowTyre` is the share of that way.
+const REFERENCE_BAR = [1.72, 1.72, 1.65, 1.65], FLAT_FROM = 0.75;
+// Measured with the pad's help from 250 km/h, front left low (docs/DRIVING-NEXT.md
+// §8 item 16): down to 1.05 bar following the low tyre stops shorter, from
+// 0.8 bar down following the sound one does.
+export const LOW_FROM = 0.20, LOW_FULL = 0.30;
+export function lowTyre(bar, wheel) {
+  if (!Number.isFinite(bar)) return 0;
+  const ratio = bar / REFERENCE_BAR[wheel];
+  return ratio < FLAT_FROM ? unit((FLAT_FROM - ratio) / FLAT_FROM) : 0;
+}
+/** The axle's slip for the brake help when one of its tyres is low. `lock`
+ *  is computeAxleLock of the two; low0 and low1 are lowTyre of each. Two
+ *  tyres alike, sound or low, leave it as it is. */
+export function soundAxleLock(lock, sr0, sr1, low0, low1) {
+  const t = unit((Math.abs(low0 - low1) - LOW_FROM) / (LOW_FULL - LOW_FROM));
+  if (!(t > 0)) return lock;
+  const sound = Math.max(0, low0 <= low1 ? -sr0 : -sr1);
+  return lock + (sound - lock) * t * t * (3 - 2 * t);
+}
+
 /** How much of its cornering grip the car uses now, 0..1. */
 export function cornerUse(tel, wet) {
   const speed = finite(tel.speed);
@@ -216,6 +245,15 @@ export class PedalGuard {
     }
     out.frontGrip = frontGrip;
     out.rearGrip = rearGrip;
+    // Low tyres exist only on a circuit with the tyre of track version 3.
+    let low0 = 0, low1 = 0, low2 = 0, low3 = 0;
+    const bar = typeof sim?.tirePressure === "function" ? i => sim.tirePressure(i)
+      : typeof e?.sim_tire_pressure === "function" ? i => e.sim_tire_pressure(i) : null;
+    const features = typeof sim?.features === "function" ? sim.features() : e?.sim_features?.() ?? 0;
+    if (bar && (features & 8)) {
+      low0 = lowTyre(bar(0), 0); low1 = lowTyre(bar(1), 1);
+      low2 = lowTyre(bar(2), 2); low3 = lowTyre(bar(3), 3);
+    }
 
     if (simState?.wheels?.length === 4) {
       const w = simState.wheels;
@@ -228,9 +266,9 @@ export class PedalGuard {
       out.rearSlip = 0.5 * (finite(c.slipAngle) + finite(d.slipAngle));
       out.rearLon = Math.max(sr2, sr3);
       out.rearMinLon = Math.min(sr2, sr3);
-      out.rearLock = computeAxleLock(sr2, sr3, useRearLoad ? l2 : finite(c.compression), useRearLoad ? l3 : finite(d.compression));
+      out.rearLock = soundAxleLock(computeAxleLock(sr2, sr3, useRearLoad ? l2 : finite(c.compression), useRearLoad ? l3 : finite(d.compression)), sr2, sr3, low2, low3);
       out.frontMinLon = Math.min(sr0, sr1);
-      out.frontLock = computeAxleLock(sr0, sr1, useFrontLoad ? l0 : finite(a.compression), useFrontLoad ? l1 : finite(b.compression));
+      out.frontLock = soundAxleLock(computeAxleLock(sr0, sr1, useFrontLoad ? l0 : finite(a.compression), useFrontLoad ? l1 : finite(b.compression)), sr0, sr1, low0, low1);
       out.yawRate = finite(simState.angVel?.[1]);
       return out;
     }
@@ -262,9 +300,9 @@ export class PedalGuard {
     out.rearSlip = 0.5 * (wheel(2, 28) + wheel(3, 28));
     out.rearLon = Math.max(sr2, sr3);
     out.rearMinLon = Math.min(sr2, sr3);
-    out.rearLock = computeAxleLock(sr2, sr3, useRearLoad ? l2 : wheel(2, 20), useRearLoad ? l3 : wheel(3, 20));
+    out.rearLock = soundAxleLock(computeAxleLock(sr2, sr3, useRearLoad ? l2 : wheel(2, 20), useRearLoad ? l3 : wheel(3, 20)), sr2, sr3, low2, low3);
     out.frontMinLon = Math.min(sr0, sr1);
-    out.frontLock = computeAxleLock(sr0, sr1, useFrontLoad ? l0 : wheel(0, 20), useFrontLoad ? l1 : wheel(1, 20));
+    out.frontLock = soundAxleLock(computeAxleLock(sr0, sr1, useFrontLoad ? l0 : wheel(0, 20), useFrontLoad ? l1 : wheel(1, 20)), sr0, sr1, low0, low1);
     out.yawRate = read(48);
     return out;
   }

@@ -204,8 +204,15 @@ export class Sim {
 
   /** Feature bits of the loaded circuit (bit 0: live controls). 0 on older kernels and old circuits. */
   features() { return this.e.sim_features?.() ?? 0; }
-  /** Torque of each front brake at full pressure in the last tick (N·m) on a circuit with the car bit, else 0. */
-  brakeFront() { return this.e.sim_brake_front?.() ?? 0; }
+  /** Torque of each front brake at full pressure in the last tick (N·m) on a circuit with the car bit or the
+   *  tyre bit, else 0. The kernel reports it with the car bit only. With the tyre bit alone it is the fixed
+   *  split of vehicle.c (2,250 and 1,630 N·m, one per cent of both per point of balance) times TYRE2_BRAKE:
+   *  a pedal reference worked out for 2,250 N·m locks the front wheels there. */
+  brakeFront() {
+    const mapped = this.e.sim_brake_front?.() ?? 0;
+    if (mapped > 0 || !(this.features() & 8)) return mapped;
+    return 1.18 * (2250 + .01 * (2250 + 1630) * this.control(1));
+  }
   /** Tyre of track version 3 (feature bit 3), 0 without it. Layer 0 inner, 1 middle, 2 outer zone of the tread,
    *  3 tread bulk, 4 carcass, 5 gas and rim, in deg C; pressure in bar (gauge). Outputs only. */
   tireLayer(wheel, layer) { return this.e.sim_tire_layer?.(wheel, layer) ?? 0; }
