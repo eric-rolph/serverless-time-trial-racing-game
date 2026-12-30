@@ -44,6 +44,14 @@ async function open(surface) {
     return route.continue();
   });
   await page.addInitScript(() => {
+    // From `hold` on the game only moves when a picture asks for it, by its own clock: every run then shows the same moment
+    const raf = window.requestAnimationFrame.bind(window), now = performance.now.bind(performance);
+    let clock = null;
+    performance.now = () => clock ?? now();
+    window.requestAnimationFrame = f => clock === null ? raf(f) : 0;
+    window.breathe = () => new Promise(raf);
+    window.hold = () => { clock ??= now() + 100; };
+    window.tick = () => { clock += 33.3; __sttr.renderOnce(33.3); };
     localStorage.setItem("sttr-picture", "high");
     localStorage.setItem("sttr-resolution", "100");
   });
@@ -73,7 +81,7 @@ async function lap(surface) {
   const page = await open(surface);
   await page.evaluate(() => document.getElementById("watchGuide").click());
   await page.waitForFunction(() => __sttr.replayTape, null, { timeout: 60000 });
-  await page.evaluate(() => { __sttr.replayTape.playing && document.getElementById("playRecording").click(); });
+  await page.evaluate(() => { __sttr.replayTape.playing && document.getElementById("playRecording").click(); hold(); });
   for (const light of surface === "wet" ? [null] : ["midday", "overcast"]) {
     if (light) await page.evaluate(mode => __sttr.setLighting(mode), light);
     for (const camera of ["tv", "chase", "cockpit"]) {
@@ -86,8 +94,8 @@ async function lap(surface) {
           seek.dispatchEvent(new Event("input"));
           tape.playing = true;
           for (let k = 0; k < 90 && Number(seek.value) / Number(seek.max) < at; k++) {
-            game.renderOnce(33.3);
-            if (k % 15 === 0) await new Promise(requestAnimationFrame);
+            tick();
+            if (k % 15 === 0) await breathe();
           }
           tape.playing = false;
         }, at);
@@ -103,7 +111,12 @@ async function pack(surface) {
   const page = await open(surface);
   await page.evaluate(async () => {
     const game = __sttr;
-    await game.startAIRace();
+    // The field draws its luck from one number: the same race every time
+    const random = Math.random;
+    let luck = 7;
+    hold();
+    Math.random = () => (luck = (luck * 16807) % 2147483647) / 2147483647;
+    try { await game.startAIRace(); } finally { Math.random = random; }
     game.setInputOverride(() => ({ steer: 0, throttle: 0, brake: 1, source: "keyboard" }));
     game.setCamera("chase");
     game.skipCountdown();
@@ -119,11 +132,17 @@ async function pack(surface) {
     const state = await page.evaluate(async ([far, lens]) => {
       const game = __sttr, { postFx, effects } = game, { camera } = postFx, { center, tangent } = game.track, n = center.length;
       delete postFx.render; delete effects.updateRivals;
-      const lead = () => game.aiRace.cars.reduce((a, b) => b.v > a.v ? b : a);
+      // The first of the field on its first lap: the fastest one changes from picture to picture
+      const lead = () => { const way = c => (near(c.pos) + n / 10) % n; return game.aiRace.cars.reduce((a, b) => way(b) > way(a) ? b : a); };
       const near = pos => { let best = 0, d = Infinity; center.forEach((c, i) => { const e = Math.hypot(c[0] - pos[0], c[2] - pos[2]); if (e < d) { d = e; best = i; } }); return best; };
-      for (let k = 0; k < 90; k++) { game.renderOnce(33.3); if (k % 15 === 0) await new Promise(requestAnimationFrame); }
+      for (let k = 0; k < 90; k++) { tick(); if (k % 15 === 0) await breathe(); }
       const step = Math.hypot(center[1][0] - center[0][0], center[1][2] - center[0][2]), car = lead();
-      const place = (near(car.pos) + Math.round((far + 260) / step)) % n, p = center[place], t = tangent[place];
+      // Not where the road itself hides the car behind a crest
+      const start = near(car.pos), away0 = Math.round(far / step);
+      const open = place => { const a = center[place][1] + 2.4, b = center[(place - away0 + n) % n][1] + .6; for (let k = 2; k < away0 - 1; k++) if (center[(place - k + n) % n][1] > a + (b - a) * k / away0 - .2) return false; return true; };
+      let place = (start + Math.round((far + 260) / step)) % n;
+      for (let k = 0; k < 120 && !open(place); k++) place = (place + Math.round(5 / step)) % n;
+      const p = center[place], t = tangent[place];
       const eye = camera.position.clone().set(p[0] - t[2] * 8.5, p[1] + 2.4, p[2] + t[0] * 8.5);
       const rivals = effects.updateRivals.bind(effects), draw = postFx.render.bind(postFx);
       effects.updateRivals = (dt, list, wet, time) => rivals(dt, list, wet, time, eye);
@@ -135,10 +154,10 @@ async function pack(surface) {
         draw({ ...options, speed: 0 });
       };
       let away = Infinity, k = 0;
-      for (; k < 420 && away > far; k++) {
-        game.renderOnce(33.3);
+      for (; k < 700 && away > far; k++) {
+        tick();
         away = Math.hypot(car.pos[0] - eye.x, car.pos[2] - eye.z);
-        if (k % 15 === 0) await new Promise(requestAnimationFrame);
+        if (k % 15 === 0) await breathe();
       }
       return { away, frames: k, speed: car.v, puffs: effects._smokeMesh?.count };
     }, [far, lens]);
@@ -153,8 +172,8 @@ async function pack(surface) {
       const ahead = (a, b) => { const x = b.pos[0] - a.pos[0], z = b.pos[2] - a.pos[2]; return x * Math.sin(a.yaw) + z * Math.cos(a.yaw) > 0.97 * Math.hypot(x, z) ? Math.hypot(x, z) : Infinity; };
       let car = null, gap = Infinity, k = 0;
       for (; k < 900 && !car; k++) {
-        game.renderOnce(33.3);
-        if (k % 15 === 0) await new Promise(requestAnimationFrame);
+        tick();
+        if (k % 15 === 0) await breathe();
         if (k > 60 && k % 5 === 0) for (const a of game.aiRace.cars) for (const b of game.aiRace.cars) {
           const d = a === b || Math.min(a.v, b.v) < 40 - k / 45 ? Infinity : ahead(a, b);
           if (d > 12 && d < Math.min(gap, 30 + k / 15)) { car = a; gap = d; }
@@ -181,8 +200,8 @@ async function pack(surface) {
         draw({ ...options, speed: 0 });
       };
       for (k = 0; k < 300; k++) {
-        game.renderOnce(33.3);
-        if (k % 15 === 0) await new Promise(requestAnimationFrame);
+        tick();
+        if (k % 15 === 0) await breathe();
         if (view === "onboard" ? k >= 20 : (car.pos[0] - center[side][0]) * tangent[side][0] + (car.pos[2] - center[side][2]) * tangent[side][2] > 4) break;
       }
       return { gap, frames: k, speed: car.v };
