@@ -81,16 +81,25 @@ describe("the driver's gloved hands", () => {
     expect(THUMB_REACH.miss).toBeLessThan(.004);
   });
 
-  it("lays the thumb along the grip, its ball on the grip and its pad on the wheel, and no two thumbs alike", () => {
+  it("rests the ball of the thumb on the grip and hooks the thumb over its shoulder into the opening, no two thumbs alike", () => {
     const glove = build(), knuckle = joint(glove, "thumb2"), end = joint(glove, "thumb3");
-    // Seen from the seat the thumb lies over the grip, not across the plate
-    for (const p of [knuckle, end]) expect(Math.abs(p.x)).toBeLessThan(.022);
-    expect(end.y).toBeGreaterThan(knuckle.y + .02);
-    // It lies down: the end joint is nearer the wheel than the middle joint, and its bends stay those of a resting thumb
-    expect(end.z).toBeGreaterThan(knuckle.z);
-    expect(GRIP_ANGLES[4][1]).toBeLessThan(.5);
-    expect(GRIP_ANGLES[4][2]).toBeLessThan(.7);
-    expect(GRIP_ANGLES[4][2]).toBeGreaterThan(.3);
+    // The knuckle lies in front of the grip, pressed on its rubber: the hand holds the grip from the driver's side too
+    expect(Math.abs(knuckle.x)).toBeLessThan(.012);
+    expect(knuckle.z).toBeLessThan(-WHEEL_GRIP.halfDepth);
+    expect(gripRoom(knuckle.x, knuckle.y, knuckle.z)).toBeLessThan(.011);
+    // From there the thumb goes up and inwards over the shoulder of the grip, bent at its end joint, not straight up
+    expect(end.x).toBeLessThan(knuckle.x - .012);
+    expect(end.y).toBeGreaterThan(knuckle.y + .012);
+    expect(GRIP_ANGLES[4][2]).toBeGreaterThan(.5);
+    // Its end hooks into the opening beside the grip, behind the face of the plate and clear of every button's guard
+    const tip = glove.bones.find((b) => b.name.endsWith("thumb3")).localToWorld(new Vector3(0, .019, 0));
+    const hole = WHEEL_GRIP.thumbHole, at = new Vector3(tip.x + WHEEL_GRIP.x, tip.y + WHEEL_GRIP.y, tip.z + WHEEL_GRIP.z);
+    expect(at.x).toBeGreaterThan(hole.x[0]);
+    expect(at.x).toBeLessThan(hole.x[1]);
+    expect(at.y).toBeGreaterThan(hole.y[0]);
+    expect(at.y).toBeLessThan(hole.y[1] + .004);
+    expect(tip.z).toBeGreaterThan(end.z + .008);
+    for (const [u, v] of [[.074, .053], [.066, .032]]) expect(Math.hypot(at.x - u, at.y - v)).toBeGreaterThan(.0092 + .007);
     const right = build(-1);
     glove.pose(); right.pose();
     glove.group.updateMatrixWorld(true); right.group.updateMatrixWorld(true);
