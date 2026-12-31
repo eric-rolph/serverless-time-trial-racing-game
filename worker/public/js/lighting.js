@@ -2622,7 +2622,7 @@ export class Lighting {
         m.premultiply(small.matrixWorld);
         const pos = small.geometry.boundingSphere.center.clone().applyMatrix4(m), normal = face.clone().transformDirection(m);
         pos.addScaledVector(normal, 0.1);
-        this._poleLampPos.push({ pos, color, normal, distance: Infinity, level: 1, down: false, lamp: 1, reach: kit.reach, power: kit.power, near: kit.near, slot: i, set: 1, shine: kit.shine, size: kit.size });
+        this._poleLampPos.push({ pos, color, normal, distance: Infinity, level: 1, down: false, lamp: 1, reach: kit.reach, power: kit.power, near: kit.near, slot: i, set: 1, shine: kit.shine, size: kit.size, shineTo: kit.shineTo ?? 0 });
         halos.setMatrixAt(faces.count + i, m.scale(coneScale.setScalar(kit.glow)).setPosition(pos));
         halos.setColorAt(faces.count + i, _haloTint.copy(color).multiplyScalar(0.6 + 0.5 * ((i * 0.618034) % 1)));
       }
@@ -2742,7 +2742,8 @@ export class Lighting {
         if (s.level <= 0 || s.set < 0) continue;
         const d = Math.hypot(s.pos.x - fx, s.pos.z - fz);
         if (d > 150) continue;
-        const w = s.level * s.shine * (1 - THREE.MathUtils.smoothstep(d, 55, 150));
+        // the lamps of a truss hang so close that only the nearest few can lie on the road as streaks of their own
+        const w = s.level * s.shine * (1 - THREE.MathUtils.smoothstep(d, s.set === 1 && s.shineTo ? 2 : 55, s.set === 1 && s.shineTo ? s.shineTo : 150));
         let k = 7;
         while (k > 0 && w > top[k - 1]) k--;
         if (k > 6) continue;
