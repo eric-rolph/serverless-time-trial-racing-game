@@ -840,6 +840,66 @@ function cradleBall(life, a, b, hold) {
   }
 }
 
+// A programme is shared for a short time at each exchange. Give both
+// actors the same page frame, even when ownership changes between ticks.
+// Page +x faces the driver, +z runs along the binding towards the left hand.
+function signingBeat(v, d, kid) {
+  const a = v.signing, t = v.t, phase = v.phase;
+  const give = phase === 0 ? smooth01((t - .1) / .78) : 1;
+  const read = phase === 1 ? smooth01((t - .12) / .85) : phase === 2 ? 1 - smooth01(t / .64) : 0;
+  const tuck = phase === 3 ? smooth01((t - .14) / .55) : phase > 3 ? 1 : 0;
+  const raise = give * (1 - tuck);
+  a.take = phase === 0 ? smooth01((t - .24) / .8) : phase === 3 ? 1 - smooth01((t - .07) / .47) : phase > 3 ? 0 : 1;
+  a.offer = phase === 1 ? 1 - smooth01((t - .06) / .5) : phase === 2 ? smooth01((t - .06) / .65) : 1;
+  a.lean = (phase === 0 ? smooth01(t / .8) : phase === 3 ? 1 - smooth01(t / .55) : phase > 3 ? 0 : 1) * (1 - .84 * read);
+  a.write = phase === 1 ? smooth01((t - .43) / .81) * (1 - smooth01((t - 3.42) / .53)) : 0;
+  a.tuck = tuck;
+  const c = Math.cos(v.yaw), s = Math.sin(v.yaw);
+  const h = kid.scale, x = mix(.27 * h, .385, raise), z = mix(.17 * h, .138, raise);
+  const y = kid.y + (.96 + .36 * raise) * h + .042 * raise;
+  const f = a.page;
+  fInit(f, 0, 1, mix(kid.x + c * x + s * z, d.x - c * .37 + s * .036, read),
+    mix(y, d.y + 1.105 * d.scale, read), mix(kid.z - s * x + c * z, d.z + s * .37 + c * .036, read));
+  fRotY(f, 0, v.yaw);
+  fRotZ(f, 0, mix(mix(.38 + .24 * tuck, -.04, raise), -.21, read));
+  // One large loop, smaller joined marks, then a single trailing stroke.
+  const u = smooth01((t - 1.30) / 1.95);
+  const loop = Math.sin(u * 7.6 * Math.PI), lead = 1 - smooth01((u - .13) / .28);
+  a.px = -.005 + (.009 + .018 * lead) * loop;
+  a.pz = .049 - .106 * u - (.006 + .011 * lead) * Math.sin(u * 7.6 * Math.PI + .61);
+  a.py = .010 + .076 * (1 - smooth01((t - 1.13) / .19) + smooth01((t - 3.24) / .29));
+}
+
+const signShoulder = new Float64Array(3);
+function reachPage(a, page, side, x, y, z, w, pen = false) {
+  if (w <= 0) return;
+  const P = a.fin, s = a.scale, f = a.fr, o = side > 0 ? LR : RR, q = side > 0 ? LT : RT;
+  const lift = P[o], out = P[o + 1], elbow = P[o + 2], twist = P[q], root = signShoulder;
+  shoulderAt(P, side, 0, 0, 0, a.yaw, s, root);
+  for (let i = 0; i < 3; i++)
+    root[i] = f[F_TORSO + 9 + i] + side * SH_X * f[F_TORSO + i] + SH_Y * f[F_TORSO + 3 + i] - root[i];
+  armTo(P, side, root[0], root[1], root[2], a.yaw, s,
+    page[9] + x * page[0] + y * page[3] + z * page[6],
+    page[10] + x * page[1] + y * page[4] + z * page[7],
+    page[11] + x * page[2] + y * page[5] + z * page[8], pen ? .68 : .47, true);
+  P[o] = lift + wrapPi(P[o] - lift) * w;
+  P[o + 1] = mix(out, P[o + 1], w);
+  P[o + 2] = mix(elbow, P[o + 2], w);
+  P[q] = twist + wrapPi(P[q] - twist) * w;
+}
+
+function holdProgramme(a, v) {
+  const e = v.signing, f = e.page;
+  if (a.i === v.a[0]) {
+    reachPage(a, f, 1, .052, -.036 * a.scale, .066, e.take);
+    reachPage(a, f, -1, e.px + .039, e.py + .051, e.pz - .04, e.write, true);
+  } else if (a.i === v.a[1]) {
+    // The child takes the page with them when they jump.
+    f[10] += e.tuck * a.fin[BOB] * a.scale;
+    reachPage(a, f, -1, -.049, -.037 * a.scale, .015, e.offer);
+  }
+}
+
 // A short backhand. The actors stay on their patch of grass. _tFrisbee
 // still owns the clock, route, handoffs and interruptions.
 const DISC_SIDE = .097, DISC_BACK = .103, DISC_PAD = .068;
@@ -1010,6 +1070,7 @@ class Vignette {
     this.response = null;
     this.x = 0; this.y = 0; this.z = 0;
     this.yaw = 0;
+    this.signing = null;
     this.sale = new Sale();
     this.f = new Float64Array(24);
     this.k = 0;
@@ -6495,6 +6556,8 @@ export class CrowdLife {
     d.busy = kid.busy = true;
     d.lookMode = L_ACTOR; d.lookRef = kid.i; kid.lookMode = L_ACTOR; kid.lookRef = d.i;
     v.f[0] = 20 + this._rand() * 8; v.f[1] = book;
+    v.signing ||= { page: new Float64Array(12) };
+    signingBeat(v, d, kid);
     return true;
   }
   _tAutograph(v) {
@@ -6529,6 +6592,7 @@ export class CrowdLife {
         break;
       default: break;
     }
+    signingBeat(v, d, kid);
     return this._watched(v);
   }
 
@@ -9484,6 +9548,23 @@ export class CrowdLife {
       rate = 20;
       this._guideRider(a, tg, lowering);
     }
+    const programme = a.busy && this._vigs[a.vig];
+    if (programme?.type === V_AUTOGRAPH && !a.taken && !a.panicStage && !a.dodge) {
+      const e = programme.signing;
+      if (programme.a[0] === a.i) {
+        // Meet a small fan at their height. Keep the knees soft until
+        // their fingers are clear of the binding on the return.
+        const bend = e.lean * clamp((1.32 - e.page[10] + a.y) * 1.7, .12, .87);
+        tg[HL] = .045 + bend; tg[KL] = .09 + 1.8 * bend;
+        tg[HR] = .045 + .89 * bend; tg[KR] = .09 + 1.81 * bend;
+        tg[SB] = .10 * e.take + .51 * e.lean;
+        tg[HP] = mix(tg[HP], .36, e.lean);
+        legsSet = true;
+      } else if (programme.a[1] === a.i) {
+        const read = 1 - e.offer;
+        tg[HP] = mix(tg[HP], -.18, read);
+      }
+    }
     // Ease base pose toward targets, then add oscillators
     // (springs without overshoot: a movement begins as softly as it ends)
     const k = 1 - Math.exp(-rate * dt), w = 2 * rate, e = Math.exp(-w * dt);
@@ -9735,6 +9816,13 @@ export class CrowdLife {
       const grip = DISC_GRIP[a.skinBody] || DISC_GRIP[3];
       l = grasp ? grip : HANDS.LOOSE;
       r = grasp || send && exchange.phase !== 2 ? grip : HANDS.LOOSE;
+    }
+    if (exchange?.type === V_AUTOGRAPH && !a.dodge && !a.panicStage && !a.taken) {
+      const e = exchange.signing;
+      if (a.i === exchange.a[0]) {
+        if (e.take > .05) l = HANDS.PALM;
+        if (e.write > .08) r = HANDS.GRIP;
+      } else if (a.i === exchange.a[1] && e.offer > .06) r = HANDS.PALM;
     }
     if (exchange?.response?.take && a.i === exchange.a[1]) r = HANDS.GRIP;
     if (a.sale && !a.panicStage && !a.dodge) r = a.sale.grip(a);
@@ -10075,6 +10163,7 @@ export class CrowdLife {
           else if (scene?.type === V_BEACHBALL && scene.phase === 3 && a.act === A_PICKUP)
             cradleBall(this, a, this._props[scene.p[0]], smooth01((scene.t - .08) / .52));
         }
+        if (scene?.type === V_AUTOGRAPH) holdProgramme(a, scene);
         if (scene?.response && scene.phase >= 2 && a.role === R_FAN) reactionPose(scene, a);
         if (scene?.type === V_PIT_HIGHFIVE && scene.phase === 1 && a.act === A_HIGHFIVE && !a.react)
           meetPalms(a, this._A(scene, scene.a[0] === a.i ? 1 : 0), scene.t, scene.f[5]);
@@ -10450,6 +10539,11 @@ export class CrowdLife {
         else if (p.sub === T_CLOTH) { oy = 1.60; oz = 0.40; }
         else if (p.sub === T_BAG) { upright = true; oy = -0.03; }
         else if (p.sub === T_BOOK) {
+          const v = this._vigs[a.vig];
+          if (v?.type === V_AUTOGRAPH && v.active && !a.dodge && !a.panicStage && !a.taken) {
+            fWrite(v.signing.page, 0, arr, o);
+            return;
+          }
           if (a.act === A_SIGN || a.act === A_REACH || a.act === A_HANDOVER) { // held level, open to the pen
             fCopy(tmp, 12, fr, F_ROOT);
             for (let k = 0; k < 9; k++) tmp[12 + k] *= inv;
