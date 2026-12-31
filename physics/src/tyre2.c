@@ -214,6 +214,20 @@ uint32_t tyre2_compound( const Vehicle* v, uint32_t slot )
 	return slot < SIM_COMPOUND_COUNT ? (uint32_t)v->t2_trio[slot] + 1u : 0u;
 }
 
+void tyre2_compound_life( const Vehicle* v, float* life, float* graining, float* turn, float* hot_turn, float* blister_from )
+{
+	const Compound* c = sCompound( v );
+	*life = c->life;
+	*graining = c->graining;
+	*turn = 0.5f * ( c->lo + c->hi );
+	// Wear by heat turns at one temperature for every compound, the middle
+	// of the reference compound's window: how much longer a harder compound
+	// lasts is its life column, which is the measured figure, and a second
+	// step from its estimated window would count the same thing twice.
+	*hot_turn = 0.5f * ( kCompound[2].lo + kCompound[2].hi );
+	*blister_from = c->blister;
+}
+
 int tyre2_leak( Vehicle* v, int wheel, float rate )
 {
 	if ( ( v->features & SIM_FEATURE_TYRE2 ) == 0u || wheel < 0 || wheel >= SIM_WHEEL_COUNT || !( rate >= 0.0f ) )
@@ -283,6 +297,7 @@ void tyre2_new_set( Vehicle* v )
 									.spring = 1.0f, .growth = 0.0f, .radius = T2_RADIUS, .rolling = T2_ROLLING, .flex = 1.0f,
 									.level = T2_LEVEL, .mu1 = 1.0f, .cp1 = 1.0f, .dry = 1.0f };
 	}
+	tyre2_life_new_set( v );
 }
 
 void tyre2_reset( Vehicle* v )
@@ -300,6 +315,7 @@ void tyre2_rejoin( Vehicle* v, const Vehicle* before )
 		v->t2[i] = before->t2[i];
 		v->t2p[i] = before->t2p[i];
 	}
+	tyre2_life_rejoin( v, before );
 }
 
 uint64_t tyre2_hash( uint64_t h, const Vehicle* v )
@@ -309,7 +325,7 @@ uint64_t tyre2_hash( uint64_t h, const Vehicle* v )
 		h = gen3_fnv( h, v->t2, sizeof( v->t2 ) );
 		h = gen3_fnv( h, v->t2_set, sizeof( v->t2_set ) );
 	}
-	return h;
+	return tyre2_life_hash( h, v );
 }
 
 float tyre2_layer( const Vehicle* v, int wheel, uint32_t layer )
@@ -328,6 +344,8 @@ void tyre2_patch( Vehicle* v, int wheel, float speed, float load )
 	// How far the tyre is on its way from a quarter below the reference to
 	// no pressure at all.
 	float flat = ratio < T2_FLAT_FROM ? ( T2_FLAT_FROM - ratio ) * ( 1.0f / T2_FLAT_FROM ) : 0.0f;
+	const int life = tyre2_life_on( v );
+	p->flat = flat;
 	// Stiffness against the reference, from the pressure alone; a tyre that
 	// has lost most of its air also loses the help of its walls.
 	float d = T2_K_PRESSURE * ( ratio - 1.0f );
@@ -350,12 +368,29 @@ void tyre2_patch( Vehicle* v, int wheel, float speed, float load )
 	sLevel( p, p->dry );
 	p->patch = 1.0f / sqrtf( xp );
 	// Each zone on its own place in the window, weighed by the load it carries.
-	float thermal = 0.0f;
+	// Graining and blistering hold a share of the grip back; a cold or cooked
+	// zone that is also grained or blistered loses the larger of the two, not
+	// both (the grip rule, §2). The tread that is left is a factor of its own.
+	float thermal = 0.0f, worn = 0.0f;
 	for ( int z = 0; z < 3; ++z )
 	{
-		thermal += s->share[z] * sWindow( c, 0.65f * s->zone[z] + 0.35f * s->bulk );
+		float g = sWindow( c, 0.65f * s->zone[z] + 0.35f * s->bulk );
+		if ( life )
+		{
+			float most = 1.0f - tyre2_life_held( v, wheel, z );
+			g = g > most ? most : g;
+			worn += s->share[z] * ( 1.0f - tyre2_life_tread( v, wheel, z ) );
+		}
+		thermal += s->share[z] * g;
 	}
 	p->thermal = thermal;
+	if ( life )
+	{
+		float whole, drag;
+		tyre2_life_carcass( v, wheel, &whole, &drag );
+		p->mu1 *= ( 1.0f - worn ) * whole;
+		sLevel( p, p->dry );
+	}
 	u = speed / T2_GROWTH_AT;
 	p->growth = T2_GROWTH * u * u;
 	float squash = sClamp( load, 0.0f, 20000.0f ) / ( T2_K0 * p->spring ) - T2_FZ0 / T2_K0;
@@ -364,6 +399,12 @@ void tyre2_patch( Vehicle* v, int wheel, float speed, float load )
 	float soft = ratio < 0.5f ? 0.5f : ratio; // the two laws below are for a tyre that still stands on its air
 	p->rolling = T2_ROLLING * sqrtf( 1.0f / soft ) * ( 0.9f + 0.1f * kmh100 ) * ( 1.0f + T2_FLAT_ROLLING * flat );
 	p->flex = c->flex * ( 1.0f + T2_FLEX_PRESSURE * ( 1.0f / soft - 1.0f ) );
+	if ( life )
+	{
+		float whole, drag;
+		tyre2_life_carcass( v, wheel, &whole, &drag );
+		p->rolling += drag;
+	}
 }
 
 void tyre2_ground( Vehicle* v, int wheel, float surface_state, float firm )
@@ -451,9 +492,20 @@ void tyre2_tick( Vehicle* v, int wheel, int in_contact, float load, float slide_
 						  ( s->carcass - air_c ); // the wider rear tyre has more wall in the wind
 	float q_gas = carcass_gas + brake_gas - T2_G_GAS_AIR * ( 1.0f + 0.02f * sp ) * ( s->gas - air_c );
 
-	for ( int z = 0; z < 3; ++z )
+	if ( tyre2_life_on( v ) )
 	{
-		s->zone[z] += d_zone[z] * ( T2_DT / T2_C_ZONE );
+		// A thin tread holds less heat.
+		for ( int z = 0; z < 3; ++z )
+		{
+			s->zone[z] += d_zone[z] * ( T2_DT / ( T2_C_ZONE * tyre2_life_thin( v, wheel, z ) ) );
+		}
+	}
+	else
+	{
+		for ( int z = 0; z < 3; ++z )
+		{
+			s->zone[z] += d_zone[z] * ( T2_DT / T2_C_ZONE );
+		}
 	}
 	s->bulk += ( q_bulk - bulk_carcass ) * ( T2_DT / T2_C_BULK );
 	s->carcass += q_carcass * ( T2_DT / ( front ? T2_C_CARCASS_FRONT : T2_C_CARCASS_REAR ) );

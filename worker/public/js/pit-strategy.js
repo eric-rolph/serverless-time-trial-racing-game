@@ -27,7 +27,8 @@ export function playerStopWindow(race, wear, compound, next) {
   const path = race._pitPath, length = race.geom.totalLen;
   const { totalLaps, playerLap, playerTotalDist } = race;
   const rate = path?.lapLoad * race.tyreWearRate;
-  const loss = rate * CAR.compounds[compound]?.wear;
+  const tyres = race.tyres ?? CAR.compounds;
+  const loss = rate * tyres[compound]?.wear;
   if (!(length > 0 && loss > 0 && Number.isFinite(wear) && Number.isFinite(path.sIn))) return null;
   // Grid slots may start behind s=0. At the line the next entry is almost
   // a lap away. Once past entry, do not advertise a stop on this lap.
@@ -41,7 +42,7 @@ export function playerStopWindow(race, wear, compound, next) {
   const latest = limit => Math.min(last, first + Math.max(0, Math.floor((limit - atEntry) / loss)));
   const end = latest(.90);
   // Avoid suggesting an early stop that will immediately require another.
-  const fresh = rate * CAR.compounds[next]?.wear;
+  const fresh = rate * tyres[next]?.wear;
   const toFinish = fresh > 0 ? Math.ceil(totalLaps + 1 - entry / length - .90 / fresh) : first;
   return { start: Math.min(end, Math.max(toFinish, latest(.75))), end, another: toFinish > end };
 }
@@ -99,8 +100,8 @@ export function playerPitRejoin(pit, race, speed, repairSec, approachSpeed) {
 /** Seconds saved by stopping now over keeping these tyres and over the best
  * later stop. Use the driver's own lap-time sensitivity to a speed change.
  * As in the race, the speed target scales with the square root of grip. */
-export function stopSavings(car, lapsLeft, lapLoad, greenSec, nowSec) {
-  const used = CAR.compounds[car.compound], fresh = CAR.compounds[replacementTyres(car.compound, false)];
+export function stopSavings(car, lapsLeft, lapLoad, greenSec, nowSec, tyres = CAR.compounds) {
+  const used = tyres[car.compound], fresh = tyres[replacementTyres(car.compound, false)];
   const sec = car.paceMs / 1000, exponent = car.paceSens * 0.5;
   let gain = 0, delay = Infinity;
   // Delaying one lap adds the next lap on the old set, and removes the

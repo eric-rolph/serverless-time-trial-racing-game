@@ -32,6 +32,7 @@ add_library(sim STATIC
     src/surface.c
     src/surface_relief.c
     src/tyre2.c
+    src/tyre2_life.c
     src/roadstate.c
     src/grip_combine.c
 )
@@ -189,6 +190,14 @@ target_link_libraries(test_tyre2_car PRIVATE sim)
 target_include_directories(test_tyre2_car PRIVATE src)
 set_target_properties(test_tyre2_car PROPERTIES C_STANDARD 17 C_STANDARD_REQUIRED YES)
 add_test(NAME tyre2_car COMMAND test_tyre2_car)
+
+# What a stint does to that tyre (docs/DRIVING-NEXT.md §8, package 7): wear by
+# zone, graining, blistering, flat spots, the carcass, the life factor.
+add_executable(test_tyre2_life tests/test_tyre2_life.c tests/make_test_track.c)
+target_link_libraries(test_tyre2_life PRIVATE sim)
+target_include_directories(test_tyre2_life PRIVATE src)
+set_target_properties(test_tyre2_life PROPERTIES C_STANDARD 17 C_STANDARD_REQUIRED YES)
+add_test(NAME tyre2_life COMMAND test_tyre2_life)
 
 # Works out the brake migration map from the car's own loads. After a change of
 # the car's weight, wings, springs or tyres write the table again:

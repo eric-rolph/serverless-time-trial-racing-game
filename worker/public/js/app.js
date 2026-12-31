@@ -1,4 +1,5 @@
 import { canPractiseHere, markApproach, verifyApproach, easeSteering } from "./practice-point.js";
+import { hasTyreLife, rankedWear } from "./tyre-life.js";
 // Serverless Time Trial — browser client. Same wasm physics, same referee,
 // no install. Fixed 400 Hz accumulator + interpolated rendering (uncapped rAF).
 import * as THREE from "../vendor/three.module.js";
@@ -79,7 +80,7 @@ import { SessionScore } from "./session-score.js";
 import { weatherChoice, weatherLink, weatherPage } from "./session-weather.js";
 import { buildCar, buildWheel, setStaticWheelLoad } from "./car.js";
 import { TAILPIPE } from "./car-size.js";
-import { DEFAULT_TEAM_ID, resolveTeamLivery, TEAM_LIVERIES } from "./liveries.js";
+import { DEFAULT_TEAM_ID, getTeamLiveryTextures, resolveTeamLivery, TEAM_LIVERIES } from "./liveries.js";
 import { clipControls } from "./replay-clip.js";
 import { loadHeroAssets, loadGisMountain } from "./assets.js";
 import { cleanPaint, paintTeam, randomPaint, PAINT_COLOURS, PAINT_DESIGNS, PAINT_FINISHES } from "./paint-designs.js";
@@ -4938,8 +4939,8 @@ async function resetRun({ countdownMs: startCountdownMs = 400, grid = false, exe
   setStatus("");
   $("lapLabel").textContent = drill ? `Turn ${drill.number}` : "Lap time";
   if (!drill?.mark) {
-    sim.setCompound?.(1); // ranked laps: medium tyres that do not wear
-    sim.setWear?.(0);
+    sim.setCompound?.(1); // ranked laps: medium tyres that do not wear; real tyre life on a circuit that has it
+    sim.setWear?.(rankedWear(sim));
   }
   if (!drill) {
     sim.reset();
@@ -5334,6 +5335,14 @@ async function startAIRace({ qualifyingLapMs = null } = {}) {
   try {
     for (let have = 0, all = gridResp?.rivals?.length ?? 0; have < all;) {
       aiRace.ensureFleetPool(gridResp.rivals, ++have);
+      // The shader can compile without uploading its four paint maps. Send
+      // the cached sheets one car per turn, before it first comes into view.
+      if (!graphicsLost) {
+        const paint = getTeamLiveryTextures(gridResp.rivals[have - 1].teamId);
+        for (const t of [paint.topMap, paint.sideMap, paint.topSpecMap, paint.sideSpecMap]) {
+          if (t && renderer.properties.get(t).__version !== t.version) renderer.initTexture(t);
+        }
+      }
       setStatus(`Preparing the other cars, ${have} of ${all}`);
       await new Promise((r) => setTimeout(r, 0));
     }
@@ -5357,7 +5366,7 @@ async function startAIRace({ qualifyingLapMs = null } = {}) {
   aiRace.setWet?.(wet);
   _touchedAt.fill(-1e9);
   _touchedBy = -1;
-  const setup = aiRace.setupRace(gridResp, raceSetup(), { wet, qualifyingLapMs, playerTeamId: activeTeamLivery.id, playerBestMs: wet ? null : bestMs, referenceMs: house?.author ?? null });
+  const setup = aiRace.setupRace(gridResp, raceSetup(), { wet, qualifyingLapMs, playerTeamId: activeTeamLivery.id, playerBestMs: wet ? null : bestMs, referenceMs: house?.author ?? null, tyreLife: hasTyreLife(sim) });
   if (ranked) season.checkRotation(liveSeasonPeriod());
   const goalNotice = syncGoals(aiRace.cars, setup.playerGridPos);
   sim.setCompound?.(wet ? 1 : 0); // soft, as the wheels show
@@ -14326,7 +14335,10 @@ if (shadersMissing) {
 }
 car.userData.setHaloCockpitMode?.(haloMode);
 while (graphicsLost) await new Promise((r) => setTimeout(r, 100));
-await seePicture("first");
+// A compile alone can leave the pit crew's first draw to the driver mid-race.
+const pitFigures = raceDayWorldGroup?.userData?.pitStops?.figures;
+pitFigures?.setPrewarm(true);
+try { await seePicture("first"); } finally { pitFigures?.setPrewarm(false); }
 onRetry(null);
 await loadMeter.done();
 $("drive").disabled = graphicsLost;

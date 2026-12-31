@@ -123,9 +123,22 @@ sim_boost() -> f32                        // how hard the motor pushes, 0..1. On
                                           // bit 2 (§8) it also pushes without flag bit 4, by a map
 sim_set_compound(c: u32)                  // 0 soft, 1 medium, 2 hard: on a track with the tyre bit the three
                                           // compounds the circuit names (sim_compound_name)
-sim_set_wear(rate: f32)                   // 0 none, 1 normal, 2 twice that
-sim_tire_wear(wheel: u32) -> f32          // 0 new .. 1 worn out
-sim_tire_flat(wheel: u32) -> f32          // flat spot, 0..1
+sim_set_wear(rate: f32)                   // 0 none, 1 normal, 2 twice that. On a track with feature bit 6
+                                          // (§8) it is the one factor of tyre life: 1 real life, what a
+                                          // loaded track starts with and what ranked laps use; up to 6
+                                          // in a short race; 0 switches the life off. Hashed there
+sim_tire_wear(wheel: u32) -> f32          // 0 new .. 1 worn out (bit 6: the zone that is furthest gone)
+sim_tire_flat(wheel: u32) -> f32          // flat spot, 0..1 (bit 6: its depth against 4 mm)
+sim_tire_life(wheel: u32, which: u32) -> f32 // ABI 1.15: what a stint has done to a tyre on a track with
+                                          // feature bit 6, else 0. which 0..2: share of the tread worn off
+                                          // the inner, middle and outer zone; 3..5 graining and 6..8
+                                          // blistering of those zones (0..1); 9 graining and 10 blistering
+                                          // of the tyre (mean of the zones); 11 depth of the flat spot (mm);
+                                          // 12 damage to the carcass by heat, by running without air or by a
+                                          // tread worn through (1 = it has come apart); 13 share of
+                                          // the grip that graining and blistering hold back; 14 grip left by
+                                          // the tread that is left; 15 the life factor of the session;
+                                          // 16 tread worn off (mm). Output only, outside the state hash
 sim_tire_surface(wheel: u32) -> u32       // 0 road, 1 kerb, 2 grass (on a surface map: by material)
 sim_tire_material(wheel: u32) -> u32      // ABI 1.12: on a track with a surface map (§8), bits 0-7
                                           // the material's number in physics/src/materials.inc,
@@ -146,7 +159,9 @@ The five brake, wheel and harvesting reads are additive and read-only; they do n
 `sim_set_compound` and `sim_set_wear` are session settings like the wetness. Set
 them after loading a track. Reset keeps them, loading a track restores medium
 tires without wear. The referee never calls either, so a ranked lap is always
-driven on medium tires that do not wear.
+driven on medium tires that do not wear. On a track with feature bit 6 (§8)
+loading restores the life factor 1 instead: there a ranked lap is driven on
+medium tires at real tyre life, and a race may set a factor up to 6.
 
 Set the practice condition after loading a track and before the first tick.
 Reset and replay preserve the setting. Loading any track restores dry
@@ -200,7 +215,12 @@ the client submits it, the validator recomputes it after replay; mismatch ⇒ re
 
 On a version 3 track each feature bit (§8) adds the state it owns behind those
 bytes. Live controls add eight signed bytes: a zero and the positions of
-controls 1 to 7 (§2). A track without features hashes as above.
+controls 1 to 7 (§2). The tyre's life (bit 6) adds, behind the tyre's own
+block, twelve floats per wheel (wear, graining and blistering of three zones,
+flat spot, carcass, the sliding power since the wheel's last slow step), the
+phase of that slow step and the life factor of the session. A track without
+features hashes as above, and a track without bit 6 as it did before that bit
+existed.
 
 ### 1.5 World colliders, impact events and loose objects
 
@@ -676,7 +696,7 @@ lane is exempt as before.
 | 3 | the tyre: friction level and load law, inflation pressure, three tread zones and four layers, growth with speed, the compounds and minimum pressures the circuit names (`TYR1`), a puncture, brakes 1.18 times as strong (docs/DRIVING-NEXT.md §8). Its temperatures, the air left in each tyre and the two pressure settings are part of the state hash. With bit 2 the brake migration map is the one made for this tyre | yes |
 | 4 | kerb kinds, relief by material | no |
 | 5 | road state: rubber, loose, fine | no |
-| 6 | wear by zone, graining, blistering | no |
+| 6 | the tyre's life: wear by zone, graining, blistering, flat spots by sliding power, a carcass that fails, one factor of tyre life for the session (`sim_set_wear`; docs/DRIVING-NEXT.md §8). Needs bit 3: without it the file is refused. With the factor at 0 the track drives tick for tick as without the bit (`physics/tests/test_tyre2_life.c`) | yes |
 | 7 | water on the road, rain tyres | no |
 | 8 | weather timeline, wind | no |
 
@@ -714,3 +734,5 @@ as before (`tools/golden-laps.mjs`). A change of kernel bytes changes the
 event key (§7), keeping old and new standings separate even on the same road.
 ABI 1.14 adds the `TYR1` chunk of a version 3 track and three calls for the
 tyre of feature bit 3 (compound names, set pressure, a puncture), all additive.
+ABI 1.15 adds feature bit 6 (the tyre's life) and `sim_tire_life`, additive: a
+track without the bit drives and hashes as before.

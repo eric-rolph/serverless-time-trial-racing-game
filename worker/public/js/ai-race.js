@@ -15,9 +15,10 @@ import { clearPitSide, pitTrafficCap } from "./pit-traffic.js";
 import {
   ADAPT_MAX, ADAPT_MIN, CAR, adaptPace, authorMs, boostAccel, brakeAccel, cornerShare, cornerSpeed, engineAccel, lapMsOn, levelAfterRace, levelFactor, levelFromSettings,
   STOP_LAPS, nearestLevel, paceOf, pickCast, raceWearRate, racingLine, seeded, solvePace, speedFactor, speedsFor, spread, standingLossMs, straightsAhead, styleOf,
-  tyreCondition, tyreLoad,
+  LIFE_WORN_THROUGH, tyreCondition, tyreLoad, tyresOf,
 } from "./rival-pace.js";
 import { CAR as SPEC } from "./car-data.js";
+import { raceLifeFactor } from "./tyre-life.js";
 import { PART_FLAG } from "./sim.js";
 import { CAR_HALF_W, CAR_HALF_L, driveRival, rivalGear, carContact, strikeRival, barrierIndex } from "./rival-dynamics.js";
 import { RaceStory } from "./race-story.js";
@@ -768,6 +769,8 @@ export class AIRaceManager {
     this.playerGapAheadSec = Infinity;
     this.playerCompound = "S";
     this.tyreWearRate = 1;      // for sim.setWear(): how much faster than real life tyres wear in this race
+    this.tyreLife = false;      // a circuit whose tyres have a life: the kernel's tyre of package 7
+    this.tyres = CAR.compounds; // grip and wear per compound, as rivals, engineer and pit window count them
     this._playerWears = false;
     this.playerPitStops = 0;
     this.playerOutLapTimer = 0;
@@ -1096,7 +1099,7 @@ export class AIRaceManager {
   }
 
   /** Prepare an AI grid (uses Cloudflare Workers AI response or fallback) and compute standing grid poses. */
-  setupRace(gridResponse, settings = {}, { wet = false, qualifyingLapMs = null, playerTeamId = DEFAULT_TEAM_ID, playerBestMs = null, referenceMs = null } = {}) {
+  setupRace(gridResponse, settings = {}, { wet = false, qualifyingLapMs = null, playerTeamId = DEFAULT_TEAM_ID, playerBestMs = null, referenceMs = null, tyreLife = false } = {}) {
     this.settings = { ...DEFAULT_RACE_SETTINGS, ...settings };
     this.wet = !!wet;
     this.totalLaps = Math.max(1, Math.min(20, Number(this.settings.laps) || 3));
@@ -1144,7 +1147,11 @@ export class AIRaceManager {
 
     // With only a few laps to go nobody stops and everybody is on the same tyre
     const DRY_COMPOUNDS = this.totalLaps >= 5 ? ["S", "M", "S", "M", "H", "S", "M"] : ["S"];
-    this.tyreWearRate = raceWearRate(this.geom, this.totalLaps);
+    // On a circuit whose tyres have a life the race matches it to its distance (tyre-life.js); "real" is the other choice.
+    this.tyreWearRate = tyreLife ? raceLifeFactor(this.totalLaps * this.geom.totalLen, this.settings.tyreWear === "real")
+      : raceWearRate(this.geom, this.totalLaps);
+    this.tyreLife = !!tyreLife;
+    this.tyres = tyresOf(this.tyreLife);
     this._playerWears = false;
     this.sessionSectorBestsMs.fill(Infinity);
     this.playerSectorStates.fill(0);
@@ -2877,6 +2884,12 @@ export class AIRaceManager {
     if (this.wet) return "";
     // Honour an explicit short stint, but never copy a rival's repair stop.
     const planned = c.plannedPitLap > 0 && c.lap >= c.plannedPitLap && !c.pitStops;
+    // Where a tyre that is worn through comes apart (the player's does), nobody stays out on one that will not
+    // last another lap, however short the race is.
+    if (this.tyreLife) {
+      const lap = (this._pitPath?.lapLoad ?? 0) * (this._playerWears ? this.tyreWearRate : 1) * (this.tyres[c.compound]?.wear ?? 0);
+      if (lap > 0 && c.tireWear + 1.1 * lap >= LIFE_WORN_THROUGH && c.tireWear + (this.totalLaps - c.lap) * lap >= LIFE_WORN_THROUGH) return "strategy";
+    }
     if (this.totalLaps < STOP_LAPS) return planned ? "strategy" : "";
     if (c.lap < 2) return "";
     // One forecast on the approach, and one more if the field slows in
@@ -2895,7 +2908,7 @@ export class AIRaceManager {
     const slowSec = !neutral ? 0 : this.sc.on ? Infinity : this.vsc.remainingSec - arrival;
     const loss = pitLoss(this.pitLane, length, c.paceMs / 1000, P.len, cap / this.geom.baseDrySpeeds[entry], slowSec);
     const load = P.lapLoad * (this._playerWears ? this.tyreWearRate : 1);
-    const saving = stopSavings(c, left, load, loss.green, loss.now + this._pitDelay(c, arrival));
+    const saving = stopSavings(c, left, load, loss.green, loss.now + this._pitDelay(c, arrival), this.tyres);
     const cover = c.reactiveCoverLap > 0 && c.lap >= c.reactiveCoverLap && c.pitStops < this.playerPitStops;
     // Demand a clear gain over finishing this stint. In a close call
     // between two stops, favour a planned lap or covering an undercut.
@@ -3700,7 +3713,7 @@ export class AIRaceManager {
       }
 
       // Tyres: compound, wear and temperature, with the numbers of the player's car
-      const comp = CAR.compounds[c.compound] ?? CAR.compounds.M;
+      const comp = this.tyres[c.compound] ?? this.tyres.M;
       c.tireWear = Math.min(1, c.tireWear + wearRate * comp.wear * tyreLoad(c.v * dt, absKNow) * (1 + 0.16 * c.dirtyAirLevel));
       const warmRef = this.wet ? 70 : 78;
       const targetTemp = this.wet ? 74 : 88;

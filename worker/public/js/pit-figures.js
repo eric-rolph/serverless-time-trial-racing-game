@@ -265,7 +265,15 @@ vFigSuit = texelFetch(uFigBones, ivec2(${LOOK}, figRow), 0); vFigTrim = texelFet
   _choose(renderer, camera, light) {
     const mesh = this.mesh, starts = mesh._multiDrawStarts, counts = mesh._multiDrawCounts, view = light || camera;
     mesh._multiDrawCount = this.top;
-    if (!this.top) return;
+    if (!this.top) {
+      // Exercise both passes on the placeholder's three coincident vertices.
+      // Once the kit arrives, these indices belong to a real body.
+      if (this.prewarm && !this.parts) {
+        mesh._multiDrawCount = 1;
+        starts[0] = 0; counts[0] = 3;
+      }
+      return;
+    }
     this._planes.setFromProjectionMatrix(this._pv.multiplyMatrices(view.projectionMatrix, view.matrixWorldInverse));
     if (light) this._seen.setFromProjectionMatrix(this._pv.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse));
     const e = camera.matrixWorld.elements, target = light ? null : renderer.getRenderTarget(), high = target ? target.height : renderer.getDrawingBufferSize(this._size).y;
