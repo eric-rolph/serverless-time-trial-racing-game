@@ -656,7 +656,7 @@ class Actor {
 // space. The left fingers curl up under the barrel, the right around the
 // shutter grip. Only the pad depth depends on the person's size.
 const barrelGrip = { x: .012, y: -.044, z: .125, normal: [.17279, -.33948, .92461], twist: 1.12, curl: .89 };
-const shutterGrip = { x: -.112, y: .009, z: -.026, normal: [.95674, .04212, .28787], twist: .18, curl: .94 };
+const shutterGrip = { x: -.112, y: .019, z: -.0205, normal: [.97539, -.03, .21842], twist: .2132, curl: .8252 };
 const lensShoulder = new Float64Array(3), lensWrist = new Float64Array(12);
 
 function frameCamera(a, palms) {
@@ -680,14 +680,16 @@ function frameCamera(a, palms) {
   for (let j = 0; j < 9; j++) c[j] /= s; // same size camera on every body
   p.x = c[9]; p.y = c[10]; p.z = c[11];
   if (a.dodge || a.panicStage || a.taken || a.own || a.cast) return;
-  cameraHand(a, palms, c, 1, barrelGrip, -.058 * s - .006 * u + .005 * u * P[HY]);
+  cameraHand(a, palms, c, 1, barrelGrip, -.0595 * s - .006 * u + .005 * u * P[HY]);
   if (!a.react || a.busy) cameraHand(a, palms, c, -1, shutterGrip, 0);
   a.was.set(P); // start a release from the arms as they were actually drawn
 }
 
 function cameraHand(a, palms, c, side, grip, pad) {
   const P = a.fin, s = a.scale, f = a.fr, root = lensShoulder, w = lensWrist;
-  const x = grip.x, y = grip.y + pad, z = grip.z, n = grip.normal;
+  // The hand grows with its wearer. The shutter housing does not.
+  const x = grip.x + (side < 0 ? a.camera.lens.grip - .047 * (s - 1) : 0);
+  const y = grip.y + pad, z = grip.z, n = grip.normal;
   const tx = c[9] + c[0] * x + c[3] * y + c[6] * z;
   const ty = c[10] + c[1] * x + c[4] * y + c[7] * z;
   const tz = c[11] + c[2] * x + c[5] * y + c[8] * z;
@@ -722,7 +724,7 @@ function cameraHand(a, palms, c, side, grip, pad) {
 class Prop {
   constructor(kind, idx) {
     this.kind = kind;
-    this.lens = kind === P_CAMERA ? { frame: new Float64Array(12), lift: 0, speed: 0, eye: .2, depth: .133 } : null;
+    this.lens = kind === P_CAMERA ? { frame: new Float64Array(12), lift: 0, speed: 0, eye: .2, depth: .133, grip: 0 } : null;
     this.sub = 0;    // which shape of a shared mesh
     this.bite = 0; this.restOn = null;
     this.idx = idx;  // slot inside its InstancedMesh
@@ -1120,11 +1122,29 @@ function buildPropGeos(THREE) {
     finishGeo(THREE, (() => { const g = new THREE.ConeGeometry(0.025, 0.04, 6); g.rotateX(Math.PI); g.translate(0, 0.84, 0); return g; })(), W, W, W),
     finishGeo(THREE, box(THREE, 0.006, 0.84, 0.006, 0, 0.42, 0), 0.92, 0.92, 0.92),
   ]);
+  // Keep the lens axis and support surface common to each body. The
+  // textured rings sit on the same barrel, outside the cupped fingers.
+  const ring = (front, back, length, z, x = 0, y = -.005, open = false) => {
+    const g = new THREE.CylinderGeometry(front, back, length, 12, 1, open);
+    g.rotateX(Math.PI * .5);
+    g.translate(x, y, z);
+    return g;
+  };
+  const rubber = g => finishGeo(THREE, g, .026, .029, .033);
   const camera = mergeGeos(THREE, [
-    finishGeo(THREE, box(THREE, 0.14, 0.10, 0.08, 0, 0, 0), 0.06, 0.06, 0.065),
-    finishGeo(THREE, (() => { const g = new THREE.CylinderGeometry(0.046, 0.04, 0.30, 10, 1); g.rotateX(Math.PI * 0.5); g.translate(0, -0.005, 0.19); return g; })(), 0.88, 0.87, 0.82),
-    finishGeo(THREE, (() => { const g = new THREE.CylinderGeometry(0.048, 0.048, 0.03, 10, 1); g.rotateX(Math.PI * 0.5); g.translate(0, -0.005, 0.34); return g; })(), 0.05, 0.05, 0.05),
-    finishGeo(THREE, box(THREE, 0.05, 0.03, 0.04, 0.03, 0.065, -0.01), 0.06, 0.06, 0.065),
+    finishGeo(THREE, box(THREE, .14, .10, .08, 0, 0, 0), .055, .058, .063),
+    finishGeo(THREE, box(THREE, .05, .03, .04, .03, .065, -.01), .06, .06, .065),
+    // Short rubber eyecup. Leave room around the nose and glasses.
+    rubber(ring(.014, .016, .028, -.044, .03, .065)),
+    rubber(box(THREE, .03, .076, .028, -.054, .01, .047)),
+    finishGeo(THREE, box(THREE, .018, .005, .013, -.054, .048, .047), .18, .19, .21),
+    rubber(ring(.041, .040, .031, .055)),
+    finishGeo(THREE, ring(.046, .0406, .229, .185), .79, .78, .73),
+    rubber(ring(.045, .044, .036, .210, 0, -.005, true)),
+    rubber(ring(.047, .047, .010, .273, 0, -.005, true)),
+    finishGeo(THREE, ring(.053, .046, .028, .311), .73, .73, .69),
+    rubber(ring(.053, .053, .030, .34, 0, -.005, true)),
+    finishGeo(THREE, ring(.048, .048, .004, .329), .016, .034, .046),
   ]);
   const phone = mergeGeos(THREE, [
     finishGeo(THREE, box(THREE, 0.072, 0.145, 0.009, 0, 0, 0), 0.08, 0.08, 0.09),
@@ -5028,7 +5048,7 @@ export class CrowdLife {
     if (cam < 0) return false;
     a.camera = this._props[cam];
     a.camera.lens.lift = a.camera.lens.speed = 0;
-    a.camera.lens.eye = .2; a.camera.lens.depth = .133;
+    a.camera.lens.eye = .2; a.camera.lens.depth = .133; a.camera.lens.grip = 0;
     a.busy = true;
     a.faceMode = FM_LOOK;
     v.f[0] = 22 + this._rand() * 16; // next reposition
@@ -8796,7 +8816,11 @@ export class CrowdLife {
       // Follow the fitted head across a change of detail without a pop.
       const near = a.skinBody >= 0, fit = 1 - Math.exp(-21 * dt);
       lens.eye = mix(lens.eye, near ? a.lipY + (a.skinBody === 4 ? .069 : .066) : .2, fit);
-      lens.depth = mix(lens.depth, near ? Math.max(.13, a.lipZ + .028) : .133, fit);
+      // Eye relief follows the lens axis too. The broad face has a
+      // flatter profile between the eyelid and the lip landmark.
+      const standoff = a.skinBody === 3 ? .022 : .028;
+      lens.depth = mix(lens.depth, near ? a.lipZ + standoff : .133, fit);
+      lens.grip = mix(lens.grip, a.skinBody === 3 ? .005 : 0, fit);
       const breath = (.012 - .009 * lens.lift) * Math.sin(a.breath);
       tg[SB] += .045 * lens.lift;
       osc[SB] -= breath; osc[HP] += breath;

@@ -94,6 +94,35 @@ describe("Trackside photography", () => {
     expect(step).toBeLessThan(.015);
   });
 
+  // Reference eyelid centres in the five adult heads, measured in
+  // people.bin before the personal width/height/depth variation.
+  it.each([
+    [0, .1148, .1080, .180, .089], [1, .1016, .1027, .167, .082],
+    [3, .1065, .0971, .172, .070], [4, .1208, .1124, .190, .098], [5, .1122, .1303, .179, .111],
+  ])("keeps a usable eye distance to the actual finder on adult body %i", (body, lipY, lipZ, eyeY, eyeZ) => {
+    const { cl, ctx, a, camera, prop } = photographer();
+    const vertices = cl._propMesh[prop.kind].geometry.attributes.position;
+    let rear = Infinity;
+    for (let i = 0; i < vertices.count; i++) {
+      if (vertices.getY(i) > .052 && Math.abs(vertices.getX(i) - .030) < .027)
+        rear = Math.min(rear, vertices.getZ(i));
+    }
+    expect(Number.isFinite(rear)).toBe(true);
+    ctx.carSpeed = 35;
+    for (const scale of [.94, 1, 1.06]) {
+      a.scale = scale;
+      for (let i = 0; i < 105; i++) {
+        a.skinBody = body; a.lipY = lipY; a.lipZ = lipZ;
+        cl.update(1 / 60, ctx);
+      }
+      const eye = point(a, 36, -.031, eyeY, eyeZ).applyMatrix4(camera().invert());
+      expect(Math.hypot(eye.x - .03, eye.y - .065)).toBeLessThan(.006);
+      expect(rear - eye.z).toBeGreaterThan(.016);
+      expect(rear - eye.z).toBeLessThan(.037);
+    }
+    cl.dispose();
+  });
+
   it("carries the lens above the front pane while changing position", () => {
     const { cl, ctx, a, v, prop, camera } = photographer(true);
     const vertices = cl._propMesh[prop.kind].geometry.attributes.position, p = new THREE.Vector3();
