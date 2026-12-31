@@ -1036,3 +1036,25 @@ Two new simulated listeners each heard 23 masked pairs in opposite orders. Both 
 The launch is still the first repair. Hear the four changes at 7.18, 7.97, 8.92 and 10.27 seconds. Both listeners heard edits in the pull. At the second engagement the recorded crank has already fallen from 6,952 to 5,627 kernel rpm over four frames. The live rear shaft data is valid. Pitch interpolation for missing telemetry cannot repair that cut. Compare twenty millisecond windows around the engagement instead. The dry worklet fell about 22 dB. The auxiliary path used to cover most of that drop. R73 made that path lose about 11 dB too. Keep a lower mechanical order tied to the turning shaft, let the high combustion orders recede separately and use the smaller ratio change to vary the return.
 
 The listeners associated a vocal release with the previous version. On the revision the harshness was more metallic. Reduce the steady upper rasp while retaining short valve and load details. At idle the new sound was diffuse, especially from the apron and box. Compare the first wall return and driver position at fixed throttle. Check the road and helmet apart from the engine. R74 lowered the steady pavement band from about −20 to −27 dBFS in a fast dry sample. That change alone did little for the shift. Both versions passed 242 focused tests. The broader R74 run passed 451 tests across 16 suites. Keep this experiment off production.
+
+## 31 December 2026 · Idle pressure, repeated blips and shifts under load
+
+Two new blind panels compared candidates against the released PR 243 build and the synchronized Australian onboard reference. The four listeners were independent simulated critics. These scores describe listening trials, not an audience survey. Each listener heard 23 pairs in a different order. The second listener heard the sources on the opposite sides of each original comparison. Each list included two reversed repeats and an identical-source control. Excluding repeats and controls leaves 34 judgments against PR 243 and six against the reference per candidate. See [all raw scores](SOUND-ONBOARD-TRIALS.csv).
+
+| Revision | Comparison | Candidate realism | Candidate place | Comparison realism | Comparison place |
+|---|---|---:|---:|---:|---:|
+| R76 | PR 243 | 5.341 | 5.221 | 5.406 | 5.171 |
+| R76 | AU26 | 4.883 | 4.683 | 6.933 | 6.133 |
+| R87 | PR 243 | 4.971 | 4.250 | 5.471 | 4.544 |
+| R87 | AU26 | 4.083 | 3.250 | 7.500 | 6.750 |
+
+R87 improved some stationary scenes. The pit idle averaged 5.5/5.0 against 5.0/3.5, and the short taps scored 5.5/5.0 against 5.0/3.75. Each pair is realism then place. Hard acceleration fell to 4.5/3.5 against 6.75/6.0. Launch fell to 4.25/3.0 against 6.5/5.5. The upshift sequence against PR 243 scored 4.0/3.0 against 6.0/5.5. Maximum within-pair level differences were below 0.001 LU. Do not ship R87.
+
+### Listening notes and next changes
+
+- The high note held the same bright, nasal colour on both sides of a shift. Listen to R87 listener Y, T13 A, then T05 B at high load. Keep the last released high-load voice as the control. Vary pressure at the inlet independently of the gear teeth. At a cut, preserve the rotating rear assembly while reducing the level of the engaged teeth.
+- The lower note changed into a sustained vowel on release in the control. Compare T04 B at 1 and 3 seconds with T12 A around 0.6, 1.4, 2.7 and 5 seconds. Give coast and free revs different physical inputs. Keep the air and road sound continuous through pedal changes. Compare the timing and depth of the cuts against synchronized telemetry.
+- Give successive stationary jabs a shared pressure history. Store the remaining pressure after the pedal closes. Keep a strong early intake sound on a fresh jab and let the wall return depend on load and the distance to the current surface. Check one open pit, one covered bay and a moving car on the same pedal schedule.
+- R88 and R89 explored a softer cover and returning load. Both still have an intrusive high register. R90 and R91 recover the earlier full-load voice. R91 separates the driven pair from the rear axle. The first 1.3 seconds of the acceleration comparison are still too dark. The median 1.5–2.2 kHz band is about 9 dB farther down relative to whole-clip power than in the measured reference. The 120–250 Hz band is about 8 dB higher. These figures are relative spectral differences, not EQ instructions for every camera.
+
+The AU26 audio remains outside the repository and the game. Only timing and spectrum measurements informed the experiments. No generated study is used as an in-game sample. Performance, a fresh blind comparison and native listening on the target hardware are still required before a new release.

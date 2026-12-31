@@ -197,3 +197,95 @@ OpenAI Sound, 7.5 seconds. WAV SHA-256 `b355d2b9c242cbee711b6a1f5692e4623fa58494
 A single continuous mechanical sound effect, live dry racing gearbox on a high speed test stand, contact microphone bolted to its case. For the full seven seconds a closely meshed straight-cut gear pair runs at very high speed under load, with a fine high-frequency tooth whine that climbs slowly above a rough end-bearing hiss and a vibrating coarse undertone. At about three seconds the torque briefly eases for one lightning-fast gear change. The case ticks once, almost buried in the running sound. The whir dips slightly in pitch and continues rising immediately. Never stops. Abrasive, up close, restrained and industrial. No people or voices, no music, no melody, no room echo, no vehicle pass or engine exhaust, no score or sci-fi effect.
 
 This take maintains a continuous bearing noise. Its persistent high ring nearly masks the change. The principal narrow peaks stay near 1.33, 2.66 and 3.98 kHz in half-second windows. The low background is close to 59 Hz. Reject the pitch trajectory and the fixed level of the whine. Keep the idea of a quieter continuous bed underneath an interruption. Use the measured shaft rates for motion and retest the resulting dips under load. No generated audio enters the game assets.
+
+## Further onboard sound effects · 31 December 2026
+
+These OpenAI Sound studies are private listening references. The game uses the procedural engine and cleared recordings. The file names below identify the source experiments.
+
+### The covered onboard
+
+OpenAI Sound · `music-8s-f6b9c73f01e1.wav` · SHA-256 `e7e93d8b02c436a0a4f6e6c68300bc01c399ba78ff56de7c4b132379319b297b`
+
+Single uninterrupted dry onboard mechanical sound effect. A close chassis microphone under the carbon roll hoop of a current hybrid open-wheel race car at speed. Six very small cylinders at very high revs, a tight bright sawing metallic buzz, intricate and ragged like tearing cloth, layered over a throaty vibrating engine roar and a close compressed air whir. Already around 10000 rpm at the start. Accelerates hard in one gear for two seconds. A very small step down in pitch and a muted tick during one nearly seamless upshift. It pulls upwards again for two seconds. Then a sharp throttle lift at 5 seconds with the engine still spinning very fast, snarling on overrun for the remaining three seconds. A fixed perspective inside the car. No fade, no drive-by, no external exhaust, no voices, no radio, no music or musical tones.
+
+Use only the relative texture as a listening check. Preserve the measured rate of load change.
+
+### Carbon enclosure
+
+OpenAI Sound · `music-7s-c0bfcbcee122.wav` · SHA-256 `51051b32f82383dfbcb67bc0d34c9aabe8eed0a5243ff90e9fe2627343c2c66f`
+
+One isolated motorsport mechanical sound effect for reference. Inside a low carbon racing tub, very close, a small pressurized turbo intake bypass snaps shut then flutters with a ragged low granular hiss. A tiny one eighth second intake cough at one second, a second even smaller one at two seconds, followed at four seconds by a single longer 0.45 second chattering lift after much greater boost. Extremely short, dry, broken noisy discharges, different lengths and uneven stuttering texture. The sound lives underneath the dashboard. Quiet irregular vibration of composite bodywork for the entire seven seconds, like a microphone bolted to a hollow panel. Otherwise quiet. No engine notes or revving, no pneumatic impact wrench, no people or breath, no rain, no music, no echo or tail effect.
+
+Compare pressure changes above the helmet with the direct exhaust. Do not loop a steady breath under the pedals.
+
+### Open stand
+
+OpenAI Sound · `music-9s-dbd5fb704953.wav` · SHA-256 `093fe444515e5ac5a772a5b4cbf9070b5d646714c63d0d1641e8de6ca63b21c8`
+
+Field recording, dry sound effects only. Listen from an empty outdoor concrete grandstand beside a long sweeping racing circuit corner. A single modern turbocharged six cylinder hybrid racing car approaches on the far left, lifts sharply, runs through two irregular gritty downshifts with turbo chirr, then loads up and accelerates away around the right hand bend. A deep, uneven, coarse rasp that changes between intake and tailpipe as it passes, fluttering hard against the nearby short concrete wall, with rolling tyre contact and a thin air wake. Natural changing loudness, light outdoor air before and after, unprocessed documentary microphone. No music, voice, commentary, people, horns, sirens, other vehicles or artificial stingers.
+
+Keep the audience and the room separate from the engine. The stand must stay behind as the car moves.
+
+### Combustion pulse
+
+OpenAI Sound · `music-11s-7f47d3fd82ef.wav` · SHA-256 `33e3e15012c2e1370b9517ee6dd90a5c3af943671dae61a61eed16bd6e07576e`
+
+Continuous original motorsports field-recording sound effect only, a lap heard from the little onboard broadcast microphone immediately behind the driver's helmet in a modern single-seat racing car. Rear-mounted compact 1.6 litre V6 turbo hybrid, under full torque. Hear very close, unevenly rasping exhaust pulses filtered by the intake and carbon seat, fine hard cam chatter, an abrasive rushing pressure wall, faint wind under the airbox. Start at 9000 RPM already on a straight, spin up rapidly past twelve thousand, a tiny quick upshift cut at 1.5 s with gearbox clack and only a small drop in pitch, longer pull on the next ratio, another shorter cut at 4 s, still constantly thrashing, run out high gear, abrupt throttle lift at 7 s and compressive growl with two uneven, very brief auto-blips while braking to 9 s, then dig in and accelerate again. One stationary mic bolted to the moving car, tight physical perspective, naturally saturated thin broadcast transients and broad engine tone. No music, talking, commentary, cheering, spectators, radio, tyres squealing, other cars, whooshes, outside pass-by or added effects.
+
+Use the car’s shaft speed to drive combustion. A generated lap has no synchronized telemetry.
+
+### Meshing gears
+
+OpenAI Sound · `music-7s-d61b7bc64d27.wav` · SHA-256 `447f12373f6a8907530abc03d8fd77c3aed8de7332ee486875d48e7db77b19c8`
+
+An original mechanical sound effect, extremely close to the transmission casing of a Formula race car driving, tiny straight-cut teeth spinning incredibly fast. A dense, fine-grained dry metallic ripping sound with an unmistakable high, narrow, rough gear whine that climbs steadily with speed. Begin already fast, one single sharp mechanical clack in the middle, the whine briefly drops a little in pitch and climbs again. A hint of violent vibration and grit. Sound from a contact microphone. Isolate the gear train. No bass rumbling, air or wind, no engine exhaust, no external pass-by, no echo, no other vehicles, no voices or music.
+
+Keep road speed independent of the selected gear.
+
+### Gear engagement
+
+OpenAI Sound · `music-6s-66d71fa9f5d5.wav` · SHA-256 `150483cd73a7851b8ddd3db32e792252575fcbe2040c06d8ca3c5b0877d79f42`
+
+A series of six isolated short mechanical impact sound effects from the sequential gearbox of an open wheel race car changing gear. A stuck-on microphone on carbon fibre, very close, captures the dry muted knock of the pneumatic gear actuator shifting into engagement as loaded dogs snap against the working face, followed by a tiny high hard tick. Each is less than one tenth of a second. Small brittle, taut, precise impacts of slightly different strength. Hear separate single knocks with silence between, clean studio Foley recording, no background engine, no ambient bed, no music or speech. The first two of the six have a heavier double contact with a short metallic scrape, the rest are progressively faster and lighter.
+
+The short metal events suggested activity around 435, 1085 and 2890 Hz. Treat those as hypotheses for a casing, not fixed tones for every engagement.
+
+### High inlet
+
+OpenAI Sound · `music-8s-e03b4a7bb5b6.wav` · SHA-256 `cc12f7e89e7a48653b3da642f8f6b736fb9600e51797089548d4ae4421f9108a`
+
+A single continuous nonmusical onboard motorsport recording from just over the driver's helmet, inches in front of the air intake in a 2026 hybrid V6 single seater at full speed. Close contact microphone inside the hollow carbon roll hoop. Isolate the compressed air induction sound, not the low engine note. For two seconds a thin, dry, fast turbulent suction grows in pitch and air flow with the motor, tense and bristling. Two very brief small hollow coughs as torque cuts momentarily during seamless shifts a second apart, breathy hard-edged rush resumes instantly and grows in pace. At five seconds the driver lifts and the intake air peels away in a short descending chirrup with a thin, spinning turbo whir on coast, decaying through the final two seconds. Authentic noisy on-car broadcast mic recording with a brittle 2 to 4 kilohertz edge. Only the physical sound of air and rotating machinery. No spectators, speech or music. No pass by, no distant Doppler.
+
+Reject the moving external viewpoint. Driver sound needs a stable source position on the car.
+
+### Duct noise
+
+OpenAI Sound · `music-6s-3956db2668c3.wav` · SHA-256 `cf9047c140729536ad7bd9e6ca0f0752f53a4849c5cc4fdf219c75820da343ff`
+
+Sound effect of compressed air roaring through a small aluminium pipe into a hollow carbon intake, recorded with a stationary close mic just at the mouth. ONLY a rough pressurised turbulent high hissing suction texture with a little bright, grainy whistle inside it. Constant steady pressure and constant volume for the whole take apart from two very short, slightly uneven hiccups when a small pneumatic gate snaps shut for a split second then immediately opens on full air pressure. Fine clattering vibration of the thin wall under the hiss. Dry, realistic, layered industrial foley recorded in isolation in an anechoic room. No engine. No motors. No music, voices, narration or beat. No pass by. No reverb.
+
+Broad casing peaks around 2.0 and 4.8 kHz. Check whether they obscure the throttle edge before using that colour.
+
+### Loaded change
+
+OpenAI Sound · `music-8s-3f81a9df38f2.wav` · SHA-256 `06cc9683317c4002969cf5c70992be842ba547cdfaff545d3660f3a8b98220a0`
+
+Original sound effect only, documentary racing sound. One continuous raw mono onboard recording from a contact microphone on the inside of a thin carbon race-car tub, mounted beside the driver's seat at the start of a straight. Four seconds of a close, high-revving turbocharged hybrid 1.6-litre V6 racing engine smoothly accelerating at full load through two distinct rapid sequential upshifts. At each change hear a barely perceptible engine cut with a short dry hollow metallic tick then the torque returns, slightly different each time. Driver lifts and the revs wind down under compression for the remaining seconds. The same mechanically linked rotating sound stays clearly audible and changes timbre under engine braking. A muted seat vibration, thin reduction gear hiss, small incidental sounds of the cockpit and broad airflow in the background. Tight interior capture. No passing cars, no perspective changes, no voices, no music or sound design sweetening, no dramatic whooshes.
+
+The intended shifts were absent. The fall from about 375 to 316 Hz suggested an envelope only. Reject as a timing reference.
+
+### Trailing throttle
+
+OpenAI Sound · `music-9s-c28b73db3aff.wav` · SHA-256 `40590053618aca3e4d68bf68b5ffd1e77bd1a6c16566d09173a42327b90cfc3f`
+
+Single-location sound effect recorded on a tiny protected mono camera mic inside the cockpit of a modern turbocharged V6 single-seater racing car, engine directly behind the mic. Onboard driving, crystal clear details. One continuous take while the driver abruptly lifts from eleven thousand rpm, brakes hard, snaps down three sequential gears with the motor still under strong back torque, then opens up exiting the bend. Very close dry metallic rasp of the valvetrain and sharp breathy harmonic hiss on the overrun, fluttering thumb-width interruptions and unequal ratchety transmission ticks under load. Mild broadband wind and rubber vibration behind that. No exterior pass, no fades, no orchestra, no music, no voices or scene changes. Field recording character, no cinematic effects.
+
+Time the decay against the measured crank and vehicle, not a fixed release sample.
+
+### A cut under power
+
+OpenAI Sound · `music-8s-f92da4c4a756.wav` · SHA-256 `7666d3cd000f92ec4c0a4b5fa7ce9cebcfc89a6235bb572a5e98140646e51c4a`
+
+Single non-musical racing mechanical sound effect. A small, slightly overloaded onboard camera microphone fixed to an open cockpit, very close to the inlet of a flat-out turbo hybrid V6 single-seater as it pulls through three short gears. It is already fast at the start. Strongly pulsing bright, gritty induction at 11200 to 12700 rpm. Two quick upshifts at 1.4 seconds and 3.6 seconds, each goes from a pinched hard rasp through a very short, distinct hollow air gulp in the torque cut back onto the power at a lower pitch. The car remains fast as the driver lifts abruptly for a sweeping bend at 5.8 seconds and coasts. Listen for the continuous fine mechanical shimmer and rushing air over the microphone beneath the gear changes, broken high-pressure spits and rattling body panels on lift. Narrow and slightly congested documentary mono. No pass by, no idling, no cinematic effects, no crowd, no speech or radio, no music or melody, no artificial beeps.
+
+This take sounds like a rattling idle with two handling knocks. Reject it as a high-load or shift reference.
