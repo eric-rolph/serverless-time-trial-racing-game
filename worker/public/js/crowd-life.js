@@ -6693,7 +6693,17 @@ export class CrowdLife {
           continue;
         }
         a.lodAcc += dt;
-        if (!a.inView && a.posed && !attached && !security && a.dist > 12) continue;
+        if (!a.inView && a.posed && !attached && !security && a.dist > 12) {
+          // A responder can walk in and out of the picture while
+          // carrying something. Keep the stride on its way, including
+          // the final settling step. A parked responder needs no work.
+          if (!a.cast) continue;
+          const g = a.tread;
+          if (!g.going && g.U[0] < 0 && g.U[1] < 0 && g.x === a.x && g.z === a.z && g.yaw === a.yaw) {
+            a.lodAcc = 0;
+            continue;
+          }
+        }
         if (a.dist > 70 && a.posed && !security && ((i & 1) !== lodFrame)) continue;
         this._evalPose(a, a.lodAcc);
         a.lodAcc = 0;

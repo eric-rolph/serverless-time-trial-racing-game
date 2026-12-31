@@ -59,6 +59,40 @@ describe("how people walk", () => {
       expect(r.most).toBeLessThan(0.03); expect(r.slides.at(-1)).toBeLessThan(0.055); expect(r.joints).toEqual([]);
     }
   });
+  it.each([30, 60, 120])("runs into a sideways carry without dragging the supporting foot at %i Hz", hz => {
+    const path = new URL("../../assets/tracks/club/track.bin", import.meta.url);
+    const track = m.parseTrack(Uint8Array.from(readFileSync(path)).buffer);
+    const rig = makeRig(m, { track, layout: m.buildWorldLayout(track), seed: 5 });
+    const feet = new Feet(), under = (x, z) => rig.rd.ground(x, z);
+    let last, samples = 0, steps = 0, slip = 0, low = Infinity, fastest = 0;
+    measure(rig, 6, { kind: { ...crashKind(6), fps: hz }, seconds: 26, every: 99, each(t, dt) {
+      if (t < 19) return;
+      const c = rig.rd.crew.find(p => p.phase && p.job === 2 && p.h > 255);
+      if (!c) return;
+      const a = rig.cl._actors[c.h & 255];
+      if (a.gen !== c.h >>> 8 || !a.posed || !a.shown || a.zeroed) return;
+      const g = a.tread;
+      feet.look(F, a, under, dt, step => {
+        if (step.time <= .06) return;
+        steps++;
+        slip = Math.max(slip, step.slide);
+      });
+      low = Math.min(low, feet.left, feet.right);
+      // A fully extended leg used to lock, then fold at the safety
+      // limit of 30 rad/s. Check consecutive airborne samples only.
+      if (last && g.v > 4.3) for (let i = 0; i < 2; i++) {
+        if (g.U[i] <= 0 || last.air[i] <= 0) continue;
+        fastest = Math.max(fastest, Math.abs(g.leg[6*i+3] - last.angle[i]) / dt);
+        samples++;
+      }
+      last = { air: [...g.U], angle: [g.leg[3], g.leg[9]] };
+    } });
+    expect(samples).toBeGreaterThan(20);
+    expect(steps).toBeGreaterThan(6);
+    expect(low).toBeGreaterThan(-.01);
+    expect(slip).toBeLessThan(.03);
+    expect(fastest).toBeLessThan(25);
+  }, 120_000);
   it("both soles follow a slope with waves in it", () => {
     hill = 0.13; // with the waves up to 19 in 100
     for (const dir of [0.4, Math.PI]) {
