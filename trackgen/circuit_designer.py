@@ -39,54 +39,53 @@ START_CLEAR = 58.0     # no other leg closer than this to the start straight's c
 
 # length: metres of lap. main, st2, st3: metres of straight road between the corners at their ends (st3 None:
 # two straights). ess: radius of the first of a run of linked bends. wind: share of the longer links that bend.
-# laps: the stories this character tells (see _story). vmean: km/h of a good lap. fold: how compact the map is.
-# climb: gradient of the hills a driver should remember, against: chance of a corner that leans the wrong way,
-# hills: how many of them, grade: the steepest allowed. cross: crossfall of the straights. answer: chance of a
-# second stop soon after the first without the seed asking for it.
+# acts: what can happen between one named straight and the next, long acts and short ones; plan: which of them a
+# lap has, in any order. Each starts with the stop at the end of a straight and leads to the corner before the
+# next one (see _story). opener: chance of a fast first corner before the first stop. fold: how compact the map
+# is. climb: gradient of the hills a driver should remember, against: chance of a corner that leans the wrong
+# way, hills: how many small ones there may be besides the one large shape, grade: the steepest allowed.
+# cross: crossfall of the straights. answer: chance of a second stop soon after the first without the seed
+# asking for it.
 _STOP = "hairpin|tight|chicane"
 CHARACTERS = {
     "power": dict(
-        length=(4500, 5200), main=(900, 1250), st2=(620, 900), st3=(430, 640), ess=(95, 170), wind=.12, fold=(.10, .30), answer=.45,
-        laps=(("=main", _STOP, "=link", "sweep", "=link", "decider", "=st2", "tight|hairpin", "=link", "loaded|esses|sweeps", "=link", "decider",
-               "=st3", "chicane", "=link", "medium?", "=link", "sweep?", "=link", "decider"),
-              ("=main", "chicane|tight", "=run", "sweep", "=link", "decider", "=st2", "hairpin", "=link", "medium", "=link", "sweeps?", "=link", "decider",
-               "=st3", "chicane|tight", "=link", "sweep", "=link", "loaded?", "=link", "decider")),
-        width=13.4, bank=.055, against=0.3, relief=(14, 24), grade=.095, climb=.070, hills=3, wave=(620, 900), cross=.020),
+        length=(4500, 5200), main=(900, 1250), st2=(620, 900), st3=(430, 640), ess=(95, 170), wind=.12, fold=(.10, .32), answer=.70, opener=.45,
+        long=("tight|hairpin =link loaded|esses =link medium?", "hairpin =link medium =link sweeps", "chicane|tight =run loaded =link sweep?", "tight =link sweep =run hairpin|tight",
+              "chicane =link sweeps =link loaded?"),
+        short=("chicane =link sweep", "tight|hairpin =link sweep", "chicane|tight =run sweep", "hairpin =link medium?", _STOP), plan=("long", "short", "short"),
+        width=13.4, bank=.055, against=0.3, relief=(17, 40), grade=.095, climb=.070, hills=1, wave=(620, 900), cross=.020),
     "technical": dict(
-        length=(3900, 4700), main=(560, 780), st2=(300, 430), st3=(230, 330), ess=(55, 95), wind=.30, fold=(.12, .32), answer=0,
-        laps=(("=main", "tight|hairpin", "=link", "complex", "=link", "hairpin|tight", "=st2", "esses", "=link", "medium", "=link", "double|loaded", "=link", "decider",
-               "=st3", "chicane", "=link", "complex", "=link", "decider"),
-              ("=main", "chicane|tight", "=link", "medium", "=link", "double", "=link", "esses?", "=link", "decider", "=st2", "hairpin", "=link", "complex", "=link", "tight",
-               "=st3", "medium", "=link", "sweep?", "=link", "complex", "=link", "decider")),
-        width=12.2, bank=.06, against=0.7, relief=(18, 30), grade=.115, climb=.090, hills=4, wave=(440, 680), cross=.022),
+        length=(3900, 4700), main=(560, 780), st2=(300, 430), st3=(230, 330), ess=(55, 95), wind=.30, fold=(.14, .36), answer=0, opener=.30,
+        long=("hairpin|tight =link esses =link medium =link double|loaded", "chicane|tight =link medium =link double =link esses?", "tight =link falloff =link complex",
+              "medium =link double|loaded =link tight =link sweep?", "tight|hairpin =link complex =link hairpin|tight"),
+        short=("chicane =link complex", "hairpin =link falloff", "tight|hairpin =link complex", "medium =link hairpin|tight", "chicane|tight =link esses"), plan=("long", "short", "short"),
+        width=12.2, bank=.06, against=0.8, relief=(24, 46), grade=.115, climb=.090, hills=2, wave=(440, 680), cross=.022),
     "flowing": dict(
-        length=(4400, 5200), main=(620, 880), st2=(460, 660), st3=None, ess=(70, 125), wind=.25, fold=(.12, .32), answer=0,
-        laps=(("=main", "tight|medium", "=link", "esses", "=link", "sweep", "=link", "loaded", "=run", "hairpin|tight", "=link", "decider",
-               "=st2", "sweeps", "=link", "chicane|tight", "=link", "medium", "=link", "decider"),
-              ("=main", "tight", "=run", "sweep", "=link", "loaded", "=link", "esses", "=link", "decider", "=st2", "hairpin|chicane", "=link", "sweep", "=run", "medium",
-               "=link", "sweeps?", "=link", "decider")),
-        width=13.0, bank=.07, against=0.4, relief=(24, 38), grade=.115, climb=.095, hills=4, wave=(560, 820), cross=.022),
+        length=(4400, 5200), main=(620, 880), st2=(460, 660), st3=None, ess=(70, 125), wind=.25, fold=(.12, .34), answer=0, opener=.60,
+        long=("tight|medium =link esses =link sweep =link loaded =run hairpin|tight", "tight =run sweep =link loaded =link esses", "medium|chicane =link esses =link loaded =link tight",
+              "hairpin|tight =link sweeps =link esses =link medium =link loaded?"),
+        short=("chicane|tight =link sweeps =link medium", "hairpin|chicane =link sweep =run medium =link sweeps?", "tight =link sweep =link double", "medium =run sweep =link tight"),
+        plan=("long", "short"),
+        width=13.0, bank=.07, against=0.4, relief=(26, 46), grade=.115, climb=.095, hills=2, wave=(560, 820), cross=.022),
     "stadium": dict(
-        length=(4100, 5000), main=(760, 1150), st2=(380, 560), st3=(370, 500), ess=(70, 120), wind=.12, fold=(.12, .34), answer=.3,
-        laps=(("=main", "hairpin|tight", "=st3", "tight|hairpin", "=link", "sweep", "=link", "decider", "=st2", "tight|chicane", "=link", "complex", "=link", "hairpin",
-               "=link", "loaded", "=link", "decider"),
-              ("=main", "tight|chicane", "=link", "loaded", "=link", "medium", "=st3", "hairpin", "=link", "sweeps|esses", "=link", "decider", "=st2", "tight", "=link",
-               "complex", "=link", "decider")),
-        width=13.6, bank=.055, against=0.3, relief=(8, 14), grade=.070, climb=.050, hills=2, wave=(520, 760), cross=.020),
+        length=(4100, 5000), main=(760, 1150), st2=(380, 560), st3=(370, 500), ess=(70, 120), wind=.12, fold=(.14, .36), answer=.70, opener=.20,
+        long=("tight|chicane =link complex =link hairpin =link loaded", "tight|chicane =link loaded =link medium =link hairpin?", "hairpin =link sweeps|esses =link complex",
+              "tight =link complex =link loaded"),
+        short=("hairpin|tight", "tight|hairpin =link sweep", "tight =link complex", "chicane =link medium", "hairpin =link sweeps|esses"), plan=("long", "short", "short"),
+        width=13.6, bank=.055, against=0.3, relief=(9, 24), grade=.070, climb=.050, hills=1, wave=(520, 760), cross=.020),
     "mountain": dict(
-        length=(3900, 4800), main=(560, 760), st2=(470, 660), st3=None, ess=(60, 110), wind=.35, fold=(.10, .30), answer=0,
-        laps=(("=main", "tight", "=link", "sweep", "=link", "medium", "=link", "flick|esses", "=link", "decider", "=st2", "hairpin", "=link", "loaded", "=link", "medium",
-               "=link", "complex?", "=link", "decider"),
-              ("=main", "hairpin|tight", "=run", "sweep", "=link", "loaded|double", "=link", "esses|flick", "=link", "tight", "=st2", "medium", "=link", "sweep", "=link",
-               "complex", "=link", "decider")),
-        width=11.9, bank=.07, against=0.7, relief=(34, 50), grade=.130, climb=.110, hills=5, wave=(760, 1150), cross=.025),
+        length=(3900, 4800), main=(560, 760), st2=(470, 660), st3=None, ess=(60, 110), wind=.35, fold=(.12, .34), answer=0, opener=.55,
+        long=("tight =link sweep =link medium =link flick|esses =link tight?", "hairpin|tight =run sweep =link loaded|double =link esses|flick", "medium =link falloff =link sweep =link esses =link hairpin?",
+              "tight =link esses =link loaded =link flick"),
+        short=("hairpin =link loaded =link medium =link complex?", "medium =link sweep =link complex", "hairpin|tight =link falloff =link sweep", "tight =link flick =link loaded?"),
+        plan=("long", "short"),
+        width=11.9, bank=.07, against=0.8, relief=(34, 54), grade=.130, climb=.110, hills=2, wave=(760, 1150), cross=.025),
     "street": dict(
-        length=(3500, 4500), main=(760, 1050), st2=(320, 480), st3=(260, 380), ess=(60, 100), wind=.10, fold=(.08, .30), answer=.2,
-        laps=(("=main", "square", "=block", "square", "=st2", "chicane", "=link", "square", "=block", "square|hairpin", "=block", "sweep", "=link", "square",
-               "=st3", "hairpin|square", "=link", "medium?", "=link", "decider"),
-              ("=main", "chicane|square", "=block", "square", "=block", "hairpin", "=st2", "square", "=link", "sweeps|esses", "=link", "square", "=st3", "square",
-               "=block", "square", "=link", "decider")),
-        width=11.8, bank=.02, against=0.5, relief=(4, 7), grade=.045, climb=0, hills=0, wave=(560, 820), cross=.018),
+        length=(3500, 4500), main=(760, 1050), st2=(320, 480), st3=(260, 380), ess=(60, 100), wind=.10, fold=(.08, .32), answer=.2, opener=0,
+        long=("chicane =link square =block square|hairpin =block sweep =link square", "square =link sweeps|esses =link square =block square?", "square =block hairpin =link square =link sweep",
+              "hairpin =block square =link chicane =link square"),
+        short=("square =block square", "hairpin|square =link medium?", "chicane|square =block square =block hairpin", "square =block square =link sweep"), plan=("long", "short", "short"),
+        width=11.8, bank=.02, against=0, relief=(4, 8), grade=.045, climb=0, hills=0, wave=(560, 820), cross=.018),
 }
 NAMES = list(CHARACTERS)
 BIOMES = ("alpine", "eifel", "moab")
@@ -128,7 +127,7 @@ def signature_for(seed: int, name: str):
     """The two principles this seed is built around. The first is never the neighbour's, and a second
     one from the plan's list is neither neighbour's first: two seeds in a row never share both."""
     first = PLAN_MARKS[_slot(seed, len(PLAN_MARKS), 0x51C)]
-    if CHARACTERS[name]["hills"] >= 3:
+    if CHARACTERS[name]["climb"] >= .07:
         return first, LAND_MARKS[_slot(seed, len(LAND_MARKS), 0x1A9D)]
     taken = {first, PLAN_MARKS[_slot(seed - 1, len(PLAN_MARKS), 0x51C)], PLAN_MARKS[_slot(seed + 1, len(PLAN_MARKS), 0x51C)]}
     rest = [p for p in PLAN_MARKS if p not in taken]
@@ -320,7 +319,7 @@ def _piece(rng, name, C, taste):
     if name == "hairpin":
         return [_v(138, 164, (22, 29), "hairpin")]
     if name == "tight":
-        return [_v(74, 112, (26, 40), kind=pick("single", "single", "tightening"))]
+        return [_v(74, 112, (26, 40), kind=pick("single", "opening", "tightening"))]
     if name == "square":                                    # a street corner
         return [_v(82, 97, (25, 38))]
     if name == "chicane":
@@ -331,39 +330,56 @@ def _piece(rng, name, C, taste):
     if name == "esses":                                     # each exit places the car for the next, and no two bends are alike
         m = int(rng.integers(3, 6)) + ("rhythm" in taste["marks"]); r = rng.uniform(*C["ess"]); trend = rng.uniform(.80, 1.28); out = []
         for i in range(m):
-            lo, hi = (24, 46) if i in (0, m - 1) else (38, 74)
+            lo, hi = (28, 60) if i in (0, m - 1) else (46, 88)
             out.append(_v(lo, hi, (.9 * r * trend ** i, 1.1 * r * trend ** i), "ess", s=1 - 2 * (i % 2)))
         return out
     if name == "sweep":
-        return [_v(26, 66, (110, 240), "sweep")]
+        return [_v(30, 78, (105, 230), "sweep", pick("single", "opening"))]
     if name == "sweeps":                                    # the road swings one way and back, both bends nearly flat out
-        return [_v(26, 58, (105, 215), "sweep", gap="link"), _v(26, 58, (105, 215), "sweep", s=-1)]
+        return [_v(28, 66, (105, 205), "sweep", gap="link"), _v(28, 66, (105, 205), "sweep", s=-1)]
     if name == "loaded":                                    # the corner everybody talks about: 300 to 650 m under load
         return [_v(105, 164, (62, 92), "bowl") if C is CHARACTERS["stadium"] else _v(105, 164, (95, 165), "lobe", taste["lobe"])]
     if name == "medium":
-        return [_v(40, 88, (38, 84), kind=pick("single", "single", "opening", "tightening"))]
+        return [_v(56, 112, (36, 80), kind=pick("single", "opening", "opening", "tightening"))]
+    if name == "opener":                                    # a fast first corner; the grid stays 15 m wide through it
+        return [_v(48, 92, (80, 150), "opener", kind=pick("single", "opening"))]
+    if name == "falloff":                                   # a slow corner, and at once a second that leans the wrong way
+        s = pick(1, 1, -1)
+        return [_v(62, 100, (24, 34)), _v(56, 104, (33, 48), "odd", s=s)]
     if name == "double":
         return [_v(135, 160, (40, 62), kind=taste["double"])]
     if name == "complex":                                   # a chain of medium corners
         signs = pick((1, 1), (1, -1), (1, 1, -1), (1, -1, 1), (1, -1, -1))
-        return [_v(40, 86, (34, 72), kind=pick("single", "single", "opening", "tightening"), s=x, gap="link") for x in signs[:-1]] + [_v(40, 86, (34, 72), s=signs[-1])]
+        return [_v(52, 104, (34, 68), kind=pick("single", "opening", "opening", "tightening"), s=x, gap="link") for x in signs[:-1]] + [_v(52, 104, (34, 68), s=signs[-1])]
     if name == "decider":                                   # the exit onto a straight: opening, so the throttle goes down early or too early
-        return [_v(54, 104, (44, 90), kind=pick("opening", "opening", "single"))]
+        return [_v(60, 124, (42, 88), kind=pick("opening", "opening", "opening", "single"))]
     raise ValueError(name)
 
 
 def _story(rng, C, taste):
     """The lap as corners in driving order from the first one after the start straight: (corners, what
     follows each: a named gap). The seed's principles choose among the alternatives and add what is missing."""
-    lap = list(C["laps"][int(rng.integers(len(C["laps"])))]); marks = taste["marks"]; told = []
-    stops = ("hairpin", "tight", "square", "chicane")
+    marks = taste["marks"]; told = []; stops = {"hairpin", "tight", "square", "chicane"}; pools = {x: [a.split() for a in C[x]] for x in ("long", "short")}
+    acts = []
+    for x in rng.permutation(C["plan"]):                    # acts in any order, none of them twice
+        acts.append(pools[x].pop(int(rng.integers(len(pools[x])))))
     for want, piece in (("rhythm", "esses"), ("great", "loaded")):
-        if want in marks and not any(piece in t.rstrip("?").split("|") for t in lap):
-            at = lap.index("decider"); lap[at:at] = [piece, "=link"]
-    if "answer" in marks or rng.uniform() < C["answer"]:    # a second stop 5 to 12 s after the first, each after a real straight
-        at = next(i for i, t in enumerate(lap) if t[0] != "=" and set(t.split("|")) & set(stops))
-        if not (lap[at + 1] in ("=st3", "=st2") and set(lap[at + 2].split("|")) & set(stops)):
-            lap[at + 1:at + 1] = ["=answer", "tight|hairpin" if C is not CHARACTERS["street"] else "square"]
+        if want in marks and not any(piece in t.rstrip("?").split("|") for a in acts for t in a):
+            acts[int(rng.integers(len(acts)))] += ["=link", piece]
+    if rng.uniform() < .6 * C["against"] and not any("falloff" in a for a in acts):
+        soft = [(a, i) for a in acts for i, t in enumerate(a) if t.rstrip("?") in ("medium", "complex", "square")]
+        if soft:                                            # a slow corner and one behind it that leans the wrong way
+            a, i = soft[int(rng.integers(len(soft)))]; a[i] = "falloff"
+    if rng.uniform() < C["opener"]:
+        acts[0] = ["opener", "=link" if rng.uniform() < .5 else "=run"] + acts[0]
+    later = [g for g in ("=st2", "=st3") if C[g[1:]]]; lap = []
+    for gap, act in zip(["=main"] + [later[int(x)] for x in rng.permutation(len(later))], acts):
+        lap += [gap, *act]
+        if act[-1] not in ("hairpin|tight", "tight", "medium") or rng.uniform() < .6:      # else that corner leads onto the straight itself
+            lap += ["=link", "decider"]
+    if taste["pair"]:                                       # a second stop 5 to 12 s after the first, each after a real straight
+        at = next(i for i, t in enumerate(lap) if t[0] != "=" and set(t.rstrip("?").split("|")) & stops)
+        lap[at + 1:at + 1] = ["=answer", "tight|hairpin" if C is not CHARACTERS["street"] else "square"]
     k = 0
     while k < len(lap):
         t = lap[k]; k += 1
@@ -690,9 +706,11 @@ def _band(x, lo, hi, soft):
 
 
 def _clearance(p, ds, skip=100.):
+    """Smallest distance to another leg, and how much of the lap has one beside it within 120 m."""
     n = len(p); a = np.arange(0, n, 2); d = (p[a, None, 0] - p[None, :, 0]) ** 2 + (p[a, None, 1] - p[None, :, 1]) ** 2
-    i = np.abs(a[:, None] - np.arange(n)[None]); d[np.minimum(i, n - i) * ds < skip] = 1e9
-    return math.sqrt(float(d.min()))
+    i = np.abs(a[:, None] - np.arange(n)[None]); i = np.minimum(i, n - i) * ds; d[i < skip] = 1e9; near = math.sqrt(float(d.min()))
+    d[i < 300] = 1e9
+    return near, float((d.min(1) < 120 ** 2).mean())
 
 
 def _start(p, sec, L):
@@ -724,12 +742,12 @@ def candidate(rng, C, taste):
     p, sec, t1, run, first, s0 = _start(p, sec, L)
     if run < 2 * START_HALF + 100 or first < 250:
         return None, "main straight too short"
-    if t1["deg"] < 45 or t1["r"] > 68:
-        return None, "turn 1 is no braking corner"
+    if t1["deg"] < 45 or t1["r"] > 68 and t1["tag"] != "opener":
+        return None, "turn 1 is no real corner"
     q, _ = resample(p, 5.0, s0); ds = L / len(q); n = len(q)
     if np.hypot(*(q - q.mean(0)).T).max() > SPREAD:        # the land around it would need too many triangles
         return None, "too spread out"
-    clr = _clearance(q, ds)
+    clr, legs = _clearance(q, ds)
     if clr < LEG_GAP + .5:
         return None, "legs too close"
     s = np.arange(n) * ds; far = (s > first + 60) & (s < L - (run - first) - 60)
@@ -746,7 +764,7 @@ def candidate(rng, C, taste):
     z = passing_zones(braking_zones(v, b, k, ds), sec, L, ds, s0)
     if len(z) < 2:
         return None, "one overtaking spot only"
-    c["score"], c["info"] = _score(sec, L, lap, clr, q, run, z, taste)
+    c["score"], c["info"] = _score(sec, L, lap, clr, legs, q, run, z, taste)
     return c, None
 
 
@@ -765,31 +783,34 @@ def _hull(q):
     return float((d < 14).mean()), float(d[0])
 
 
-def _score(sec, L, lap, clr, q, run, z, taste):
+def _score(sec, L, lap, clr, legs, q, run, z, taste):
     """How the map looks, and whether it is the kind of map this seed likes: cheap enough for every
     candidate. ranked() lets the best ones be driven, and the driven lap is what counts."""
     cs = [s for s in sec if s["dir"]]; n = len(cs); fold = 2 * math.pi * abs(_area2(q)) / L ** 2; hull, depth = _hull(q)
     flip = float(np.mean([cs[i]["dir"] != cs[i - 1]["dir"] for i in range(n)]))
     e = np.linalg.eigvalsh(np.cov(q.T)); slim = .5 * math.log(e[1] / e[0])
-    s = 1.0 * (taste["inner"] and depth > 35) - 2.2 * _band(hull, 0, .50, .15) - 1.0 * _band(clr, 50, 1e9, 12)
-    s -= 1.6 * min(abs(fold - taste["fold"]) / .08, 2.) + 1.8 * min(abs(slim - taste["slim"]), 1.)
-    return s, dict(zones=len(z), corners=n, fold=round(fold, 3), hull=round(hull, 2), flip=round(flip, 2), main=round(run, 1), lap=round(lap, 1), clearance=round(clr, 1))
+    s = .6 * (taste["inner"] and depth > 35) - 1.6 * _band(hull, .30, .58, .15) - 1.0 * _band(clr, 50, 1e9, 12)
+    s -= 1.6 * min(abs(fold - taste["fold"]) / .07, 3.5) + 1.8 * min(abs(slim - taste["slim"]) / .5, 1.) + 1.4 * min(abs(legs - taste["legs"]) / .15, 2.)
+    return s, dict(zones=len(z), corners=n, fold=round(fold, 3), slim=round(slim, 2), legs=round(legs, 2), hull=round(hull, 2), flip=round(flip, 2), main=round(run, 1), lap=round(lap, 1), clearance=round(clr, 1))
 
 
 def taste_for(seed: int, variant: int, name: str):
-    """What this seed likes, so that neighbours do not all pick one ideal: the outline, the shape of
-    its long corners, and the two principles the lap is built around."""
+    """What this seed likes, so that neighbours do not all pick one ideal: the outline, the shape of its
+    long corners, a pass and an answer, and the two principles the lap is built around."""
     C = CHARACTERS[name]; r = stream(seed, variant, 5)
-    taste = dict(inner=bool(r.uniform() < .55), fold=r.uniform(*C["fold"]), slim=r.uniform(.05, 1.15), marks=signature_for(seed, name))
+    taste = dict(inner=bool(r.uniform() < .55), fold=r.uniform(*C["fold"]), slim=r.uniform(.15, 1.5), marks=signature_for(seed, name))
+    taste["legs"] = max(0., r.uniform(-.10, .45))         # some laps are folded, so that two roads run side by side
+    taste["pair"] = "answer" in taste["marks"] or bool(r.uniform() < C["answer"])
     taste["lobe"] = ("single", "opening", "tightening", "double", "late_double")[int(r.integers(5))]
     taste["double"] = ("double", *ASYMMETRIC)[int(r.integers(3))]
     return taste
 
 
 MARK = 5.           # points of the driven lap that a principle of the seed's signature is worth when the lap has it
+PAIR = 9.           # the same for a pass and an answer, where the seed wants one
 
 
-def ranked(seed: int, variant: int, name: str, batch: int, want=90, tries=2400, keep=6, driven=30):
+def ranked(seed: int, variant: int, name: str, batch: int, want=90, tries=2400, keep=7, driven=50):
     """Best candidates of one deterministic batch, best first."""
     C = CHARACTERS[name]; ok, why = [], {}; taste = taste_for(seed, variant, name)
     for t in range(tries):
@@ -806,7 +827,7 @@ def ranked(seed: int, variant: int, name: str, batch: int, want=90, tries=2400, 
         cs = [dict(o, i0=int(round((o["s0"] - c["s0"]) % L / L * n)) % n, i1=int(round((o["s1"] - c["s0"]) % L / L * n)) % n, type=_kind(o)) for o in c["sec"] if o["dir"]]
         m = Q.measure(c["q"], np.zeros(n), np.full(n, C["width"]), cs); c["drive"], c["parts"] = Q.score(m, name, hills=False)
         c["marks"] = sorted(Q.principles(m) & set(taste["marks"]))
-        c["total"] = round(c["drive"] + LOOKS * c["score"] + MARK * len(c["marks"]), 6)
+        c["total"] = round(c["drive"] + LOOKS * c["score"] + MARK * len(c["marks"]) + PAIR * (taste["pair"] and m["pairs"] > 0), 6)
     ok.sort(key=lambda c: (-c["total"], c["try"]))
     return ok[:keep], dict(tried=t + 1 if tries else 0, valid=valid, reject=why)
 
@@ -859,13 +880,14 @@ def finish(c, seed: int, variant: int, name: str):
         ends = [x for x in sec if x["dir"] and x["deg"] >= 75 and 24 < x["r"] < 60 and any(0 <= (x["s0"] + 30 - e[0] * ds) % L < e[1] * ds + 90 for e in pz)]
         steep = max(ends, key=lambda x: x["deg"] * x["r"], default=None)
     bank = np.full(n, min(.03, C["bank"])); against = rng.uniform() < C["against"]
-    odd = [s for s in sec if s["dir"] and s["tag"] == "" and s is not steep and 35 < s["deg"] < 110 and 32 < s["r"] < 120 and 250 < s["s0"] < L - 250
-           and v[int(s["s0"] / ds) % n] < 34.7]                 # the rules: only where cars arrive at 125 km/h or less
-    odd = odd[int(rng.integers(len(odd)))] if against and odd else None
+    odd = [s for s in sec if s["dir"] and s["tag"] in ("", "odd") and s is not steep and 35 < s["deg"] < 115 and 28 < s["r"] < 120 and 250 < s["s0"] < L - 250
+           and v[(int(s["s0"] / ds) - np.arange(12)) % n].max() < 34.7]         # the rules: only where cars arrive at 125 km/h or less
+    made = [s for s in odd if s["tag"] == "odd"]                # the story asked for one
+    odd = made[0] if made else odd[int(rng.integers(len(odd)))] if against and odd else None
     for s in sec:
         if s["dir"]:
             great = s["tag"] in ("bowl", "lobe") or s["r"] >= 58 and s["deg"] > 95
-            g = -rng.uniform(.018, .030) if s is odd else rng.uniform(.070, .098) if great and name != "street" else rng.uniform(.4, 1.) * C["bank"]
+            g = -rng.uniform(.020, .032) if s is odd else rng.uniform(.070, .098) if great and name != "street" else rng.uniform(.4, 1.) * C["bank"]
             g = rng.uniform(.108, .122) if s is steep else g
             m = int(((s["s1"] - s["s0"]) % L) / ds); s["bank"] = round(float(g), 4)
             bank[(int(s["s0"] / ds) - 14 + np.arange(m + 28)) % n] = g

@@ -1,14 +1,15 @@
 #!/usr/bin/env python3
 """Circuit designer, part 2: the land (numpy only).
 
-`Land` is one height function for the whole site. It starts as seeded rolling hills, the road is
-laid over it as a smoothed profile, and every earthwork (the road's own cutting or embankment, the
+`Land` is one height function for the whole site. It starts as one large shape (a hillside, a ridge, a
+valley or a knoll) that carries most of the height, with a hill or two made for one place on the lap
+and small waves on top. The road is laid over it as a smoothed profile, and every earthwork (the road's own cutting or embankment, the
 paddock, camp terraces, spectator banks) is a limit on how far the hills may differ from a target
 height: nothing at the target, then a little more with every metre away from it. So a cutting
 exists only where the hill is in the way, side slopes stay walkable and there are no hard edges.
 
-`Mesh` turns that function into the terrain grid: 12.5 m cells split to 6.25 and 3.125 m where the
-land bends, joined without cracks, open where the road ribbon and its aprons already cover it.
+`Mesh` turns that function into the terrain grid: cells of 25 m far from the road, 12.5 m near it, split
+to 6.25 and 3.125 m where the land bends, joined without cracks, open where the road ribbon and its aprons already cover it.
 """
 from __future__ import annotations
 
@@ -25,10 +26,14 @@ VERGE = 1.0                                        # natural land lies this far 
 CELL = 12.5
 EDGE = 28.0                                        # plain this far inside the terrain's edge
 RIM = 118.0                                        # terrain ends this far outside maxR (quad: +120)
-CONE = .17                                         # hills fall to the plain at this slope at most
+CONE = .22                                         # hills fall to the plain at this slope at most
 SIDE_SLOPE = .32                                   # cuttings and embankments beside the road
-# The hills that make a principle of the seed's signature (circuit_designer.LAND_MARKS).
+# The large shape that makes a principle of the seed's signature (circuit_designer.LAND_MARKS), and the
+# places on the lap it can be laid through.
 MARK_SITES = dict(compression=("hollow",), crest=("brow",), falling=("downhill braking", "falling"), uphill=("uphill braking",), plunge=("plunge",))
+MARK_FORM = dict(compression="valley", crest="ridge", falling="slope", uphill="slope", plunge="slope")
+STEEP = .42                                        # share of the large shape's height in its steep piece
+FORMS = ("slope", "slope", "ridge", "valley", "knoll")
 PAD_SLOPE = .27
 
 
@@ -115,128 +120,152 @@ class Land:
             h = .55 * h + .75 * np.tanh(1.5 * h)
         return h
 
+    def _large(self, P):
+        """The shape most of the height comes from. Its axis d points up a slope and across a ridge or valley;
+        the two flanks have widths of their own, so a climb and the way down differ, and contours wave. Part of
+        the height is gained over a stretch four to six times as wide: a long drag with one steep piece in it."""
+        kind, p, d, w0, w1, height, wave, ph, tilt = self.form
+        r = P - p; v = r @ np.array([d[1], -d[0]]); u = r @ d + wave * (np.sin(v / 210. + ph) - math.sin(ph))
+        if kind == "slope":
+            h = .5 + .5 * (STEEP * np.tanh(2 * u / w0) + (1 - STEEP) * np.tanh(2 * u / w1))
+        else:
+            far = (v / (1.7 * max(w0, w1))) ** 2 if kind == "knoll" else 0; u = u / np.where(u < 0, w0, w1)
+            h = STEEP * np.exp(-u * u - far) + (1 - STEEP) * np.exp(-u * u / 16 - far / 4)
+            if kind == "valley":
+                h = 1 - h
+        return height * h + (P - self.c0) @ tilt
+
     def _spurs(self, P):
-        """Hills made for one place on the lap: a hillside with one steep, even face where the road
-        runs straight up or down it, or a brow across the road."""
+        """Small hills made for one place on the lap: a brow across the road, or (height < 0) a dip in it."""
         h = np.zeros(len(P))
-        for p, d, height, width, brow in self.spurs:
-            r = P - p; u, v = r @ d / width, r @ np.array([d[1], -d[0]])
-            if brow:
-                h += height * np.exp(-u * u - (v / 190.) ** 2)
-                continue
-            ramp = .11 * (np.logaddexp(0, (u + .5) / .11) - np.logaddexp(0, (u - .5) / .11))
-            h += height * ramp * np.exp(-(v / 270.) ** 2 - (np.maximum(u * width - width, 0) / 430.) ** 2)
+        for p, d, height, width in self.spurs:
+            r = P - p; h += height * np.exp(-(r @ d / width) ** 2 - (r @ np.array([d[1], -d[0]]) / 170.) ** 2)
         return h
 
     def _hill_sites(self, c, climb):
-        """Where a designer would want a hill: (kind, sample, spurs). Braking uphill or down a slope, a
-        climb out of a slow corner, a pair of bends that falls away, a hollow before a fast corner and
-        a brow that hides one. All on road that is close to straight and clear of the start area."""
+        """Where a designer would want a hill: (kind, sample, direction up along the road, width). Braking
+        uphill or down a slope, a pair of bends that falls away, a drop down a long straight, a dip before a
+        fast corner and a brow that hides one. All on road that is close to straight and clear of the start."""
         n, ds = self.n, self.ds; v = c["v"]; h = np.unwrap(np.arctan2(self.t[:, 1], self.t[:, 0])); out = []
 
-        def add(kind, spurs):
-            for i, up, height, width, brow in spurs:
-                j = (i + np.arange(-26, 27)) % n; turn = np.abs((h[j] - h[i % n] + math.pi) % (2 * math.pi) - math.pi)
-                if min(i % n, n - i % n) * ds < START_HALF + 85 + .5 * width or turn.max() > (1.5 if kind == "falling" else .8):
-                    return
-            i = spurs[-1][0] % n; out.append((kind, i, [(self.q[i % n], self.t[i % n] * up, height, width, brow) for i, up, height, width, brow in spurs]))
+        def add(kind, i, up, width):
+            i = int(i); j = (i + np.arange(-26, 27)) % n; turn = np.abs((h[j] - h[i % n] + math.pi) % (2 * math.pi) - math.pi)
+            if min(i % n, n - i % n) * ds >= START_HALF + 85 + .5 * width and turn.max() <= (1.5 if kind == "falling" else .8):
+                out.append((kind, i % n, up, width))
 
-        def face(i, up, width, share=1.):
-            return int(i), up, 1.12 * share * climb * width, width, False
-
-        # Give the road treatment a matching hillside when there is room.
-        # All proposals use the same pit clearances, curvature and load limits.
-        for p in c["plans"]:
+        for p in c["plans"]:                       # the road treatments of corner_features suit certain hills
             entry = p["start"] / ds
             if p["shape"] == "fan":
-                add("uphill braking", [face(entry - 58 / ds, 1, 155.)])
+                add("uphill braking", entry - 58 / ds, 1, 155.)
             elif p["shape"] in ("switchback", "rhythm"):
-                add("falling", [face(p["first_end"] / ds, -1, 146., 1.08)])
+                add("falling", p["first_end"] / ds, -1, 146.)
             elif p["shape"] == "compression":
-                add("hollow", [face(entry - 72 / ds, -1, 125.), face(entry + 58 / ds, 1, 120.)])
-        priority = len(out)
+                add("hollow", entry - 10 / ds, 1, 78.)
         for a, m, v0, v1, run in c["zones"]:
             if v0 - v1 < 17:
                 continue
             width = float(np.clip(m * ds + 70, 125, 190)); mid = a + m / 2 - 12 / ds
-            add("uphill braking", [face(mid, 1, width)]); add("downhill braking", [face(mid, -1, width, .85)])
-            if v1 < 34:
-                add("climb", [face(a + m + 105 / ds, 1, 160.)])
+            add("uphill braking", mid, 1, width); add("downhill braking", mid, -1, width)
         secs = [s for s in c["sec"] if s["dir"]]
-        for s in c["sec"]:                         # a plunge: the road drops down a long straight
+        for s in c["sec"]:
             if not s["dir"] and s["s1"] - s["s0"] > 330 and s["kind"] != "main":
-                add("plunge", [face((s["s0"] + 150) / ds, -1, 230., 1.05)])
+                add("plunge", (s["s0"] + s["s1"]) / 2 / ds, -1, 230.)
         for k, s in enumerate(secs):
             i0 = s["s0"] / ds; near = float(v[int(i0) % n]); after = secs[(k + 1) % len(secs)]
             if s["tag"] == "flick" and after["tag"] == "flick":
-                add("falling", [face(s["s1"] / ds, -1, 125., 1.15)])
+                add("falling", s["s1"] / ds, -1, 125.)
             elif s["tag"] in ("ess", "sweep") and secs[k - 1]["tag"] != s["tag"] or s["deg"] > 25 and s["r"] > 85:
-                add("hollow", [face(i0 - 82 / ds, -1, 115., .85), face(i0 + 62 / ds, 1, 125.)])
+                add("hollow", i0 - 10 / ds, 1, 78.)
             if s["deg"] > 28 and near > 34 and s["tag"] != "flick":
-                w = float(np.clip(1.25 * near, 48, 74)); add("brow", [(int(i0 - 26 / ds), 1, .62 * climb * w, w, True)])
-        return out, priority
+                add("brow", i0 - 26 / ds, 1, float(np.clip(1.25 * near, 48, 74)))
+        return out
 
-    def _felt(self, sites, y, v, climb):
-        """How much of each planned hill the finished road really has, 0 to 1."""
-        n, ds = self.n, self.ds; g = (np.roll(y, -8) - np.roll(y, 8)) / (16 * ds); cu = (np.roll(y, -6) - 2 * y + np.roll(y, 6)) / (6 * ds) ** 2; got = []
-        for kind, i, _ in sites:
-            if kind == "hollow":
-                j = (i + np.arange(-60, 8)) % n; x = float((cu[j] * v[j] ** 2).max()) / (.50 * Q.G)
-            elif kind == "brow":
-                j = (i + np.arange(-14, 15)) % n; x = float((-cu[j] * v[j] ** 2).max()) / (.45 * Q.G)
-            else:
-                j = (i + np.arange(-16, 17)) % n; x = float(g[j].mean()) * (-1 if kind in ("downhill braking", "falling", "plunge") else 1) / (.85 * climb)
-            got.append(min(max(x, 0.), 1.))
-        return got
+    def _felt(self, site, y, v, climb):
+        """How much of a planned hill the finished road really has, 0 to 1."""
+        kind, i, _, _ = site; n, ds = self.n, self.ds
+        if kind in ("hollow", "brow"):
+            cu = (np.roll(y, -6) - 2 * y + np.roll(y, 6)) / (6 * ds) ** 2; j = (i + np.arange(-24, 25)) % n
+            x = float((cu[j] * v[j] ** 2).max()) / (.50 * Q.G) if kind == "hollow" else float((-cu[j] * v[j] ** 2).max()) / (.45 * Q.G)
+        else:
+            g = (np.roll(y, -8) - np.roll(y, 8)) / (16 * ds)
+            x = float(g[(i + np.arange(-16, 17)) % n].mean()) * (1 if kind == "uphill braking" else -1) / (.85 * climb)
+        return min(max(x, 0.), 1.)
+
+    def _shape(self, rng, C, relief, sites, mark):
+        """One large shape and the few small hills on it. With a hill in its signature the shape is laid
+        through a place on the lap that can have it; otherwise any place, or none in particular."""
+        climb = max(C["climb"], .02); used = []; kind = None; pick = [x for x in sites if x[0] in MARK_SITES.get(mark, ())]
+        if pick and rng.uniform() < .85:
+            site = pick[int(rng.integers(len(pick)))]; kind = MARK_FORM[mark]; used.append(site)
+        elif sites and rng.uniform() < .5:         # nothing asked for, but a shape that meets the road somewhere is better
+            faces = [x for x in sites if x[0] not in ("hollow", "brow")] or sites; site = faces[int(rng.integers(len(faces)))]
+            kind = "slope" if site[0] not in ("hollow", "brow") else "valley" if site[0] == "hollow" else "ridge"
+        if kind:
+            p, d = self.q[site[1]], self.t[site[1]] * site[2]
+            if kind != "slope":
+                d = d * (1 if rng.uniform() < .5 else -1)
+        else:
+            kind = FORMS[int(rng.integers(len(FORMS)))]; a = rng.uniform(0, 2 * math.pi); d = np.array([math.cos(a), math.sin(a)])
+            p = self.c0 + rng.uniform(-.45, .45, 2) * self.maxR
+        # a slope is steepest in the middle, with about .54 of height / width, a flank with .46 of it
+        w = relief / climb * rng.uniform(.42, .70) * (1. if kind == "slope" else .86)
+        w0 = max(w, 90.); w1 = w0 * (rng.uniform(4., 6.) if kind == "slope" else rng.uniform(1., 2.6)); a = rng.uniform(0, 2 * math.pi); lean = relief * rng.uniform(.15, .50) / (2 * self.maxR)
+        self.form = (kind, p, d, w0, w1, relief, rng.uniform(15, 60), rng.uniform(0, 6.28), lean * np.array([math.cos(a), math.sin(a)]))
+        self.spurs = []; few = int(rng.integers(0, C["hills"] + 1)) if C["climb"] else 0
+        order = [x for x in used if x[0] in ("hollow", "brow")] + [sites[int(x)] for x in rng.permutation(len(sites)) if sites[int(x)][0] in ("hollow", "brow")]
+        small = []
+        for x in order:                            # one of a kind, never two close together
+            if len(small) >= few + (x in used) or any(x[0] == y[0] for y in small) or any(abs((x[1] - y[1] + self.n // 2) % self.n - self.n // 2) * self.ds < 420 for y in small + used if y is not x):
+                continue
+            small.append(x); kind_, i, _, width = x
+            self.spurs.append((self.q[i], self.t[i], (.60 if kind_ == "brow" else -.52) * climb * width, width))
+        return used + [x for x in small if x not in used]
 
     def _hills(self, c, C, rng):
-        """Try a few hill fields and keep the one the lap sits on best."""
+        """Try a few lands and keep the one the lap sits on best."""
         s = np.arange(self.n) * self.ds; s = np.where(s > s[-1] / 2, s - s[-1] - self.ds, s)
         mask = 1 - smootherstep((np.abs(s) - START_HALF) / 75.)
-        rows = np.concatenate([self.q + self.side * d for d in (-45, 0, 45)])
-        lon0, lat0 = self._start_frame(rows)
-        best = None; sites, priority = self._hill_sites(c, C["climb"]) if C["climb"] else ([], 0)
-        wanted = [k for mark in c.get("marks", ()) for k in MARK_SITES.get(mark, ())]
-        for trial in range(30):
-            if trial > 19 and best[6]:
+        rows = np.concatenate([self.q + self.side * d for d in (-45, 0, 45)]); lap = self.n * self.ds / 1000
+        lon0, lat0 = self._start_frame(rows); climb = C["climb"]; low, high = C["relief"]
+        best = None; sites = self._hill_sites(c, climb) if climb else []; mark = next((m for m in c.get("marks", ()) if m in MARK_SITES), None) if climb else None
+        for trial in range(44):
+            if trial > 31 and best[6]:
                 break
-            self.spurs, plan = [], []
-            order = rng.permutation(len(sites))
-            if priority and trial % 3:
-                order = sorted(order, key=lambda x: x >= priority)
-            if wanted and trial % 4:                # the hill this seed is known for comes first
-                order = sorted(order, key=lambda x: sites[int(x)][0] not in wanted)
-            for x in order:
-                kind, i, spurs = sites[int(x)]
-                if len(plan) < C["hills"] and sum(p[0] == kind for p in plan) < 1 + (len({p[0] for p in plan}) > 2) and all(np.hypot(*(self.q[i] - self.q[p[1]])) > 250 for p in plan):
-                    plan.append(sites[int(x)]); self.spurs += spurs
-            relief = rng.uniform(*C["relief"]) * (1 if trial < 20 else .8) * (.80 if self.spurs else 1); lam = rng.uniform(*C["wave"]); axis = rng.uniform(0, math.pi)
+            relief = rng.uniform(low, high) * (1 if trial < 32 else .8); plan = self._shape(rng, C, relief, sites, mark)
+            lam = rng.uniform(*C["wave"]); axis = rng.uniform(0, math.pi)
             spread = rng.uniform(.5, 1.6); d, k, ph, a = [], [], [], []
             for octave, amp, m in ((1., 1., 5), (.52, .40, 6), (.27, .13, 7)):
                 th = axis + rng.normal(0, spread, m) + math.pi * rng.integers(0, 2, m)
                 d.append(np.column_stack([np.cos(th), np.sin(th)])); k.append(2 * math.pi / (lam * octave * rng.uniform(.8, 1.3, m)))
                 ph.append(rng.uniform(0, 2 * math.pi, m)); a.append(amp * rng.uniform(.5, 1., m) / math.sqrt(m))
             W = (np.vstack(d), np.concatenate(k), np.concatenate(ph), np.concatenate(a))
-            h = self._raw(rows, W); lo, hi = np.percentile(h, [1, 99]); W = (*W[:3], W[3]); gain = relief / (hi - lo)
-            self.W, self.gain, self.off = W, gain, 0.; self.off = -float((h * gain + self._spurs(rows))[self.n:2 * self.n].min())
+            h = self._raw(rows, W); lo, hi = np.percentile(h, [1, 99]); gain = max(rng.uniform(.12, .28) * relief, 1.2) / (hi - lo)
+            self.W, self.gain, self.off = W, gain, 0.; self.off = -float((h * gain + self._large(rows) + self._spurs(rows))[self.n:2 * self.n].min())
             self.y0 = 0.; self.level = False
             h = self.hills(rows[(np.abs(lon0) < START_HALF) & (np.abs(lat0) < 60)])
             self.y0 = float(np.median(h)); self.levelling = float(np.ptp(h)); self.level = True
             f = self.hills(self.q); y, ok = road_profile(f, c["v"], self.ds, C["grade"], (mask, self.y0))
-            cut = np.abs(y - f); rough = float(np.percentile(cut, 95))
-            span = float(np.ptp(y)); g = np.abs(np.roll(y, -1) - y) / self.ds
-            cost = rough + .6 * float(cut.max()) + 100 * (not ok)
-            cost += .12 * self.levelling - 20 * float(g.mean())
-            low, high = C["relief"]; cost += 32 * max(0., low - span) / low + 16 * max(0., span - high) / high
+            cut = np.abs(y - f); rough = float(np.percentile(cut, 95)); span = float(np.ptp(y)); slope = (np.roll(y, -1) - y) / self.ds; g = np.abs(slope)
+            blind, hollows, _ = Q.surprises(Q.unseen(y[::2], 2 * self.ds), (np.roll(y, -4) - 2 * y + np.roll(y, 4))[::2] / (4 * self.ds) ** 2, c["v"][::2], 2 * self.ds)
+            one, turns = Q.one_shape(y), Q.swings(slope, self.ds) / lap
+            cost = rough + .6 * float(cut.max()) + 100 * (not ok) + .08 * self.levelling
+            cost += 32 * max(0., low - span) / low + 16 * max(0., span - high) / high
+            # One large shape with small things on top, few surprises: a driver remembers three, not ten.
+            cost += 24 * max(0., .84 - one) + 5 * max(0., turns - 1.9) + 8 * max(0, len(blind) - 3) + 3 * max(0, len(hollows) - 4)
+            if c["steep"]:                         # a banked corner needs its low side clear of the ground plane
+                i0, i1 = int(c["steep"]["s0"] / self.ds), int(c["steep"]["s1"] / self.ds)
+                cost += 8 * max(0., 2. - float(y[np.arange(i0, i1 + 1) % self.n].min() - y.min()))
             # High road close to the rim would leave a cliff between it and the plain.
-            cost += 2.5 * max(0., float((y - y.min() - .24 * (self.r1 - EDGE - SHOULDER - self.half - np.hypot(*(self.q - self.c0).T))).max()))
-            if C["climb"]:                         # a hill that is really there beats a long gentle one
-                cost -= 5. * min(float((g > .93 * C["climb"]).sum()) * self.ds, 170.) / 170.
-                felt = self._felt(plan, y, c["v"], C["climb"]); cost -= 4.5 * sum(felt) + 1.5 * len({p[0] for p, x in zip(plan, felt) if x > .6})
-                cost -= 6. * max([x for p, x in zip(plan, felt) if p[0] in wanted] or [0.])
+            cost += 2.5 * max(0., float((y - y.min() - 1.3 * CONE * (self.r1 - EDGE - SHOULDER - self.half - np.hypot(*(self.q - self.c0).T))).max()))
+            felt = [self._felt(x, y, c["v"], climb) for x in plan]
+            if climb:                              # a hill that is really there beats a long gentle one
+                cost -= 5. * min(float((g > .85 * climb).sum()) * self.ds, 170.) / 170.
+                cost -= 1.5 * sum(felt) + 9. * max([x for p, x in zip(plan, felt) if p[0] in MARK_SITES.get(mark, ())] or [0.])
             if best is None or cost < best[0]:
-                best = (cost, W, gain, self.off, self.y0, y, ok, relief, self.spurs, dict(hills=[p[0] for p, x in zip(plan, self._felt(plan, y, c["v"], C["climb"])) if x > .6] if plan else [], cut95=round(rough, 2), cutmax=round(float(cut.max()), 2)))
-        cost, self.W, self.gain, self.off, self.y0, y, self.ok, self.relief, self.spurs, self.stats = best
+                at = next((p[1] for p in plan if p[0] in MARK_SITES.get(mark, ())), None)
+                best = (cost, W, gain, self.off, self.y0, y, ok, self.form, self.spurs, at,
+                        dict(land=self.form[0], hills=[p[0] for p, x in zip(plan, felt) if x > .6], shape=round(one, 3), cut95=round(rough, 2), cutmax=round(float(cut.max()), 2)))
+        cost, self.W, self.gain, self.off, self.y0, y, self.ok, self.form, self.spurs, self.mark_at, self.stats = best
         shift = float(y.min()); self.off -= shift; self.y0 -= shift; self.y = y - shift
         self.ground = -GROUND_DROP
 
@@ -246,7 +275,7 @@ class Land:
 
     def hills(self, P):
         """Natural land, as a height of the road that would lie on it."""
-        h = self._raw(P, self.W) * self.gain + self._spurs(P) + self.off
+        h = self._raw(P, self.W) * self.gain + self._large(P) + self._spurs(P) + self.off
         r = np.hypot(*(P - self.c0).T); base = -GROUND_DROP + VERGE
         cone = CONE * np.maximum(self.r1 - EDGE - r, 0)
         h = base + softmin(np.maximum(h - base, -5), cone, 1.5)
@@ -477,13 +506,13 @@ def apron_width(land, wmax=13.0):
 
 
 class Mesh:
-    """Adaptive terrain grid. Lattice spacing is CELL/4; leaves are 4, 2 or 1 steps wide."""
+    """Adaptive terrain grid. Lattice spacing is CELL/4; leaves are 8, 4, 2 or 1 steps wide."""
 
     def __init__(self, land, reach, budget=21500):
         """reach[i, side] = distance from the centreline to the apron's outer edge."""
         self.land = land; h = CELL / 4
         k0 = np.floor((land.c0 - land.r1) / CELL).astype(int); k1 = np.ceil((land.c0 + land.r1) / CELL).astype(int)
-        self.o = k0 * CELL; self.nc = k1 - k0; nx, nz = self.nc * 4 + 1; self.h = h
+        self.o = k0 * CELL; self.nc = k1 - k0; self.nc += self.nc % 2; nx, nz = self.nc * 4 + 1; self.h = h
         X, Z = np.meshgrid(self.o[0] + h * np.arange(nx), self.o[1] + h * np.arange(nz), indexing="ij")
         P = np.column_stack([X.ravel(), Z.ravel()]); r = np.hypot(*(P - land.c0).T)
         far = r > land.r1 + CELL
@@ -583,23 +612,27 @@ class Mesh:
         hid = cmin[2] > 2.45
         s2 &= ~hid
         s4 |= any4(s2); s2 &= up(s4)
-        for _ in range(4):                                   # neighbours differ by at most one level
-            n4 = np.zeros_like(s4); fine = s2
-            n4[1:] |= (fine[1:-1:2, ::2] | fine[1:-1:2, 1::2])[:s4.shape[0] - 1]
-            n4[:-1] |= fine[2::2, ::2] | fine[2::2, 1::2]
-            n4[:, 1:] |= (fine[::2, 1:-1:2] | fine[1::2, 1:-1:2])[:, :s4.shape[1] - 1]
-            n4[:, :-1] |= fine[::2, 2::2] | fine[1::2, 2::2]
-            if not (n4 & ~s4).any():
-                break
-            s4 |= n4
-        self.s4, self.s2 = s4, s2
+
+        def beside(coarse, fine):                            # neighbours differ by at most one level
+            n = np.zeros_like(coarse)
+            n[1:] |= (fine[1:-1:2, ::2] | fine[1:-1:2, 1::2])[:coarse.shape[0] - 1]
+            n[:-1] |= fine[2::2, ::2] | fine[2::2, 1::2]
+            n[:, 1:] |= (fine[::2, 1:-1:2] | fine[1::2, 1:-1:2])[:, :coarse.shape[1] - 1]
+            n[:, :-1] |= fine[::2, 2::2] | fine[1::2, 2::2]
+            return coarse | n
+
+        s4 = beside(s4, s2)
+        s8 = self._err(self.true, 8) > .45 * scale           # far from the road, and never at the rim or a terrace
+        s8 |= (self._pool(self.D, 8, np.min) < 75) | self._pool(self.flat, 8, np.max) | (self._pool(self.R, 8, np.max) >= self.land.r1 - 2)
+        self.s8, self.s4, self.s2 = beside(s8 | any4(s4), s4), s4, s2
 
     def _leaves(self):
         """Cells to draw, the lattice points they use and which of their edges are split."""
+        up = lambda A: A.repeat(2, 0).repeat(2, 1)
         nx, nz = self.H.shape; r1 = self.land.r1 - 2; leaves = []
         cov1 = self._pool(self.cov, 1, np.min)
-        for k, sel in ((4, ~self.s4), (2, self.s4.repeat(2, 0).repeat(2, 1) & ~self.s2),
-                       (1, self.s2.repeat(2, 0).repeat(2, 1))):
+        for k, sel in ((8, ~self.s8), (4, up(self.s8) & ~self.s4), (2, up(self.s4) & ~self.s2),
+                       (1, up(self.s2))):
             inside = self._pool(self.R, k, np.max) < r1
             cov = self._pool(self.cov, k, np.min) if k > 1 else cov1
             a, b = np.nonzero(sel & inside & (cov < 2.45)); leaves.append(np.column_stack([a * k, b * k, np.full(len(a), k)]))
@@ -641,8 +674,8 @@ class Mesh:
     def _index(self):
         """Lookup from lattice cell to the triangles of the leaf that covers it."""
         nx, nz = self.H.shape; cell = np.full((nx - 1, nz - 1), -1); a, b, k = self.leaves.T
-        for u in range(4):
-            for w in range(4):
+        for u in range(8):
+            for w in range(8):
                 m = (u < k) & (w < k); cell[a[m] + u, b[m] + w] = np.flatnonzero(m)
         o = np.argsort(self.owner, kind="stable"); cnt = np.bincount(self.owner, minlength=len(a)); st = np.cumsum(cnt) - cnt
         tab = np.full((len(a), 8), -1)
