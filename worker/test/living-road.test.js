@@ -217,14 +217,14 @@ describe("the wheel on a living road", () => {
     expect(ffb.reportHz).toBe(0);
     device.sendReport.mockImplementation(async () => { advance(1.5); });
     for (let i = 0; i < 200; i++) {
-      for (let k = 0; k < 2; k++) ffb.sample(4 + (i % 2), .0025, { speedMps: 50, steer: .1, rawSteer: .1 });
-      advance(5);
+      for (let k = 0; k < 3; k++) ffb.sample(4 + (i % 2), .0025, { speedMps: 50, steer: .1, rawSteer: .1 });
+      advance(8);
       ffb.flush();
       await Promise.resolve(); await Promise.resolve();
     }
-    expect(device.sendReport.mock.calls.length).toBeGreaterThan(100);
-    expect(ffb.reportHz).toBeGreaterThan(120);
-    expect(ffb.reportHz).toBeLessThan(160); // 5 ms asked for, 6.5 ms had: a write of 1.5 ms holds the next one back
+    expect(device.sendReport.mock.calls.length).toBeGreaterThan(150);
+    expect(ffb.reportHz).toBeGreaterThan(95);
+    expect(ffb.reportHz).toBeLessThan(115); // 8 ms asked for, 9.5 ms had: a write of 1.5 ms holds the next one back
     expect(ffb.writeMs).toBeCloseTo(1.5, 1);
   });
 });
