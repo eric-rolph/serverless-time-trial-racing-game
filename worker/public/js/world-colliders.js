@@ -32,6 +32,7 @@ export const COLLIDER_MAT = Object.freeze({
 });
 
 export const MAX_WORLD_COLLIDERS = 3900; // cleanly below SIM_MAX_WORLD_COLLIDERS (4096)
+const TOWN_LEAVES = 80; // places a town leaves to trees and rock round it
 export const WORLD_COLLIDER_STRIDE = 48;
 /**
  * Raise this whenever a change here moves, adds or removes a collider on any circuit. It is part of the event
@@ -4429,7 +4430,13 @@ function planWorld(trackOrBytes, hash, standFirst, previewVariants) {
     addItem("pit_bollard", "pit", base[0] + th0[0] * along + fwdOut[0] * wallZ, base[2] + th0[2] * along + fwdOut[2] * wallZ, 0, [0.18, 0.6, 0.18]);
   }
   registerItems(() => true);
-  for (const c of city?.colliders ?? []) c.id = addWorldCollider(c);
+  if (city) {
+    // Every wall must stand. Where the circuit itself needs much, the town's last things go (trees in gardens, then what
+    // stands on the pavement); its props and the first of its colliders are in the same order. Trees beyond the town keep a few.
+    const over = worldColliders.length + city.colliders.length - (MAX_WORLD_COLLIDERS - TOWN_LEAVES);
+    if (over > 0) { city.props.splice(-over); city.colliders.splice(city.props.length, over); }
+    for (const c of city.colliders) c.id = addWorldCollider(c);
+  }
 
   // ------------------------------------------- 12. Rock formations, trees and boulders a car can reach
   for (const f of formations) {

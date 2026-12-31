@@ -15,6 +15,7 @@ import argparse
 import json
 import math
 import pathlib
+import sys
 
 import numpy as np
 
@@ -1409,6 +1410,26 @@ def generate_seeded_circuit(seed: int) -> dict:
     raise SystemExit(f"no valid v2 seeded circuit found for seed {seed}")
 
 
+def _checked_by(command):
+    """A check of finished circuits by another program, for example `node tools/venue-check.mjs`: it gets a
+    track.bin, prints what is wrong with it and exits with 1, or prints nothing. A program that breaks stops the search."""
+    import shlex
+    import subprocess
+    import tempfile
+    from pack_track import pack
+
+    def check(track):
+        with tempfile.TemporaryDirectory() as folder:
+            file = pathlib.Path(folder) / "track.bin"
+            file.write_bytes(pack(track))
+            done = subprocess.run([*shlex.split(command), str(file)], capture_output=True, text=True, encoding="utf-8")
+        said = [x for x in done.stdout.splitlines() if x]
+        if done.returncode not in (0, 1) or done.returncode and not said:
+            raise SystemExit(f"{command} broke: {done.stderr[-2000:]}")
+        return said
+    return check
+
+
 def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--seed", type=int, default=None)
@@ -1417,6 +1438,8 @@ def main() -> None:
     ap.add_argument("--character", type=str, default=None,
                     choices=["street", "stadium", "power", "technical", "flowing", "mountain"],
                     help="designer: force a character instead of the seed's own")
+    ap.add_argument("--check", type=str, default=None,
+                    help="designer: a command that gets the path of a finished track.bin and fails if the game cannot use it; the next candidate is tried then")
     ap.add_argument("--out-dir", type=pathlib.Path, required=True)
     args = ap.parse_args()
 
@@ -1430,7 +1453,7 @@ def main() -> None:
         if args.seed is None:
             raise SystemExit("--seed required with --circuit designer")
         from circuit_build import generate_designer
-        track = generate_designer(args.seed, args.variant, args.character)
+        track = generate_designer(args.seed, args.variant, args.character, log=lambda line: print(line, file=sys.stderr), check=_checked_by(args.check) if args.check else None)
     else:
         if args.seed is None:
             raise SystemExit("--seed required unless --circuit is given")

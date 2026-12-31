@@ -1,20 +1,21 @@
 #!/usr/bin/env python3
 """Circuit designer, part 1: the plan view (numpy only).
 
-Every seed gets a character (power, technical, flowing, stadium, mountain, street) and that
-character decides what kind of lap is drawn:
+Every seed gets a character (power, technical, flowing, stadium, mountain, street) and two principles
+of well-loved circuits as its signature. The lap is told before it is drawn:
 
-  1. grow a cluster of Voronoi cells; its boundary is one simple closed polygon
-  2. edit it like a designer: one long main straight, hairpin arms, esses, sweepers, chicanes,
-     kinks, a bowl
-  3. every polygon vertex becomes a corner with an exact curvature template (single, tightening,
-     opening, equal or unequal double apex, or triple apex)
-  4. the links between corners are bent into long arcs and lazy S-curves whose curvature is zero
-     where they meet a corner; only the main straight and some street blocks stay straight
+  1. the story: two or three straights, the stop at the end of each, what happens between them (fast
+     linked bends, one long loaded corner, a chain of medium corners, a chicane) and the corner that
+     decides the speed down the next straight
+  2. the outline: every corner of the story is a vertex with an angle and a radius; the lengths of the
+     straights and links are solved so that the loop closes
+  3. every vertex becomes a corner with an exact curvature template (single, tightening, opening,
+     equal or unequal double apex, or triple apex)
+  4. the links between corners stay straight; a few of the longer ones may bend into one lazy arc
   5. many candidates are scored on a simulated speed profile and returned best first
 
-terrain.py puts the plan into rolling country, circuit_build.py adds barriers, places for people,
-the mesh and the gates.
+docs/GREAT-TRACKS.md says where the story comes from. terrain.py puts the plan into rolling country,
+circuit_build.py adds barriers, places for people, the mesh and the gates.
 
 Plan coordinates are (x, z). Heading is atan2(dz, dx). The game's side vector is (tz, -tx), so a
 bend with increasing heading turns toward side -1.
@@ -36,59 +37,66 @@ LEG_GAP = 44.0         # smallest centreline distance between two legs
 START_HALF = 135.0     # flat, straight start area each side of the line
 START_CLEAR = 58.0     # no other leg closer than this to the start straight's centreline
 
-# lattice hex|square. cells, compact, stretch: size and growth bias of the cell cluster (low
-# compact gives fingers, so the lap folds back on itself). lmin: shortest edge of the first outline.
-# slow/med/fast: radius ranges, mix their shares; with the car of the game they are taken below 110,
-# at 110 to 175 and above 175 km/h. signature: how much a seed likes each kind of remarkable corner,
-# pick: how many kinds it gets (circuit_quality.TARGETS says what comes out). vmean: km/h of a good lap. wind: how far links bend. straight: chance that a link stays straight, blocks: how many may.
-# loaded: chance of one long corner of 60 m radius or more. climb: gradient of the hills a driver should
-# remember, against: chance of a corner that leans the wrong way, hills: how many of them, grade: the steepest allowed.
+# length: metres of lap. main, st2, st3: metres of straight road between the corners at their ends (st3 None:
+# two straights). ess: radius of the first of a run of linked bends. wind: share of the links that bend, very gently.
+# acts: what can happen between one named straight and the next, long acts and short ones; plan: which of them a
+# lap has, in any order. Each starts with the stop at the end of a straight and leads to the corner before the
+# next one (see _story). opener: chance of a fast first corner before the first stop. fold: how compact the map
+# is. climb: gradient of the hills a driver should remember, against: chance of a corner that leans the wrong
+# way, hills: how many small ones there may be besides the one large shape, grade: the steepest allowed.
+# cross: crossfall of the straights. answer: chance of a second stop soon after the first without the seed
+# asking for it.
+_STOP = "hairpin|tight|chicane"
 CHARACTERS = {
     "power": dict(
-        lattice="hex", jitter=.75, stretch=(1.2, 3.0), cells=(4, 7), compact=(-1.4, .4), lmin=170,
-        length=(3700, 4450), corners=(8, 12), main=(880, 1250), slow=(19, 30), med=(46, 88), fast=(115, 240),
-        mix=(.22, .30, .48), esses=(0, 1), sweepers=(0, 1), chicanes=(0, 1), bow=.20, bowl=0,
-        signature=dict(lobe=.9, arm=.5, chicane=.6, ess=.4, sweep=.8), pick=2,
-        loaded=0.75, blocks=1, compound=.45, fill=0.85, wind=.95, straight=.25, zones=(3, 6), vmean=(196, 235), fold=(.20, .38),
-        width=13.4, bank=.055, against=0.3, relief=(14, 24), grade=.095, climb=.070, hills=3, wave=(620, 900)),
+        length=(4500, 5200), main=(900, 1250), st2=(620, 900), st3=(430, 640), ess=(95, 170), wind=.70, fold=(.10, .32), answer=.70, opener=.45,
+        long=("tight|hairpin =link loaded|esses =link medium?", "hairpin =link medium =link sweeps", "chicane|tight =run loaded =link sweep?", "tight =link sweep =run hairpin|tight",
+              "chicane =link sweeps =link loaded?"),
+        short=("chicane =link sweep", "tight|hairpin =link sweep", "chicane|tight =run sweep", "hairpin =link medium?", _STOP), plan=("long", "short", "short"),
+        width=13.4, bank=.055, against=0.3, relief=(20, 46), grade=.095, climb=.070, hills=1, wave=(620, 900), cross=.020),
     "technical": dict(
-        lattice="hex", jitter=.80, stretch=(1.0, 1.9), cells=(7, 13), compact=(-2.0, -.4), lmin=95,
-        length=(3150, 3900), corners=(12, 17), main=(560, 800), slow=(19, 29), med=(40, 80), fast=(95, 170),
-        mix=(.36, .42, .22), esses=(0, 1), sweepers=(0, 0), chicanes=(0, 1), bow=.25, bowl=0,
-        signature=dict(flick=.7, lobe=.8, arm=.8, ess=.8), pick=3,
-        loaded=0.6, blocks=0, compound=.65, fill=0.65, wind=1.05, straight=.10, zones=(2, 5), vmean=(160, 190), fold=(.16, .30),
-        width=12.2, bank=.06, against=0.7, relief=(18, 30), grade=.115, climb=.090, hills=4, wave=(440, 680)),
+        length=(3900, 4700), main=(560, 780), st2=(300, 430), st3=(230, 330), ess=(55, 95), wind=.80, fold=(.14, .36), answer=0, opener=.30,
+        long=("hairpin|tight =link esses =link medium =link double|loaded", "chicane|tight =link medium =link double =link esses?", "tight =link falloff =link complex",
+              "medium =link double|loaded =link tight =link sweep?", "tight|hairpin =link complex =link hairpin|tight"),
+        short=("chicane =link complex", "hairpin =link falloff", "tight|hairpin =link complex", "medium =link hairpin|tight", "chicane|tight =link esses"), plan=("long", "short", "short"),
+        width=12.4, bank=.06, against=0.8, relief=(28, 56), grade=.115, climb=.090, hills=2, wave=(440, 680), cross=.022),
     "flowing": dict(
-        lattice="hex", jitter=.70, stretch=(1.1, 2.4), cells=(5, 11), compact=(-1.9, -.2), lmin=130,
-        length=(3700, 4450), corners=(10, 15), main=(600, 880), slow=(21, 34), med=(58, 108), fast=(125, 260),
-        mix=(.18, .42, .40), esses=(0, 1), sweepers=(0, 1), chicanes=(0, 0), bow=.35, bowl=0,
-        signature=dict(ess=1.0, lobe=.8, sweep=.7, arm=.4), pick=3,
-        loaded=0.9, blocks=0, compound=.65, fill=0.85, wind=1.15, straight=.05, zones=(2, 4), vmean=(196, 232), fold=(.18, .36),
-        width=13.0, bank=.07, against=0.4, relief=(24, 38), grade=.115, climb=.095, hills=4, wave=(560, 820)),
+        length=(4400, 5200), main=(620, 880), st2=(460, 660), st3=None, ess=(70, 125), wind=.80, fold=(.12, .34), answer=0, opener=.60,
+        long=("tight|medium =link esses =link sweep =link loaded =run hairpin|tight", "tight =run sweep =link loaded =link esses", "medium|chicane =link esses =link loaded =link tight",
+              "hairpin|tight =link sweeps =link esses =link medium =link loaded?"),
+        short=("chicane|tight =link sweeps =link medium", "hairpin|chicane =link sweep =run medium =link sweeps?", "tight =link sweep =link double", "medium =run sweep =link tight"),
+        plan=("long", "short"),
+        width=13.0, bank=.07, against=0.4, relief=(32, 60), grade=.115, climb=.095, hills=2, wave=(560, 820), cross=.022),
     "stadium": dict(
-        lattice="hex", jitter=.60, stretch=(1.0, 2.4), cells=(5, 9), compact=(-1.6, .5), lmin=100,
-        length=(3200, 3950), corners=(9, 14), main=(740, 1080), slow=(19, 30), med=(42, 80), fast=(100, 190),
-        mix=(.25, .35, .40), esses=(0, 1), sweepers=(0, 0), chicanes=(0, 1), bow=.25, bowl=1,
-        signature=dict(lobe=1.0, arm=.6, ess=.6, chicane=.6, sweep=.4), pick=2,
-        loaded=1, blocks=1, compound=.55, fill=0.80, wind=1.00, straight=.15, zones=(3, 5), vmean=(172, 208), fold=(.22, .40),
-        width=13.6, bank=.055, against=0.3, relief=(8, 14), grade=.070, climb=.050, hills=2, wave=(520, 760)),
+        length=(4100, 5000), main=(760, 1150), st2=(380, 560), st3=(370, 500), ess=(70, 120), wind=.70, fold=(.14, .36), answer=.70, opener=.20,
+        long=("tight|chicane =link complex =link hairpin =link loaded", "tight|chicane =link loaded =link medium =link hairpin?", "hairpin =link sweeps|esses =link complex",
+              "tight =link complex =link loaded"),
+        short=("hairpin|tight", "tight|hairpin =link sweep", "tight =link complex", "chicane =link medium", "hairpin =link sweeps|esses"), plan=("long", "short", "short"),
+        width=13.6, bank=.055, against=0.3, relief=(16, 34), grade=.070, climb=.050, hills=1, wave=(520, 760), cross=.020),
     "mountain": dict(
-        lattice="hex", jitter=.85, stretch=(1.4, 2.8), cells=(7, 13), compact=(-2.2, -.6), lmin=85,
-        length=(3400, 4350), corners=(12, 18), main=(560, 780), slow=(19, 29), med=(42, 88), fast=(105, 210),
-        mix=(.32, .38, .30), esses=(0, 1), sweepers=(0, 1), chicanes=(0, 0), bow=.30, bowl=0,
-        signature=dict(flick=.9, arm=.9, lobe=.7, ess=.6, sweep=.6), pick=3,
-        loaded=0.7, blocks=0, compound=.60, fill=0.60, wind=1.20, straight=.03, zones=(2, 4), vmean=(168, 206), fold=(.16, .32),
-        width=11.9, bank=.07, against=0.7, relief=(34, 50), grade=.130, climb=.110, hills=5, wave=(760, 1150)),
+        length=(3900, 4800), main=(560, 760), st2=(470, 660), st3=None, ess=(60, 110), wind=.85, fold=(.12, .34), answer=0, opener=.55,
+        long=("tight =link sweep =link medium =link flick|esses =link tight?", "hairpin|tight =run sweep =link loaded|double =link esses|flick", "medium =link falloff =link sweep =link esses =link hairpin?",
+              "tight =link esses =link loaded =link flick"),
+        short=("hairpin =link loaded =link medium =link complex?", "medium =link sweep =link complex", "hairpin|tight =link falloff =link sweep", "tight =link flick =link loaded?"),
+        plan=("long", "short"),
+        width=11.9, bank=.07, against=0.8, relief=(38, 62), grade=.130, climb=.110, hills=2, wave=(760, 1150), cross=.025),
     "street": dict(
-        lattice="square", jitter=.16, stretch=(1.2, 2.6), cells=(5, 11), compact=(-1.7, .0), lmin=120,
-        length=(3200, 3950), corners=(11, 17), main=(720, 1000), slow=(19, 27), med=(30, 58), fast=(85, 160),
-        mix=(.42, .32, .26), esses=(0, 0), sweepers=(0, 1), chicanes=(0, 1), bow=.30, bowl=0,
-        signature=dict(chicane=.9, sweep=.8, flick=.5, ess=.3, arm=.3), pick=2,
-        loaded=0.4, blocks=3, compound=.25, fill=.35, wind=.45, straight=.50, zones=(3, 6), vmean=(158, 192), fold=(.18, .38),
-        width=11.8, bank=.02, against=0.5, relief=(4, 7), grade=.045, climb=0, hills=0, wave=(560, 820)),
+        length=(3500, 4500), main=(760, 1050), st2=(320, 480), st3=(260, 380), ess=(60, 100), wind=.45, fold=(.08, .32), answer=.2, opener=0,
+        long=("chicane =link square =block square|hairpin =block sweep =link square", "square =link sweeps|esses =link square =block square?", "square =block hairpin =link square =link sweep",
+              "hairpin =block square =link chicane =link square"),
+        short=("square =block square", "hairpin|square =link medium?", "chicane|square =block square =block hairpin", "square =block square =link sweep"), plan=("long", "short", "short"),
+        width=11.8, bank=.02, against=0, relief=(7, 14), grade=.060, climb=0, hills=0, wave=(560, 820), cross=.018),
 }
 NAMES = list(CHARACTERS)
 BIOMES = ("alpine", "eifel", "moab")
+# The principles a circuit can have as its signature (docs/GREAT-TRACKS.md). Every seed gets one that the
+# plan makes and, where the character has hills, one that the land makes.
+PLAN_MARKS = ("rhythm", "great", "answer", "decider", "banked")
+LAND_MARKS = ("compression", "crest", "falling", "uphill", "plunge")
+# What a street circuit, which has no hills, is remembered for: a stretch where the houses close in, a short rise
+# over a bridge that hides the next corner, or a fast bend round a wall that nobody can see past.
+STREET_MARKS = ("narrows", "rise", "blind wall")
+NARROW = 9.6                                                # metres of road between the houses
 BIOME_WEIGHTS = {
     "power": (.28, .34, .38), "technical": (.38, .34, .28), "flowing": (.22, .60, .18),
     "stadium": (.30, .36, .34), "mountain": (.50, .06, .44), "street": (.38, .30, .32),
@@ -101,17 +109,33 @@ def stream(seed: int, variant: int, *tag: int) -> np.random.Generator:
     return np.random.default_rng([seed & 0xFFFFFFFF, seed >> 32, int(variant) & 0xFFFFFFFF, *tag])
 
 
-def character_for(seed: int) -> str:
-    """Shuffled blocks of six, so rotations next to each other never share a character."""
-    block, slot = divmod(int(seed), len(NAMES))
+def _slot(seed: int, count: int, tag: int) -> int:
+    """Shuffled blocks of `count`, so seeds next to each other never get the same one."""
+    block, slot = divmod(int(seed), count)
 
     def perm(b):
-        return np.random.default_rng([b & 0xFFFFFFFF, 0x5EED]).permutation(len(NAMES))
+        return np.random.default_rng([b & 0xFFFFFFFF, tag]).permutation(count)
 
     p = perm(block)
     if p[0] == perm(block - 1)[-1]:
         p[[0, 1]] = p[[1, 0]]          # keeps the last entry, so the next block's test stays right
-    return NAMES[p[slot]]
+    return int(p[slot])
+
+
+def character_for(seed: int) -> str:
+    """Shuffled blocks of six, so rotations next to each other never share a character."""
+    return NAMES[_slot(seed, len(NAMES), 0x5EED)]
+
+
+def signature_for(seed: int, name: str):
+    """The two principles this seed is built around. The first is never the neighbour's, and a second
+    one from the plan's list is neither neighbour's first: two seeds in a row never share both."""
+    first = PLAN_MARKS[_slot(seed, len(PLAN_MARKS), 0x51C)]
+    if CHARACTERS[name]["climb"] >= .07:
+        return first, LAND_MARKS[_slot(seed, len(LAND_MARKS), 0x1A9D)]
+    taken = {first, PLAN_MARKS[_slot(seed - 1, len(PLAN_MARKS), 0x51C)], PLAN_MARKS[_slot(seed + 1, len(PLAN_MARKS), 0x51C)]}
+    rest = [p for p in PLAN_MARKS if p not in taken]
+    return first, rest[int(stream(seed, 0, 0x51D).integers(len(rest)))]
 
 
 def biome_for(seed: int, variant: int, character: str) -> str:
@@ -222,21 +246,21 @@ def name_corners(corners, m, seed: int, variant: int, character: str, biome: str
     marks = []
     for k, (o, c) in enumerate(zip(corners, cs)):
         slope = float(T["slope"][(c["at"] + np.arange(-6, 7)) % n].mean()); kind, worth = "plain", .2 + c["drop"] / 160 + (.6 if k == 0 else 0)
-        if c["deg"] > 30 and c["v"] > 175:
-            kind, worth = "fast", max(worth, .5 + c["g"] / 5)
-        if c["s"] > 105 and c["deg"] > 85 and c["v"] > 110:
+        if c["deg"] > 30 and c["v"] > Q.FAST:
+            kind, worth = "fast", max(worth, .5 + c["g"] / 4)
+        if c["s"] > 105 and c["deg"] > 85 and c["v"] > 92:
             kind, worth = "long", 1. + c["s"] / 400
         if o["type"] == "ess":
             kind, worth = "ess", 1.05
-        if any(near(c, a, 0, 120) for a, _ in T["blind"]) and c["deg"] > 28 and c["v"] > 95:
+        if any(near(c, a, 0, 120) for a, _ in T["blind"]) and c["deg"] > 28 and c["v"] > 80:
             kind, worth = "brow", max(worth, 1.0)
-        if any(near(c, a, -70, 110) for a, _ in T["hollows"]) and c["deg"] > 25 and c["v"] > 130:
+        if any(near(c, a, -70, 110) for a, _ in T["hollows"]) and c["deg"] > 25 and c["v"] > 110:
             kind, worth = "hollow", max(worth, 1.1)
         if o["type"] == "chicane":
             kind, worth = "chicane", max(worth, .9)
-        if o["type"] == "hairpin" or c["deg"] > 128 and c["v"] < 100:
+        if o["type"] == "hairpin" or c["deg"] > 128 and c["v"] < 84:
             kind, worth = "hairpin", max(worth, 1.15)
-        if slope < -.065 and c["v"] < 150 and c["deg"] > 40:
+        if slope < -.065 and c["v"] < 126 and c["deg"] > 40:
             kind, worth = "falling", max(worth, 1.3)
         marks.append((worth, k, kind))
     taken, used, names = set(), 0, {}
@@ -251,115 +275,7 @@ def name_corners(corners, m, seed: int, variant: int, character: str, biome: str
     return names
 
 
-# ---------------------------------------------------------------- 1. cell cluster
-class _Cells(dict):
-    """Voronoi cells, computed when first asked for (growth only visits the middle of the lattice).
-    cells[i] = (vertices CCW, neighbour label of edge k = v[k]->v[k+1]); labels < 0 are the box."""
-
-    def __init__(self, sites, half):
-        super().__init__()
-        self.sites, self.half = sites.tolist(), half
-        self.d2 = ((sites[:, None] - sites[None]) ** 2).sum(-1)
-
-    def __missing__(self, i):
-        px, py = self.sites[i]; h = self.half; d2 = self.d2[i]
-        V = [(-h, -h), (h, -h), (h, h), (-h, h)]
-        lab = [-1, -2, -3, -4]; reach = 1e9
-        order = np.argsort(d2, kind="stable")[1:]
-        for j, dist in zip(order.tolist(), d2[order].tolist()):
-            if dist > reach:
-                break
-            qx, qy = self.sites[j]
-            a, b = qx - px, qy - py
-            c = 0.5 * (qx * qx + qy * qy - px * px - py * py)
-            s = [a * x + b * y - c for x, y in V]
-            if max(s) <= 0:
-                continue
-            NV, NL, m = [], [], len(V)
-            for k in range(m):
-                k1 = (k + 1) % m
-                if (s[k] <= 0) != (s[k1] <= 0):
-                    t = s[k] / (s[k] - s[k1])
-                    cut = (V[k][0] + t * (V[k1][0] - V[k][0]), V[k][1] + t * (V[k1][1] - V[k][1]))
-                if s[k] <= 0:
-                    NV.append(V[k]); NL.append(lab[k])
-                    if s[k1] > 0:
-                        NV.append(cut); NL.append(j)
-                elif s[k1] <= 0:
-                    NV.append(cut); NL.append(lab[k])
-            V, lab = NV, NL
-            reach = 4 * max([(x - px) ** 2 + (y - py) ** 2 for x, y in V])
-        self[i] = V, lab
-        return self[i]
-
-
-def _sites(rng, C):
-    n = 9
-    g = np.arange(n) - (n - 1) / 2
-    x, y = np.meshgrid(g, g)
-    x = x.astype(float); y = y.astype(float)
-    if C["lattice"] == "hex":
-        x[::2] += 0.5
-        y *= math.sqrt(3) / 2
-    p = np.column_stack([x.ravel(), y.ravel()])
-    p += rng.uniform(-.5, .5, p.shape) * C["jitter"]
-    st = math.sqrt(rng.uniform(1.0, 1.0 + (C["stretch"][1] - 1) * .5))
-    p[:, 0] *= st; p[:, 1] /= st
-    a = rng.uniform(0, math.pi)
-    return p @ np.array([[math.cos(a), math.sin(a)], [-math.sin(a), math.cos(a)]]), a
-
-
-def _grow(rng, sites, cells, C, axis):
-    """Add cells one by one. A cell may join only if it meets the cluster in exactly one arc, so
-    the cluster never gets a hole and its boundary stays one simple loop."""
-    want = int(rng.integers(C["cells"][0], C["cells"][1] + 1))
-    comp = rng.uniform(*C["compact"])
-    ratio = rng.uniform(*C["stretch"])
-    ax = np.array([math.cos(axis), math.sin(axis)])
-    S = {int(np.argmin((sites ** 2).sum(1)))}
-    while len(S) < want:
-        c0 = sites[sorted(S)].mean(0)
-        cand, w = [], []
-        for c in sorted({j for i in S for j in cells[i][1] if j >= 0 and j not in S}):
-            lab = cells[c][1]
-            if min(lab) < 0:
-                continue
-            f = [j in S for j in lab]
-            if sum(f[k] != f[k - 1] for k in range(len(f))) != 2:
-                continue
-            r = sites[c] - c0
-            u = r @ ax; v2 = max(0.0, float(r @ r - u * u))
-            cand.append(c)
-            w.append(comp * 1.3 * (sum(f) - 1) - .55 * math.sqrt(v2) * (ratio - 1) - .12 * abs(u) + rng.gumbel() * .8)
-        if not cand:
-            return None
-        S.add(cand[int(np.argmax(w))])
-    return S
-
-
-def _boundary(S, cells):
-    nxt, pt = {}, {}
-    for i in sorted(S):
-        V, lab = cells[i]
-        m = len(V)
-        for k in range(m):
-            if lab[k] in S:
-                continue
-            a = frozenset((i, lab[k - 1], lab[k])); b = frozenset((i, lab[k], lab[(k + 1) % m]))
-            if a in nxt:
-                return None
-            nxt[a] = b; pt[a] = V[k]
-    k0 = min(nxt, key=sorted); k, out = k0, []
-    for _ in range(len(nxt)):
-        out.append(pt[k]); k = nxt.get(k)
-        if k is None:
-            return None
-        if k == k0:
-            break
-    return np.array(out) if len(out) == len(nxt) else None
-
-
-# ---------------------------------------------------------------- 2. polygon helpers
+# ---------------------------------------------------------------- 1. polygon helpers
 def seg_dist(P):
     """Min distance between non-adjacent edges of a closed polygon (0 if it crosses itself)."""
     n = len(P); A = P; B = np.roll(P, -1, 0); D = B - A
@@ -381,214 +297,175 @@ def seg_dist(P):
                          pd(A[j], A[i], D[i]).min(), pd(B[j], A[i], D[i]).min()]))
 
 
-def deflect(P):
-    d = np.roll(P, -1, 0) - P
-    h = np.arctan2(d[:, 1], d[:, 0])
-    return (h - np.roll(h, 1) + math.pi) % (2 * math.pi) - math.pi
-
-
 def edges(P):
     return np.hypot(*(np.roll(P, -1, 0) - P).T)
-
-
-def _chord_free(P, k):
-    """Does the polygon stay simple when vertex k goes? Only the new edge can cross another one."""
-    n = len(P); a, b = P[k - 1], P[(k + 1) % n]; i = (k + 2 + np.arange(n - 4)) % n; A, B = P[i], P[(i + 1) % n]; d, e = b - a, B - A
-    side = lambda p: d[0] * (p[:, 1] - a[1]) - d[1] * (p[:, 0] - a[0])
-    other = lambda p: e[:, 0] * (p[1] - A[:, 1]) - e[:, 1] * (p[0] - A[:, 0])
-    return not ((side(A) * side(B) <= 0) & (other(a) * other(b) <= 0)).any()
-
-
-def _thin(P, target):
-    """Drop the least significant vertices while the polygon stays simple."""
-    while len(P) > target:
-        a, c = np.roll(P, 1, 0), np.roll(P, -1, 0)
-        ar = np.abs((P - a)[:, 0] * (c - a)[:, 1] - (P - a)[:, 1] * (c - a)[:, 0])
-        for k in np.argsort(ar, kind="stable"):
-            if _chord_free(P, int(k)):
-                P = np.delete(P, k, 0)
-                break
-        else:
-            return P
-    return P
-
-
-def _long_edge(rng, P, want):
-    """Replace a run of vertices by its chord to make one edge of about `want` metres."""
-    n = len(P); best = []
-    for i in range(n):
-        for m in range(1, min(5, n - 4)):
-            j = (i + m) % n
-            L = float(np.hypot(*(P[j] - P[i])))
-            if L < .85 * want or L > 1.35 * want:
-                continue
-            Q = np.delete(P, [(i + k) % n for k in range(1, m)], 0)
-            if len(Q) < 5 or seg_dist(Q) < 44:
-                continue
-            best.append((abs(L - want) / want + .25 * m + .3 * rng.uniform(), len(best), Q))
-    return min(best)[2] if best else None
-
-
-def _merge_short(P, lmin):
-    while len(P) > 5:
-        e = edges(P); k = int(np.argmin(e))
-        if e[k] >= lmin:
-            return P
-        th = np.abs(deflect(P)); j = (k + 1) % len(P)
-        P = np.delete(P, k if th[k] < th[j] else j, 0)
-    return P
-
-
-def _cut_tips(P, w=58.0, lim=160 * DEG):
-    """A vertex sharper than `lim` becomes a two-vertex hairpin about w metres wide."""
-    for _ in range(6):
-        th = deflect(P); k = int(np.argmax(np.abs(th)))
-        if abs(th[k]) < lim:
-            return P
-        inner = math.pi - abs(th[k]); c = 0.5 * w / math.sin(inner / 2)
-        e = edges(P); c = min(c, .45 * e[k], .45 * e[k - 1])
-        a, v, b = P[k - 1], P[k], P[(k + 1) % len(P)]
-        P = np.vstack([P[:k], v + (a - v) / np.hypot(*(a - v)) * c, v + (b - v) / np.hypot(*(b - v)) * c, P[k + 1:]])
-    return P
-
-
-# ---------------------------------------------------------------- 3. feature edits
-# A shape is (P, tag): vertices and what each was put there for ("" = plain).
-def _insert(shape, k, pts, tag):
-    P, g = shape
-    return np.vstack([P[:k + 1], pts, P[k + 1:]]), g[:k + 1] + [tag] * len(pts) + g[k + 1:]
-
-
-def _edge(P, k):
-    a, b = P[k], P[(k + 1) % len(P)]
-    L = float(np.hypot(*(b - a))); u = (b - a) / L
-    return a, u, np.array([-u[1], u[0]]), L
 
 
 def _area2(P):
     return float(P[:, 0] @ np.roll(P[:, 1], -1) - P[:, 1] @ np.roll(P[:, 0], -1))
 
 
-def _spike(rng, shape, inward):
-    """Hairpin arm: one far vertex. The arc turns well before it, so the tip is virtual."""
-    P, g = shape
-    e = edges(P); main = int(np.argmax(e)); inn = 1 if _area2(P) > 0 else -1
-    for k in rng.permutation(len(P)):
-        if k == main or not 190 < e[k] < 720:
-            continue
-        a, u, nl, L = _edge(P, k)
-        nrm = nl * inn * (1 if rng.uniform() < inward else -1)
-        inner = math.pi - rng.uniform(134, 160) * DEG
-        w0 = rng.uniform(78, 130); h = .5 * w0 / math.tan(inner / 2)
-        c = rng.uniform(.3, .7) * L; lean = rng.uniform(-.35, .35) * h
-        if c - w0 / 2 < 58 or L - c - w0 / 2 < 58:
-            continue
-        m = a + u * c
-        Q = _insert(shape, k, [m - u * w0 / 2, m + nrm * h + u * lean, m + u * w0 / 2], "arm")
-        if seg_dist(Q[0]) >= 52 and np.abs(deflect(Q[0])).max() < 163 * DEG:
-            Q[1][k + 2] = "hairpin"
-            return Q
-    return shape
+# ---------------------------------------------------------------- 2. the story of the lap
+# Metres of straight road between two corners: least, wanted from..to, most. The named straights take their
+# range from the character and may differ from what was wanted by a fifth when the loop is closed.
+GAPS = dict(inside=(6, 7, 26, 44), link=(28, 70, 150, 270), run=(140, 180, 290, 480), block=(90, 110, 210, 300))
 
 
-def _esses(rng, shape):
-    """Alternating vertices about an edge: 3 to 5 linked bends."""
-    P, g = shape
-    e = edges(P); ks = [k for k in np.argsort(-e, kind="stable")[1:] if e[k] > 330]
-    if not ks:
-        return shape
-    k = int(ks[int(rng.integers(0, min(3, len(ks))))])
-    a, u, nl, L = _edge(P, k)
-    m = int(rng.integers(3, 6)); lam = min(rng.uniform(105, 185), (L - 150) / (m - 1))
-    if lam < 72:
-        return shape
-    t0 = rng.uniform(70, max(71, L - 70 - lam * (m - 1))); sg = 1 if rng.uniform() < .5 else -1
-    amp = rng.uniform(.17, .29) * lam; trend = rng.uniform(.8, 1.25)
-    Q = _insert(shape, k, [a + u * (t0 + lam * i) + nl * sg * amp * trend ** i * (1 if i % 2 else -1) for i in range(m)], "ess")
-    return Q if seg_dist(Q[0]) >= 45 else shape
+def _v(lo, hi, R, tag="", kind="single", s=1, gap="inside"):
+    """One corner of a piece: degrees from..to, radius from..to, turning with (1) or against (-1) its piece."""
+    return dict(a=(lo, hi), R=R, tag=tag, kind=kind, s=s, gap=gap)
 
 
-def _lobe(rng, shape, inward):
-    """A great curve: the road runs out along one side of a tongue of land and comes back along the
-    other, through one long corner of 55 m radius or more."""
-    P, g = shape
-    e = edges(P); main = int(np.argmax(e)); inn = 1 if _area2(P) > 0 else -1
-    for k in rng.permutation(len(P)):
-        if k == main or not 270 < e[k] < 900:
-            continue
-        a, u, nl, L = _edge(P, k); nrm = nl * inn * (1 if rng.uniform() < inward else -1)
-        inner = math.pi - rng.uniform(128, 152) * DEG; w0 = rng.uniform(175, min(330., L - 90)); h = .5 * w0 / math.tan(inner / 2)
-        c = rng.uniform(.3, .7) * L; lean = rng.uniform(-.3, .3) * h
-        if c - w0 / 2 < 40 or L - c - w0 / 2 < 40 or h > 620:
-            continue
-        m = a + u * c
-        Q = _insert(shape, k, [m - u * w0 / 2, m + nrm * h + u * lean, m + u * w0 / 2], "arm")
-        if seg_dist(Q[0]) >= 60 and np.abs(deflect(Q[0])).max() < 160 * DEG:
-            Q[1][k + 2] = "lobe"
-            return Q
-    return shape
+def _piece(rng, name, C, taste):
+    """The corners of one piece of the story. Radii: with the car of the game a bend of 95 m on the
+    line is taken at 150 to 160 km/h, one of 170 m at 200."""
+    pick = lambda *x: x[int(rng.integers(len(x)))]
+    if name == "hairpin":
+        return [_v(138, 164, (19.5, 27), "hairpin")]
+    if name == "tight":
+        return [_v(74, 112, (22, 38), kind=pick("single", "opening", "tightening"))]
+    if name == "square":                                    # a street corner
+        return [_v(82, 97, (21, 36))]
+    if name == "chicane":
+        a = rng.uniform(46, 64)
+        return [_v(a - 3, a + 3, (21, 31), "chicane"), _v(a - 9, a + 5, (21, 31), "chicane", s=-1)]
+    if name == "flick":                                     # two short bends hard after each other, for a road that falls off a hill
+        return [_v(54, 80, (23, 34), "flick"), _v(54, 80, (23, 34), "flick", s=-1)]
+    if name == "esses":                                     # each exit places the car for the next, and no two bends are alike
+        m = int(rng.integers(3, 5)) + ("rhythm" in taste["marks"]); r = rng.uniform(*C["ess"]); trend = rng.uniform(.80, 1.28); out = []
+        for i in range(m):
+            lo, hi = (28, 60) if i in (0, m - 1) else (46, 88)
+            out.append(_v(lo, hi, (.9 * r * trend ** i, 1.1 * r * trend ** i), "ess", pick("single", "opening", "tightening"), 1 - 2 * (i % 2)))
+        return out
+    if name == "sweep":
+        return [_v(30, 78, (105, 230), "sweep", pick("single", "opening", "tightening"))]
+    if name == "sweeps":                                    # the road swings one way and back, both bends nearly flat out
+        return [_v(28, 66, (105, 205), "sweep", pick("single", "tightening"), gap="link"), _v(28, 66, (105, 205), "sweep", pick("single", "opening"), -1)]
+    if name == "loaded":                                    # the corner everybody talks about: 300 to 650 m under load
+        return [_v(105, 164, (62, 92), "bowl") if C is CHARACTERS["stadium"] else _v(105, 164, (95, 165), "lobe", taste["lobe"])]
+    if name == "medium":
+        return [_v(56, 112, (36, 80), kind=pick("single", "opening", "tightening", "tightening"))]
+    if name == "opener":                                    # a fast first corner; the grid stays 15 m wide through it
+        return [_v(48, 92, (80, 150), "opener", kind=pick("single", "opening"))]
+    if name == "falloff":                                   # a slow corner, and at once a second that leans the wrong way
+        s = pick(1, 1, -1)
+        return [_v(62, 100, (24, 34)), _v(56, 104, (33, 48), "odd", s=s)]
+    if name == "double":
+        return [_v(135, 160, (40, 62), kind=taste["double"])]
+    if name == "complex":                                   # a chain of medium corners
+        signs = pick((1, 1), (1, -1), (1, 1, -1), (1, -1, 1), (1, -1, -1))
+        return [_v(52, 104, (34, 68), kind=pick("single", "opening", "tightening", "tightening"), s=x, gap="link") for x in signs[:-1]] + [_v(52, 104, (34, 68), s=signs[-1])]
+    if name == "decider":                                   # the exit onto a straight: opening, so the throttle goes down early or too early
+        return [_v(60, 124, (42, 88), kind=pick("opening", "opening", "opening", "single"))]
+    raise ValueError(name)
 
 
-def _flick(rng, shape):
-    """Two short bends hard after each other, for a road that falls off a hill."""
-    P, g = shape
-    e = edges(P); main = int(np.argmax(e)); ks = [k for k in range(len(P)) if k != main and 230 < e[k] < 620]
-    if not ks:
-        return shape
-    k = ks[int(rng.integers(len(ks)))]; a, u, nl, L = _edge(P, k); nl = nl * (1 if rng.uniform() < .5 else -1)
-    ang = rng.uniform(56, 82) * DEG; d = rng.uniform(44, 62); t = rng.uniform(.38, .55) * L; p = a + u * t
-    Q = _insert(shape, k, [p, p + u * d / math.tan(ang) + nl * d], "flick")
-    return Q if seg_dist(Q[0]) >= 38 else shape
-
-
-def _sweepers(rng, shape):
-    """A fast pair: the road swings one way and back, both bends nearly flat out."""
-    P, g = shape
-    e = edges(P); main = int(np.argmax(e))
-    ks = [k for k in np.argsort(-e, kind="stable") if e[k] > 380 and k != main]
-    if not ks:
-        return shape
-    k = int(ks[int(rng.integers(0, min(2, len(ks))))])
-    a, u, nl, L = _edge(P, k)
-    span = rng.uniform(.32, .46) * L; off = span * math.tan(rng.uniform(26, 42) * DEG) * (1 if rng.uniform() < .5 else -1)
-    t = rng.uniform(.28, .72 - span / L) * L if span / L < .44 else .28 * L
-    Q = _insert(shape, k, [a + u * t - nl * off * .5, a + u * (t + span) + nl * off * .5], "sweep")
-    return Q if seg_dist(Q[0]) >= 48 else shape
-
-
-def _chicane(rng, shape):
-    """Two-vertex flick (or four-vertex bus stop) breaking a long straight."""
-    P, g = shape
-    e = edges(P); main = int(np.argmax(e))
-    ks = [k for k in np.argsort(-e, kind="stable") if e[k] > 400 and k != main] or ([main] if e[main] > 980 else [])
-    if not ks:
-        return shape
-    k = int(ks[0]); a, u, nl, L = _edge(P, k); nl = nl * (1 if rng.uniform() < .5 else -1)
-    t = rng.uniform(.45, .72) * L; ang = rng.uniform(48, 72) * DEG; d = rng.uniform(32, 46)
-    p = a + u * t; q = p + u * d / math.tan(ang) + nl * d
-    pts = [p, q]
-    if rng.uniform() < .35 and L - t > 260:
-        run = rng.uniform(80, 125); pts = [p, q, q + u * run, p + u * (run + 2 * d / math.tan(ang))]
-    Q = _insert(shape, k, pts, "chicane")
-    return Q if seg_dist(Q[0]) >= 34 else shape
-
-
-def _bows(rng, shape, share):
-    """A flat-out kink: one vertex a little off the chord of a medium edge."""
+def _story(rng, C, taste):
+    """The lap as corners in driving order from the first one after the start straight: (corners, what
+    follows each: a named gap). The seed's principles choose among the alternatives and add what is missing."""
+    marks = taste["marks"]; told = []; stops = {"hairpin", "tight", "square", "chicane"}; pools = {x: [a.split() for a in C[x]] for x in ("long", "short")}
+    acts = []
+    for x in rng.permutation(C["plan"]):                    # acts in any order, none of them twice
+        acts.append(pools[x].pop(int(rng.integers(len(pools[x])))))
+    for want, piece in (("rhythm", "esses"), ("great", "loaded")):
+        if want in marks and not any(piece in t.rstrip("?").split("|") for a in acts for t in a):
+            acts[int(rng.integers(len(acts)))] += ["=link", piece]
+    if rng.uniform() < .6 * C["against"] and not any("falloff" in a for a in acts):
+        soft = [(a, i) for a in acts for i, t in enumerate(a) if t.rstrip("?") in ("medium", "complex", "square")]
+        if soft:                                            # a slow corner and one behind it that leans the wrong way
+            a, i = soft[int(rng.integers(len(soft)))]; a[i] = "falloff"
+    for a in acts:                                          # a long act often does without one of its pieces: real laps breathe between their corners
+        spare = [i for i in range(1, len(a) - 1) if a[i].rstrip("?") in ("sweep", "sweeps", "medium", "complex", "flick", "square", "tight")]
+        if len(a) >= 5 and spare and rng.uniform() < .6:
+            i = spare[int(rng.integers(len(spare)))]; del a[i:i + 2]
+    if rng.uniform() < C["opener"]:
+        acts[0] = ["opener", "=link" if rng.uniform() < .5 else "=run"] + acts[0]
+    later = [g for g in ("=st2", "=st3") if C[g[1:]]]; lap = []
+    for gap, act in zip(["=main"] + [later[int(x)] for x in rng.permutation(len(later))], acts):
+        lap += [gap, *act]
+        if act[-1] not in ("hairpin|tight", "tight", "medium") or rng.uniform() < .6:      # else that corner leads onto the straight itself
+            lap += ["=link", "decider"]
+    if taste["pair"]:                                       # a second stop 5 to 12 s after the first, each after a real straight
+        at = next(i for i, t in enumerate(lap) if t[0] != "=" and set(t.rstrip("?").split("|")) & stops)
+        lap[at + 1:at + 1] = ["=answer", "tight|hairpin" if C is not CHARACTERS["street"] else "square"]
     k = 0
-    while k < len(shape[0]):
-        P = shape[0]; e = edges(P); main = int(np.argmax(e))
-        if k != main and 190 < e[k] < 640 and rng.uniform() < share:
-            a, u, nl, L = _edge(P, k)
-            v = a + u * L * rng.uniform(.35, .65) + nl * L * rng.uniform(.05, .14) * (1 if rng.uniform() < .5 else -1)
-            Q = _insert(shape, k, [v], "kink")
-            if seg_dist(Q[0]) >= 50:
-                shape = Q; k += 1
-        k += 1
-    return shape
+    while k < len(lap):
+        t = lap[k]; k += 1
+        if t[0] == "=":
+            told.append(t[1:]); continue
+        options = t.rstrip("?").split("|"); forced = [o for o, m in (("esses", "rhythm"), ("loaded", "great")) if o in options and m in marks]
+        if t.endswith("?") and not forced and rng.uniform() < .5:
+            k += 1; continue                                # left out, with the link that led on from it
+        told.append(_piece(rng, forced[0] if forced else options[int(rng.integers(len(options)))], C, taste))
+    V, after, turns = [], [], 0
+    for x, gap in zip(told[1::2], told[2::2] + told[:1]):
+        if x[0]["tag"] == "hairpin":                        # the second one is wider, so that it asks for another speed; a third is a corner
+            x = [x[0], _v(134, 160, (40, 54), "", "opening"), _v(84, 116, (30, 42))][min(turns, 2):][:1]; turns += 1
+        hand = len(after)
+        for v in x:
+            V.append(dict(v, hand=hand))
+        for v in V[-len(x):-1]:
+            after.append(v["gap"])
+        after.append(gap)
+    return V, after
 
 
-# ---------------------------------------------------------------- 4. curvature templates
+def _close(U, base, want, lo, hi):
+    """Lengths of the straight parts that close the loop, as near to what the story wants as their
+    ranges allow: least squares over the two closing conditions, those that reach a limit held there."""
+    g = want.copy(); free = np.ones(len(g), bool); room = (hi - lo) ** 2
+    for _ in range(8):
+        A = U[free] * room[free, None]; M = U[free].T @ A
+        if abs(np.linalg.det(M)) < 1e-6 * max(1., np.abs(M).max()) ** 2:
+            return None
+        g[free] -= A @ np.linalg.solve(M, U.T @ (base + g))
+        out = (g < lo - 1e-9) | (g > hi + 1e-9)
+        if not out.any():
+            return g
+        g = np.clip(g, lo, hi); free &= ~out
+        if free.sum() < 2:
+            return None
+    return None
+
+
+def _outline(rng, C, taste):
+    """Story -> polygon with a corner at every vertex: (P, tags, corner data) or (None, reason)."""
+    V, after = _story(rng, C, taste); n = len(V); hands = max(v["hand"] for v in V) + 1; why = "angles do not add up"
+    lo, hi = np.array([v["a"] for v in V]).T; rel = np.array([v["s"] for v in V]); tag = [v["tag"] for v in V]; kinds = [v["kind"] for v in V]
+    length = rng.uniform(*C["length"]); mirror = rng.uniform() < .5
+    for _ in range(36):                                     # which way each piece turns: the lap must turn round once, and close
+        a = rng.uniform(lo, hi); sg = rel * np.where(rng.uniform(size=hands) < .7, 1, -1)[[v["hand"] for v in V]]; need = 360. - float(sg @ a)
+        ramp = np.where(a < 125, rng.uniform(.24, .50, n), .28); R = np.exp(rng.uniform(np.log([v["R"][0] for v in V]), np.log([v["R"][1] for v in V])))
+        want = np.array([rng.uniform(*(GAPS[g][1:3] if g in GAPS else (370, 500) if g == "answer" else C[g])) for g in after])
+        cap = np.where(sg * need > 0, hi - a, a - lo)
+        if cap.sum() < abs(need) + 1e-9:
+            continue
+        a = a + np.sign(need) * sg * cap * abs(need) / cap.sum(); th = sg * a * DEG; T = np.zeros((n, 2)); arcs = 0.
+        for i in range(n):
+            t = float(a[i] * DEG); R[i] = max(R[i], 1.03 * least_radius(t, tag[i]))
+            if tag[i] == "lobe":
+                R[i] = float(np.clip(R[i], 300. / t, 650. / t))
+            seg, T[i] = _shape(kinds[i], t, float(ramp[i])); arcs += sum(l for _, _, l in seg) * R[i]
+        base = R * T[:, 1] + np.roll(R * T[:, 0], -1)
+        soft = np.array([g in GAPS and g != "inside" for g in after]); named = np.array([g not in GAPS for g in after])
+        spec = np.array([GAPS[g][0::3] if g in GAPS else (.8 * w, 1.2 * w) for g, w in zip(after, want)])
+        # stretch the links so that the lap comes out at the length this seed wants
+        want[soft] = np.clip(want[soft] * np.clip((length - arcs - want[~soft].sum()) / want[soft].sum(), .55, 3.), spec[soft, 0], spec[soft, 1])
+        U = _rot(np.cumsum(th)); g = _close(U, base, want, spec[:, 0], spec[:, 1]); why = "loop does not close"
+        if g is None:
+            continue
+        P = np.vstack([[0., 0.], np.cumsum(U * (base + g)[:, None], 0)[:-1]]); why = "edges too close"
+        if seg_dist(P) >= 34:
+            break
+    else:
+        return None, why
+    if mirror:                                              # the same story the other way round the map
+        P = P * [1, -1]; th = -th
+    bowl = next((i for i, t in enumerate(tag) if t in ("lobe", "bowl")), -1)
+    return (P, tag, dict(th=th, kinds=kinds, ramps=ramp.tolist(), T=T, R=R, want=R, bowl=bowl, main=n - 1, soft=soft & ~named)), None
+
+
+# ---------------------------------------------------------------- 3. curvature templates
 ASYMMETRIC = ("late_double", "early_double")
 
 
@@ -596,7 +473,7 @@ def template(kind, th, a):
     """Unit-radius profile [(k0,k1,len)] turning exactly th radians. a = ramp length / radius."""
     a = min(a, .75 * th)
     if kind in ("tightening", "opening"):
-        k1 = .42                                   # entry curvature relative to the apex
+        k1 = .32                                   # entry curvature relative to the apex
         ra, rb = min(.5, .4 * th), min(.45, .3 * th)
         mid = (th - .5 * k1 * ra - .5 * rb) / (.5 * (k1 + 1))
         seg = [(0, k1, ra), (k1, 1, mid), (1, 0, rb)]
@@ -656,22 +533,6 @@ def least_radius(th, tag=""):
     return RMIN * max(1., ((42 if tag in ("chicane", "flick") else 60) * DEG / max(abs(th), 6 * DEG)) ** 1.75)
 
 
-def _pick_radius(rng, th, C):
-    d = abs(th) / DEG
-    ps, pm, pf = C["mix"]
-    if d < 24:
-        ps, pm, pf = 0, .15, .85
-    elif d < 50:
-        ps = ps * .45
-    elif d > 100:
-        pf *= .35
-    r = rng.uniform() * (ps + pm + pf)
-    lo, hi = C["slow"] if r < ps else C["med"] if r < ps + pm else C["fast"]
-    if d < 24:
-        lo, hi = lo * 1.4, hi * 1.6
-    return math.exp(rng.uniform(math.log(lo), math.log(hi)))
-
-
 def _fit(e, T, R, least, floor):
     """Shrink radii above their least value until neighbouring tangents fit on their edge."""
     x = np.maximum(R - least, 0)
@@ -684,71 +545,7 @@ def _fit(e, T, R, least, floor):
     return least + x
 
 
-def _corners(rng, shape, C, taste, smin=6.0):
-    """Radius and template per vertex. An edge too short for two minimum corners loses a vertex."""
-    P, tag = shape
-    for _ in range(24):
-        flat = np.abs(deflect(P)) < 5 * DEG
-        if flat.any():
-            k = int(np.argmax(flat)); P = np.delete(P, k, 0); tag = tag[:k] + tag[k + 1:]
-            if len(P) < 6 or seg_dist(P) < 34:
-                return None
-            continue
-        th = deflect(P); n = len(P); e = edges(P); main = int(np.argmax(e)); ends = (main, (main + 1) % n)
-        kinds, ramps, T, R = [], [], np.zeros((n, 2)), np.zeros(n)
-        bowl = -1                                   # one long loaded corner; the stadium's is a banked bowl
-        if C["bowl"] or rng.uniform() < C["loaded"]:
-            fit = [i for i in range(n) if 80 * DEG < abs(th[i]) < 150 * DEG and tag[i] in ("", "arm", "lobe") and i not in ends]
-            bowl = max(fit, key=lambda i: min(e[i - 1], e[i]) / math.tan(abs(th[i]) / 2), default=-1)
-        for i in range(n):
-            t = abs(th[i]); kd = "single"
-            if tag[i] == "lobe":
-                kd = taste["lobe"] if i != bowl or not C["bowl"] else "single"
-            elif t > 58 * DEG and rng.uniform() < C["compound"] and tag[i] not in ("chicane", "hairpin", "ess", "flick") and i != bowl:
-                kd = ["tightening", "opening", "double"][int(rng.integers(0, 3))]
-                if kd == "double":
-                    kd = "opening" if t < 88 * DEG else "triple" if t > 135 * DEG and rng.uniform() < .5 else kd
-            if kd == "double" and t >= 92 * DEG:
-                kd = taste["double"]
-            a = rng.uniform(.40, .80) if t < 125 * DEG else .35
-            kinds.append(kd); ramps.append(a); T[i] = _shape(kd, float(t), a)[1]
-            room = min((e[i - 1] - smin) / T[i, 0], (e[i] - smin) / T[i, 1])
-            R[i] = _pick_radius(rng, th[i], C) * (.8 if kd != "single" else 1)
-            if i == bowl:
-                R[i] = rng.uniform(60, 88) if C["bowl"] else rng.uniform(70, 130)
-            elif tag[i] == "lobe":
-                R[i] = rng.uniform(56, 95) * (1 if kd == "single" else .62)
-            elif tag[i] == "sweep":
-                R[i] = rng.uniform(110, 200)
-            elif tag[i] == "kink":
-                R[i] = min(420., rng.uniform(.6, .9) * room)
-            elif tag[i] == "ess":
-                R[i] = min(240., rng.uniform(.40, .52) * room * 2)
-            elif tag[i] == "chicane":
-                R[i] = rng.uniform(RMIN, 34)
-            elif tag[i] == "flick":
-                R[i] = rng.uniform(21, 32)
-            elif t > 125 * DEG and kd == "single":
-                R[i] = rng.uniform(RMIN + .5, 30)
-            elif i not in ends and rng.uniform() < C["fill"]:
-                R[i] = max(R[i], min(240., rng.uniform(.6, .95) * room))
-        least = np.array([least_radius(t, g) for t, g in zip(th, tag)]); R = np.maximum(R, least)
-        floor = least * T[:, 1] + np.roll(least * T[:, 0], -1) + smin
-        bad = np.nonzero(floor > e)[0]
-        if not len(bad):
-            return P, tag, dict(th=th, kinds=kinds, ramps=ramps, T=T, R=_fit(e, T, R, least, floor), want=R, bowl=bowl, main=main)
-        k = int(bad[np.argmax((floor - e)[bad])]); j = (k + 1) % n
-        for m in sorted((k, j), key=lambda m: abs(th[m])):
-            Q = np.delete(P, m, 0)
-            if len(Q) >= 6 and seg_dist(Q) >= 48 and np.abs(deflect(Q)).max() < 163 * DEG:
-                P = Q; tag = tag[:m] + tag[m + 1:]
-                break
-        else:
-            return None
-    return None
-
-
-# ---------------------------------------------------------------- 5. bent links
+# ---------------------------------------------------------------- 4. links
 _U = np.linspace(0, 1, 49); _SW = np.ones(49); _SW[1:-1:2] = 4; _SW[2:-1:2] = 2; _SW /= 3 * 48
 _RISE = 3 * _U ** 2 - 2 * _U ** 3; _HUMP = 16 * _U ** 2 * (1 - _U) ** 2
 
@@ -803,48 +600,34 @@ def _solve(P, tag, F, off, at):
 
 
 def _bend(rng, P, tag, F, C):
-    """Turn the straight links into arcs and S-curves. at[i] and off[i] rotate the road's heading
-    at the entry and exit of corner i, so the corner itself turns th + off - at."""
-    n = len(P); e = edges(P); gap = e - F["R"] * F["T"][:, 1] - np.roll(F["R"] * F["T"][:, 0], -1)
-    amount, arc, kept = np.zeros(n), np.zeros(n, bool), np.zeros(n, bool); left = C["blocks"]
+    """Roads laid with a ruler between perfect arcs are what gives a drawn circuit away: on laps of real ones a
+    fifth of the road bends so gently that nobody calls it a corner. So most links bend a little, some of them one
+    way and back; a named straight at most as much as still counts as straight (1/900 per metre), and the start
+    straight not at all. Two corners close together that turn the same way often keep turning between them:
+    one corner with two apexes.
+    at[i] and off[i] rotate the road's heading at the entry and exit of corner i, so the corner itself
+    turns th + off - at."""
+    n = len(P); e = edges(P); gap = e - F["R"] * F["T"][:, 1] - np.roll(F["R"] * F["T"][:, 0], -1); amount = np.zeros(n); sway = np.zeros(n)
     for k in range(n):
-        j = (k + 1) % n; keep = rng.uniform() < C["straight"]; pick = rng.uniform(); amp = rng.uniform(.45, 1.)
-        sg = 1 if rng.uniform() < .5 else -1; follow = rng.uniform()
-        if k == F["main"] or gap[k] < 45 or keep and left > 0:
-            kept[k] = True; left -= k != F["main"] and gap[k] >= 45
+        pick, amp, sg, both = rng.uniform(), rng.uniform(.55, 1.), 1 if rng.uniform() < .5 else -1, rng.uniform()
+        a, b = np.sign(F["th"][k]), np.sign(F["th"][(k + 1) % n])
+        if k == F["main"] or pick > C["wind"] or gap[k] < 24:
             continue
-        arc[k] = pick < .62
-        if arc[k]:                                  # one long arc, mostly in the sense of the sharper neighbour
-            if follow < .7:
-                sg = 1 if F["th"][k if abs(F["th"][k]) > abs(F["th"][j]) else j] > 0 else -1
-            amount[k] = sg * amp * min(50 * DEG, gap[k] / 175) * C["wind"]
-        else:                                       # lazy S
-            amount[k] = sg * amp * min(21 * DEG, gap[k] / 700) * C["wind"]
-
-    def solve(a):
-        off = np.where(arc, -a / 2, a); at = np.roll(np.where(arc, a / 2, a), 1)
-        return _solve(P, tag, F, off, at)
-
-    turned = np.zeros(n, bool)
-    for _ in range(14):
-        plan, weak = solve(amount)
-        if plan:
-            break
-        first = weak & ~turned; turned |= weak      # try the other way before bending less
-        amount = np.where(first, -amount * .9, np.where(weak, amount * .55, amount))
-        amount[np.abs(amount) < 1.2 * DEG] = 0
-    if plan is None:
-        return None
-    for k in np.flatnonzero(~kept & (np.abs(amount) < 4 * DEG) & (gap > 45)):
-        for size in (15, 9, 5):                     # nothing longer than a car park stays dead straight
-            for way in (1, -1):
-                trial = amount.copy(); trial[k] = way * size * DEG; arc[k] = True; got = solve(trial)[0]
-                if got:
-                    break
-            if got:
-                plan, amount = got, trial
-                break
-    return plan
+        if not F["soft"][k]:
+            amount[k] = sg * amp * gap[k] / 1380
+        elif a == b and gap[k] < 150 and both < .5:
+            amount[k] = a * min(24 * DEG, (.5 + .5 * amp) * gap[k] / 210)
+        elif gap[k] > 60 and both < .7:
+            sway[k] = sg * amp * min(8 * DEG, gap[k] / 850)
+        elif gap[k] > 60:
+            amount[k] = sg * amp * min(24 * DEG, gap[k] / (330 if both > .94 else 560))
+    for _ in range(8):
+        plan, weak = _solve(P, tag, F, sway - amount / 2, np.roll(sway + amount / 2, 1))
+        if plan or not (amount.any() or sway.any()):
+            return plan
+        for x in (amount, sway):
+            x[weak | np.roll(weak, 1)] *= .5; x[np.abs(x) < 1 * DEG] = 0
+    return _solve(P, tag, F, np.zeros(n), np.zeros(n))[0]
 
 
 def _lay(P, tag, F, step):
@@ -882,7 +665,7 @@ def resample(p, spacing, s_from=0.0):
     return np.column_stack([np.interp(t, s, q[:, 0]), np.interp(t, s, q[:, 1])]), float(s[-1])
 
 
-# ---------------------------------------------------------------- 6. speed model
+# ---------------------------------------------------------------- 5. speed model
 def heading_rate(p, ds):
     d = np.roll(p, -1, 0) - p; h = np.arctan2(d[:, 1], d[:, 0])
     k = ((h - np.roll(h, 1) + math.pi) % (2 * math.pi) - math.pi) / ds
@@ -937,111 +720,58 @@ def passing_zones(z, sec, L, ds, s0=0.):
         c = min((c for c in sec if c["dir"]), key=lambda c: (c["s1"] - end + 8) % L)
         return c["deg"] if (end - c["s0"] + 12) % L < c["s1"] - c["s0"] + 20 else 0.
 
-    ok = [q for q in z if (q[2] - q[3]) * 3.6 > 80 and q[4] > 210 and q[2] > 56 and corner(q) >= 45]
+    ok = [q for q in z if (q[2] - q[3]) * 3.6 > 90 and q[4] > 210 and q[2] > 55 and corner(q) >= 45]
     return sorted(ok, key=lambda q: -((q[2] - q[3]) + .02 * min(q[4], 700)))
 
 
-# ---------------------------------------------------------------- 7. candidates
+# ---------------------------------------------------------------- 6. candidates
 def _band(x, lo, hi, soft):
     return max(0., lo - x, x - hi) / soft
 
 
 def _clearance(p, ds, skip=100.):
+    """Smallest distance to another leg, and how much of the lap has one beside it within 100 m."""
     n = len(p); a = np.arange(0, n, 2); d = (p[a, None, 0] - p[None, :, 0]) ** 2 + (p[a, None, 1] - p[None, :, 1]) ** 2
-    i = np.abs(a[:, None] - np.arange(n)[None]); d[np.minimum(i, n - i) * ds < skip] = 1e9
-    return math.sqrt(float(d.min()))
-
-
-def _heavy(c):
-    """A corner worth braking for at the end of the main straight."""
-    return c["deg"] >= 55 and c["r"] < 60
-
-
-def _flip(sec, L):
-    swap = {"tightening": "opening", "opening": "tightening",
-            "late_double": "early_double", "early_double": "late_double"}
-    return [dict(s, s0=L - s["s1"], s1=L - s["s0"], dir=-s["dir"], deg=s["deg"] if s["dir"] else -s["deg"],
-                 kind=swap.get(s["kind"], s["kind"])) for s in sec[::-1]]
+    i = np.abs(a[:, None] - np.arange(n)[None]); i = np.minimum(i, n - i) * ds; d[i < skip] = 1e9; near = math.sqrt(float(d.min()))
+    d[i < 300] = 1e9
+    return near, float((d.min(1) < 100 ** 2).mean())
 
 
 def _start(p, sec, L):
-    """Drive toward the better braking corner and put the line on the main straight."""
-    m = next(i for i, s in enumerate(sec) if s["kind"] == "main")
-    before, after = sec[m - 1], sec[(m + 1) % len(sec)]
-
-    def worth(c):
-        return (c["deg"] >= 55) + (c["r"] < 60) + min(c["deg"], 120) / 400 - c["r"] / 400
-
-    if worth(before) > worth(after):
-        p = p[::-1]; sec = _flip(sec, L)
-        m = next(i for i, s in enumerate(sec) if s["kind"] == "main"); after = sec[(m + 1) % len(sec)]
+    """Put the line on the main straight, 250 m or more before the first corner of the story."""
+    m = next(i for i, s in enumerate(sec) if s["kind"] == "main"); after = sec[(m + 1) % len(sec)]
     run = sec[m]["s1"] - sec[m]["s0"]
     first = min(max(250., .56 * run), 600., run - START_HALF - 10)
     return p, sec, after, run, first, sec[m]["s1"] - first
 
 
 LOOKS = 2.5         # points of the driven lap that one point of the map's looks is worth
-LAP_MAX = 100.      # the guide car needs about 1.25 times this, and the referee stops a lap at 180 s
+LAP_MAX = 113.      # the guide car needs about 1.1 times this, and the referee stops a lap at 180 s
+SPREAD = 900.       # farthest point of the lap from its middle: the land around it has to fit the grid
 
 
 def candidate(rng, C, taste):
     """One plan, or (None, reason)."""
-    sites, axis = _sites(rng, C)
-    cells = _Cells(sites, 12.0)
-    S = _grow(rng, sites, cells, C, axis)
-    P = _boundary(S, cells) if S else None
-    if P is None or seg_dist(P) <= 1e-9:
-        return None, "cells"
-    L = rng.uniform(*C["length"]) * 1.07                  # rounding the corners shortens the polygon
-
-    def count(key):
-        return int(rng.integers(C[key][0], C[key][1] + 1))
-
-    want = taste["pieces"]; nc, ess, swp, chi = count("corners"), count("esses"), count("sweepers"), count("chicanes")
-    ess, swp, chi = max(ess, want.count("ess")), max(swp, want.count("sweep")), max(chi, want.count("chicane"))
-    arm, lobe, flick = want.count("arm"), want.count("lobe"), want.count("flick")
-    P = _thin(P * (L / edges(P).sum()), max(5, nc - 3 * arm - 2 * lobe - 3 * ess - 2 * swp - 2 * chi - 2 * flick - int(2 * C["bow"] + .5)) + 2)
-    P = P * (L / edges(P).sum() * (1 - .08 * arm - .12 * lobe))
-    P = _long_edge(rng, P, rng.uniform(*C["main"]) + 90)
-    if P is None:
-        return None, "main straight"
-    P = _cut_tips(_merge_short(P, C["lmin"]))
-    shape = (P, [""] * len(P))
-    for _ in range(lobe):
-        shape = _lobe(rng, shape, .6)
-    for _ in range(arm):
-        shape = _spike(rng, shape, .62)
-    for _ in range(ess):
-        shape = _esses(rng, shape)
-    for _ in range(swp):
-        shape = _sweepers(rng, shape)
-    for _ in range(flick):
-        shape = _flick(rng, shape)
-    for _ in range(chi):
-        shape = _chicane(rng, shape)
-    shape = _bows(rng, shape, C["bow"])
-    if seg_dist(shape[0]) < 34:
-        return None, "edges too close"
-    f = _corners(rng, shape, C, taste)
-    if f is None:
-        return None, "corners do not fit"
-    P, tag, F = f
+    got, why = _outline(rng, C, taste)
+    if got is None:
+        return None, why
+    P, tag, F = got
     F = _bend(rng, P, tag, F, C)
     if F is None:
         return None, "links do not fit"
     p, sec, L, err = _lay(P, tag, F, 1.0)
     lo, hi = C["length"]
-    if err > .01 or not max(2900, lo * .95) <= L <= min(4550, hi * 1.03):
+    if err > .01 or not max(3400, lo * .93) <= L <= min(5250, hi * 1.04):
         return None, "length"
     p, sec, t1, run, first, s0 = _start(p, sec, L)
-    if run < 2 * START_HALF + 100 or first < 225:
+    if run < 2 * START_HALF + 100 or first < 250:
         return None, "main straight too short"
-    if t1["deg"] < 50 or t1["r"] > 68:
-        return None, "turn 1 is no braking corner"
+    if t1["deg"] < 45 or t1["r"] > 68 and t1["tag"] != "opener":
+        return None, "turn 1 is no real corner"
     q, _ = resample(p, 5.0, s0); ds = L / len(q); n = len(q)
-    if np.hypot(*(q - q.mean(0)).T).max() > 755:          # the land around it would need too many triangles
+    if np.hypot(*(q - q.mean(0)).T).max() > SPREAD:        # the land around it would need too many triangles
         return None, "too spread out"
-    clr = _clearance(q, ds)
+    clr, legs = _clearance(q, ds)
     if clr < LEG_GAP + .5:
         return None, "legs too close"
     s = np.arange(n) * ds; far = (s > first + 60) & (s < L - (run - first) - 60)
@@ -1058,11 +788,11 @@ def candidate(rng, C, taste):
     z = passing_zones(braking_zones(v, b, k, ds), sec, L, ds, s0)
     if len(z) < 2:
         return None, "one overtaking spot only"
-    c["score"], c["info"] = _score(C, sec, L, v, b, k, lap, ds, clr, q, run, z, taste)
+    c["score"], c["info"] = _score(sec, L, lap, clr, legs, q, run, z, taste); c["steep"] = _banked_site(sec, z, L, ds, s0) is not None
     return c, None
 
 
-def _outline(q):
+def _hull(q):
     """How much of the lap runs along its own convex hull, and how far inside it the line is."""
     p = sorted(map(tuple, q[::3].tolist())); H = []
     for pts in (p, p[::-1]):
@@ -1077,46 +807,49 @@ def _outline(q):
     return float((d < 14).mean()), float(d[0])
 
 
-def _score(C, sec, L, v, b, k, lap, ds, clr, q, run, z, taste):
-    """First opinion, cheap enough for every candidate; ranked() lets the best ones be driven."""
-    cs = [s for s in sec if s["dir"]]; n = len(cs)
-    vn = np.array([v[int((c["s0"] + c["s1"]) / 2 / ds) % len(v)] for c in cs]) * 3.6; share = [float(((vn >= lo) & (vn < hi)).sum()) for lo, hi in ((0, 110), (110, 175), (175, 999))]
+def _score(sec, L, lap, clr, legs, q, run, z, taste):
+    """How the map looks, and whether it is the kind of map this seed likes: cheap enough for every
+    candidate. ranked() lets the best ones be driven, and the driven lap is what counts."""
+    cs = [s for s in sec if s["dir"]]; n = len(cs); fold = 2 * math.pi * abs(_area2(q)) / L ** 2; hull, depth = _hull(q)
     flip = float(np.mean([cs[i]["dir"] != cs[i - 1]["dir"] for i in range(n)]))
-    fold = 2 * math.pi * abs(_area2(q)) / L ** 2; hull, depth = _outline(q)
-    s = 1.4 * min(float(np.abs(np.diff(np.append(vn, vn[0]))).mean()) / 55, 1.) + .25 * min(len({c["kind"] for c in cs}), 5)
-    s -= sum(.35 * _band(x, lo, hi, 1.) for x, (lo, hi) in zip(share, taste["mix"]))
-    s += .35 * len({c["tag"] for c in cs} & set(taste["pieces"]) | ({"hairpin"} & {c["tag"] for c in cs}))
-    s -= 2.0 * _band(len(z), *C["zones"], 1.5) + 1.2 * _band(n, *C["corners"], 3) + 1.5 * _band(L / lap * 3.6, *C["vmean"], 15)
-    s -= 1.5 * _band(run, *C["main"], 120) + 2.5 * _band(flip, .30, .75, .2) + 1.0 * _band(clr, 50, 1e9, 12)
-    s -= .55 * max(0, sum(c["r"] < 21.5 for c in cs) - 2) + .15 * max(0, sum(c["r"] < 27 for c in cs) - 5)
-    return s + _shape_score(C, cs, sec, k, b, ds, q, L, run, taste, fold, hull, depth), dict(
-        zones=len(z), corners=n, fold=round(fold, 3), hull=round(hull, 2), flip=round(flip, 2), main=round(run, 1), lap=round(lap, 1), clearance=round(clr, 1))
-
-
-def _shape_score(C, cs, sec, k, b, ds, q, L, run, taste, fold, hull, depth):
-    """How the map looks, and whether it is the kind of map this seed likes."""
-    s = .9 * any(c["r"] >= 56 and c["deg"] >= 85 for c in cs) - 2.2 * _band(hull, 0, .40, .15) + 1.0 * (taste["inner"] and depth > 35)
-    s -= .5 * max(0, sum(not c["dir"] and c["r"] > 3000 and c["s1"] - c["s0"] >= 60 for c in sec) - 1 - C["blocks"])
     e = np.linalg.eigvalsh(np.cov(q.T)); slim = .5 * math.log(e[1] / e[0])
-    s -= 2.6 * _band(fold, *C["fold"], .08) + 1.6 * min(abs(fold - taste["fold"]) / .08, 2.) + 1.8 * min(abs(slim - taste["slim"]), 1.)
-    s += .9 * min(np.mean([c["kind"] != "single" for c in cs]) / max(.7 * C["compound"], 1e-6), 1.0)
-    dull = max((m * ds for _, m in runs((np.abs(k) < 1 / 900.) & ~b)), default=0)   # longest dead run
-    return s - 1.0 * _band(dull, 0, run + 30, 150)
+    s = .6 * (taste["inner"] and depth > 35) - 1.6 * _band(hull, .30, .58, .15) - 1.0 * _band(clr, 50, 1e9, 12)
+    s -= 1.6 * min(abs(fold - taste["fold"]) / .07, 3.5) + 1.8 * min(abs(slim - taste["slim"]) / .5, 1.) + 2.2 * min(abs(legs - taste["legs"]) / .12, 2.)
+    return s, dict(zones=len(z), corners=n, fold=round(fold, 3), slim=round(slim, 2), legs=round(legs, 2), hull=round(hull, 2), flip=round(flip, 2), main=round(run, 1), lap=round(lap, 1), clearance=round(clr, 1))
 
 
 def taste_for(seed: int, variant: int, name: str):
-    """What this seed likes, so that neighbours do not all pick one ideal: the outline, and the
-    remarkable corners the lap is built around."""
-    C = CHARACTERS[name]; r = stream(seed, variant, 5); like = C["signature"]
-    taste = dict(inner=bool(r.uniform() < .55), fold=r.uniform(*C["fold"]), slim=r.uniform(.05, 1.15), mix=Q.TARGETS[name]["mix"])
-    order = sorted(like, key=lambda p: -(like[p] * r.uniform(.35, 1.)))
-    taste["pieces"] = order[:C["pick"]] + (["arm"] if "arm" in order[:C["pick"]] and r.uniform() < .35 else [])
-    taste["lobe"] = ("single", "opening", "tightening", "double")[int(r.integers(4))]
+    """What this seed likes, so that neighbours do not all pick one ideal: the outline, the shape of its
+    long corners, a pass and an answer, and the two principles the lap is built around."""
+    C = CHARACTERS[name]; r = stream(seed, variant, 5)
+    taste = dict(inner=bool(r.uniform() < .55), fold=r.uniform(*C["fold"]), slim=r.uniform(.15, 1.5), marks=signature_for(seed, name))
+    taste["legs"] = max(0., r.uniform(-.06, .36))         # some laps are folded, so that two roads run side by side
+    taste["pair"] = "answer" in taste["marks"] or bool(r.uniform() < C["answer"])
+    taste["lobe"] = ("single", "opening", "tightening", "double", *ASYMMETRIC)[int(r.integers(6))]
     taste["double"] = ("double", *ASYMMETRIC)[int(r.integers(3))]
+    taste["street"] = STREET_MARKS[_slot(seed // len(NAMES), len(STREET_MARKS), 0x57E)]       # every block of six seeds has one street circuit
     return taste
 
 
-def ranked(seed: int, variant: int, name: str, batch: int, want=90, tries=2400, keep=6, driven=30):
+def _banked_site(sec, z, L, ds, s0=0.):
+    """The corner at the end of a passing zone that can carry a steep bank: wide enough for two lines, or None."""
+    ends = [x for x in sec if x["dir"] and x["deg"] >= 75 and 24 < x["r"] < 60 and any(0 <= (x["s0"] - s0 + 30 - e[0] * ds) % L < e[1] * ds + 90 for e in z)]
+    return max(ends, key=lambda x: x["deg"] * x["r"], default=None)
+
+
+LAST = 7.5         # seconds: a last corner that takes longer than this only keeps the driver from the straight
+
+
+def drags(m):
+    """Seconds by which the last corner of a lap is too long."""
+    return max(0., m["shape"]["cs"][-1]["t"] - LAST) if m["shape"]["cs"] else 0.
+
+
+MARK = 5.           # points of the driven lap that a principle of the seed's signature is worth when the lap has it
+PAIR = 9.           # the same for a pass and an answer, where the seed wants one
+
+
+def ranked(seed: int, variant: int, name: str, batch: int, want=90, tries=2400, keep=7, driven=50):
     """Best candidates of one deterministic batch, best first."""
     C = CHARACTERS[name]; ok, why = [], {}; taste = taste_for(seed, variant, name)
     for t in range(tries):
@@ -1132,9 +865,11 @@ def ranked(seed: int, variant: int, name: str, batch: int, want=90, tries=2400, 
         n = len(c["q"]); L = c["L"]
         cs = [dict(o, i0=int(round((o["s0"] - c["s0"]) % L / L * n)) % n, i1=int(round((o["s1"] - c["s0"]) % L / L * n)) % n, type=_kind(o)) for o in c["sec"] if o["dir"]]
         m = Q.measure(c["q"], np.zeros(n), np.full(n, C["width"]), cs); c["drive"], c["parts"] = Q.score(m, name, hills=False)
-        c["total"] = round(c["drive"] + LOOKS * c["score"], 6)
-    ok.sort(key=lambda c: (-c["total"], c["try"]))
-    return ok[:keep], dict(tried=t + 1, valid=valid, reject=why)
+        c["marks"] = sorted((Q.principles(m) | ({"banked"} if c["steep"] else set())) & set(taste["marks"]))
+        c["whole"] = len(c["marks"]) == sum(x in PLAN_MARKS for x in taste["marks"])       # all that the plan can promise of the signature
+        c["total"] = round(c["drive"] + LOOKS * c["score"] + MARK * len(c["marks"]) + PAIR * (taste["pair"] and m["pairs"] > 0) - 5 * drags(m), 6)
+    ok.sort(key=lambda c: (not c["whole"], -c["total"], c["try"]))
+    return ok[:keep], dict(tried=t + 1 if tries else 0, valid=valid, reject=why)
 
 
 def _kind(o):
@@ -1148,7 +883,7 @@ def _kind(o):
     return "hairpin" if o["deg"] >= 128 and o["r"] < 36 and o["kind"] == "single" else "double" if o["kind"] in ("triple", *ASYMMETRIC) else o["kind"]
 
 
-# ---------------------------------------------------------------- 8. final plan
+# ---------------------------------------------------------------- 7. final plan
 def rate_limit(w, rate):
     """Raise a circular profile just enough that it never changes faster than `rate` per sample."""
     w = w.tolist(); n = len(w)
@@ -1166,6 +901,35 @@ def smooth(a, w):
     return (c[i + h + 1] - c[i - h]) / w
 
 
+LEAST = dict(mountain=11., street=11.)       # metres of road. The rules: 12, except on old and on street circuits
+
+
+def _street_mark(want, sec, z, v, n, ds):
+    """Where a street circuit gets the thing it is remembered for: {what: place}. The one the seed asks for, or
+    the next one that finds a place."""
+    L = n * ds; busy = np.zeros(n, bool)
+    for a, m, *_ in z:
+        busy[(a + np.arange(-int(25 / ds), m + int(15 / ds))) % n] = True
+    for what in STREET_MARKS[STREET_MARKS.index(want):] + STREET_MARKS[:STREET_MARKS.index(want)]:
+        if what == "blind wall":
+            fast = [s for s in sec if s["dir"] and s["deg"] >= 40 and s["r"] >= 42 and START_HALF + 60 < s["s0"] < L - 300]
+            if fast:
+                s = max(fast, key=lambda s: v[int(s["s0"] / ds):int(s["s1"] / ds) + 1].min())
+                return {what: (int(s["s0"] / ds), int((s["s1"] - s["s0"]) / ds), -s["dir"])}
+            continue
+        reach = 75 if what == "narrows" else 60; at = []
+        for k, s in enumerate(sec):
+            if s["dir"] or s["kind"] == "main" or s["s1"] - s["s0"] < reach + 40:
+                continue
+            for x in np.arange(s["s0"] + reach * .6, s["s1"] - reach * .5, 10.):
+                i = int(x / ds)
+                if START_HALF + 100 < x < L - START_HALF - 100 and not busy[(i + np.arange(-int(.4 * reach / ds), int(.7 * reach / ds))) % n].any():
+                    at.append((v[i] * (1.3 if what == "rise" and s["s1"] - x < 80 else 1.), i))       # a rise is best just before a bend
+        if at:
+            return {what: max(at)[1]}
+    return {}
+
+
 def finish(c, seed: int, variant: int, name: str):
     """2.5 m samples from the line, random map rotation, speeds, bank limits and width."""
     C = CHARACTERS[name]; rng = stream(seed, variant, 2, c["try"])
@@ -1177,15 +941,20 @@ def finish(c, seed: int, variant: int, name: str):
     k = heading_rate(q, ds); v, b, lap = speeds(k, ds)
     z = braking_zones(v, b, k, ds); pz = passing_zones(z, sec, L, ds)
 
-    # Bank limit per corner: most lean 1 to 4 degrees, a great curve up to 7, and here and there one
-    # leans the wrong way, so that the car wants to run wide.
+    # Bank limit per corner: most lean 1 to 4 degrees, a great curve up to 10 % as the rules allow, and
+    # here and there one leans the wrong way, so that the car wants to run wide. A seed with "banked"
+    # in its signature gets one steeper, wider corner at the end of a straight, where two lines work.
+    marks = signature_for(seed, name); steep = _banked_site(sec, pz, L, ds) if "banked" in marks else None
     bank = np.full(n, min(.03, C["bank"])); against = rng.uniform() < C["against"]
-    odd = [s for s in sec if s["dir"] and s["tag"] in ("", "arm") and 35 < s["deg"] < 110 and 32 < s["r"] < 120 and 250 < s["s0"] < L - 250]
-    odd = odd[int(rng.integers(len(odd)))] if against and odd else None
+    odd = [s for s in sec if s["dir"] and s["tag"] in ("", "odd") and s is not steep and 35 < s["deg"] < 115 and 28 < s["r"] < 120 and 250 < s["s0"] < L - 250
+           and v[(int(s["s0"] / ds) - np.arange(12)) % n].max() < 34.7]         # the rules: only where cars arrive at 125 km/h or less
+    made = [s for s in odd if s["tag"] == "odd"]                # the story asked for one
+    odd = made[0] if made else odd[int(rng.integers(len(odd)))] if against and odd else None
     for s in sec:
         if s["dir"]:
             great = s["tag"] in ("bowl", "lobe") or s["r"] >= 58 and s["deg"] > 95
-            g = -rng.uniform(.018, .030) if s is odd else rng.uniform(.085, .118) if great and name != "street" else rng.uniform(.4, 1.) * C["bank"]
+            g = -rng.uniform(.020, .032) if s is odd else rng.uniform(.070, .098) if great and name != "street" else rng.uniform(.4, 1.) * C["bank"]
+            g = rng.uniform(.108, .122) if s is steep else g
             m = int(((s["s1"] - s["s0"]) % L) / ds); s["bank"] = round(float(g), 4)
             bank[(int(s["s0"] / ds) - 14 + np.arange(m + 28)) % n] = g
     w = np.full(n, C["width"] + rng.uniform(-.3, .3))
@@ -1194,15 +963,21 @@ def finish(c, seed: int, variant: int, name: str):
             w[(int(s["s0"] / ds) - 6 + np.arange(int(((s["s1"] - s["s0"]) % L) / ds) + 12)) % n] -= .8
     for e in pz:                                             # room to go side by side into a corner
         w[(e[0] - 24 + np.arange(e[1] + 34)) % n] += 1.8
+    if steep:
+        w[(int(steep["s0"] / ds) - 30 + np.arange(int(((steep["s1"] - steep["s0"]) % L) / ds) + 50)) % n] = 15.
     plans = features.design(name, sec, v, ds, w, bank, smooth(k, 15), stream(seed, variant, 6, c["try"]))
+    if steep:                                                # whatever else was planned for this corner, its bank stays
+        bank[(int(steep["s0"] / ds) - 14 + np.arange(int(((steep["s1"] - steep["s0"]) % L) / ds) + 28)) % n] = steep["bank"]
     w = smooth(w, 21)
     t1_end = int(((t1["s1"] - s0) % L) / ds)                 # grid width is held to turn 1
     i = np.arange(n)
-    w[(i < 40) | (i > n - 40)] = np.maximum(w, 14.6)[(i < 40) | (i > n - 40)]
-    w[i < t1_end] = np.maximum(w, 13.2)[i < t1_end]
-    w = np.clip(rate_limit(np.clip(w, 11., 15.), .040 * ds), 11., 15.)
-    c = dict(c, xz=q, sec=sec, L=L, ds=ds, k=k, v=v, brk=b, lap=lap, zones=z, passing=pz, bank=smooth(bank, 25),
-             width=w, main=run, first=first, plans=plans)
+    w[(i < t1_end + 6) | (i > n - 40)] = 15.                     # the rules: 15 m on the grid and through the first corner
+    floor = np.full(n, LEAST.get(name, 12.)); street = _street_mark(taste_for(seed, variant, name)["street"], sec, z, v, n, ds) if name == "street" else {}
+    if "narrows" in street:                                  # 1 m in 25 m, down to one car and a half
+        j = (street["narrows"] + np.arange(-int(75 / ds), int(75 / ds) + 1)) % n; w[j] = floor[j] = NARROW
+    w = np.clip(rate_limit(np.clip(w, floor, 15.), .040 * ds), floor, 15.)
+    c = dict(c, **street, street=next(iter(street), None), style=name, xz=q, sec=sec, L=L, ds=ds, k=k, v=v, brk=b, lap=lap, zones=z, passing=pz, bank=smooth(bank, 25),
+             width=w, main=run, first=first, plans=plans, marks=marks, steep=steep)
     return c
 
 

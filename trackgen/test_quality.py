@@ -16,6 +16,7 @@ import circuit_quality as Q
 
 HERE = Path(__file__).resolve().parent
 TRACKS = HERE.parent / "assets" / "tracks"
+QUICKEST_916939 = 80.5                        # seconds: tools/crest-check.mjs assets/tracks/rot-916939/track.bin
 
 
 def stadium_oval(straight=700.0, radius=60.0, step=2.5):
@@ -35,6 +36,11 @@ def stadium_oval(straight=700.0, radius=60.0, step=2.5):
     return p, [dict(corner, i0=a, i1=b), dict(corner, i0=2 * a + (b - a), i1=n - 1)]
 
 
+def stadium_oval_lap():
+    q, corners = stadium_oval()
+    return q, 12 * np.sin(np.arange(len(q)) / len(q) * 2 * math.pi), np.full(len(q), 13.0), corners
+
+
 class Quality(unittest.TestCase):
     def test_the_line_is_quicker_than_the_middle_of_the_road(self):
         for q, room in ((stadium_oval()[0], 5.0), (Q.read_bin(TRACKS / "rot-916937" / "track.bin")[0], 4.5)):
@@ -52,7 +58,42 @@ class Quality(unittest.TestCase):
             off = Q.racing_line(q, side, np.full(len(q), room))
             self.assertLessEqual(np.abs(off).max(), room + 1e-9)
             self.assertGreater(np.abs(off).max(), .9 * room)
-            self.assertLess(lap(off), .97 * lap(np.zeros(len(q))))   # .96 with the slower car before 2026
+            self.assertLess(lap(off), .96 * lap(np.zeros(len(q))))
+            least = Q.racing_line(q, side, np.full(len(q), room), norm=2.)          # the line of least bending turns in too early
+            self.assertLess(lap(off), lap(least) * (.99 if len(q) > 600 else 1.001))
+
+    def test_one_large_shape_or_many_hills(self):
+        s = np.linspace(0, 2 * math.pi, 800, endpoint=False)
+        self.assertGreater(Q.one_shape(20 * np.sin(s) + np.sin(9 * s)), .95)
+        self.assertLess(Q.one_shape(5 * np.sin(s) + 5 * np.sin(7 * s)), .55)
+        slope = np.full(800, 5.)                                                   # 4 km, a 5 m step
+        z = .4 * np.sin(8 * s)
+        self.assertEqual(Q.swings((np.roll(z, -1) - z) / slope, 5.), 0)            # a swing of 1 % is not felt
+        z = 12 * np.sin(8 * s)
+        self.assertAlmostEqual(Q.swings((np.roll(z, -1) - z) / slope, 5.), 16, delta=1)
+        self.assertAlmostEqual(Q.waves(z), 16, delta=1)                            # eight hills of 24 m
+        self.assertLessEqual(Q.waves(20 * np.sin(s) + 1.2 * np.sin(20 * s)), 2)       # small waves on a hillside are not counted
+        crest = 8 * np.exp(-((np.arange(800) - 400) * 5. / 60) ** 2)               # a brow of 8 m hides what lies behind it
+        hidden = Q.unseen(crest, 5.)
+        self.assertGreater(hidden[380:396].max(), 60)
+        self.assertEqual(hidden[:350].max(), 0)
+        self.assertEqual(hidden[420:].max(), 0)
+
+    def test_a_stop_behind_a_crest_is_noticed(self):
+        """Of the first two heavy stops only: that is where a full field arrives side by side."""
+        q, corners = stadium_oval()
+        n = len(q)
+        flat = Q.measure(q, np.zeros(n), np.full(n, 13.), corners)
+        self.assertEqual(Q.blind_stops(flat), 0)
+        at = 2 * flat["zones"][0]["at"]
+        brow = 7 * np.exp(-(((np.arange(n) - at + n // 2) % n - n // 2) * 2.5 / 55) ** 2)
+        self.assertGreaterEqual(Q.blind_stops(Q.measure(q, brow, np.full(n, 13.), corners)), 1)
+
+    def test_the_judge_is_as_quick_as_the_quickest_lap_in_the_game(self):
+        """tools/crest-check.mjs drove the live circuit of the 2026 car as hard as the controller can hold it on the
+        road. The judge's lap is within 5 % of that, so its speeds are speeds that a player meets."""
+        m = Q.judge(TRACKS / "rot-916939" / "track.bin")[0]
+        self.assertAlmostEqual(m["lap"] / QUICKEST_916939, 1., delta=.05)
 
     def test_speeds_follow_the_car(self):
         q, corners = stadium_oval()
@@ -77,12 +118,50 @@ class Quality(unittest.TestCase):
             self.assertEqual(tuple(json.loads(at[:at.index("]") + 1])), tuple(float(x) for x in table), name)
 
     def test_score_prefers_the_better_lap(self):
-        """The old circuits were made for a slower car; the oval has nothing to offer at all."""
+        """A lap told as a story beats the circuits of the old generator, whose links all bend, and the oval,
+        which has nothing to offer at all. Half of the points are for what laps of real circuits have."""
         q, corners = stadium_oval()
-        oval = Q.score(Q.measure(q, np.zeros(len(q)), np.full(len(q), 13.0), corners), "flowing")[0]
-        real = Q.judge(TRACKS / "rot-916937" / "track.bin")[1]
-        self.assertLess(oval + 20, real)
-        self.assertTrue(0 <= oval < real <= 100)
+        oval = Q.score(Q.measure(q, np.zeros(len(q)), np.full(len(q), 13.0), corners), "flowing", hills=False)[0]
+        old = Q.judge(TRACKS / "rot-916938" / "track.bin")
+        laps = []
+        for seed in (941000, 941001, 941002):               # few candidates each, so the one in the middle counts
+            plan = D.ranked(seed, 0, "flowing", 0, want=12, tries=400, keep=1, driven=6)[0][0]
+            told = Q.measure(plan["q"], np.zeros(len(plan["q"])), np.full(len(plan["q"]), 13.0), [])
+            laps.append((*Q.score(told, "flowing", hills=False), told))
+        new, parts, told = sorted(laps, key=lambda x: x[0])[1]
+        self.assertLess(max(oval, Q.score(old[0], "flowing", hills=False)[0]) + 12, new)
+        self.assertTrue(0 <= oval < new <= 100)
+        self.assertGreater(parts["straights"], old[2]["straights"] + .3)
+        self.assertGreater(told["shape"]["st2"], 300)
+        self.assertLess(old[0]["shape"]["st2"], 150)
+
+    def test_the_lap_is_read_as_corners_and_straights(self):
+        """lap_shape() on a lap whose numbers are known: two half circles of 60 m and two straights of 700 m."""
+        q, corners = stadium_oval()
+        sh = Q.measure(q, np.zeros(len(q)), np.full(len(q), 13.0), corners)["shape"]
+        self.assertEqual((sh["n"], sh["stops"], sh["fastcor"]), (2, 2, 0))
+        self.assertAlmostEqual(sh["turn_km"], 360 / 1.777, delta=12)
+        self.assertTrue(540 < sh["st2"] <= sh["straight"] < 700)
+        self.assertEqual(sh["st3"], 0)
+        self.assertEqual(sh["flip"], 0)
+        for c in sh["cs"]:
+            self.assertAlmostEqual(c["deg"], 190, delta=12)      # the line turns in a little early and unwinds late
+            self.assertTrue(95 < c["v"] < 122 and .55 < c["even"] < .75)
+
+    def test_a_pass_and_an_answer(self):
+        """Two heavy stops in a row count as a pair when the second comes 5 to 13 s after the first."""
+        def lap(between):
+            turn, n = math.pi * 30, int(between / 2.5)
+            p, h, pts = np.zeros(2), 0., []
+            for run, bend in ((900, 1), (between, 1), (900, 1), (between, 1)):
+                for length, k in ((run, 0.), (turn, 1 / 60.)):
+                    for _ in range(int(round(length / 2.5))):
+                        pts.append(p.copy()); h += k * 2.5; p = p + 2.5 * np.array([math.cos(h), math.sin(h)])
+            q = np.array(pts); q = q[:len(q) // 2 * 2]
+            return Q.measure(q, np.zeros(len(q)), np.full(len(q), 13.), [])
+        self.assertEqual(lap(380)["pairs"], 2)
+        self.assertNotIn("answer", Q.principles(lap(110)))
+        self.assertIn("answer", Q.principles(lap(380)))
 
     def test_the_nearest_likeness_is_the_same_map(self):
         q, _ = stadium_oval()
@@ -124,7 +203,9 @@ class Quality(unittest.TestCase):
 
     def test_every_character_has_targets(self):
         self.assertEqual(set(Q.TARGETS), set(D.CHARACTERS))
-        self.assertEqual(sum(Q.WEIGHTS.values()), 100)
+        self.assertEqual({k for k in Q.score(Q.measure(*stadium_oval_lap()), "power")[1]}, set(Q.WEIGHTS))      # shares: score() divides by their sum
+        for part in Q.score(Q.measure(*stadium_oval_lap()), "power")[1].values():
+            self.assertTrue(0 <= part <= 1)
 
     def test_braking_pairs_use_the_road_and_wrap_at_the_line(self):
         def turn(at, direction, degrees=90):
