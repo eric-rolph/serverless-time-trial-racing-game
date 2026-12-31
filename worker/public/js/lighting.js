@@ -725,6 +725,7 @@ if ( uNightDarken > 0.001 ) {
     const circuitLightBlock = `#include <lights_fragment_end>
 if ( uNightLampStrength > 0.004 ) {
   vec3 atmoClIrr = atmoLamps( vAtmoWorldPos );
+  float atmoClLit = smoothstep( 0.25, 2.2, atmoClIrr.g ); // 1 where lamps light this place, 0 out in the night
   // The cameras open up for the dark road. White paint, kerbs and pale sand would burn out with it: they keep their shape
   atmoClIrr *= 1.0 - ${(0.7 * LAMP_NIGHT).toFixed(3)} * uNightDarken * smoothstep( 0.22, 0.65, dot( material.diffuseColor, vec3( 0.333 ) ) ) / ( 1.0 + ${LAMP_NIGHT.toFixed(2)} * uNightDarken );
 
@@ -793,6 +794,11 @@ if ( uNightLampStrength > 0.004 ) {
   // lamps ahead and behind draw a bright edge on what stands across their light: on its outline only, a face seen
   // straight on would turn milky
   reflectedLight.directSpecular += atmoClIrr * ( ( atmoClFres + 0.21 * pow( 1.0 - atmoClNdv, 3.2 ) * atmoClRim * atmoClRest ) * atmoClSmooth * RECIPROCAL_PI );
+  // Away from the lamps a camera set for the lit road sees little light and hardly any colour: woods and land are dark
+  // shapes behind the fence, not green ones
+  float atmoClNight = uNightDarken * ( 1.0 - atmoClLit );
+  reflectedLight.directDiffuse = mix( reflectedLight.directDiffuse, vec3( dot( reflectedLight.directDiffuse, vec3( 0.2126, 0.7152, 0.0722 ) ) ) * vec3( 0.94, 0.98, 1.06 ), 0.7 * atmoClNight ) * ( 1.0 - 0.4 * atmoClNight );
+  reflectedLight.indirectDiffuse = mix( reflectedLight.indirectDiffuse, vec3( dot( reflectedLight.indirectDiffuse, vec3( 0.2126, 0.7152, 0.0722 ) ) ) * vec3( 0.94, 0.98, 1.06 ), 0.7 * atmoClNight ) * ( 1.0 - 0.4 * atmoClNight );
 }`;
     shader.fragmentShader = shader.fragmentShader.replace("#include <lights_fragment_end>", circuitLightBlock);
   }
