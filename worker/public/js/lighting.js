@@ -2607,7 +2607,7 @@ export class Lighting {
       // Set the source just in front of the panel, clear of its housing.
       const normal = panelNormal.clone().transformDirection(m);
       pos.addScaledVector(normal, .38);
-      this._poleLampPos.push({pos, color, normal, distance:Infinity, level:1, down:false, lamp:1, reach:MAST_REACH * Math.sqrt(high), power:MAST_POWER, near:1, slot:i, set:0, shine:1, wetShine:2, size:1}); // from higher up a lamp reaches further
+      this._poleLampPos.push({pos, color, normal, distance:Infinity, level:1, down:false, lamp:1, reach:MAST_REACH * Math.sqrt(high), power:MAST_POWER, near:1, slot:i, set:0, shine:1, wetShine:1.5, size:1}); // from higher up a lamp reaches further
       const own = 0.72 + 0.56 * ((i * 0.618034) % 1); // no two lamps are equally clean
       halos.setMatrixAt(i, m.setPosition(pos));
       halos.setColorAt(i, _haloTint.copy(color).multiplyScalar(own));
