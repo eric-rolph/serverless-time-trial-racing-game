@@ -45,6 +45,11 @@ function measure(file, ext) {
     .concat((layout.perimeterLayout?.railSpans ?? []).map(([a, b]) => [a[0], a[2], b[0], b[2]]));
   const { wall, dir } = barrierReach(track, lines, 1e9);
   const at = (i, off) => lampAt(c[i][0] - dir[i * 2 + 1] * off, c[i][2] + dir[i * 2] * off);
+  const wayAt = (i, off) => {
+    const { data, width } = WORLD_ATMO.uCircuitLightMap.value.image, b = WORLD_ATMO.uCircuitBounds.value;
+    const u = Math.floor((c[i][0] - dir[i * 2 + 1] * off - b.x) * b.z * width), v = Math.floor((c[i][2] + dir[i * 2] * off - b.y) * b.w * width);
+    return u < 0 || v < 0 || u >= width || v >= width ? 0 : THREE.DataUtils.fromHalfFloat(data[(v * width + u) * 4 + 3]);
+  };
   const road = [], even = [], beside = [], runoff = [], behind = [];
   const step = Math.hypot(c[1][0] - c[0][0], c[1][2] - c[0][2]), span = Math.round(70 / step);
   for (let i = 0; i < n; i++) road.push(at(i, 0));
@@ -57,17 +62,22 @@ function measure(file, ext) {
       const sign = s ? 1 : -1, half = track.width[i] / 2, w = wall[s][i];
       beside.push(at(i, sign * (half + 2)) / road[i]);
       if (w < 1e8 && w - half > 9) runoff.push(at(i, sign * (half + w) / 2) / road[i]);
-      if (w < 1e8 && w - half < 30) behind.push(at(i, sign * (w + 10)) / road[i]);
+      // behind the barrier the race lamps' light is meant: a stand there has its own (the arrow in the map points down)
+      if (w < 1e8 && w - half < 30 && wayAt(i, sign * (w + 10)) > -0.3) behind.push(at(i, sign * (w + 10)) / road[i]);
     }
   }
-  // Light of another colour (stands, screens): where it is, and the most of it that reaches the middle of the road
-  const glows = WORLD_ATMO.uGlowAt.value.map((g, k) => ({ at: g.clone(), tint: WORLD_ATMO.uGlowTint.value[k].clone() })).filter((g) => g.tint.x > 0);
-  let spill = 0;
-  for (const g of glows) for (let i = 0; i < n; i++) {
-    const q = 1 - ((c[i][0] - g.at.x) ** 2 + (c[i][1] - g.at.y) ** 2 + (c[i][2] - g.at.z) ** 2) / g.at.w ** 2;
-    if (q > 0) spill = Math.max(spill, q * q * g.tint.x * (1 - THREE.MathUtils.smoothstep(road[i], 0.4, 2.4)) / (road[i] * 1.7)); // as atmoLamps() adds it
+  // Light of another colour: the stands' own lamps are marked in the map by an arrow that points down. Share of the
+  // lit ground that has it, and the least the arrow says on the road itself
+  const { data } = WORLD_ATMO.uCircuitLightMap.value.image, from = THREE.DataUtils.fromHalfFloat;
+  let lit = 0, warm = 0, roadWay = Infinity;
+  for (let t = 0; t < data.length; t += 4) if (from(data[t]) * 8 > 0.5) { lit++; if (from(data[t + 3]) < -0.6) warm++; }
+  const bounds = WORLD_ATMO.uCircuitBounds.value, size = WORLD_ATMO.uCircuitLightMap.value.image.width;
+  for (let i = 0; i < n; i++) {
+    const u = Math.floor((c[i][0] - bounds.x) * bounds.z * size), v = Math.floor((c[i][2] - bounds.y) * bounds.w * size);
+    roadWay = Math.min(roadWay, from(data[(v * size + u) * 4 + 3]));
   }
-  return { truss: Boolean(group.getObjectByName("Lamp truss pylons")), glows, spill, road: median(road), dim: low(road, 0.02), even: low(even, 0.1), evenMid: median(even), beside: median(beside), runoff: median(runoff), runoffs: runoff.length, behind: median(behind), behindHigh: low(behind, 0.9) };
+  const screens = WORLD_ATMO.uGlowTint.value.filter((g) => g.z > g.x && g.z > 0).length;
+  return { truss: Boolean(group.getObjectByName("Lamp truss pylons")), warm: warm / lit, roadWay, screens, road: median(road), dim: low(road, 0.02), even: low(even, 0.1), evenMid: median(even), beside: median(beside), runoff: median(runoff), runoffs: runoff.length, behind: median(behind), behindHigh: low(behind, 0.9) };
 }
 
 describe("light on the ground of a floodlit circuit", () => {
@@ -93,10 +103,11 @@ describe("light on the ground of a floodlit circuit", () => {
         expect(m.runoff).toBeLessThan(0.75);
       }
       expect(m.behindHigh).toBeLessThan(0.2);
-      // a second colour of light: warm on the stands, and the road keeps the one white of the race lamps
-      const warm = m.glows.filter((g) => g.tint.x > g.tint.z * 1.5);
-      expect(warm.length).toBeGreaterThan(0);
-      expect(m.spill).toBeLessThan(0.12);
+      // a second colour of light: warm on the stands and cold round a big screen, and the road keeps the one white of the race lamps
+      expect(m.warm).toBeGreaterThan(0.01);
+      expect(m.warm).toBeLessThan(0.35);
+      expect(m.roadWay).toBeGreaterThan(-0.05);
+      expect(m.screens).toBeGreaterThan(0);
     }, 240000);
   }
 });
