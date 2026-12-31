@@ -1,0 +1,63 @@
+# Apex audio · Instructions for the next generation pass
+
+Use R40 (`a6c362db`) as the control. These are proposed experiments. None of the settings below has been auditioned as a new mix. Start with the first experiment, save the result separately and listen before combining changes.
+
+## What each critique must deliver
+
+Give the clip and time, what is audible, which cue is lost, one change to try, what to hold fixed and how to tell whether it helped. Label the suspected cause as a hypothesis until an isolated playback confirms it. For a generated sound, include a usable prompt. For a live sound, name the signal and control that should change. Give suggestions after blind scores are locked so they cannot tip off the next listener.
+
+## 1 · Hear the car keep rolling after a lift
+
+**Listen** to the practice launch at 10.60–10.90 s and 11.10–11.90 s. R39 retained a little more fine grain. R40 kept the crank close while reducing upper clatter. Test whether the missing detail belongs to the tyres by soloing the road, gears and intake buses in succession.
+
+**Sound prompt · 8.0 s**
+
+> Record only the rolling contact of loaded racing slicks on fine, dry asphalt at steady high speed, heard low through the front footwell of an open single-seater. A soft continuous rumble carries a fine, uneven sandy texture. Tiny contacts overlap irregularly. Keep the apparent speed and microphone position fixed. Clean loop with matching start and end texture. Exclude squeal, gravel strikes, engine, gear changes, wind, voices and music.
+
+**Try** the existing clean asphalt layer first. In `sound-field.js`, compare the stock `Field.contact` level with +1 dB and +2 dB on the fine rolling texture at the same wheel load and speed. Keep the layer continuous before and after the pedal closes. Never trigger it from the pedal. Keep R40’s engine and valve settings fixed. Audition any generated alternative privately at the same loudness before considering it for use.
+
+**Keep it if** the driver can follow the falling note over a moving road, with no renewed metallic ticking. Recheck the Austria excerpt at 7.7–9.3 s. Compare the practice coast’s tracked orders with R40’s +3.57 dB above nearby bands. If a louder road hides the pitch or a radio cue, back off and test a different texture.
+
+## 2 · Separate the gear changes without repeating a sample
+
+**Listen** to engagements at 7.18, 7.97, 8.92 and 10.27 s. The concern is a similar attack after each pitch drop. Solo the pressure pulse, paddle and dog engagement to find which repeats.
+
+**Sound prompt · 5.0 s**
+
+> Close, dry contact microphone on a racing gearbox casing. Three separated, single metallic take-up sounds at about 0.7, 2.2 and 3.8 seconds. First a firm compact knock, second a lighter cluster with one brief ring, third a subdued catch under preload. Very short decay and quiet space between each. Exclude engine revs, paddle clicks, air tools, cinematic impacts, speech and music.
+
+**Try** a live change first. In `engine-voice.js`, vary only the mount pulse on returning combustion. Compare the existing strength of `open * crack * (1 - charge)` with the same pulse 20% lower on close-ratio changes. Use the measured shaft energy loss already computed for the catch. Leave crank pitch, cut time, gear engagement and the continuous road bed untouched. Treat generated knocks as timbre references. Measure their actual attacks before use.
+
+**Keep it if** a close shift sounds lighter than a wide shift on the same gear pair. Check for one cut and one catch, with no late pop after an aborted shift. Recheck the four R40 dips of 3.69, 3.48, 2.68 and 2.38 dB. Use them as baselines for comparison.
+
+## 3 · Give the idle a location without a ticking loop
+
+**Listen** at 0.50–3.90 s. Both starting and revised mixes scored 5/10 for place on the short idle comparison. Check the mount channel alone for a regularly returning tap.
+
+**Sound prompt · 12.0 s**
+
+> Stationary driver’s ear inside an open carbon racing cockpit on a quiet outdoor grid. Only the faint vibration of a close body panel, occasional soft dry settling and distant open-air movement. Long unequal gaps between tiny contact sounds, no regular tick. Constant perspective. Start and end with the same quiet air for looping. Exclude revving, chatter from people, announcements, music and prominent gusts.
+
+**Try** lowering the `mount` layer in `Field.motor` by 2 dB while holding the engine fixed. Separately test a quiet air-only excerpt on the exterior ambience path. Match total idle loudness. Keep hard taps out of a repeated bed.
+
+**Keep it if** the seat feels occupied at rest, no repeating accent can be counted over 30 seconds and two equal pedal taps still sound immediate. On a separate six-second stationary trace, apply 200 ms pedal taps at 1 and 3 s and listen for a clean return to idle from 4 to 6 s.
+
+## 4 · Separate visor wind, road contact and passing walls
+
+**Listen** to the middle of the telemetry replays. A uniform rush can mask the motion of the car. Those straight, dry inputs cannot establish what a specific circuit sounds like.
+
+**Sound prompt · 10.0 s**
+
+> Air passing over the upper rim of an open racing helmet at steady speed, recorded at the driver’s ears. Low pressure flutter moves softly across both ears with a finer diffuse rush above. Irregular small eddies, no repeating swell. Stable head position. Same air pressure and colour at the loop seam. No vehicle motor, road rumble, whistle, crowd, reverb, speech or music.
+
+**Try** holding road speed constant and switching the existing `windL` and `windR` pair off, then back at −2 dB. Keep their common clock. Test wake direction separately with equal and opposite `draftPan` values. For reflections, use the existing left and right `wallProx` inputs and `wallRefl` in `audio.js`. Compare an open section with identical-speed passes beside a wall on each side. Try a 1 dB increase only in the near-side reflection during approach. Do not bake walls into the wind recording.
+
+**Keep it if** a listener can distinguish left wall, right wall and open track in shuffled clips without the engine itself jumping sideways. Check stereo and mono, then repeat with a real cornering trace. Avoid claiming circuit identity from a dry straight-line replay.
+
+## Blind critic prompt
+
+> Listen without knowing the versions. Score realism and sense of place separately out of ten. A tie is valid. Lock both scores before offering fixes. For each problem, identify the clip, exact time and sound you heard. Name the cue it masks or contradicts. Give one specific generation or mixing change, one sound to preserve and a listening test that could disprove your suggestion. If you cannot isolate the cause, say which layer to solo first. Avoid guessing clip identity.
+
+Balance A-first and B-first assignments within each comparison. Repeat decisive pairs in reverse order after intervening clips. Include a hidden identical pair. Loudness-match the actual playback files, keep the same stereo format and log every score. Treat a difference that changes sign with order or falls inside repeat variation as inconclusive.
+
+In the R40 comparison against R39, R40 played first in all six pairs. Three tied and three differed by only 0.2 points on place. That is insufficient evidence to prefer one tail. Retest the pair before using it as a generation target. Use real onboards to check pitch, timing and texture. Keep restricted recordings out of generation inputs and deliverables. Preserve source and rights records for any proposed new bank.

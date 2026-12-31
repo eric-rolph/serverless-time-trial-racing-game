@@ -2,6 +2,8 @@
 
 30 December 2026 · Codex · Local branch `codex/sound-004`
 
+[Generation instructions for the next pass](SOUND-GENERATION.md) pair each remaining audible problem with a specific sound prompt, an isolated mix change and a listening test. The R40 and R39 comparison also needs counterbalanced playback.
+
 The reference game audio is [PR 230](https://github.com/eric-rolph/serverless-time-trial-racing-game/pull/230), deployed as `492d17b` and retained in `f549583`. This review covers changes after that release. It adds no multiplayer, car, physics, weather or cockpit code. The first-play radio warning remains with 003.
 
 > **Latest result** · [Round 16](#round-16--the-return-to-idle) scored 6.3/10 for realism and 5.8/10 for sense of place. See [the paired tests](#wheelspin-brake-recovery-and-wet-contact) and [corrected grip checks](#corrected-grip-comparison). The earlier batch player dropped the radio in 32 trials. The older balance figures remain here only to explain the correction.
