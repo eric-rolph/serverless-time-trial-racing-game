@@ -3195,7 +3195,7 @@ void main() {
     c.t += dt; c.age += dt; c.think -= dt; c.skipT -= dt;
     if (c.think <= 0) {
       c.think = 0.2;
-      let task = c.task === T_ASIDE && c.until > this.time ? T_ASIDE : sc.beyond ? this._decide(c, sc) : this.idle.choose(c, sc, this._decide(c, sc), T_ERRAND);
+      let task = c.task === T_ASIDE && c.until > this.time ? T_ASIDE : sc.beyond || sc.rig.state === 1 && sc.slots[0] === c.id ? this._decide(c, sc) /* with the strap on his shoulder nobody strolls about */ : this.idle.choose(c, sc, this._decide(c, sc), T_ERRAND);
       const arg = this._arg;
       if (task === c.skip && c.skipT > 0) task = T_WAIT;
       if (task === T_HOME) { if (c.task !== T_HOME) { this._home(c); return; } } else if (task !== T_ASIDE) {

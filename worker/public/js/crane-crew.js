@@ -186,8 +186,8 @@ export class CraneCrew {
         const t = c.t, u = ramp(0.1, 0.7, t) * (1 - ramp(1.0, 1.6, t)); this._bend(c, u, 0.42, 0.10); if (t > 0.85 && sc.wedgeBy < 0) { sc.wedgeBy = c.id; sc.wedges[0].on = sc.wedges[1].on = 0; } if (t > GRAB) { c.task = -1; c.think = 0; rd.cast.castPose?.(c.h, null); } return true;
       }
       case T_SETW: {
-        const t = c.t, s = sc.wedgeSide, q = sc.backward ? -1 : 1, z = DECK_Z + q * HUB, w = ramp(0.1, 0.8, t) * (1 - ramp(1.3, 1.8, t)); for (let i = 0; i < 2; i++) { v.toWorld(rd._v0, s * mix(1.34, TRACK + 0.20, ramp(0.7, 1.05, t) * (1 - ramp(1.25, 1.5, t))), DECK_Y + 0.22, z + (i ? -1 : 1) * 0.47); const o = i ? T1P : T0; o[0] = rd._v0.x; o[1] = rd._v0.y; o[2] = rd._v0.z; }
-        G.from = mix(1.32, 1.0, ramp(1.35, SETW, t)); G.close = true; G.reach(c, s > 0 ? T0 : T1P, s > 0 ? T1P : T0, Math.max(0.02, w), 0.1, 0.55); G.from = 1.06; G.close = false; c.act = "WEDGE"; c.hold = -1;
+        const t = c.t, s = sc.wedgeSide, q = sc.backward ? -1 : 1, z = DECK_Z + q * HUB, w = ramp(0.1, 0.7, t) * (1 - ramp(1.5, SETW, t)); for (let i = 0; i < 2; i++) { v.toWorld(rd._v0, s * mix(1.34, TRACK + 0.20, ramp(0.7, 1.05, t) * (1 - ramp(1.25, 1.5, t))), DECK_Y + 0.22, z + (i ? -1 : 1) * 0.55); const o = i ? T1P : T0; o[0] = rd._v0.x; o[1] = rd._v0.y; o[2] = rd._v0.z; }
+        G.from = mix(1.32, 1.0, ramp(1.55, SETW, t)); G.close = true; G.reach(c, s > 0 ? T0 : T1P, s > 0 ? T1P : T0, Math.max(0.02, w), 0.1, 0.55); G.from = 1.06; G.close = false; c.act = "WEDGE"; c.hold = -1;
         if (t > 1.1 && !sc.deckWedges) { sc.deckWedges = true; sc.wedgeBy = -1; for (let i = 0; i < 2; i++) { const e = sc.wedges[i]; e.on = 1; e.way = i ? -1 : 1; e.x = s * q * TRACK; e.z = HUB + e.way * 0.37; } c.setT = 1; }
         if (t >= SETW) { rd.cast.castPose?.(c.h, null); c.task = -1; c.think = 0; } return true;
       }
