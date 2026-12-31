@@ -3,6 +3,7 @@
 // white beads that follows the road. It stands behind the first barrier of its side and is not there for the physics.
 import * as THREE from "../vendor/three.module.js";
 import { barrierReach } from "./world-colliders.js";
+import { FENCE_KIT, lampOnGround, litRoad, mastKit } from "./lighting.js";
 
 export const TRUSS = Object.freeze({ every: 4, pylon: 8, height: 10, behind: 0.9, tilt: 1.05 });
 /** What lighting.js needs to know about one lamp of the row: metres to the next, metres it reaches, its light on the ground, its share of glare, the size of its halo, and of its sheen on a dry road: how bright, how large against the head of a mast (squared), and from how many metres away at most. On a wet road the whole row lies as streaks (track.js, uLampRow). */
@@ -27,7 +28,7 @@ export function firstBarriers(track, rails = []) {
 }
 
 /**
- * Where the lamps hang: [{ x, y, z, ax, ay, az (along the truss to the next lamp), reach (metres; those further from the road have a longer throw), tx, tz (towards the road), pylon, foot, last }].
+ * Where the lamps hang: [{ x, y, z, ax, ay, az (along the truss to the next lamp), reach (metres; those further from the road have a longer throw), power (its light on the ground), tx, tz (towards the road), pylon, foot, last }].
  * `rails` = [[[x, y, z], [x, y, z]]] are barriers beside those of the track file (they carry the row within `near` metres of the road's edge), `solids` = [{ pos, yaw, half }] that nothing may stand in, `free(x, z, r)` says whether a place is clear of buildings.
  */
 export function planTruss(track, { rails = [], solids = [], free = () => true, groundAt = null, near = NEAR } = {}) {
@@ -64,16 +65,7 @@ export function planTruss(track, { rails = [], solids = [], free = () => true, g
   }
   // Where that side has nothing to stand behind, the row crosses over rather than leave the road dark
   for (let i = 0; i < n; i++) if (out[sideOf[i]][i] >= FAR && out[1 - sideOf[i]][i] < FAR) sideOf[i] = 1 - sideOf[i];
-  const blocked = (x, z, y, r) => {
-    if (!free(x, z, r)) return true;
-    for (const q of solids) {
-      const half = q.half, dx = x - q.pos[0], dz = z - q.pos[2];
-      if (!half || q.pos[1] + half[1] < y || Math.abs(dx) > 60 || Math.abs(dz) > 60) continue;
-      const co = Math.cos(q.yaw || 0), si = Math.sin(q.yaw || 0);
-      if (Math.abs(dx * co - dz * si) < half[0] + r && Math.abs(dx * si + dz * co) < half[2] + r) return true;
-    }
-    return false;
-  };
+  const blocked = blocker(solids, free);
   // Walk the row at its own pace: a lamp every four metres of truss, not of road
   const lamps = [];
   let px = 0, pz = 0, run = 0, have = false, side = -1, since = 0;
@@ -91,7 +83,7 @@ export function planTruss(track, { rails = [], solids = [], free = () => true, g
         const foot = groundAt?.(lx, lz) ?? c[j][1];
         // Where a pylon cannot stand, the next lamp along gets it
         const pylon = since % TRUSS.pylon === 0 && !blocked(lx, lz, foot + 0.5, 0.35);
-        lamps.push({ x: lx, y, z: lz, ax: 1, ay: 0, az: 0, reach: TRUSS_LAMP.reach + 1.3 * Math.max(0, d - track.width[j] / 2 - 4.5), tx: dir[j * 2 + 1] * sign, tz: -dir[j * 2] * sign, pylon, foot, last: false });
+        lamps.push({ x: lx, y, z: lz, ax: 1, ay: 0, az: 0, reach: Math.max(TRUSS_LAMP.reach + 1.3 * Math.max(0, d - track.width[j] / 2 - 4.5), 1.5 * (d + track.width[j] / 2)), power: TRUSS_LAMP.power, tx: dir[j * 2 + 1] * sign, tz: -dir[j * 2] * sign, pylon, foot, last: false });
         if (pylon || since % TRUSS.pylon) since++;
       }
       px = lx; pz = lz; seg -= run; run = TRUSS.every;
@@ -120,6 +112,105 @@ export function planTruss(track, { rails = [], solids = [], free = () => true, g
   }
   return lamps;
 }
+
+/** Whether something of radius r and as high as y would stand in a building or in one of the solids. */
+function blocker(solids, free) {
+  return (x, z, y, r) => {
+    if (!free(x, z, r)) return true;
+    for (const q of solids) {
+      const half = q.half, dx = x - q.pos[0], dz = z - q.pos[2];
+      if (!half || q.pos[1] + half[1] < y || Math.abs(dx) > 60 || Math.abs(dz) > 60) continue;
+      const co = Math.cos(q.yaw || 0), si = Math.sin(q.yaw || 0);
+      if (Math.abs(dx * co - dz * si) < half[0] + r && Math.abs(dx * si + dz * co) < half[2] + r) return true;
+    }
+    return false;
+  };
+}
+
+const EVEN = 0.62, LOW = 0.57, MOST = 2.6; // shares of the light on the median road: what the lamps are set to, and where another one is needed; how much a lamp of the row can be turned up
+
+/**
+ * No dark places on the road, over its whole width: lamps of the row are turned up where they hang far away or where no
+ * mast helps them, and where that is not enough one more lamp stands behind the barrier on a pole of its own (added to
+ * `lamps`, lone: true). `others` = the lamps that are there already, as lampLight() gives them.
+ * Returns the places where no pole can stand, for lighting.js to light as a lamp on a fence would.
+ */
+export function levelLamps(track, lamps, others, { rails = [], solids = [], free = () => true, groundAt = null, poles = true } = {}) {
+  const c = track.center, n = c.length, half = (i) => track.width[i] / 2, found = firstBarriers(track, rails), blocked = blocker(solids, free);
+  if (n < 8) return [];
+  const step = Math.hypot(c[1][0] - c[0][0], c[1][2] - c[0][2]) || 2.5, every = Math.max(1, Math.round(5 / step)), gaps = [], at = [];
+  for (let i = 0; i < n; i += every) for (const s of [-1, -0.5, 0, 0.5, 1]) {
+    const t = track.tangent[i], l = Math.hypot(t[0], t[2]) || 1;
+    at.push({ i, s, x: c[i][0] - t[2] / l * s * half(i), z: c[i][2] + t[0] / l * s * half(i), row: 0, rest: 0 });
+  }
+  const shine = (lamp, key, by = 1) => {
+    const r2 = lamp.reach * lamp.reach;
+    for (const p of at) {
+      const ox = p.x - lamp.pos.x, oz = p.z - lamp.pos.z, h2 = ox * ox + oz * oz;
+      if (h2 < r2) p[key] += by * lampOnGround(lamp, ox, oz, h2, r2);
+    }
+  };
+  for (const o of others) shine(o, "rest");
+  const row = lamps.map((l) => lampLight(l));
+  for (const o of row) shine(o, "row");
+  const light = (p) => litRoad(p.row + p.rest), median = at.map(light).sort((a, b) => a - b)[at.length >> 1];
+  // The other way round: how much light lamps must give together for that share of the median
+  let need = 0;
+  while (litRoad(need) < EVEN * median) need += 0.02;
+  for (let round = 0; round < 3 && row.length; round++) {
+    const up = new Float64Array(row.length).fill(1);
+    for (const p of at) if (p.row + p.rest < need && p.row > 0.02) row.forEach((o, k) => {
+      const ox = p.x - o.pos.x, oz = p.z - o.pos.z, h2 = ox * ox + oz * oz;
+      if (h2 < o.reach * o.reach) up[k] = Math.max(up[k], (need - p.rest) / p.row);
+    });
+    row.forEach((o, k) => {
+      const to = Math.min(TRUSS_LAMP.power * MOST, o.power * up[k]);
+      if (to <= o.power * 1.01) return;
+      shine(o, "row", -1); o.power = lamps[k].power = to; shine(o, "row");
+    });
+  }
+  for (let k = 0; k < 40; k++) {
+    let p = null;
+    for (const q of at) if (light(q) < LOW * median && (!p || light(q) < light(p))) p = q;
+    if (!p) break;
+    const spot = poles && found ? standFor(p, track, found, blocked, step) : null, reach = FENCE_KIT.reach;
+    const lamp = spot ?? { x: c[p.i][0] + (p.x - c[p.i][0]) * (1 + 8 / half(p.i)), z: c[p.i][2] + (p.z - c[p.i][2]) * (1 + 8 / half(p.i)) };
+    if (!spot && p.s === 0) { const t = track.tangent[p.i]; lamp.x -= t[2] * (half(p.i) + 8); lamp.z += t[0] * (half(p.i) + 8); }
+    const dx = c[p.i][0] - lamp.x, dz = c[p.i][2] - lamp.z, d = Math.hypot(dx, dz) || 1, tx = dx / d, tz = dz / d, y = c[p.i][1];
+    if (spot) lamps.push({ x: lamp.x, y: y + TRUSS.height, z: lamp.z, ax: -tz, ay: 0, az: tx, reach, power: FENCE_KIT.power, tx, tz, pylon: true, foot: groundAt?.(lamp.x, lamp.z) ?? y, last: true, lone: true });
+    else gaps.push({ x: lamp.x, y, z: lamp.z, tx, tz });
+    shine({ pos: lamp, normal: { x: tx, z: tz }, level: 1, ...FENCE_KIT }, "rest");
+  }
+  return gaps;
+}
+
+/** Room for a pole behind the first barrier, on the side of the dark place p when there is any, a few metres up or down the road. */
+function standFor(p, track, { wall, cx, cz, dir }, blocked, step) {
+  const n = cx.length, near = Math.round(12 / step);
+  for (const s of p.s < 0 ? [0, 1] : [1, 0]) for (let k = 0; k <= near * 2; k++) {
+    const i = (p.i + (k & 1 ? -1 : 1) * ((k + 1) >> 1) + n) % n, sign = s ? 1 : -1;
+    let d = 0;
+    for (let j = -2; j <= 2; j++) d = Math.max(d, wall[s][(i + j + n) % n]);
+    if (d - track.width[i] / 2 > NEAR) continue;
+    d += TRUSS.behind + 0.3;
+    const x = cx[i] - dir[i * 2 + 1] * sign * d, z = cz[i] + dir[i * 2] * sign * d;
+    // Behind the barriers of the road's other stretches too
+    let clear = true;
+    for (let j = 0; j < n && clear; j++) {
+      const dx = x - cx[j], dz = z - cz[j], far = Math.hypot(dx, dz);
+      if (far > 40) continue;
+      const u = dx * dir[j * 2] + dz * dir[j * 2 + 1], w = wall[dz * dir[j * 2] - dx * dir[j * 2 + 1] > 0 ? 1 : 0][j];
+      clear = far > track.width[j] / 2 + 1.6 && (Math.abs(u) > 2.5 || w > 1e8 || far > w + 0.3);
+    }
+    if (clear && !blocked(x, z, cz.length ? track.center[i][1] + 0.5 : 0, 0.4)) return { x, z };
+  }
+  return null;
+}
+
+/** A lamp of the row, or a place { x, z, tx, tz } with a kit of its own, as what lights the ground. */
+export const lampLight = (l, kit = l) => ({ pos: { x: l.x, z: l.z }, normal: { x: l.tx, z: l.tz }, level: 1, reach: kit.reach, power: kit.power });
+/** The high masts of a circuit (layout.mastSites), their heads `height` metres up and a little inward. */
+export const mastLights = (sites, height) => sites.map(({ p, toTrack: t }) => lampLight({ x: p[0] + 1.5 * t[0], z: p[2] + 1.5 * t[2], tx: t[0], tz: t[2] }, mastKit(height)));
 
 /** A bar from a to b with four sides and no ends. */
 function bar(ax, ay, az, bx, by, bz, t) {
@@ -178,21 +269,8 @@ export function buildTruss(lamps, steel, lampMaterial, merge) {
   poles.receiveShadow = pylons.receiveShadow = true;
   panes.userData.lampKit = TRUSS_LAMP;
   panes.userData.reach = lamps.map((l) => l.reach);
+  panes.userData.power = lamps.map((l) => l.power);
+  panes.userData.lone = lamps.map((l) => Boolean(l.lone));
   panes.userData.ends = lamps.map((l) => l.last); // where a run of the row stops, for what mirrors it
   return [poles, panes, pylons];
-}
-
-/**
- * Places on the road that neither the truss nor a mast (`masts` = [[x, z]]) lights: [{ x, y, z, tx, tz }] beside it, for
- * lighting.js to light as the lamps on a fence would. A gate or a house front leaves no room for steel there.
- */
-export function trussGaps(track, lamps, masts = []) {
-  const c = track.center, n = c.length, gaps = [];
-  const step = Math.hypot(c[1][0] - c[0][0], c[1][2] - c[0][2]) || 2.5, every = Math.max(2, Math.round(24 / step));
-  for (let k = 0; k * every < n - every / 2; k++) {
-    const i = k * every, [x, y, z] = c[i], t = track.tangent[i], half = track.width[i] / 2, side = k % 2 ? 1 : -1;
-    if (masts.some(([mx, mz]) => Math.hypot(mx - x, mz - z) < 21 + half * 0.6) || lamps.some((l) => Math.hypot(l.x - x, l.z - z) < 14 + half)) continue;
-    gaps.push({ x: x + t[2] * side * (half + 8), y, z: z - t[0] * side * (half + 8), tx: -t[2] * side, tz: t[0] * side });
-  }
-  return gaps;
 }

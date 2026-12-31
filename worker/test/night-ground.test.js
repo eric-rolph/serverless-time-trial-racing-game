@@ -50,9 +50,12 @@ function measure(file, ext) {
     const u = Math.floor((c[i][0] - dir[i * 2 + 1] * off - b.x) * b.z * width), v = Math.floor((c[i][2] + dir[i * 2] * off - b.y) * b.w * width);
     return u < 0 || v < 0 || u >= width || v >= width ? 0 : THREE.DataUtils.fromHalfFloat(data[(v * width + u) * 4 + 3]);
   };
-  const road = [], even = [], beside = [], runoff = [], behind = [];
+  const road = [], wide = [], even = [], beside = [], runoff = [], behind = [];
   const step = Math.hypot(c[1][0] - c[0][0], c[1][2] - c[0][2]), span = Math.round(70 / step);
-  for (let i = 0; i < n; i++) road.push(at(i, 0));
+  for (let i = 0; i < n; i++) {
+    road.push(at(i, 0));
+    for (const s of [-0.5, -0.25, 0, 0.25, 0.5]) wide.push(at(i, s * track.width[i]));
+  }
   for (let i = 0; i < n; i += 4) {
     // darkest against brightest on the way from one lamp to the next
     let lo = Infinity, hi = 0;
@@ -77,7 +80,7 @@ function measure(file, ext) {
     roadWay = Math.min(roadWay, from(data[(v * size + u) * 4 + 3]));
   }
   const screens = WORLD_ATMO.uGlowTint.value.filter((g) => g.z > g.x && g.z > 0).length;
-  return { truss: Boolean(group.getObjectByName("Lamp truss pylons")), warm: warm / lit, roadWay, screens, road: median(road), dim: low(road, 0.02), even: low(even, 0.1), evenMid: median(even), beside: median(beside), runoff: median(runoff), runoffs: runoff.length, behind: median(behind), behindHigh: low(behind, 0.9) };
+  return { truss: Boolean(group.getObjectByName("Lamp truss pylons")), warm: warm / lit, roadWay, screens, road: median(road), darkest: Math.min(...wide) / median(wide), even: low(even, 0.1), evenMid: median(even), beside: median(beside), runoff: median(runoff), runoffs: runoff.length, behind: median(behind), behindHigh: low(behind, 0.9) };
 }
 
 describe("light on the ground of a floodlit circuit", () => {
@@ -85,8 +88,8 @@ describe("light on the ground of a floodlit circuit", () => {
     ["a desert circuit under masts", "../../assets/tracks/rot-916939/track.bin"],
     ["an alpine circuit under masts", "../../assets/tracks/rot-916937/track.bin"],
     ["a circuit turned into a town", "../../assets/tracks/rot-916936/track.bin", { character: "street", biome: "alpine" }],
-    // STREET_TRACK names the track.bin of a real street circuit, whose walls stand near enough to carry the truss
-    ...(process.env.STREET_TRACK ? [["a street circuit under a truss", process.env.STREET_TRACK]] : []),
+    // STREET_TRACK names the track.bin of real street circuits (more than one with ; between them), whose walls stand near enough to carry the truss
+    ...(process.env.STREET_TRACK?.split(";") ?? []).map((f) => [`a street circuit under a truss, ${f.split(/[\\/]/).slice(-2)[0]}`, f]),
   ]) {
     it(`is right on ${name}`, () => {
       const m = measure(file, ext);
@@ -95,7 +98,8 @@ describe("light on the ground of a floodlit circuit", () => {
       // from one lamp to the next the darkest place has at least half the light of the brightest, nearly everywhere
       expect(m.even).toBeGreaterThan(0.5);
       expect(m.evenMid).toBeGreaterThan(0.7);
-      expect(m.dim).toBeGreaterThan(m.road * 0.5);
+      // and no place on the road, over its whole width and all the way round, less than half the median: no unlit corner
+      expect(m.darkest).toBeGreaterThan(0.5);
       expect(m.beside).toBeGreaterThan(0.85);
       expect(m.beside).toBeLessThan(1.05);
       if (m.runoffs >= 30) { // a street has hardly any run-off, and its lamps hang over what there is

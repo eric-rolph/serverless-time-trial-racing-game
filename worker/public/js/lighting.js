@@ -50,7 +50,7 @@ const LAMP_GAIN = 1.9, LAMP_FULL = 8.4;
 // What the lamps of a real circuit give beside the road, as shares of the light on it (FIA floodlighting guide): nearly all
 // of it two metres out, RUNOFF_LIGHT from BESIDE_TO metres on, and LAMP_SPILL once FENCE_TO metres behind the first barrier.
 // A road without a barrier is taken to have one NO_FENCE metres from its edge. SHADE_TO: metres the grid looks out.
-const BESIDE_FROM = 1.5, BESIDE_TO = 5.5, RUNOFF_LIGHT = 0.74, FENCE_TO = 4.5, NO_FENCE = 14, SHADE_TO = 36, LAMP_SPILL = 0.15, BACK_NEAR = 2.2, BACK_FAR = 2.4;
+const BESIDE_FROM = 1.5, BESIDE_TO = 4.5, RUNOFF_LIGHT = 0.66, FENCE_TO = 4.5, NO_FENCE = 14, SHADE_TO = 36, LAMP_SPILL = 0.15, BACK_NEAR = 2.2, BACK_FAR = 2.4;
 const GLOWS = 4; // places with a light of their own colour that a circuit may have, beside its stands
 const GROUND_BOUNCE = 0.07; // share of the sunlight that comes back up from the ground
 const DOME_R = 1400;
@@ -1885,8 +1885,13 @@ export function lampsNear(x, y, z, out) {
   return out;
 }
 
+/** What a high mast and a lamp on the fence give: metres they reach and their light on the ground in front of them. */
+export const mastKit = (height) => ({ reach: MAST_REACH * Math.sqrt(Math.max(1, height / 16.5)), power: MAST_POWER }), FENCE_KIT = Object.freeze({ reach: FENCE_REACH, power: FENCE_POWER });
+/** Light on the road where the lamps together give `sum`, before any shade cuts it. */
+export const litRoad = (sum) => LAMP_FULL * (1 - Math.exp(-LAMP_GAIN * sum / LAMP_FULL));
+
 /** Light of one lamp on the ground beside it, ox and oz metres away. */
-function lampOnGround(s, ox, oz, h2, r2) {
+export function lampOnGround(s, ox, oz, h2, r2) {
   const flat = Math.hypot(s.normal.x, s.normal.z) || 1, fall = 1 - h2 / r2;
   return s.level * s.power * THREE.MathUtils.smoothstep((ox * s.normal.x + oz * s.normal.z) / flat / Math.sqrt(h2 + 6), -1.1, 0.45) * fall * fall;
 }
@@ -2838,7 +2843,7 @@ export class Lighting {
       // Set the source just in front of the panel, clear of its housing.
       const normal = panelNormal.clone().transformDirection(m);
       pos.addScaledVector(normal, .38);
-      this._poleLampPos.push({pos, color, normal, distance:Infinity, level:1, down:false, lamp:1, reach:MAST_REACH * Math.sqrt(high), power:MAST_POWER, near:1, slot:i, set:0, shine:1, wetShine:2.4, size:1}); // from higher up a lamp reaches further
+      this._poleLampPos.push({pos, color, normal, distance:Infinity, level:1, down:false, lamp:1, ...mastKit(high * 16.5), near:1, slot:i, set:0, shine:1, wetShine:2.4, size:1}); // from higher up a lamp reaches further
       const own = 0.72 + 0.56 * ((i * 0.618034) % 1); // no two lamps are equally clean
       halos.setMatrixAt(i, m.setPosition(pos));
       halos.setColorAt(i, _haloTint.copy(color).multiplyScalar(own));
@@ -2855,19 +2860,20 @@ export class Lighting {
       small.geometry.computeBoundingSphere();
       const face = new THREE.Vector3().fromBufferAttribute(small.geometry.getAttribute("normal"), 0), color = new THREE.Color(0xfbfcff);
       // The lamps of a truss hang close together and are each a small part of the light (lamp-truss.js)
-      const kit = small.userData.lampKit ?? { reach: FENCE_REACH, power: FENCE_POWER, near: 0.32, glow: 0.46, shine: 0.55, size: 0.12 };
+      const kit = small.userData.lampKit ?? { ...FENCE_KIT, near: 0.32, glow: 0.46, shine: 0.55, size: 0.12 };
       for (let i = 0; i < small.count; i++) {
         small.getMatrixAt(i, m);
         m.premultiply(small.matrixWorld);
         const pos = small.geometry.boundingSphere.center.clone().applyMatrix4(m), normal = face.clone().transformDirection(m);
         pos.addScaledVector(normal, 0.1);
-        this._poleLampPos.push({ pos, color, normal, distance: Infinity, level: 1, down: false, lamp: 1, reach: small.userData.reach?.[i] ?? kit.reach, power: kit.power, near: kit.near, slot: i, set: 1, shine: kit.shine, size: kit.size, wetShine: kit.wetShine ?? kit.shine, shineTo: kit.shineTo ?? 0, row: Boolean(small.userData.ends) });
+        const lone = small.userData.lone?.[i]; // on a pole of its own, where the row leaves a dark place: a lamp like those on a fence
+        this._poleLampPos.push({ pos, color, normal, distance: Infinity, level: 1, down: false, lamp: 1, reach: small.userData.reach?.[i] ?? kit.reach, power: small.userData.power?.[i] ?? kit.power, near: lone ? 0.32 : kit.near, slot: i, set: 1, shine: lone ? 0.55 : kit.shine, size: lone ? 0.12 : kit.size, wetShine: lone ? 0.55 : kit.wetShine ?? kit.shine, shineTo: lone ? 0 : kit.shineTo ?? 0, row: Boolean(small.userData.ends) && !lone });
         halos.setMatrixAt(faces.count + i, m.scale(coneScale.setScalar(kit.glow)).setPosition(pos));
         halos.setColorAt(faces.count + i, _haloTint.copy(color).multiplyScalar(0.6 + 0.5 * ((i * 0.618034) % 1)));
       }
       if (small.userData.ends) this._rowPieces = rowPieces(this._poleLampPos.slice(-small.count), small.userData.ends);
       for (const g of small.userData.gaps ?? []) {
-        this._poleLampPos.push({ pos: new THREE.Vector3(g.x, g.y + 9, g.z), color, normal: new THREE.Vector3(g.tx, -0.5, g.tz).normalize(), distance: Infinity, level: 1, down: false, lamp: 1, reach: FENCE_REACH, power: FENCE_POWER, near: 0, slot: -1, set: -1 });
+        this._poleLampPos.push({ pos: new THREE.Vector3(g.x, g.y + 9, g.z), color, normal: new THREE.Vector3(g.tx, -0.5, g.tz).normalize(), distance: Infinity, level: 1, down: false, lamp: 1, ...FENCE_KIT, near: 0, slot: -1, set: -1 });
       }
     }
     halos.instanceMatrix.needsUpdate = true;

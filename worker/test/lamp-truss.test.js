@@ -3,18 +3,20 @@ import { describe, expect, it } from "vitest";
 import * as THREE from "../public/vendor/three.module.js";
 import { buildWorldLayout, parseTrackBytes } from "../public/js/world-colliders.js";
 import { Lighting, WORLD_ATMO, rowPieces } from "../public/js/lighting.js";
-import { buildTruss, planTruss, TRUSS, TRUSS_LAMP } from "../public/js/lamp-truss.js";
+import { buildTruss, levelLamps, mastLights, planTruss, TRUSS, TRUSS_LAMP } from "../public/js/lamp-truss.js";
 
 // The light of a street circuit: a truss with a lamp every four metres behind the first barrier of one side.
 
 // A circuit of the repo is turned into a street circuit here. Its barriers stand further from the road than the walls of
-// a real one, so the row is allowed further out. STREET_TRACK names the track.bin of a real street circuit, tested as it is.
-const real = process.env.STREET_TRACK;
+// a real one, so the row is allowed further out. STREET_TRACK names the track.bin of a real street circuit, tested as it is
+// (the first one of several with ; between them).
+const real = process.env.STREET_TRACK?.split(";")[0];
 const track = parseTrackBytes(new Uint8Array(readFileSync(real ?? new URL("../../assets/tracks/rot-916936/track.bin", import.meta.url))));
 if (!real) track.ext = { v: 1, ...track.ext, character: "street", biome: "alpine" };
 const layout = buildWorldLayout(track);
 const solids = layout.worldColliders.concat(layout.city?.colliders ?? []);
-const row = planTruss(track, { rails: layout.perimeterLayout?.railSpans ?? [], solids, free: (x, z, r) => layout.clearOfBuildings(x, z, r), near: real ? undefined : 16 });
+const place = { rails: layout.perimeterLayout?.railSpans ?? [], solids, free: (x, z, r) => layout.clearOfBuildings(x, z, r), near: real ? undefined : 16 };
+const row = planTruss(track, place), planned = row.length, gaps = levelLamps(track, row, mastLights(layout.mastSites, 29), place);
 
 describe("lamp truss of a street circuit", () => {
   it("leaves no long stretch of the road without a lamp in sight", () => {
@@ -28,9 +30,9 @@ describe("lamp truss of a street circuit", () => {
   });
 
   it("follows the road as a row of lamps four metres apart, on pylons, ten metres up", () => {
-    expect(row.length).toBeGreaterThan(200);
+    expect(planned).toBeGreaterThan(200);
     let run = 0, sincePylon = 0;
-    row.forEach((l, k) => {
+    row.slice(0, planned).forEach((l, k) => {
       run++;
       if (l.pylon) sincePylon = 0; else sincePylon++;
       expect(sincePylon).toBeLessThan(TRUSS.pylon + 4); // a pylon that cannot stand moves along a lamp or two
@@ -41,6 +43,17 @@ describe("lamp truss of a street circuit", () => {
       expect(Math.hypot(next.x - l.x, next.z - l.z)).toBeGreaterThan(TRUSS.every - 0.6);
       expect(Math.hypot(next.x - l.x, next.z - l.z)).toBeLessThan(TRUSS.every + 0.6);
     });
+  });
+
+  it("gets more lamps, each on a pole of its own, only where it would leave the road dark", () => {
+    expect(row.length - planned).toBeLessThan(real ? 12 : 45);
+    for (const l of row.slice(planned)) {
+      expect([l.lone, l.pylon, l.last]).toEqual([true, true, true]);
+      expect(l.power).toBeGreaterThan(TRUSS_LAMP.power);
+    }
+    expect(gaps.length).toBeLessThan(real ? 4 : 20); // light without a pole, where a house leaves no room
+    // Taken away again, the light of what is left does not do
+    expect(levelLamps(track, row.slice(0, planned).map((l) => ({ ...l })), mastLights(layout.mastSites, 29), { ...place, poles: false }).length).toBeGreaterThan(gaps.length);
   });
 
   it("stands behind a barrier, off the road and in nothing solid", () => {
@@ -93,8 +106,8 @@ describe("lamp truss of a street circuit", () => {
   });
 
   it("is known to the road and the lacquer as pieces that hold every lamp and bridge no gap", () => {
-    const lamps = row.map((l) => ({ pos: new THREE.Vector3(l.x, l.y, l.z), color: new THREE.Color(1, 1, 1), level: 1, set: 1, row: true, ...TRUSS_LAMP }));
-    const pieces = rowPieces(lamps, row.map((l) => l.last)), held = new Set();
+    const run = row.slice(0, planned), lamps = run.map((l) => ({ pos: new THREE.Vector3(l.x, l.y, l.z), color: new THREE.Color(1, 1, 1), level: 1, set: 1, row: true, ...TRUSS_LAMP }));
+    const pieces = rowPieces(lamps, run.map((l) => l.last)), held = new Set();
     for (const q of pieces) {
       const from = lamps.indexOf(q.a), to = lamps.indexOf(q.b);
       expect(to - from).toBe(q.n);
@@ -112,7 +125,7 @@ describe("lamp truss of a street circuit", () => {
     const at = new THREE.Vector3(), light = { _poleLampPos: lamps, _rowPieces: pieces, _qualityTier: 0, wetness: 1 };
     let was = null;
     WORLD_ATMO.uNightDarken.value = 1;
-    const from = row.findIndex((_, k) => row.slice(k, k + 41).length === 41 && !row.slice(k, k + 41).some((l) => l.last)); // forty lamps in one run
+    const from = run.findIndex((_, k) => run.slice(k, k + 41).length === 41 && !run.slice(k, k + 41).some((l) => l.last)); // forty lamps in one run
     for (let x = 0; x < 160; x++) {
       at.lerpVectors(lamps[from + (x >> 2)].pos, lamps[from + 1 + (x >> 2)].pos, (x & 3) / 4);
       Lighting.prototype._lampGlints.call(light, at, null, 1);

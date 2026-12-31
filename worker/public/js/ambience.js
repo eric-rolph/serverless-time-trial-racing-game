@@ -13,12 +13,12 @@
 //     reflector chevrons, weathered precast concrete walls with catch-fence uprights) + v1 fallback;
 //   • Raked gravel traps, layered pines, broadleaf trees and instanced driver reference boards.
 import * as THREE from "../vendor/three.module.js";
-import { applyWorldAtmosphere, atmoCacheKey, WORLD_ATMO } from "./lighting.js";
+import { applyWorldAtmosphere, atmoCacheKey, FENCE_KIT, WORLD_ATMO } from "./lighting.js";
 import { balloonEnvelope, balloonFlight } from "./sky-balloons.js";
 import { buildHills, landPose, meetLand } from "./nature-hills.js";
 import { buildRocks, rockInBox, rockMaterial, standing } from "./nature-rocks.js";
 import { buildCity } from "./street-city.js";
-import { buildTruss, firstBarriers, planTruss, trussGaps } from "./lamp-truss.js";
+import { buildTruss, firstBarriers, lampLight, levelLamps, mastLights, planTruss } from "./lamp-truss.js";
 import { splitByMaterial } from "./mesh-split.js";
 import { buildRaceDaySections } from "./race-day-world.js";
 import { boxTeams } from "./pit-lane.js";
@@ -2248,6 +2248,7 @@ function buildFenceLamps(group, track, layout, fence, steel) {
   }
   poles.castShadow = poles.receiveShadow = true;
   panes.userData.gaps = gaps;
+  panes.userData.sites = sites.map(({ x, z, tx, tz }) => ({ x: x + tx, z: z + tz, tx, tz }));
   return [poles, panes];
 }
 
@@ -6524,18 +6525,23 @@ export function* buildScenery(track, hash = null, heroAssets = null, { prepare, 
       }
       // A street circuit is lit from a truss along the road, every other one from masts with small lamps on the fence between them.
       // The truss hangs above its own lamps: dark steel against the night sky
-      const row = layout.city ? planTruss(track, {
-        rails: layout.perimeterLayout?.railSpans ?? [], solids: (layout.worldColliders ?? []).concat(layout.city.colliders ?? []), free: (x, z, r) => layout.clearOfBuildings(x, z, r),
+      const place = {
+        rails: layout.perimeterLayout?.railSpans ?? [], solids: (layout.worldColliders ?? []).concat(layout.city?.colliders ?? []), free: (x, z, r) => layout.clearOfBuildings(x, z, r),
         groundAt: (x, z) => groundHit(x, z)?.point.y ?? null,
-      }) : [];
-      const truss = row.length > 40 ? buildTruss(row, steelMaterial({ color: 0x565a60 }), group.getObjectByName("Circuit floodlights")?.material, mergeSimpleGeos) : null;
+      }, high = mastLights(layout.mastSites ?? [], MAST_H + 1);
+      const row = layout.city ? planTruss(track, place) : [], gaps = row.length > 40 ? levelLamps(track, row, high, place) : null;
+      const truss = gaps ? buildTruss(row, steelMaterial({ color: 0x565a60 }), group.getObjectByName("Circuit floodlights")?.material, mergeSimpleGeos) : null;
       if (truss?.[1].material) {
-        truss[1].userData.gaps = trussGaps(track, row, (layout.mastSites ?? []).map((s) => [s.p[0], s.p[2]]));
+        truss[1].userData.gaps = gaps;
         group.add(...truss);
       }
       else {
         const lamps = buildFenceLamps(group, track, layout, sfRes, zincMat);
-        if (lamps) armcoDeformPosts.push(...lamps);
+        if (lamps) {
+          armcoDeformPosts.push(...lamps);
+          const { gaps, sites } = lamps[1].userData; // where even they leave the edge of the road dark
+          gaps.push(...levelLamps(track, [], high.concat(sites.concat(gaps).map((s) => lampLight(s, FENCE_KIT))), { poles: false }));
+        }
       }
     }
 
