@@ -327,7 +327,8 @@ class Land:
         low = self.hills(self.q - self.side * 24) - self.hills(self.q + self.side * 24)      # > 0: the land falls toward +side
         s = np.arange(self.n) * self.ds; way = np.zeros(self.n)
         for a, m in Q.runs(bend <= .15):
-            j = (a + np.arange(m)) % self.n; way[j] = 1. if low[j].sum() >= 0 else -1.
+            j = (a + np.arange(m)) % self.n; turned = kb[j].sum() * self.ds
+            way[j] = -np.sign(turned) if abs(turned) > .06 else 1. if low[j].sum() >= 0 else -1.       # a straight that bends at all falls to its inside
         way[np.minimum(s, s[-1] + self.ds - s) < START_HALF + 60] = 0.
         inside = np.where(lim > 0, np.maximum(lim * bend, fall), lim * bend)                 # a corner that leans the wrong way stays as it is
         self.bank = smooth(np.where(bend > .15, -np.sign(lean) * inside, fall * way), 17)    # sides change over 40 m

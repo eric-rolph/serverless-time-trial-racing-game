@@ -838,14 +838,15 @@ SEARCH = 3          # batches of plans looked through for a circuit that has eve
 
 def _worth(laid, cand, wanted):
     """Points of a plan in its hills, and whether it has everything its seed promises."""
-    c, _, _, m, points, _ = laid; hills = D.CHARACTERS[wanted["name"]]["climb"] > 0
+    c, land, _, m, points, _ = laid; hills = D.CHARACTERS[wanted["name"]]["climb"] > 0
     # A dip or crest of over a g at the racing speed throws the car about: the last choice
     rough = 30 * (round(m["press"], 2) > .95 or round(m["light"], 2) < -1.1)
     rough += 12 * (len(m["passing"]) < 2) + 4 * max(0, m["same"] - 6)      # a climb can take the second passing place away
     rough += 6 * max(0, m["blind"] - wanted["blind"]) + 1. * m["blind"] * (wanted["blind"] < 3) + 1.5 * max(0, m["hollows"] - 4)      # few surprises are remembered
     rough += 12 * Q.blind_stops(m) + 5 * D.drags(m) + 4 * hills * max(0., 1. - m["waves"]) + 25 * max(0., 1 - m["relief"] / D.CHARACTERS[wanted["name"]]["relief"][0])
     rough += 2 * max(0, len(Q.principles(m) & set(D.LAND_MARKS) - set(c["marks"])) - 1)          # the hill of the signature among five others is nothing special
-    whole = len(c["signature"]) == len(c["marks"]) and len(m["passing"]) >= 2 and m["blind"] <= wanted["blind"]
+    felt = wanted["name"] not in ("flowing", "mountain") or np.abs(np.roll(land.y, -16) - land.y).max() > .078 * 16 * c["ds"]        # steep somewhere, for 40 m
+    whole = felt and len(c["signature"]) == len(c["marks"]) and len(m["passing"]) >= 2 and m["blind"] <= wanted["blind"]
     return points + D.LOOKS * cand["score"] + D.MARK * len(c["signature"]) + D.PAIR * c["pair"] - rough, whole
 
 

@@ -1,14 +1,15 @@
 #!/usr/bin/env node
 // Can the game furnish this circuit? The venue (boards, marshal posts, fences, stands, cameras) is laid out by
-// world-colliders.js from the track file, and on one circuit in five it puts two of its own things into each other. This
-// asks the same questions as "Venue layout rules" in worker/test/race-day-and-pits.test.ts about overlaps, distance to
-// the road, the pit lane and the cameras of a town, in under a second, so that the generator can go on to its next
+// world-colliders.js from the track file, and on one circuit in five it puts two of its own things into each other, or now
+// and then a rock beside the road. This asks the same questions as "Venue layout rules" in
+// worker/test/race-day-and-pits.test.ts about overlaps, distance to the road, the pit lane, rocks, service roads, boards
+// and lamps before the banks and the cameras of a town, in under a second, so that the generator can go on to its next
 // candidate (generate_track.py --check "node tools/venue-check.mjs"). The test stays the judge.
 //
 //   node tools/venue-check.mjs <track.bin>...      one line for each fault; exit 1: there are some
 import { readFileSync } from "node:fs";
 import { parseTrack } from "../worker/public/js/track.js";
-import { broadcastCameras, buildWorldLayout, MAX_WORLD_COLLIDERS, TOWN_WALL_AT } from "../worker/public/js/world-colliders.js";
+import { broadcastCameras, buildWorldLayout, COLLIDER_KIND, MAX_WORLD_COLLIDERS, TOWN_WALL_AT } from "../worker/public/js/world-colliders.js";
 
 const ROADSIDE = new Set(["marshal_post", "flag_pole", "foam_board", "flex_bollard", "windsock", "pit_bollard", "floodlight"]);
 const boxOf = (c) => ({
@@ -53,6 +54,27 @@ function faults(bytes) {
     const past = Math.min(...track.center.map((p, s) => Math.hypot(p[0] - c.pos[0], p[2] - c.pos[2]) - track.width[s] / 2));
     if (c.archetype !== "helicopter" && past >= TOWN_WALL_AT - 0.2) found.add(`a camera stands ${past.toFixed(2)} m from the road`);
   }
+
+  // The land: rocks and service roads keep off the circuit, and nothing solid stands on a service road
+  const { land, formations, paths, farms, yards } = layout, edge = (x, z) => Math.min(...track.center.map((p, s) => Math.hypot(p[0] - x, p[2] - z) - track.width[s] / 2));
+  for (const f of formations) if (edge(f.x, f.z) - Math.max(f.hx, f.hz) <= 9) found.add(`a ${f.kind} stands beside the road`);
+  if (track.ext?.terrain && (paths.length < 3 || !farms.length)) found.add("too few service roads or farms");
+  if (track.ext?.terrain && track.ext.biome === "moab" && formations.length <= 20) found.add("too little sandstone");
+  for (const f of farms) if (edge(f.x, f.z) <= 85) found.add("a farm stands beside the road");
+  const solid = colliders.filter((c) => [COLLIDER_KIND.CONCRETE_WALL, COLLIDER_KIND.TREE_TRUNK, COLLIDER_KIND.BOULDER].includes(c.kind) || c.tag === "coach" || c.tag === "pickup");
+  const blocks = solid.map(boxOf).concat(formations.map((f) => ({ x: f.x, z: f.z, ax: Math.cos(f.yaw), az: -Math.sin(f.yaw), hx: f.hx, hz: f.hz, rad: Math.hypot(f.hx, f.hz) })));
+  for (const line of paths) for (let j = 1; j < line.length; j++) {
+    const [ax, az, half] = line[j - 1], [bx, bz] = line[j], steps = Math.ceil(Math.hypot(bx - ax, bz - az) / 2);
+    for (let k = 0; k <= steps; k++) {
+      const x = ax + ((bx - ax) * k) / steps, z = az + ((bz - az) * k) / steps;
+      if (edge(x, z) < 8) found.add("a service road runs beside the circuit");
+      const hit = blocks.findIndex((q) => Math.hypot(q.x - x, q.z - z) < q.rad + half && pointGap(q, x, z) < half);
+      if (hit >= 0) found.add(`${solid[hit]?.tag ?? solid[hit]?.kind ?? "rock"} stands on a service road`);
+    }
+  }
+  for (const [x, z, r] of yards) if (blocks.some((q) => pointGap(q, x, z) <= r - 1)) found.add("something stands on a turning place");
+  if (layout.signPlacements.filter((q) => land.inSight(q.p[0], q.p[2], 0)).length > 1) found.add("boards stand before the banks");
+  if (colliders.filter((c) => c.kind === COLLIDER_KIND.FLOODLIGHT_MAST && land.inSight(c.pos[0], c.pos[2], 0)).length > 1) found.add("masts stand before the banks");
   return [...found];
 }
 
