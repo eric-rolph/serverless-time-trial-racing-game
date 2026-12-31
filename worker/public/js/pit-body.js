@@ -57,7 +57,8 @@ function palmFrame(p) {
 }
 
 export class Body {
-  constructor(seed = 0) {
+  constructor(seed = 0, thick = false) {
+    this.thick = thick;
     this.f = new Float64Array(31 * 12);
     this.seed = seed; this.clock = seed * 7.3;
     this.hip = new Float64Array(3); this.hipV = new Float64Array(3); this.hipTo = new Float64Array([0, 0.885, 0]); this.hipWas = new Float64Array(3); this.hipGo = new Float64Array(3); this.give = new Float64Array(5); this.at = new Float64Array(3);
@@ -67,6 +68,7 @@ export class Body {
     this.feet = [0, 1].map(() => ({ x: 0, z: 0, yaw: 0, heel: 0, y: 0, tx: 0, tz: 0, tyaw: 0, theel: 0, fx: 0, fz: 0, vx: 0, vz: 0, fyaw: 0, t: 1, walking: false, width: 0, dur: 0.3, high: 0.08 }));
     this.hands = [0, 1].map(() => ({ key: "", t: 1, dur: 0.2, now: new Float64Array(9), from: new Float64Array(9), to: new Float64Array(9), roll: 0, curl: new Float64Array(3), curlFrom: new Float64Array(3), curlTo: GRIP.LOOSE, miss: 0, free: true }));
     this.look = new Float64Array([0, 1.4, 4]); this.hy = 0; this.hp = 0;
+    this.freeSide = 0; this.freeRate = 0; this.padLoad = 0; this.frontPlant = false;
     this.seatBack = 0; this.seatDepth = 0; this.seatBend = 0;
     this.kneeOut = 0; this.stepWidth = 0; this.seatHeight = 0; this.lastSeat = 0; this.floor = 0; this.stride = 0.75; this.slid = 0; this.fresh = true; this.swing = 0;
   }
@@ -199,6 +201,7 @@ export class Body {
       const toe = f.theel + 0.55 * Math.sin(Math.PI * Math.min(1, f.t * 1.25)) * (f.theel < 1 ? 1 : 0);
       f.heel += clamp((toe - f.heel) * (1 - Math.exp(-22 * dt)), -9 * dt, 9 * dt);
     }
+    this.frontPlant = false;
     const need = (f) => {
       const x = f.tx - f.x, z = f.tz - f.z, yaw = Math.abs(near(f.tyaw - f.yaw)), angle = 0.10 * yaw;
       // A walking step can already put the lead boot in a sound brace.
@@ -209,7 +212,7 @@ export class Body {
         const tx = f.x - this.hipTo[0], tz = f.z - this.hipTo[2];
         const c = Math.cos(this.yawTo), s = Math.sin(this.yawTo);
         const ahead = tx * s + tz * c, side = tx * c - tz * s;
-        if (ahead >= 0.20 && ahead <= 0.49 && side >= 0.13 && side <= 0.47) return 0;
+        if (ahead >= 0.20 && ahead <= 0.49 && side >= 0.13 && side <= 0.47) { this.frontPlant = true; return 0; }
       }
       if (!this.seatHeight) return Math.hypot(x, z) + angle;
       // Near the stool, score only the part of the step the hips can
@@ -376,6 +379,7 @@ export class Body {
       const clear = k ? reach : Math.max(reach, brace);
       for (let c = 0; c < 3; c++) w[c] += clear * (shift * f[24 + c] + ahead * f[30 + c]);
     }
+    if (trigger.key === "gun" || this.freeSide > 0.000001 || this.padLoad > 0) this._freeGlove(step, cy, sy);
     this._arms(step); this._head(step);
     this.fresh = false;
     return f;
@@ -430,6 +434,44 @@ export class Body {
       } else h.curl.set(h.curlTo);
       n.set(_palm, 3); n.set(_tips, 6);
       for (let c = 0; c < 3; c++) _w[k][c] = n[c] - n[6 + c] * PALM - n[3 + c] * SKIN;
+    }
+  }
+
+  // Steer only the unoccupied hand after the legs and trunk have settled.
+  // Keep the grip solver intact and let the offset out before a new grasp.
+  _freeGlove(step, cy, sy) {
+    const f = this.f, idle = this.hands[0], wrist = _w[0], trigger = this.hands[1];
+    const carrying = trigger.key === "gun";
+    const sideArm = carrying && idle.key === "rest side";
+    const onKnee = carrying && idle.key === "rest knee" && this.frontPlant;
+    const fade = idle.free ? 1 : smooth(1 - 1.5 * idle.t);
+    if (sideArm || this.freeSide > 0.000001) {
+      const knee = (BONE.LEG + 3) * 12 + 9;
+      const across = (f[knee] - wrist[0]) * cy - (f[knee + 2] - wrist[2]) * sy;
+      // Take the fingertips around the outside of the pad. Draw the arm
+      // back to the body once the operator has the gun and sits upright.
+      const settle = smooth((0.85 - this.lean) / 0.50) * smooth((trigger.t - 0.65) / 0.35);
+      const target = sideArm ? clamp(across + 0.245 - 0.060 * settle, 0, 0.32) : 0;
+      if (this.fresh) { this.freeSide = target; this.freeRate = 0; }
+      else {
+        // Critically damp the opening as the leading knee comes forward.
+        const rate = 22, decay = Math.exp(-rate * step), d = this.freeSide - target;
+        const v = (this.freeRate + rate * d) * step;
+        this.freeSide = target + (d + v) * decay;
+        this.freeRate = (this.freeRate - rate * v) * decay;
+      }
+      const open = this.freeSide * fade, back = 0.08 * open * smooth((this.lean - 0.20) / 0.55);
+      wrist[0] += open * cy - back * sy; wrist[2] -= open * sy + back * cy;
+    }
+    if (onKnee || this.padLoad > 0) {
+      // The thicker knee pad needs more room.
+      // Lift over the changing angle of the thigh before settling on it.
+      this.padLoad = this.fresh ? Number(onKnee) : clamp(this.padLoad + (onKnee ? 12 : -6) * step, 0, 1);
+      const weight = smooth(this.padLoad) * fade;
+      const folded = smooth((this.lean - 0.32) / 0.19);
+      const across = (this.thick ? 0.055 : 0.045) * folded * weight;
+      wrist[0] += cy * across; wrist[2] -= sy * across;
+      wrist[1] += weight * ((this.thick ? 0.070 : 0.024) + 0.05 * folded * (1 - smooth((this.lean - 0.60) / 0.32)));
     }
   }
 

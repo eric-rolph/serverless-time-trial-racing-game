@@ -61,8 +61,8 @@ export class PitCrew {
   /** sideX: +1 when the garages are on the left of the cars. reel: heights and places the hoses hang from. */
   constructor(seed, sideX, spare = false) {
     this.side = sideX; this.spare = spare; this.turn = Math.round(seed * 3);
-    this.people = Array.from({ length: spare ? CREW + 4 : CREW }, (_, i) => new Body(seed + i * 1.37));
-    this.kinds = this.people.map((_, i) => ((i * 7 + seed * 3) % 5 < 2 ? CREW_B : CREW_A));
+    this.kinds = Array.from({ length: spare ? CREW + 4 : CREW }, (_, i) => ((i * 7 + seed * 3) % 5 < 2 ? CREW_B : CREW_A));
+    this.people = this.kinds.map((kind, i) => new Body(seed + i * 1.37, kind === CREW_B));
     this.rows = null; this.guns = null; this.jacks = null;
     // corners as the pit lane counts them: front left, front right, rear left, rear right
     this.corners = [0, 1, 2, 3].map((k) => ({ g: k % 2 ? -1 : 1, e: k < 2 ? 1 : -1, x: 0, y: REST, z: 0, p: 0, sx: 0, sz: 0, keep: 1,

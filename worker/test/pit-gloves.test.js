@@ -82,3 +82,44 @@ for (const [side, hz, hurry] of [[1, 30, true], [-1, 60, false], [-1, 120, true]
     }
   });
 }
+
+// Locate a curled fingertip relative to the thigh segment. A pair of
+// separated joint centres can still put the end of the glove in the leg.
+function fingerClearance(f) {
+  const point = j => [0, 1, 2].map(c => f[12 * j + 9 + c]);
+  const hip = point(14), direction = point(16).map((x, c) => x - hip[c]);
+  const tip = point(11).map((x, c) => x - 0.025 * f[11 * 12 + 3 + c] - hip[c]);
+  const along = tip.reduce((sum, x, c) => sum + x * direction[c], 0) / direction.reduce((sum, x) => sum + x * x, 0);
+  return Math.hypot(...tip.map((x, c) => x - Math.max(0, Math.min(1, along)) * direction[c]));
+}
+
+for (const [side, hz, seed, actor, from, end, skin] of [
+  [1, 30, 1, 0, 0, 7, 0.15], [1, 60, 1, 0, 0, 7, 0.15], [1, 120, 1, 0, 0, 7, 0.15],
+  [-1, 30, 1, 0, 0, 7, 0.15], [-1, 60, 1, 0, 0, 7, 0.15], [-1, 120, 1, 0, 0, 7, 0.15],
+  [1, 60, 1, 6, 4.4, 7, 0.14], [1, 60, 0.25, 6, 7.3, 9.5, 0.105],
+]) {
+  it(`routes the free hand around the planted leg for actor ${actor}, garage ${side}, ${hz} Hz, seed ${seed}`, () => {
+    const crew = new PitCrew(seed, side, true), b = crew.people[actor];
+    const car = { near: false, x: 0, z: -400, y: 0.3, yaw: 0, v: 0, lift: 0,
+      corner: [0, 0, 0, 0], wheels: Array.from({ length: 4 }, () => [0, 0, 0]) };
+    crew.room.open = true;
+    let poses = 0, clearance = Infinity, elbow = 0, wrist = 0, previous;
+    for (let j = 0; j < end * hz; j++) {
+      car.home = j < hz / 2; car.hurry = seed === 1 && !car.home;
+      crew.update(1 / hz, car);
+      if (b.hands[1].key !== "gun") continue;
+      if (previous) {
+        wrist = Math.max(wrist, hz * distance(b.f, previous, 9 * 12 + 9));
+        elbow = Math.max(elbow, hz * distance(b.f, previous, 8 * 12 + 9));
+      }
+      previous = b.f.slice();
+      if (j / hz <= from) continue;
+      clearance = Math.min(clearance, fingerClearance(b.f));
+      poses++;
+    }
+    expect(poses).toBeGreaterThan(hz);
+    expect(clearance).toBeGreaterThan(skin);
+    expect(wrist).toBeLessThan(4.5);
+    expect(elbow).toBeLessThan(4);
+  });
+}
