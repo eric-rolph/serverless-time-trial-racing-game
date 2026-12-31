@@ -275,3 +275,22 @@ it.each([20, 24, 25, 30, 36, 48, 50, 60, 75, 90, 120, 144])("keeps a hand on the
   expect(gap).toBeLessThan(0.045);
   expect(m.bare).toEqual([1, 1]);
 });
+
+// GP 77 at 50.70 s. The hand turns over as the driver lowers both
+// gloves. In metres relative to the index, the middle fingertip
+// is already 25 mm lower, so a second full drop leaves a visible gap.
+it("keeps the seam between the finger pads when the wrist rolls", () => {
+  const a = standing(new DriverScene({ seed: 6 }), 0);
+  const b = a.m.body, glove = a.m.props.gloveR;
+  kit.set(b.pos[BONES.index2R], 0, 0, 0);
+  kit.set(b.pos[BONES.finger2R], -0.03586, -0.02483, -0.01132);
+  kit.set(b.pos[BONES.thumb2R], 0.05119, -0.03942, -0.00717);
+  const q = [0.4544681, 0.4544681, 0.5417183, 0.5417183];
+  for (let i = 0; i < 4; ++i) glove.wq[i] = q[i];
+  Object.assign(glove, { f: AT.HAND_R, held: 2.4, on: true, hang: true });
+  a.exchange = 0.76667;
+  a.glovePose();
+  expect(glove.wp[1]).toBeGreaterThan(-0.035);
+  expect(glove.wp[1]).toBeLessThan(-0.017);
+  expect(Math.abs(glove.wp[0])).toBeLessThan(0.015);
+});

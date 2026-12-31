@@ -189,6 +189,13 @@ const beside = (T, dt) => {
   }
 };
 
+// As the palm rolls over, the lower finger already holds the seam
+// below the rest of the grip. Follow the pads as the hand turns.
+function palmDrop(index, middle, thumb) {
+  const curl = index[1] - middle[1], tilt = index[1] - thumb[1];
+  return kit.reach((tilt + 0.015) / 0.02) * kit.reach((curl + 0.033) / 0.06);
+}
+
 function settleBoot(b, g, i, ground) {
   // Match the uphill and downhill grade with the ankle. Leave
   // the gait target and the knee solve alone.
@@ -677,8 +684,15 @@ class Actor {
       const slide = i && hand ? kit.reach((glove.held - this.exchange) / 0.18) : 1;
       // Hold the seam just below the finger pads. The position of the
       // hand bone is inside the glove and would bury the fabric.
-      const lifted = 1 - kit.reach((glove.held - 0.28) / 0.22), pinch = 0.33 + 0.06 * lifted;
-      const support = 1 - 2.4 * slide * (1 - slide);
+      const lifted = 1 - kit.reach((glove.held - 0.28) / 0.22);
+      const opening = palmDrop(index, middle, thumb);
+      const folded = slide === 1 ? opening : mix(palmDrop(
+        b.pos[BONES.index2L], b.pos[BONES.finger2L], b.pos[BONES.thumb2L]
+      ), opening, slide);
+      // The first glove sits deeper when the second joins it.
+      const slack = 1 - (1 - lifted) * (i ? 0.78 : 0.57) * folded;
+      const pinch = 0.33 + 0.06 * lifted - 0.16 * (1 - slack);
+      const support = slack * (1 - 2.2 * slide * (1 - slide));
       turn(_v, glove.wq, set(_v, 0.012 + 0.003 * lifted, 0, 0));
       for (let j = 0; j < 3; ++j) {
         const finger = mix(index[j], middle[j], i && hand ? 0.56 : 0.12);
