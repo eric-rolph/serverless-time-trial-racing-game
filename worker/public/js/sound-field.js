@@ -178,7 +178,7 @@ export class Field {
       this.blipTail = this.blipPeak;
       this.blipPeak = 0;
     } else if (this.blipTail) {
-      this.blipTail *= Math.exp(-dt/(.052+.145*this.blipHeat));
+      this.blipTail *= Math.exp(-dt/(.029+.068*this.blipHeat));
       if (this.blipTail < .001) this.blipTail = 0;
     }
     this.tapOpen = load > .05;
@@ -291,17 +291,15 @@ export class Field {
       const bark = this.blipPeak*(1-.92*this.blipHeat);
       const tail = this.blipTail;
       const still = unit((3100-rpm/rate)/1540);
-      // Chassis microphone. This lighter rattle has a different
-      // duration and follows the crank less closely than the pipe.
-      // A short stationary blip leaves the tub vibrating as the
-      // pipe settles. Keep the same source and crank clock through it.
-      const settling = unit(coast*3)*unit(1-a._prevSpeed/8);
-      const mount = still*unit(1-a._prevSpeed/8)*(1-.33*load+.82*settling);
-      if (mount) this.loop("mount","mount",t,(1.5075+(5+7*this.blipHeat)*tail+1.8*bark)*idle*mount,
-        .71*rate+.29*(a.noteTarget == null ? rpm/900 : note/3600),.31,a.channels.gears,.073);
+      // Keep the contact mic on the same mount. Throwing the case
+      // forward on release sounded like a second open throttle. Its
+      // small change in force peaks with the firing, then relaxes.
+      const mount = still*unit(1-a._prevSpeed/8)*(1+.34*bark+.25*tail);
+      if (mount) this.loop("mount","mount",t,1.5075*idle*mount,
+        .71*rate+.29*(a.noteTarget == null ? rpm/900 : note/3600),.31,a.channels.gears,.035);
       this.loop("rest","rest",t,idle*still*(4.61-2.92*unit(a._prevSpeed/12))*
-        (1-.51*load-.42*settling+2.24*bark+(.64+1.18*this.blipHeat)*tail),
-        (a.noteTarget == null ? rpm/760 : note/3040),0,a.channels.exhaust,bark>.03 ? .016+.03*this.blipHeat : .073);
+        (1-.33*load+1.23*bark+(.24+.32*this.blipHeat)*tail),
+        (a.noteTarget == null ? rpm/760 : note/3040),0,a.channels.exhaust,bark>.03 ? .013+.021*this.blipHeat : .041);
     } else {
       this.resetBlip();
     }

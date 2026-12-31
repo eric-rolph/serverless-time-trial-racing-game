@@ -79,7 +79,7 @@ export class EngineVoice {
     this.open = 0; this.rev = 900; this.boost = 0; this.heat = 0.4; this.wander = 0; this.wanderTo = 0; this.wanderIn = 0; this.blip = 0; this.dop = 1; this.spin = 0; this.lash = 0; this.lashPh = 0; this.brake = 0; this.speed = 0;
     this.recentLoad = 0;
     this.residual = 0;
-    this.bankPressure = 0;
+    this.bankPressure = this.idleCharge = 0;
     this.takeup = 0; this.catchGain = 1; this.cutRpm = 0; this.charge = 1; this.cutOn = false; this.cutIn = 0; this.unburnt = 0; this.pitPh = 0; this.shiftCut = 0; this.cutAge=0; this.lastUp = 0; this.lastBlip = 0; this.lastGear = -1; this.surge = 0; this.surgePh = 0; this.ventOpen=false; this.clunkEnv = 0;
     this.motor = 0; this.motorPh = 0; this.regen = 0; this.spinPh = 0; this.hp = [0, 0, 0, 0]; this.pre = 0;
     this.t15 = coef(0.015, rate); this.t30 = coef(0.030, rate); this.t4 = coef(0.004, rate); this.t100 = coef(0.1, rate); this.t400 = coef(0.4, rate); this.kHp = coef(1 / (TAU * 32), rate);
@@ -192,11 +192,21 @@ export class EngineVoice {
           // Unequal scavenging persists across neighbouring firings.
           // Change the relative bank strength in slowly varying runs,
           // never the angle, spark count or measured engine speed.
-          if (!k) this.bankPressure += .085*(luck-this.bankPressure);
+          if (!k) {
+            this.bankPressure += .085*(luck-this.bankPressure);
+            // The nearly closed throttles meter one charge for several
+            // draws. Alternate full and weak groups without skipping a
+            // spark, advancing the crank or restarting an idle sample.
+            this.idleCharge += .28*(luck-this.idleCharge);
+          }
           let s;
           if (dead) { s = 0.05; this.unburnt = Math.min(this.shiftCut > 0 ? (.98-.079*gear)*load : 2, this.unburnt + 0.35 * load); }
           else {
             s = (0.20 + 0.04 * idle + 0.80 * Math.pow(open, 0.85)) * (1 + (LUCK + 0.12 * (1 - open) + 0.10 * idle) * luck * (this.even ? 0.15 : 1)) * (1 + 0.16 * this.boost);
+            if (idle && !this.even) {
+              const closed = idle*(1-smooth(.01,.19,open));
+              s *= 1 + closed*(.93*this.idleCharge - 15*this.hunt);
+            }
             // With all cylinders firing at light load, each burns less charge.
             const running = 1 - smooth(.25, .4, idle);
             s *= 1 - .10 * running * smooth(0, .06, open) * (1 - smooth(.11, .25, open));

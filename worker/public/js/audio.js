@@ -4939,8 +4939,13 @@ export class EngineAudio {
     const camIndBase = cockpit ? .63 : tcam ? .61 : bumper ? .53 : tv ? (.25 - .08 * tvRecede) : .23;
     // Support the gap before the recorded high-load layer spins up.
     // At closed throttle a coasting car keeps its normal overrun mix.
+    // The clutch is still open under a short stationary tap. Let
+    // the same pressure path carry the crank all the way back, even
+    // when the pedal closes while the revs are still near their peak.
+    const parked = cockpit && this.engine ? 1-fade(speed,1,5) : 0;
     const idleBoost = 1 - fade(rpm, 1020, 1720 + (cockpit && this.engine ? 1600 * load : 0));
-    target(this.drive, Math.max(0.2, 0.42 + 0.34 * load + 0.12 * rev + 0.22 * overrun + 0.12 * idleBoost + camDriveOff), t);
+    const support = Math.max(idleBoost, parked * (1 - fade(rpm,1020,3320)));
+    target(this.drive, Math.max(0.2, 0.42 + 0.34 * load + 0.12 * rev + 0.22 * overrun + 0.12 * support + camDriveOff), t);
     if (this.pipeBodyFreq && this.pipeBodyGain) {
       target(this.pipeBodyFreq, clampHz((148 + (cockpit ? 80 : 16) * load + 58 * overrun) * pitch, 55, 360, nyq), t, 0.03);
       target(this.pipeBodyGain, 1.2 + (cockpit ? 3.9 : 1.4) * load + (cockpit ? 2.35 : 3.6) * overrun + camBodyGainOff, t, 0.03);
@@ -4951,7 +4956,7 @@ export class EngineAudio {
     }
     target(this.cutoff, clamp((2450 + 3850 * load + 4150 * rev * (0.58 + 0.42 * load) + 1500 * overrun) * camCutoffMul, 40, nyq), t);
     // The loops that stand in for the engine are even in level: idle and overrun need less help, full load more
-    const loop = !this.engine, pipeOverrun = loop ? overrun * 0.22 : cockpit ? .64*overrun : overrun, pipeIdle = idleBoost * (loop ? .17 : cockpit ? .38 : 1);
+    const loop = !this.engine, pipeOverrun = loop ? overrun * 0.22 : cockpit ? .64*overrun : overrun, pipeIdle = support * (loop ? .17 : cockpit ? .38+.26*parked : 1);
     const pull = loop ? 1 + 0.9 * load : 1;
     target(this.pipeLevel, (0.145 + 0.205 * load + 0.056 * rev + 0.58 * pipeOverrun + 0.40 * pipeIdle) * pull * camPipeMul * misfireMul * (1-.43*shock), t);
     target(this.runner, clamp((560 + 140 * load) * pitch, 40, nyq), t);

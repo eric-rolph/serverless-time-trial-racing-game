@@ -444,3 +444,17 @@ it.each([[4300,344],[6000,480],[6950,556],[7500,600],[8125,650]])(
     expect(center).toBeGreaterThan(near(steady,hz*.97,1));
     expect(center).toBeGreaterThan(near(steady,hz*1.03,1));
   });
+
+it("lets idle pressure vary across cycles without dropping a firing event",()=>{
+  const engine=new EngineVoice(SR);
+  const [pipe]=run(4,()=>({rpm:3600,redline:12000,load:0,gear:0,speed:0}),{engine});
+  const section=SR/10, levels=[];
+  for(let i=section*3;i+section<pipe.length;i+=section)
+    levels.push(db(power(pipe,i,i+section)));
+  levels.sort((a,b)=>a-b);
+  expect(engine.strokes).toBeGreaterThan(710);
+  expect(engine.strokes).toBeLessThan(730);
+  expect(engine.lit).toBe(engine.strokes);
+  expect(levels.at(-4)-levels[3]).toBeGreaterThan(2.5);
+  expect(levels.at(-1)-levels[0]).toBeLessThan(13);
+});

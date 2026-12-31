@@ -886,3 +886,30 @@ it("keeps the rolling bed continuous and repeatable across asphalt seams",()=>{
     expect(samples.size).toBe(34);
   }
 });
+
+it("keeps a warm stationary release below the first tap without retriggering the mount",()=>{
+  const {a,f}=rig();
+  a.channels.gears={};
+  a._prevSpeed=0;
+  f.buffers.contact={};
+  for (const rate of [1,.25]) {
+    const dt=1/60;
+    f.clear(0);
+    let peak=0, source, steady;
+    for(let i=0;i<300;i++){
+      const age=(i%120)-20;
+      const up=age>=0 && age<12;
+      a.revTarget=rate*(900+1150*Math.min(1,Math.max(0,age/12))*Math.exp(-Math.max(0,age-12)/10));
+      const time=i*dt/rate;
+      f.motor(time,up ? .24 : 0,rate,true,false,1,dt/rate);
+      f.finish(time);
+      const mount=f.loops.get("mount");
+      source ??= mount.src;
+      steady ??= mount.level._field;
+      expect(mount.src).toBe(source);
+      if(age>=12) peak=Math.max(peak,mount.level._field/steady);
+    }
+    expect(peak).toBeGreaterThan(.97);
+    expect(peak).toBeLessThan(1.24);
+  }
+});
