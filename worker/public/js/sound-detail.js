@@ -748,7 +748,10 @@ class Sky {
     this.layer(0, 510 + 630*rain, 4780, mix * (.024*Math.sqrt(rain) + .061*rain*rain)*gust, -.34, t);
     this.layer(1, 310 + 340*rain, 3170, mix * (.018*Math.sqrt(rain) + .12*rain**3), .44, t);
     this.layer(2, 205, 2310, mix * roof * rain * (cabin ? .045 : .146), this.standPan ?? 0, t);
-    this.layer(3, 126 + 310*wind, 1260, mix * .135*gust*wind, s.pan*.81, t);
+    // At rest the driver can hear the crosswind around the cockpit.
+    // This is weather, not road-speed noise. It vanishes in still air.
+    const exposed = cabin ? unit(1-v/15)*(1-rain) : 0;
+    this.layer(3, 126 + 310*wind, 1260, mix * (.135+.17*exposed)*gust*wind, s.pan*.81, t);
     this.layer(4, 665, 5550, mix * spray * .10, input.draftPan || 0, t);
     if (rain && cabin && t >= this.dropAt) {
       const h = .5 + .5*Math.sin(++this.count*141.871 + 3*Math.cos(this.count*3.27));

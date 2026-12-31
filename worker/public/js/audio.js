@@ -5082,7 +5082,7 @@ export class EngineAudio {
           const tap = taps[i];
           const sideProx = (tap.pan < 0 ? proxL : proxR) * wallGainScale;
           const topProx = proxTop * wallGainScale;
-          const lvl = tap.baseLevel * (1 + (cockpit ? 0.57 : 0.35) * sideProx + 0.25 * topProx);
+          const lvl = tap.baseLevel * (1 + (cockpit ? 1.4 : 0.35) * sideProx + 0.25 * topProx);
           target(tap.gain, lvl, t, 0.04);
         }
         const slapTaps = this.wallRefl.slapTaps;

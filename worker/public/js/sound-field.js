@@ -254,10 +254,13 @@ export class Field {
       const still = unit((3100-rpm/rate)/1540);
       // Chassis microphone. This lighter rattle has a different
       // duration and follows the crank less closely than the pipe.
-      const mount = still*unit(1-a._prevSpeed/8)*(1-.33*load);
+      // A short stationary blip leaves the tub vibrating as the
+      // pipe settles. Keep the same source and crank clock through it.
+      const settling = unit(coast*3)*unit(1-a._prevSpeed/8);
+      const mount = still*unit(1-a._prevSpeed/8)*(1-.33*load+.82*settling);
       if (mount) this.loop("mount","mount",t,1.7555*idle*mount,
         .71*rate+.29*rpm/900,.31,a.channels.gears,.073);
-      this.loop("rest","rest",t,idle*still*(5.37-3.68*unit(a._prevSpeed/12))*(1-.51*load),rpm/760,0,a.channels.exhaust,.047);
+      this.loop("rest","rest",t,idle*still*(5.37-3.68*unit(a._prevSpeed/12))*(1-.51*load-.42*settling),rpm/760,0,a.channels.exhaust,.047);
     }
     const rotating = cabin && a._prevSpeed > 3 ? awake*balance*load*(1-impact)*(a._misfireMul ?? 1) : 0;
     // Cutting ignition does not stop the crank. The lower firing order
