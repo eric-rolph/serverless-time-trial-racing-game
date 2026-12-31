@@ -81,7 +81,7 @@ void main() {
   // The whole sky lights it from above, the dark road does not from below: white on top, grey at the foot
   float open = 0.42 + 0.58 * smoothstep(0.0, 3.0, height);
   vec3 sky = mix(uSkyHorizonColor, uSkyTopColor, 0.30);
-  vec3 light = mix(vec3(dot(sky, vec3(0.30, 0.55, 0.15))), sky, 0.45) * (0.95 * open);
+  vec3 light = mix(vec3(dot(sky, vec3(0.30, 0.55, 0.15))), sky, 0.45) * (0.78 * open);
   vec3 toEye = normalize(cameraPosition - at), sun = normalize(uSunDir);
   float toSun = max(dot(-toEye, sun), 0.0);
   light += uSunGlowColor * (uSunDisc * smoothstep(-0.03, 0.12, sun.y) * open * (0.35 + 1.5 * pow(toSun, 5.0)));
@@ -146,6 +146,9 @@ void main() {
 
 const clamp01 = (x) => Math.max(0, Math.min(1, x));
 const _at = new THREE.Vector3(), _fwd = new THREE.Vector3(), _side = new THREE.Vector3(), _one = new THREE.Vector3(1, 1, 1);
+
+/** How much of a soaked road's water the tyres find in this rain (0 none .. 1 cloudburst). A road that only stays wet still gives a little. */
+export const sprayShare = (rain) => Math.min(1, 0.16 + clamp01(rain));
 
 export class WakeSpray {
   constructor(scene, noise) {
@@ -256,9 +259,10 @@ export class WakeSpray {
     const speed = was.speed, fast = clamp01((speed - SLOWEST) / 48);
     if (speed > SLOWEST && water > 0.02 && _fwd.dot(_at.subVectors(at, was.at)) > 0) {
       const behind = first ? Math.min(SEED_WAY, speed * 1.6) : way;
-      const total = was.left + behind * PER_METRE, n = Math.min(Math.floor(total), first ? 275 : 60);
+      const total = was.left + behind * PER_METRE * (0.55 + 0.45 * clamp01(water)),
+        n = Math.min(Math.floor(total), first ? 275 : 60); // thin water: fewer puffs, and each thinner
       was.left = total - Math.floor(total);
-      const thick = water * (0.35 + 0.65 * Math.sqrt(fast));
+      const thick = water * Math.sqrt(water) * (0.35 + 0.65 * Math.sqrt(fast));
       for (let k = 0; k < n; k++) {
         const back = ((n - 1 - k + Math.random()) / n) * behind;
         const c = was.count++, gust = 1 + 0.16 * Math.sin(c * 0.057) + 0.16 * Math.sin(c * 0.021 + 2); // it never comes evenly

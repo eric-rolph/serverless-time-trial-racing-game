@@ -263,20 +263,35 @@ export const styleOf = (name) => STYLE[name] ?? EVEN;
 /** The share of the car's grip a driver of this `grip` uses in corners. */
 export const cornerShare = (grip, style = EVEN) => CORNER * grip * grip * style.corner;
 
-/** Fill `out` with the speed a driver of this `grip` dares at every sample, before the engine has its say. */
-export function speedsFor(geom, line, grip, style = EVEN, wet = false, out = new Float64Array(geom.S)) {
+// How feet work, middle of 107 stops of seven fast simulator drivers (30 December 2026): the brake builds up in a
+// quarter of a second and is let go over 1.4 s, a fifth of it left when half the steering is in; the throttle takes
+// 1.9 s from the first touch to the floor. Here: s from nothing to all for both, what is left of the brake and of the
+// throttle at the slowest point, and how early braking gives way to turning (1 = share for share, less = nearer to
+// the tyre's own limit). With the measured values themselves the field would lose 4 % of its pace.
+export const FEET = Object.freeze({ release: 0.7, held: 0.10, squeeze: 0.9, touch: 0.35, share: 0.6 });
+
+/**
+ * Fill `out` with the speed a driver of this `grip` dares at every sample, before the engine has its say. `feet`: how
+ * quickly he lets the brake go and opens the throttle; without it both work like switches (the author's reference lap).
+ */
+export function speedsFor(geom, line, grip, style = EVEN, wet = false, out = new Float64Array(geom.S), feet = null) {
   const S = geom.S, seg = line.len, k = line.kappa, side = cornerShare(grip, style);
   const brk = BRAKE * grip ** 1.5 * style.brake, ex = EXIT * grip * grip * style.exit;
   for (let i = 0; i < S; i++) out[i] = cornerSpeed(k[i], side, wet);
-  for (let i = 2 * S - 1; i >= 0; i--) {
+  // Backwards from every corner: the brake comes up from what he still holds at the slowest point
+  for (let i = 2 * S - 1, foot = 1; i >= 0; i--) {
     const j = i % S, n = (j + 1) % S, v0 = out[n], use = Math.min(1, (v0 * v0 * Math.abs(k[j])) / (side * sideGrip(v0, wet)));
-    const v = Math.sqrt(v0 * v0 + 2 * seg[j] * brk * brakingAt(v0, wet) * Math.max(0.3, Math.sqrt(1 - use * use)));
-    if (v < out[j]) out[j] = v;
+    const v = Math.sqrt(v0 * v0 + 2 * seg[j] * brk * foot * brakingAt(v0, wet) * (feet ? Math.max(feet.held, (1 - use) ** feet.share) : Math.max(0.3, Math.sqrt(1 - use * use))));
+    const brakes = v < out[j];
+    if (brakes) out[j] = v;
+    if (feet) foot = brakes ? Math.min(1, foot + seg[j] / Math.max(5, v) / feet.release) : feet.held;
   }
-  for (let i = 0; i < 2 * S; i++) {
+  for (let i = 0, foot = 1; i < 2 * S; i++) {
     const j = i % S, n = (j + 1) % S, v0 = out[j], g = sideGrip(v0, wet), use = Math.min(1, (v0 * v0 * Math.abs(k[n])) / (side * g));
-    const v = Math.sqrt(v0 * v0 + 2 * seg[j] * (0.5 + ex * g * Math.sqrt(1 - use * use)));
-    if (v < out[n]) out[n] = v;
+    const v = Math.sqrt(v0 * v0 + 2 * seg[j] * (0.5 + ex * foot * g * (feet ? Math.sqrt(1 - use) : Math.sqrt(1 - use * use))));
+    const opens = v < out[n];
+    if (opens) out[n] = v;
+    if (feet) foot = opens ? Math.min(1, foot + seg[j] / Math.max(5, v) / feet.squeeze) : feet.touch;
   }
   return out;
 }
@@ -332,14 +347,14 @@ export function standingLossMs(track, geom, wet = false) {
  * `sens` is the change of the lap time per change of all speeds (about -0.7): it turns "0.3 % slower" into a speed factor.
  */
 export function solvePace(track, geom, targetMs, style = EVEN, wet = false) {
-  const line = racingLine(track, geom, wet, style.line), want = targetMs / FOLLOW_LOSS, tmp = scratch(geom);
-  let lo = 0.4, hi = 1.4, deploy = deployOn(line, speedsFor(geom, line, 0.95, style, wet, tmp), wet);
+  const line = racingLine(track, geom, wet, style.line), want = targetMs / FOLLOW_LOSS, tmp = scratch(geom), feet = FEET;
+  let lo = 0.4, hi = 1.4, deploy = deployOn(line, speedsFor(geom, line, 0.95, style, wet, tmp, feet), wet);
   for (let i = 0; i < 14; i++) {
-    const m = (lo + hi) / 2, v = speedsFor(geom, line, m, style, wet, tmp);
+    const m = (lo + hi) / 2, v = speedsFor(geom, line, m, style, wet, tmp, feet);
     if (i === 5) deploy = deployOn(line, v, wet);
     if (lapMsOn(line, v, wet, 1, null, false, deploy) > want) lo = m; else hi = m;
   }
-  const grip = (lo + hi) / 2, plan = speedsFor(geom, line, grip, style, wet);
+  const grip = (lo + hi) / 2, plan = speedsFor(geom, line, grip, style, wet, undefined, feet);
   const at = lapMsOn(line, plan, wet, 1, null, false, deploy);
   const sens = Math.min(-0.12, (lapMsOn(line, plan, wet, 1.01, null, false, deploy) / at - 1) / 0.01);
   // What is left of the brakes when he stops the car as he does on every lap: that is what a late lunge can use

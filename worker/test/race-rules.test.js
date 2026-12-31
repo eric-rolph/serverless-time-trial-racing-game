@@ -552,7 +552,10 @@ describe("stewards", () => {
     for (const giveBack of [true, false]) {
       const { M, run, mine, p, geom } = judged({ cars: 4, slot: 4 });
       run(12, steady(0.95));
-      const c = M.cars.slice().sort((a, b) => a.totalDist - b.totalDist)[0];
+      // One rival with nobody close to him, so that this pass is the only thing that happens
+      const free = () => M.cars.find((q) => M.cars.every((o) => o === q || Math.abs(o.totalDist - q.totalDist) > 25));
+      run(60, steady(0.95), free);
+      const c = free();
       // Establish the order in green. Dropping behind under yellow would
       // make this an AI infringement and our subsequent pass a legal return.
       p.s = (c.s - 5 + geom.totalLen) % geom.totalLen;

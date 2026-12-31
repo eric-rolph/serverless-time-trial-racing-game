@@ -59,6 +59,50 @@ describe("the driver's place", () => {
     expect(top).toBeLessThan(0.4); // at .418 it stood in the picture as a black fin
   });
 
+  it("presses a button once for a function that stays on, and the hand keeps its grip", () => {
+    const rig = player().userData.driverRig, right = rig.arms.find((a) => a.s === -1), at = right.handPivot.position.clone(), seen = [];
+    rig.update({ rimAngle: 0, dt: 0.02 });
+    for (let t = 0; t < 3; t += 0.02) { rig.update({ rimAngle: 0, thumbRight: 1, dt: 0.02 }); seen.push(right.press); }
+    const down = seen.filter((p) => p > 0.99).length * 0.02;
+    expect(seen.indexOf(1) * 0.02).toBeLessThan(0.2); // there in a seventh of a second
+    expect(down).toBeGreaterThan(0.06);
+    expect(down).toBeLessThan(0.2);
+    expect(Math.max(...seen.slice(30))).toBe(0); // and back for good
+    expect(right.handPivot.position.distanceTo(at)).toBeLessThan(0.002);
+    // The next function gets a press of its own
+    for (let t = 0; t < 0.16; t += 0.02) rig.update({ rimAngle: 0, thumbRight: 3, dt: 0.02 });
+    expect([right.press, right.pressRow]).toEqual([1, 3]);
+  });
+
+  it("lets go before a blow, one hand after the other, and takes the wheel again from below", () => {
+    const car = player(), rig = car.userData.driverRig, [right, left] = rig.arms;
+    const fist = (a) => { car.updateMatrixWorld(true); return car.worldToLocal(a.handPivot.getWorldPosition(new Vector3())); };
+    const step = (hands, sec, each) => { for (let t = 0.01; t <= sec; t += 0.01) { rig.update({ rimAngle: 0.6, hands, dt: 0.01 }); each?.(t); } };
+    step("wheel", 0.1);
+    const held = [fist(right), fist(left)], turn = left.handPivot.quaternion.clone();
+    step("chest", 0.1);
+    expect(fist(left).distanceTo(held[1])).toBeGreaterThan(0.05);
+    expect(fist(right).distanceTo(held[0])).toBeLessThan(0.03); // the second hand follows a tenth of a second later
+    step("chest", 0.3);
+    for (const a of rig.arms) {
+      const p = fist(a);
+      expect(Math.abs(p.x)).toBeLessThan(0.08); // close together, in front of the chest, in the lower half of the view
+      expect(p.z).toBeLessThan(0.25);
+      const below = Math.atan2(EYE.y - p.y, p.z - EYE.z) * 180 / Math.PI;
+      expect(below).toBeGreaterThan(15);
+      expect(below).toBeLessThan(38);
+      expect(a.shoulderPos.distanceTo(a.elbowPos)).toBeCloseTo(0.308, 3); // no stretched arm
+      expect(a.wristPos.distanceTo(a.elbowPos)).toBeCloseTo(0.263, 2);
+    }
+    expect(fist(right).distanceTo(fist(left))).toBeGreaterThan(0.075); // two fists, not one in the other
+    // Back on the wheel within 0.6 s, without a jump, exactly as before
+    let last = fist(left), jump = 0;
+    step("wheel", 0.7, () => { const p = fist(left); jump = Math.max(jump, p.distanceTo(last)); last = p; });
+    expect(jump).toBeLessThan(0.02);
+    expect(fist(left).distanceTo(held[1])).toBeLessThan(1e-4);
+    expect(left.handPivot.quaternion.angleTo(turn)).toBeLessThan(1e-3);
+  });
+
   it("tucks the forearms in and moves them without a jump over the whole turn of the wheel", () => {
     const rig = player().userData.driverRig, last = [null, null];
     for (let deg = -95; deg <= 95; deg += 1) {
