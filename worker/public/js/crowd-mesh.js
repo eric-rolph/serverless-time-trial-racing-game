@@ -808,6 +808,7 @@ mat3 cMz(float a) { float c = cos(a), s = sin(a); return mat3(c, s, 0.0, -s, c, 
 
 vec3 gHip, gAnkL, gAnkR, gMove;
 vec2 gToe;
+float gShoeTurn;
 float gFile = 0.0, gBite = 0.0;
 float gTrackShot = 0.0, gViewYaw = 0.0;
 float gWheel = 0.0, gDrive = 0.0, gBrake = 0.0;
@@ -1076,7 +1077,14 @@ void crowdDrive(float seed, int fl, float scl) {
   float eager = h4 * 0.95 + (mode == 2 ? 0.22 : 0.0);
   float seatRise = mode == 1 || mode == 3 ? 1.0 : 0.0;
   seatRise = max(seatRise, smoothstep(.08 + eager * .58, .77 + eager * .58, max(follow * .55 * yellow * (1.0 - still), cheer * .85)));
-  seatRise = max(seatRise, smoothstep(0.15, 0.55, wave));
+  // Give the legs a longer lead than the hands. At full speed the
+  // crest travels 11.5 metres per second and is four metres wide.
+  float riseCue = smoothstep(0.15, 0.55, wave);
+  if (mode == 0 && wave > 0.0 && !wheels && !holder) {
+    float joining = uCrowdWave.y * (1.0 - afraid) * (1.0 - mourn);
+    riseCue = smoothstep(.06, .89, joining) * (1.0 - smoothstep(.23, 2.25 + .3*h7, abs(wd)));
+  }
+  seatRise = max(seatRise, riseCue);
   float alarmRise = uCrowdLook.w > 0.0 && uCrowdBeat.z < 0.0 ? timing.x * (1.0 - glad) : smoothstep(0.18, 0.60, shock);
   // The short alarm gets people up. Silence can last minutes, so let
   // seated witnesses settle on the tread while still looking sideways.
@@ -1645,6 +1653,42 @@ void crowdDrive(float seed, int fl, float scl) {
   }
 #endif
   gTurn += bodyYaw - yaw;
+  gShoeTurn = 0.0;
+  if (!openGround && !wheels && !holder) {
+    // Keep the soles in the frame of the tread while the hips and
+    // shoulders turn towards the track. Release for the existing aisle
+    // move and duck. The wheelchair and banner routes are independent.
+    float load = 1.0 - smoothstep(0.0, 1.0, max(max(stepOut, afraid), max(crouch, run)));
+    float stand = mode == 1 ? zStand : (.079 + .036 * h4) / scl;
+    float stagger = .048 * (h4 - .5);
+    float width = .094 + .021 * h6;
+    float lift = smoothstep(.15, 1.0, seatRise);
+    float forward = smoothstep(.01, .87, seatRise);
+    vec3 hip = vec3(.016 * sway * lift, mix(hipSit, legs, lift), mix(-(${SEAT_SETBACK} + .045) / scl, stand + .009, forward));
+    // Short legs dangle until the pelvis moves off the pan. Keep the
+    // leg within reach, then take weight on the same spot all the way up.
+    float drop = .07;
+    if (mode == 0 && (fl & ${F.KID}) != 0) {
+      // A child's shins clear the lip before the toes reach the floor.
+      // For short legs the high seat is a step down rather than up.
+      float off = smoothstep(.025, .64, seatRise);
+      stand = mix(-${SEAT_SETBACK} / scl + .43, stand, smoothstep(.03, .47, seatRise));
+      drop += max(0.0, hipSit - .53) * (1.0 - off);
+      float unseat = smoothstep(.38, .64, seatRise) * (1.0 - smoothstep(.64, 1.0, seatRise));
+      hip.y -= .069 * unseat;
+    }
+    vec3 left = vec3(width, drop, stand - .5 * stagger);
+    vec3 right = vec3(-width, drop, stand + .5 * stagger);
+    mat3 tread = cMy(-gTurn);
+    gAnkL = mix(gAnkL, tread * left, load);
+    gAnkR = mix(gAnkR, tread * right, load);
+    gShoeTurn = -gTurn * load;
+    gHip = mix(gHip, tread * hip, load);
+    // Flex the trunk before the seat unloads. Let the legs finish
+    // extending as the upper body straightens above the feet.
+    float leanIn = smoothstep(0.0, .33, seatRise) * (1.0 - smoothstep(.33, .97, seatRise));
+    gBend += load * (.54 * leanIn - .45 * rising);
+  }
 }
 
 // Keep the same handle angle while moving between the detailed hand
@@ -2271,7 +2315,7 @@ void crowdVertex(out vec3 oPos, out vec3 oNrm) {
         }
         q = p / scl; ao = mix(0.6, 1.0, smoothstep(0.0, 0.6, p.y));
       } else if (chain == ${CH.FOOT_L} || chain == ${CH.FOOT_R}) {
-        mat3 S = cMy(sg * 0.16) * cMx(sg > 0.0 ? gToe.x : gToe.y);
+        mat3 S = cMy(sg * 0.16 + gShoeTurn) * cMx(sg > 0.0 ? gToe.x : gToe.y);
         q = E + S * p; m = S * n; ao = 0.86;
       } else {
         vec3 ty = normalize(H - K), tz = normalize(kd - ty * dot(kd, ty)), sy = normalize(K - E), sz = normalize(kd - sy * dot(kd, sy));
