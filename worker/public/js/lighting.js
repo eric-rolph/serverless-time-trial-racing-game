@@ -806,7 +806,7 @@ if ( uNightLampStrength > 0.004 ) {
   reflectedLight.directSpecular += atmoClIrr * ( ( atmoClFres + 0.21 * pow( 1.0 - atmoClNdv, 3.2 ) * atmoClRim * atmoClRest ) * atmoClSmooth * RECIPROCAL_PI );
   // Away from the lamps a camera set for the lit road sees little light and hardly any colour: woods and land are dark
   // shapes behind the fence, not green ones
-  float atmoClNight = uNightDarken * ( 1.0 - atmoClLit );
+  float atmoClNight = smoothstep( 0.75, 1.0, uNightDarken ) * ( 1.0 - atmoClLit ); // the dusk keeps its colours
   reflectedLight.directDiffuse = mix( reflectedLight.directDiffuse, vec3( dot( reflectedLight.directDiffuse, vec3( 0.2126, 0.7152, 0.0722 ) ) ) * vec3( 0.94, 0.98, 1.06 ), 0.7 * atmoClNight ) * ( 1.0 - 0.4 * atmoClNight );
   reflectedLight.indirectDiffuse = mix( reflectedLight.indirectDiffuse, vec3( dot( reflectedLight.indirectDiffuse, vec3( 0.2126, 0.7152, 0.0722 ) ) ) * vec3( 0.94, 0.98, 1.06 ), 0.7 * atmoClNight ) * ( 1.0 - 0.4 * atmoClNight );
 }`;

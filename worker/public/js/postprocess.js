@@ -840,7 +840,6 @@ void readAir(vec2 uv) {
 // Zero-Stall 1×1 GPU Log-Luminance Auto-Exposure (16 taps from pre-filtered _mip5.a,
 // cockpit/helmet forward-road metering [0.44..0.78], local shade response & asymmetric pupil dynamics)
 const AUTO_EXPOSURE_FRAG = /* glsl */ `
-#define NIGHT_KEY 0.85
 uniform sampler2D uScene;
 uniform sampler2D uMip5;
 uniform sampler2D uPrevExp;
@@ -850,6 +849,7 @@ uniform float uBypass;
 uniform float uCockpit;
 uniform float uLocalShade;
 uniform float uNightMeter; // 0..1: a night under floodlights
+uniform vec2 uNightKey; // then: the key against the day's, and how firmly the picture is held to it
 varying vec2 vUv;
 
 void main() {
@@ -884,8 +884,8 @@ void main() {
     }
   }
   // Under floodlights a television camera is set for what the lamps light, not for the black sky and land round it:
-  // only what lies within a few stops of the brightest part counts, and the lit road is held more firmly in the middle
-  // greys, whether its asphalt is dark or pale
+  // only what lies within a few stops of the brightest part counts. How much of that is pale sand or dark grass
+  // differs from circuit to circuit while the road is the same, so the picture follows the meter less than by day
   float night = clamp(uNightMeter, 0.0, 1.0);
   for (int i = 0; i < 16; ++i) {
     float w = weights[i] * mix(1.0, 0.02 + smoothstep(top - 5.0, top - 3.0, logs[i]), night);
@@ -893,8 +893,8 @@ void main() {
     wSum += w;
   }
   float avgLum = exp2(logSum / max(wSum, 1e-4));
-  float keyRef = 0.26 * (1.0 + clamp(uLocalShade, 0.0, 1.0) * 0.12) * mix(1.0, NIGHT_KEY, night);
-  float targetMul = clamp(pow(keyRef / max(avgLum, 0.02), mix(0.38, 0.7, night)), 0.68, 1.46);
+  float keyRef = 0.26 * (1.0 + clamp(uLocalShade, 0.0, 1.0) * 0.12) * mix(1.0, uNightKey.x, night);
+  float targetMul = clamp(pow(keyRef / max(avgLum, 0.02), mix(0.38, uNightKey.y, night)), 0.68, 1.46);
   float prevMul = clamp(textureLod(uPrevExp, vec2(0.5), 0.0).r, 0.68, 1.46);
   float rate = targetMul < prevMul ? clamp(uAdaptRate, 0.0, 1.0) : clamp(uAdaptRateDark, 0.0, 1.0);
   float adapted = clamp(mix(prevMul, targetMul, rate), 0.68, 1.46);
@@ -2613,6 +2613,7 @@ export class PostProcessPipeline {
         uCockpit: { value: 0.0 },
         uLocalShade: { value: 0.0 },
         uNightMeter: { value: 0.0 },
+        uNightKey: { value: new THREE.Vector2(1.08, 0.25) },
       },
       vertexShader: FULLSCREEN_VERT,
       fragmentShader: AUTO_EXPOSURE_FRAG,
