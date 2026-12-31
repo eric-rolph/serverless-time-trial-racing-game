@@ -120,7 +120,7 @@ export function gravelMaterial(dry) {
   tile.generateMipmaps = true; tile.anisotropy = 12; tile.needsUpdate = true;
   // Warm river stones; those of the desert have bleached in the sun
   const mat = new THREE.MeshStandardMaterial({ color: new THREE.Color(...surfaceLook("gravel").colour.map((v, i) => v * (dry ? [1.12, 1.14, 1.16][i] : 1))), roughness: 0.94, metalness: 0, envMapIntensity: 0.42, polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -1, side: THREE.DoubleSide });
-  mat.customProgramCacheKey = () => "TracksideGravel_5";
+  mat.customProgramCacheKey = () => "TracksideGravel_6";
   mat.onBeforeCompile = (shader) => {
     shader.uniforms.uPebbles = { value: tile };
     shader.uniforms.uGravelWet = WORLD_ATMO.uWetness;
@@ -147,11 +147,14 @@ export function gravelMaterial(dry) {
         float gCover = smoothstep( -0.42, 0.12, gIn ), gHigh = mix( gStone.a, 0.5, smoothstep( 0.004, 0.02, gPx ) );
         if ( gHigh < 1.0 - gCover || gCover < 0.02 ) discard;
         // Rake: shallow lines along the road, gone where wheels have ploughed through
-        float gCross = vBed.y + 0.09 * ( gSoft.g - 0.4 ) + 0.16 * ( gBig.b - 0.4 ), gRun = vBed.x / 41.0 + vBed.w * 0.37, gLeg = floor( gRun );
-        float gDrift = fract( sin( gLeg * 91.7 + vBed.w * 17.3 ) * 437.5 ), gPath = vBed.y - 1.2 - 5.0 * gDrift - ( fract( gRun ) - 0.5 ) * 9.0 * ( gDrift - 0.35 );
+        // The number of the bed is the same at every corner, but not to the last digit in between: the hash below would make
+        // ruts and prints come and go with every millimetre the camera moves
+        float gBed = floor( vBed.w + 0.5 );
+        float gCross = vBed.y + 0.09 * ( gSoft.g - 0.4 ) + 0.16 * ( gBig.b - 0.4 ), gRun = vBed.x / 41.0 + gBed * 0.37, gLeg = floor( gRun );
+        float gDrift = fract( sin( gLeg * 91.7 + gBed * 17.3 ) * 437.5 ), gPath = vBed.y - 1.2 - 5.0 * gDrift - ( fract( gRun ) - 0.5 ) * 9.0 * ( gDrift - 0.35 );
         float gWheel = abs( abs( gPath ) - 0.80 ), gRut = exp( - gWheel * gWheel / 0.022 ) * step( 0.42, gDrift ), gLip = exp( - ( gWheel - 0.24 ) * ( gWheel - 0.24 ) / 0.006 ) * step( 0.42, gDrift );
         // Somebody walked here: prints one step apart, left and right of a wandering path
-        float gWay = vBed.y - 2.6 - 3.6 * fract( gDrift * 7.31 ) - 0.9 * sin( vBed.x * 0.19 + vBed.w ), gStep = vBed.x / 0.74, gFoot = floor( gStep ), gSide = mod( gFoot, 2.0 ) * 2.0 - 1.0;
+        float gWay = vBed.y - 2.6 - 3.6 * fract( gDrift * 7.31 ) - 0.9 * sin( vBed.x * 0.19 + gBed ), gStep = vBed.x / 0.74, gFoot = floor( gStep ), gSide = mod( gFoot, 2.0 ) * 2.0 - 1.0;
         vec2 gSole = vec2( ( fract( gStep ) - 0.5 ) * 0.74 / 0.17, ( gWay - gSide * 0.13 - 0.05 * sin( gFoot * 5.3 ) ) / 0.085 );
         float gPrint = ( 1.0 - smoothstep( 0.55, 1.25, length( gSole ) ) ) * step( 0.36, fract( gDrift * 3.7 ) ) * ( 1.0 - smoothstep( 0.03, 0.10, gPx ) );
         float gFlat = ( 1.0 - gRut ) * ( 1.0 - gPrint ) * smoothstep( 0.2, 0.7, gIn ), gFine = ( 1.0 - smoothstep( 0.012, 0.05, fwidth( gCross ) ) ) * smoothstep( 0.30, 0.62, gBig.r * 0.6 + gSoft.b * 0.4 + 0.06 );
