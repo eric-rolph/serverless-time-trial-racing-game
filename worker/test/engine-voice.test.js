@@ -421,6 +421,9 @@ it("blends the sound of an idling engine continuously into the unrounded display
     last=value;
   }
   expect(soundRpm(3200)-soundRpm(3199.99)).toBeCloseTo(.016,5);
+  // A 200 ms stationary tap on the dry launch probe must raise pitch
+  // by at least a minor third, while retaining the same idle and join.
+  expect(soundRpm(2050)/soundRpm(900)).toBeGreaterThan(2**.25);
   expect(soundRpm(6157)).toBeCloseTo(9851.2);
 });
 

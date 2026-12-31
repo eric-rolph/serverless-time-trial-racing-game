@@ -286,6 +286,8 @@ export class Field {
       // load history, separate from the fast pressure release.
       if (a._prevSpeed<3) this.stationary(load,rpm/rate,dt*rate);
       else this.resetBlip();
+      // The crank carries the attack. Soften the fixed recording
+      // under it and let a warm pipe build pressure more slowly.
       const bark = this.blipPeak*(1-.92*this.blipHeat);
       const tail = this.blipTail;
       const still = unit((3100-rpm/rate)/1540);
@@ -295,11 +297,11 @@ export class Field {
       // pipe settles. Keep the same source and crank clock through it.
       const settling = unit(coast*3)*unit(1-a._prevSpeed/8);
       const mount = still*unit(1-a._prevSpeed/8)*(1-.33*load+.82*settling);
-      if (mount) this.loop("mount","mount",t,(1.5075+(5+7*this.blipHeat)*tail+2.6*bark)*idle*mount,
+      if (mount) this.loop("mount","mount",t,(1.5075+(5+7*this.blipHeat)*tail+1.8*bark)*idle*mount,
         .71*rate+.29*(a.noteTarget == null ? rpm/900 : note/3600),.31,a.channels.gears,.073);
       this.loop("rest","rest",t,idle*still*(4.61-2.92*unit(a._prevSpeed/12))*
-        (1-.51*load-.42*settling+3.67*bark+(.64+1.18*this.blipHeat)*tail),
-        (a.noteTarget == null ? rpm/760 : note/3040),0,a.channels.exhaust,bark>.03 ? .016 : .048);
+        (1-.51*load-.42*settling+2.24*bark+(.64+1.18*this.blipHeat)*tail),
+        (a.noteTarget == null ? rpm/760 : note/3040),0,a.channels.exhaust,bark>.03 ? .016+.03*this.blipHeat : .073);
     } else {
       this.resetBlip();
     }

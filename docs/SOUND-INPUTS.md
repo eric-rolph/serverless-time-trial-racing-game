@@ -41,7 +41,7 @@ Keep signed slipAngle in radians, slipRatio dimensionless, compression in m, whe
 
 Pass `sim.rpm()`, `gridRpm`, `shiftCueRpm`, and `redlineRpm` in the same kernel units. Leave `physicalRpm` unset in the game, including replays. The kernel default is 7,500. A producer already using physical RPM must explicitly set `physicalRpm: true` and provide its matching redline. This is how the listening room feeds real car data without a second conversion. Inputs to `updateRivals` stay in kernel units.
 
-`sound-rpm.js` imports the display scale, without rounding. The acoustic crank at kernel 900 is 3,600 rpm. It blends smoothly into the display scale at 3,200, above which every 1,000 kernel units adds 1,600 rpm. The sound intentionally runs faster than the displayed idle. A 7,500 limit becomes 12,000, or 8,125 becomes 13,000. Both processors use the scaled crank and limiter. Doppler and replay rate change the sound after this step. They do not trigger a limiter. The powertrain, dash, ratios and gear choice are unchanged.
+`sound-rpm.js` imports the display scale, without rounding. The acoustic crank at kernel 900 is 3,600 rpm. A stationary test tap to 2,050 reaches about 4,463 rpm. The pitch blends smoothly into the display scale at 3,200, above which every 1,000 kernel units adds 1,600 rpm. The sound intentionally runs faster than the displayed idle. A 7,500 limit becomes 12,000, or 8,125 becomes 13,000. Both processors use the scaled crank and limiter. Doppler and replay rate change the sound after this step. They do not trigger a limiter. The powertrain, dash, ratios and gear choice are unchanged.
 
 | Unit | Signals and decisions |
 | --- | --- |
