@@ -26,7 +26,7 @@ _car = json.loads(pathlib.Path(__file__).with_name("ar01-dry.json").read_text(en
 KERNEL, STEP, VMAX = _car["kernel"], _car["step"], _car["vmax"]
 ACCEL, BRAKE, LATERAL = (tuple(_car[key]) for key in ("accel", "brake", "lateral"))
 # How much of the car's grip and brakes a quick lap uses. Set so that the lap comes out as long as the quickest clean
-# lap anything has driven in the game: the guide's controller pushed until it slides off, on 30 circuits, which is 4 %
+# lap anything has driven in the game: the guide's controller pushed until it slides off, on 15 circuits, which is 4 %
 # quicker than the lap the rivals' levels are measured against. A model of the limit alone would be 11 % quicker still.
 DRIVER = .70
 SLOW, FAST = 95., 147.                         # km/h: corners taken below the first are slow, above the second fast

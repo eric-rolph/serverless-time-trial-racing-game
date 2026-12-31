@@ -47,7 +47,7 @@ makes bending dearer behind an apex than before it, so that one corner in three 
 
 **How quick is the judge's car?** Until the third round it used 92 % of the grip in the tables and lapped 8 to 18 % quicker
 than anything drives in the game. Now it uses 70 % of grip and brakes (`circuit_quality.DRIVER`). With that its lap is as long as the
-quickest clean lap of the game's controller, pushed until it slides off, on 30 circuits (1 % shorter in the middle),
+quickest clean lap of the game's controller, pushed until it slides off, on 15 circuits (1 % shorter in the middle),
 and 4 % shorter than the author lap the rivals' levels are measured against. The fourteen real laps were read again
 with this car and all targets set again from them. The same roads, in both units (middle values):
 
