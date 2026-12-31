@@ -386,7 +386,10 @@ describe("seeing an event together", () => {
   it("lets pit wall celebrations spread, taper and stop for danger", () => {
     for (const win of [true, false]) {
       const { cl, run } = audience();
-      cl._pit = { boxes: [0], playerIdx: 0, bx: 0, bz: 0, by: 0, tx: 1, tz: 0, fx: 0, fz: 1, wallShift: 0, walkwayY: 0, trackYaw: 0 };
+      cl._pit = {
+        boxes: [0], playerIdx: 0, bx: 0, bz: 0, by: 0, tx: 1, tz: 0, fx: 0, fz: 1,
+        wallShift: 0, walkwayY: 0, trackYaw: 0, station: 0, photo: 5.7, minRail: -8, maxRail: 8,
+      };
       const wall = () => {
         const v = cl._vigs[cl._startPitCheer(win)];
         return Array.from(v.a.subarray(0, v.n), id => cl._actors[id]);
