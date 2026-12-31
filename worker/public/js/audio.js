@@ -2767,10 +2767,9 @@ export class EngineAudio {
           : 0;
         const turboEnv = fade(load, 0.25, 0.92) * fade(rpm, 3200, 7000) * (1 - regenEnv);
         const turboHz = (2100 + 3100 * clamp(tbR, 0, 1) * (0.72 + 0.28 * load)) * mfgTurboMul * doppler;
-        const regenHz = (680 + 1270 * clamp((rSpeed - 16) / 56, 0, 1)) * (0.94 + 0.03 * mfgIdx) * doppler;
-        const hybridHz = regenEnv > 0.15
-          ? clampHz(turboHz + (regenHz - turboHz) * regenEnv, 480, 7200, nyq)
-          : clampHz(turboHz, 1200, 7200, nyq);
+        // Generating loads the same shaft as deployment. 7.8
+        // cycles per turn, relative to the V6's three firing events.
+        const hybridHz = clampHz(regenEnv > .15 ? 2.6*fBank : turboHz, 70, 7200, nyq);
         const hybridAmp = effProx * (turboEnv * 0.038 + regenEnv * 0.052) * volMul * (0.45 + 0.55 * lpMul);
         target(v.hybridOsc.frequency, hybridHz, t, 0.030);
         target(v.hybridGain.gain, clamp(hybridAmp, 0, 0.14), t, 0.032);

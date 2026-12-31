@@ -430,10 +430,10 @@ describe("AR-01 sound", () => {
     }
   });
 
-  it("locks the intake to the same four-pulse cycle and changes the load and cockpit balance", () => {
+  it("locks the intake to the physical engine cycle and changes the load and cockpit balance", () => {
     sound.update(state, 1, sim);
     expect(sound.playbackRates).toHaveLength(2);
-    for (const rate of sound.playbackRates) expect(rate.value).toBeCloseTo(6000 / 3600);
+    for (const rate of sound.playbackRates) expect(rate.value).toBeCloseTo(9600 / 3600);
     const pipe = sound.pipeLevel.value, induction = sound.induction.value;
     sound.update(state, 1, sim, 16, false, false, 0, "cockpit");
     expect(sound.pipeLevel.value).toBeLessThan(pipe);

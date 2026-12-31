@@ -91,7 +91,8 @@ export class EngineVoice {
 
   /** What moves slowly: lengths in samples, resonances, the turbocharger. */
   _control(cyc, open, rpm, redline) {
-    const c = COLD_GAS_MPS + 150 * this.heat, r = this.rate, h = this.hold, rev = clamp((rpm - 900) / (redline - 800), 0, 1.1), d = this.dop;
+    const idle = redline >= 10000 ? 3600 : 900;
+    const c = COLD_GAS_MPS + 150 * this.heat, r = this.rate, h = this.hold, rev = clamp((rpm - idle) / (redline - idle + 100), 0, 1.1), d = this.dop;
     // A Doppler shift moves the whole sound, its resonances included
     for (let k = 0; k < 6; k++) h.header[k] = ((2 * HEADER_M[k]) / c) * r / d;
     for (let k = 0; k < 2; k++) h.collector[k] = ((2 * COLLECTOR_M[k]) / c) * r / d;
@@ -317,8 +318,10 @@ export class EngineVoice {
       // Subtract the mean of six 0.30-cycle half sines. Scale by
       // piston speed and engine braking. Free rolling is quieter
       // than driving the engine from the wheels at the same rpm.
-      const strokes = clamp((rpm-idleRpm)/7200, 0, 1);
-      const pumping = strokes * release * (.36 + .61*back + .12*this.recentLoad - .22*high) * (suck - 3.6/Math.PI);
+      // A raised idle leaves less distance to the same flowing speed.
+      // At 8100 rpm the cam pulse is fully established on either engine.
+      const strokes = clamp((rpm-idleRpm)/(8100-idleRpm), 0, 1);
+      const pumping = strokes * release * (.36 + .61*back + .12*this.recentLoad - .22*high + (idleRpm>900 ? .13*(1-high) : 0)) * (suck - 3.6/Math.PI);
       const breath = flowIn + pumping;
       // Moving the column of air and shaking the case are distinct.
       // Carry the alternating reaction through the lower resonance. Let

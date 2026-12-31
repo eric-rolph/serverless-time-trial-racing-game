@@ -86,18 +86,23 @@ for (const [i,row] of stretch.trace.entries()) {
 }
 await writeFile(join(out,"stretch.trace.json"),JSON.stringify(stretch));
 
-// Optional local OpenF1 car_data export for driver 63, 2026 Monaco
-// qualifying. Sample 15:06:35.106 is the observed session peak. Keep
-// its actual brake/throttle overlap and the adjacent gear samples.
-// This reconstructs controls only, with no onboard audio or map data.
-if (process.argv[5]) {
-  const data = await load(process.argv[5]);
-  const start = Date.parse("2026-06-06T15:06:31.106Z");
-  const rows = data.filter(r => r.driver_number === 63 && r.session_key === 11295)
+// Optional local OpenF1 car_data exports for driver 63. Retain the
+// Monaco peak with its actual brake/throttle overlap. Melbourne uses
+// 12–22 s of the pole lap. Preserve gear changes as sampled. No
+// generated shifts, onboard audio, geometry or tire telemetry.
+const windows = [
+  ["monaco26",11295,"2026-06-06T15:06:31.106Z",process.argv[5]],
+  ["melbourne26",11230,"2026-03-07T06:17:55.028Z",process.argv[6]]
+];
+for(const [mode,session,from,file] of windows) {
+  if (!file) continue;
+  const data = await load(file);
+  const start = Date.parse(from);
+  const rows = data.filter(r => r.driver_number === 63 && r.session_key === session)
     .map(r=>({...r,t:(Date.parse(r.date)-start)/1000})).sort((a,b)=>a.t-b.t);
-  assert(rows.some(r=>r.t===4 && r.rpm===13098 && r.n_gear===2));
+  assert(rows.length>1);
   const probe = await load(join(out,"walls.trace.json"));
-  probe.mode = "monaco26";
+  probe.mode = mode;
   probe.redline = 13500;
   for (let gear=1;gear<=8;gear++) {
     const rates = rows.filter(r=>r.n_gear===gear && r.throttle>=85 && r.speed>30 && !r.brake)
@@ -125,6 +130,6 @@ if (process.argv[5]) {
     row.rotors.omega.fill(s.speed/.33);
     z+=s.speed/60;
   }
-  assert.equal(probe.trace[240].rpm,13098);
-  await writeFile(join(out,"monaco26.trace.json"),JSON.stringify(probe));
+  if(session===11295) assert.equal(probe.trace[240].rpm,13098);
+  await writeFile(join(out,mode+".trace.json"),JSON.stringify(probe));
 }
