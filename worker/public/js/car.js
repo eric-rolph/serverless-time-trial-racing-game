@@ -547,20 +547,51 @@ function getCockpitConsoleTextures() {
     if (isEmissive) { ctx.fillStyle = "#000000"; ctx.fillRect(0, 0, 512, 256); }
     else drawBrushedBase(ctx, 512, 256);
   };
+  // A plate after a season in the car: print rubbed off in specks, scratches where overalls and belts drag along it,
+  // greasy thumb marks, dust along the lower edge and in the corners. `seed`: the two plates wear differently.
+  const wearPlate = (ctx, seed) => {
+    const rnd = mulberry32(seed), W = 512, H = 256;
+    for (let i = 0; i < 560; i++) {
+      const x = rnd() * W, y = rnd() * H, r = 0.6 + rnd() * rnd() * 3.4;
+      ctx.fillStyle = `rgba(14,17,23,${(0.35 + rnd() * 0.5).toFixed(2)})`;
+      ctx.fillRect(x, y, r * (1 + rnd() * 2.5), r);
+    }
+    ctx.lineCap = "round";
+    for (let i = 0; i < 54; i++) {
+      const x = rnd() * W, y = rnd() * H, len = 8 + rnd() * rnd() * 170, tilt = (rnd() - 0.5) * 0.5;
+      ctx.strokeStyle = rnd() < 0.65 ? `rgba(150,158,170,${(0.05 + rnd() * 0.11).toFixed(3)})` : `rgba(0,0,0,${(0.18 + rnd() * 0.25).toFixed(3)})`;
+      ctx.lineWidth = 0.5 + rnd() * 1.0;
+      ctx.beginPath(); ctx.moveTo(x, y); ctx.lineTo(x + len * Math.cos(tilt), y + len * Math.sin(tilt)); ctx.stroke();
+    }
+    for (let i = 0; i < 6; i++) {
+      const x = 40 + rnd() * (W - 80), y = 40 + rnd() * (H - 80), r = 16 + rnd() * 22, g = ctx.createRadialGradient(x, y, 2, x, y, r);
+      g.addColorStop(0, "rgba(126,128,130,0.11)"); g.addColorStop(0.7, "rgba(126,128,130,0.05)"); g.addColorStop(1, "rgba(126,128,130,0)");
+      ctx.fillStyle = g;
+      ctx.save(); ctx.translate(x, y); ctx.rotate(rnd() * 3); ctx.scale(1, 0.62); ctx.translate(-x, -y); ctx.fillRect(x - r, y - r, 2 * r, 2 * r); ctx.restore();
+    }
+    const dust = ctx.createLinearGradient(0, H * 0.58, 0, H);
+    dust.addColorStop(0, "rgba(112,104,92,0)"); dust.addColorStop(1, "rgba(112,104,92,0.34)");
+    ctx.fillStyle = dust; ctx.fillRect(0, H * 0.58, W, H * 0.42);
+    for (const [cx, cy] of [[0, H], [W, H], [0, 0], [W, 0]]) {
+      const g = ctx.createRadialGradient(cx, cy, 4, cx, cy, 96);
+      g.addColorStop(0, "rgba(104,98,88,0.38)"); g.addColorStop(1, "rgba(104,98,88,0)");
+      ctx.fillStyle = g; ctx.fillRect(0, 0, W, H);
+    }
+  };
 
   const paintLeftConsole = (ctx, isEmissive) => {
     paintPlate(ctx, isEmissive);
     const p = platePen(ctx, isEmissive);
     if (!isEmissive) {
       // Chassis label: bare aluminium foil with a bar code.
-      p.ink("#a9adb3"); p.box(-72, 8, 64, 30);
+      p.ink("#868a90"); p.box(-72, 8, 64, 30);
       p.ink("#15171a"); p.text(-100, 15, 11, "AR-01/03", "left", 900);
       let x = -100;
       for (const w of [0.6, 1.2, 0.6, 0.6, 1.8, 0.6, 1.2, 1.2, 0.6, 1.8, 0.6, 0.6, 1.2, 0.6, 1.8, 1.2, 0.6]) { p.box(x + w / 2, 0.5, w, 11); x += w + 1; }
     }
-    p.ink("#d6d9de", "#3a3a3a"); p.text(-26, 19, 12, "FR 1.52  RE 1.38", "left", 800);
-    p.ink("#8a9099", "#202020"); p.text(-26, 5, 8.5, "BAR, TYRES COLD");
-    p.ink("#c79a2e", "#6a4a10"); p.box(43, -16, 138, 17);
+    p.ink("#a0a4aa", "#3a3a3a"); p.text(-26, 19, 12, "FR 1.52  RE 1.38", "left", 800);
+    p.ink("#6e737b", "#202020"); p.text(-26, 5, 8.5, "BAR, TYRES COLD");
+    p.ink("#9c7b2c", "#6a4a10"); p.box(43, -16, 138, 17);
     p.ink("#111214", "#000000"); p.text(43, -16.5, 11, "WHEEL NUT 500 NM", "center", 900);
   };
 
@@ -570,6 +601,7 @@ function getCockpitConsoleTextures() {
   const lRes = makeCanvas(512, 256);
   if (lRes) {
     paintLeftConsole(lRes.ctx, false);
+    wearPlate(lRes.ctx, 0x51a7e1);
     leftMap = new THREE.CanvasTexture(lRes.cv);
     leftMap.colorSpace = THREE.SRGBColorSpace;
     leftMap.anisotropy = 8;
@@ -587,13 +619,13 @@ function getCockpitConsoleTextures() {
     const p = platePen(ctx, isEmissive);
     // The two signs every marshal looks for: extinguisher (red E in a circle) and master switch (spark in a blue triangle).
     const disc = (r) => (c) => c.arc(0, 0, r, 0, Math.PI * 2);
-    p.ink("#c22a22", "#5c1410"); p.path(-82, 3, disc(24));
-    p.ink("#eceae4", "#000000"); p.path(-82, 3, disc(19));
-    p.ink("#c22a22", "#8a2018"); p.text(-82, 1.5, 31, "E", "center", 900);
-    p.ink("#d6d9de", "#404040"); p.text(-56, 5, 13, "FIRE", "left", 900);
-    p.ink("#1f56a8", "#0c2a5c"); p.path(28, 3, (c) => { c.moveTo(0, -27); c.lineTo(27, 20); c.lineTo(-27, 20); c.closePath(); });
-    p.ink("#c8322a", "#8a2018"); p.path(28, 3, (c) => { for (const [i, [x, y]] of [[4, -16], [-7, 5], [0, 5], [-4, 17], [8, -2], [1, -2]].entries()) i ? c.lineTo(x, y) : c.moveTo(x, y); c.closePath(); });
-    p.ink("#d6d9de", "#404040"); p.text(52, 5, 13, "MASTER", "left", 900);
+    p.ink("#9e2a23", "#5c1410"); p.path(-82, 3, disc(24));
+    p.ink("#bdbab1", "#000000"); p.path(-82, 3, disc(19));
+    p.ink("#9e2a23", "#8a2018"); p.text(-82, 1.5, 31, "E", "center", 900);
+    p.ink("#a0a4aa", "#404040"); p.text(-56, 5, 13, "FIRE", "left", 900);
+    p.ink("#254a82", "#0c2a5c"); p.path(28, 3, (c) => { c.moveTo(0, -27); c.lineTo(27, 20); c.lineTo(-27, 20); c.closePath(); });
+    p.ink("#a4332b", "#8a2018"); p.path(28, 3, (c) => { for (const [i, [x, y]] of [[4, -16], [-7, 5], [0, 5], [-4, 17], [8, -2], [1, -2]].entries()) i ? c.lineTo(x, y) : c.moveTo(x, y); c.closePath(); });
+    p.ink("#a0a4aa", "#404040"); p.text(52, 5, 13, "MASTER", "left", 900);
   };
 
   // 2. RIGHT CONSOLE LEGEND FACEPLATE & NIGHT BACKLIGHT EMISSIVE MAP (512×256)
@@ -602,6 +634,7 @@ function getCockpitConsoleTextures() {
   const rRes = makeCanvas(512, 256);
   if (rRes) {
     paintRightConsole(rRes.ctx, false);
+    wearPlate(rRes.ctx, 0x7c3b19);
     rightMap = new THREE.CanvasTexture(rRes.cv);
     rightMap.colorSpace = THREE.SRGBColorSpace;
     rightMap.anisotropy = 8;
@@ -5097,7 +5130,7 @@ function footwellDrop(z) { return 0.155 * Math.min(1, Math.max(0, (z - 0.075) / 
  */
 function applyCockpitLiningShader(mat) {
   if (typeof document === "undefined" || !mat) return mat;
-  mat.customProgramCacheKey = () => "apex_cockpit_lining_2026";
+  mat.customProgramCacheKey = () => "apex_cockpit_lining_2026_used";
   mat.onBeforeCompile = (shader) => {
     shader.vertexShader = shader.vertexShader
       .replace(
@@ -5127,6 +5160,12 @@ function applyCockpitLiningShader(mat) {
         varying vec3 vLiningAxisX;
         varying vec3 vLiningAxisY;
         varying vec3 vLiningAxisZ;
+        float apexLiningHash(vec3 i) { i = fract(i * 0.1031); i += dot(i, i.zyx + 31.32); return fract((i.x + i.y) * i.z); }
+        float apexLiningNoise(vec3 p) {
+          vec3 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f);
+          return mix(mix(mix(apexLiningHash(i), apexLiningHash(i + vec3(1, 0, 0)), f.x), mix(apexLiningHash(i + vec3(0, 1, 0)), apexLiningHash(i + vec3(1, 1, 0)), f.x), f.y),
+                     mix(mix(apexLiningHash(i + vec3(0, 0, 1)), apexLiningHash(i + vec3(1, 0, 1)), f.x), mix(apexLiningHash(i + vec3(0, 1, 1)), apexLiningHash(i + vec3(1, 1, 1)), f.x), f.y), f.z);
+        }
         vec4 apexSampleLiningTri(sampler2D tex, vec3 p, vec3 w, float scale) {
           return texture2D(tex, p.zy * scale) * w.x
                + texture2D(tex, p.xz * scale) * w.y
@@ -5148,7 +5187,13 @@ function applyCockpitLiningShader(mat) {
           vec4 lDiffuse = apexSampleLiningTri(map, vLiningPos, lTriW, lScale);
           diffuseColor *= lDiffuse;
         #endif
-        diffuseColor.rgb *= mix(0.56, 1.0, lCockpitAO);`,
+        diffuseColor.rgb *= mix(0.56, 1.0, lCockpitAO);
+        // Padding that has been used: black cloth still gives back a fiftieth of the light, its nap lies this way and
+        // that in patches a hand wide, and dust settles on what looks up
+        float lNap = apexLiningNoise(vLiningPos * 11.0) * 0.65 + apexLiningNoise(vLiningPos * 37.0) * 0.35;
+        diffuseColor.rgb *= 1.25 + 0.95 * lNap;
+        float lDust = smoothstep(0.30, 0.95, lObjN.y) * (0.30 + 0.70 * apexLiningNoise(vLiningPos * 58.0));
+        diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.060, 0.055, 0.048), 0.26 * lDust);`,
       )
       .replace(
         "#include <roughnessmap_fragment>",
@@ -9394,7 +9439,7 @@ export function buildCar(colorOrLivery = SCARLET, opacity = 1, withWheels = fals
         })
       : stdMat(0x8e1917, { roughness: 0.84, metalness: 0.02 });
     if (!translucent && harnessBeltMat.isMeshPhysicalMaterial) {
-      harnessBeltMat.customProgramCacheKey = () => "apex_harness_webbing_team_2026";
+      harnessBeltMat.customProgramCacheKey = () => "apex_harness_webbing_team_2026_fine";
       harnessBeltMat.onBeforeCompile = (shader) => {
         shader.uniforms.uHarnessAccent = harnessAccentUniform;
         shader.vertexShader =
@@ -9406,11 +9451,14 @@ export function buildCar(colorOrLivery = SCARLET, opacity = 1, withWheels = fals
             "#include <map_fragment>",
             `#include <map_fragment>
             float hEdge = abs(fract(vHarnessUv.x) - 0.5) * 2.0;
-            float hStitchLine = smoothstep(0.70, 0.78, hEdge) * (1.0 - smoothstep(0.84, 0.90, hEdge));
-            float hDash = step(0.32, fract(vHarnessUv.y * 42.0));
+            // Thread of 1 mm, a stitch every 3.5 mm, and no row sewn quite straight or even
+            float hRun = vHarnessUv.y * 134.0 + 0.35 * sin(vHarnessUv.y * 23.0);
+            float hWander = 0.012 * sin(vHarnessUv.y * 9.0) + 0.006 * sin(floor(hRun) * 12.9898);
+            float hStitchLine = smoothstep(0.790, 0.806, hEdge + hWander) * (1.0 - smoothstep(0.832, 0.848, hEdge + hWander));
+            float hDash = step(0.26 + 0.14 * fract(sin(floor(hRun) * 78.233) * 43758.5453), fract(hRun));
             float hWeaveLum = dot(diffuseColor.rgb, vec3(0.299, 0.587, 0.114));
             vec3 hTintWeb = mix(diffuseColor.rgb, uHarnessAccent * (0.38 + 0.92 * hWeaveLum), 0.72);
-            diffuseColor.rgb = mix(hTintWeb, mix(uHarnessAccent, vec3(0.94, 0.96, 1.0), 0.42), hStitchLine * hDash * 0.85);`,
+            diffuseColor.rgb = mix(hTintWeb, mix(uHarnessAccent, vec3(0.80, 0.80, 0.78), 0.34), hStitchLine * hDash * 0.72);`,
           );
       };
     }
@@ -9816,8 +9864,9 @@ export function buildCar(colorOrLivery = SCARLET, opacity = 1, withWheels = fals
   const _interiorState = { throttle: 0, brake: 0, wear: 0, latG: 0, lonG: 0, speed: 0, timeSec: 0, glow: 0, steer: 0 };
   let leftConsoleFrame = null;
   let rightConsoleFrame = null;
-  const CONSOLE_W = 0.160;
-  const CONSOLE_H = 0.0484;
+  // Service plates on the tub's walls: 128 mm long. Real ones are small stickers and tags, not signs
+  const CONSOLE_W = 0.128;
+  const CONSOLE_H = 0.0387;
   const marshalColors = {
     idle: new THREE.Color(0x0b1016),
     drs: new THREE.Color(0x18f068),
@@ -10005,7 +10054,7 @@ export function buildCar(colorOrLivery = SCARLET, opacity = 1, withWheels = fals
     }
     // One small charge lamp by the master switch label.
     cockpitAmberGlowGeos.push(
-      inFrame(new THREE.SphereGeometry(0.0016, 8, 6).scale(1, 1, 0.6).translate(0.040, 0.016, 0.0012), rightConsoleFrame),
+      inFrame(new THREE.SphereGeometry(0.0014, 8, 6).scale(1, 1, 0.6).translate(0.032, 0.0128, 0.0012), rightConsoleFrame),
     );
     // -------------------------------------------------------------------------
     // 3. VISIBLE UPPER-RIGHT SHOULDER DEUTSCH 8STA TELEMETRY CONNECTOR & COILED

@@ -287,4 +287,16 @@ describe("cockpit interior", () => {
     const shard = new BoxGeometry(0.0004, 0.08, 0.06).translate(TUNNEL.half(0.94) - 0.001, 0.15, 0.94);
     expect(clearTub(shard, footwellDrop).index.count).toBe(0);
   });
+
+  it("gives the pads a cover of their own, laid once round and once along each, and calms the weave of the tub's carbon", () => {
+    const it = build("high"), pads = named(it.tub, "tub padding"), skin = named(it.tub, "tub skin");
+    expect(pads.material).not.toBe(named(it.legs, "suit piping").material);
+    const uv = pads.geometry.attributes.uv;
+    for (let i = 0; i < uv.count; i++) { expect(uv.getX(i)).toBeGreaterThanOrEqual(-1e-6); expect(uv.getX(i)).toBeLessThanOrEqual(1 + 1e-6); expect(uv.getY(i)).toBeLessThanOrEqual(1 + 1e-6); }
+    // Carbon: half of the picture's contrast is taken out, in a program of its own; the pads keep their picture as it is
+    const text = (material) => { const shader = { uniforms: {}, fragmentShader: "#include <map_fragment>\n#include <lights_fragment_end>\n#include <emissivemap_fragment>" }; material.onBeforeCompile(shader); return shader.fragmentShader; };
+    expect(text(skin.material)).toContain("mix(texture2D(map, vMapUv), texture2D(map, vMapUv, 3.0), 0.50)");
+    expect(text(pads.material)).toContain("#include <map_fragment>");
+    expect(skin.material.customProgramCacheKey()).not.toBe(pads.material.customProgramCacheKey());
+  });
 });

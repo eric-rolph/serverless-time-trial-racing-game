@@ -240,6 +240,61 @@ function suitSheet() {
   return (_suitSheet = tex);
 }
 
+let _padSheet;
+/**
+ * The cover of a foam pad. Grey: the pad's colour multiplies it. Across goes round the pad, up goes along it.
+ * Sewn shut at both ends, creased where it is drawn round the corners, scuffed pale where a knee or an elbow rubs,
+ * with dust and fluff caught in the weave.
+ */
+function padSheet() {
+  if (_padSheet !== undefined) return _padSheet;
+  _padSheet = null;
+  if (typeof document === "undefined") return null;
+  const W = 256, H = 256, cv = document.createElement("canvas");
+  cv.width = W; cv.height = H;
+  const ctx = cv.getContext("2d");
+  if (!ctx) return null;
+  let seed = 29;
+  const rnd = () => ((seed = (seed * 16807) % 2147483647) - 1) / 2147483646;
+  const dark = (a) => `rgba(0,0,0,${a.toFixed(3)})`, pale = (a) => `rgba(255,255,255,${a.toFixed(3)})`;
+  ctx.fillStyle = "#dcdcdc";
+  ctx.fillRect(0, 0, W, H);
+  for (let i = 0; i < 150; i++) {
+    const x = rnd() * W, y = rnd() * H, r = 8 + rnd() * 34, g = ctx.createRadialGradient(x, y, 1, x, y, r), tone = rnd() < 0.5 ? dark : pale;
+    g.addColorStop(0, tone(0.05 + rnd() * 0.08)); g.addColorStop(1, tone(0));
+    ctx.fillStyle = g; ctx.fillRect(x - r, y - r, 2 * r, 2 * r);
+  }
+  ctx.lineCap = "round";
+  // Scuffs along the pad, most in its middle third
+  for (let i = 0; i < 46; i++) {
+    const x = rnd() * W, y = H * (0.2 + 0.6 * rnd()), len = 8 + rnd() * rnd() * 70;
+    ctx.strokeStyle = pale(0.05 + rnd() * 0.12); ctx.lineWidth = 0.6 + rnd() * 2.2;
+    ctx.beginPath(); ctx.moveTo(x, y); ctx.lineTo(x + (rnd() - 0.5) * 10, y + len); ctx.stroke();
+  }
+  // The seams that close the cover: across each end, and one along the pad's face (the sheet's left and right edge)
+  const seam = (x0, y0, x1, y1) => {
+    ctx.strokeStyle = dark(0.5); ctx.lineWidth = 2.4; ctx.setLineDash([]);
+    ctx.beginPath(); ctx.moveTo(x0, y0); ctx.lineTo(x1, y1); ctx.stroke();
+    const nx = (y1 - y0) / Math.hypot(x1 - x0, y1 - y0), ny = -(x1 - x0) / Math.hypot(x1 - x0, y1 - y0);
+    ctx.strokeStyle = pale(0.30); ctx.lineWidth = 1; ctx.setLineDash([3.2, 2.6]);
+    for (const d of [-4.5, 4.5]) { ctx.beginPath(); ctx.moveTo(x0 + nx * d, y0 + ny * d); ctx.lineTo(x1 + nx * d, y1 + ny * d); ctx.stroke(); }
+    ctx.setLineDash([]);
+  };
+  seam(0, H * 0.06, W, H * 0.06); seam(0, H * 0.94, W, H * 0.94); seam(1, 0, 1, H); seam(W - 1, 0, W - 1, H);
+  // Creases where the cover is pulled round the ends
+  for (let i = 0; i < 44; i++) {
+    const top = rnd() < 0.5, x = rnd() * W, y = top ? H * (0.07 + 0.10 * rnd()) : H * (0.93 - 0.10 * rnd()), len = 6 + rnd() * 20, lean = (rnd() - 0.5) * 12;
+    ctx.strokeStyle = dark(0.10 + rnd() * 0.14); ctx.lineWidth = 0.8 + rnd() * 1.2;
+    ctx.beginPath(); ctx.moveTo(x, y); ctx.lineTo(x + lean, y + (top ? len : -len)); ctx.stroke();
+    ctx.strokeStyle = pale(0.07); ctx.beginPath(); ctx.moveTo(x + 1.6, y); ctx.lineTo(x + lean + 1.6, y + (top ? len : -len)); ctx.stroke();
+  }
+  // Fluff and dust
+  for (let i = 0; i < 500; i++) { ctx.fillStyle = pale(0.06 + rnd() * 0.16); ctx.fillRect(rnd() * W, rnd() * H, 0.6 + rnd() * 1.4, 0.6 + rnd() * 1.4); }
+  const tex = new THREE.CanvasTexture(cv);
+  tex.colorSpace = THREE.SRGBColorSpace; tex.wrapS = tex.wrapT = THREE.RepeatWrapping; tex.anisotropy = 4;
+  return (_padSheet = tex);
+}
+
 // --- Small geometry kit: every part carries its colour and how much of the sky reaches it -------------------------
 const _c = new THREE.Color(), _turn = new THREE.Quaternion(), _lean = new THREE.Euler();
 /** Paint a whole piece: colour, and occlusion (1 open, 0 buried) either as a number or as a function of the place. */
@@ -358,6 +413,9 @@ function buildLiner({ floorY, q }) {
     // Scuffed pale by boots and belts where people climb in: the floor under the knees and the top of the wall
     const scuff = 0.10 * smooth((d - wall - arc) / 0.05) * bell(z, 0.30, 0.16) + 0.05 * (1 - smooth(d / 0.03));
     out[3] += scuff; out[4] += scuff; out[5] += scuff * 0.95;
+    // Dust and grit gather in the round between wall and floor and along the floor's edge
+    const dust = 0.085 * bell(d, wall + arc * 0.75, 0.035) * (0.6 + 0.4 * Math.sin(z * 53 + s) * Math.sin(z * 17));
+    out[3] += dust; out[4] += dust * 0.93; out[5] += dust * 0.82;
     out[6] = skyAt(y, z, floor) * (1 - 0.35 * bell(d, wall + arc * 0.5, 0.035));
     // One cloth from rim to rim: the twill keeps its direction across the middle of the floor
     out[7] = (s > 0 ? d : 2 * total - d) * WEAVE; out[8] = z * WEAVE;
@@ -778,13 +836,13 @@ function buildFittings({ floorY, q, look }) {
       // Its cover is drawn tight over the corners and shines a little there; one seam runs along the middle of its face
       const corner = (Math.abs(ca * sa) * 2) ** 3, face = ca > 0.92 ? 1 - 0.3 * bell(sa, 0, 0.05) : 1, tone = rub * (1 + 0.55 * corner) * face;
       out[3] = _c.r * tone; out[4] = _c.g * tone; out[5] = _c.b * tone; out[6] = skyAt(y, z, floorY(z)) * 1.3;
-      out[7] = z * 30; out[8] = u * 6;
+      out[7] = u; out[8] = v;
     }, { closed: true, flip: s < 0 }));
     // Elbow pad: a thin sheet of dense foam bonded to the wall under the rim
     soft.push(sheet(4, 8, (u, v, out) => {
       const z = lerp(0.030, 0.235, v), edge = Math.min(1, Math.min(u, 1 - u, v, 1 - v) * 10);
       out[0] = wall(z, 0.002 + 0.007 * edge); out[1] = lerp(0.318, 0.398, u); out[2] = z;
-      out[3] = 0.035; out[4] = 0.036; out[5] = 0.04; out[6] = 0.8; out[7] = z * 30; out[8] = u * 3;
+      out[3] = 0.05; out[4] = 0.051; out[5] = 0.055; out[6] = 0.8; out[7] = 0.25 + 0.5 * u; out[8] = v;
     }, { flip: s < 0 }));
     // Bonded inserts: alloy discs with a thread, in a ring of grey adhesive. All below the lean of the wall's top, where a flat disc would stand off
     if (fine) for (const [z, y] of [[-0.22, 0.385], [-0.06, 0.262], [0.30, 0.30], [0.53, 0.325], [0.60, 0.31], [0.20, 0.265], [0.02, 0.27]]) {
@@ -906,15 +964,21 @@ const NIGHT_GLOW = 1.5;
 // it in its own colour (suit, belts, pads and seat darken alike from day to night), and a little comes back from black
 // carbon as well, or walls and floor would be a hole at night.
 const nightGlow = (open) => `vec3(0.50, 0.58, 0.72) * (uTubDark * ${NIGHT_GLOW.toFixed(2)}) * (diffuseColor.rgb * 0.34 + vec3(0.013)) * ${open}`;
-/** The fourth colour number of a part says how much sky reaches it: it dims the light from the surroundings, not the lamps. */
-function shaded(mat, dark) {
+/**
+ * The fourth colour number of a part says how much sky reaches it: it dims the light from the surroundings, not the lamps.
+ * `calm` (0..1) takes that share out of the contrast of the material's picture: carbon cloth seen from the seat is a
+ * dark sheen more than a pattern.
+ */
+function shaded(mat, dark, calm = 0) {
   mat.vertexColors = true;
   mat.userData.apexTubDark = true;
   mat.emissive = new THREE.Color(0xbcc8dc);
   mat.emissiveIntensity = 0;
-  mat.customProgramCacheKey = () => "apex_interior_sky_3";
+  mat.customProgramCacheKey = () => "apex_interior_sky_3" + (calm ? "_calm" : "");
   mat.onBeforeCompile = (shader) => {
     shader.uniforms.uTubDark = dark;
+    if (calm) shader.fragmentShader = shader.fragmentShader.replace("#include <map_fragment>",
+      `#ifdef USE_MAP\nvec4 sampledDiffuseColor = mix(texture2D(map, vMapUv), texture2D(map, vMapUv, 3.0), ${calm.toFixed(2)});\ndiffuseColor *= sampledDiffuseColor;\n#endif`);
     shader.fragmentShader = ("uniform float uTubDark;\n" + shader.fragmentShader).replace("#include <lights_fragment_end>",
       "#include <lights_fragment_end>\n#ifdef USE_COLOR_ALPHA\nreflectedLight.indirectDiffuse *= vColor.a; reflectedLight.indirectSpecular *= vColor.a * vColor.a;\n#endif")
       // The car's own night fill (the material's emissive) shows a part in its own colour as well
@@ -981,14 +1045,19 @@ export function buildCockpitInterior({ team, level = "high", footwellDrop, carbo
   // The knit lies about 6 by 9 times over a leg's sheet
   const suitKnit = ghost || !clothTex.normalMap ? null : clothTex.normalMap.clone();
   if (suitKnit) { suitKnit.repeat.set(clothTex.normalMap.repeat.x * 3, clothTex.normalMap.repeat.y * 9); suitKnit.needsUpdate = true; }
+  // On a pad the same knit: 5 mm to a tile round it and along it
+  const padKnit = ghost || !clothTex.normalMap ? null : clothTex.normalMap.clone();
+  if (padKnit) { padKnit.repeat.set(clothTex.normalMap.repeat.x * 6, clothTex.normalMap.repeat.y * 9.5); padKnit.needsUpdate = true; }
   const dark = { value: 0 };
   const mats = ghost ? null : {
     carbon: shaded(new THREE.MeshStandardMaterial({ color: 0x9a9ca0, map: carbonTex.map ?? null, normalMap: carbonTex.normalMap ?? null,
-      normalScale: new THREE.Vector2(0.5, 0.5), roughness: 0.38, metalness: 0.10, envMapIntensity: 1.0 }), dark),
+      normalScale: new THREE.Vector2(0.3, 0.3), roughness: 0.44, metalness: 0.10, envMapIntensity: 1.0 }), dark, 0.5),
     // The legs wear the cloth of the sleeves: the same knit and the same cool sheen (car.js, sleeve material)
     suit: folded(shaded(new THREE.MeshPhysicalMaterial({ color: 0xffffff, map: suitSheet(), normalMap: suitKnit, normalScale: new THREE.Vector2(0.62, 0.62), roughness: 0.90, metalness: 0,
       sheen: 0.42, sheenRoughness: 0.76, sheenColor: new THREE.Color(0x3e4656), envMapIntensity: 0.24 }), dark)),
     cloth: shaded(new THREE.MeshStandardMaterial({ color: 0xffffff, normalMap: clothTex.normalMap ?? null, normalScale: new THREE.Vector2(0.7, 0.7), roughness: 0.96, metalness: 0, envMapIntensity: 0.2 }), dark),
+    // Foam pads in a sewn cover
+    pad: shaded(new THREE.MeshStandardMaterial({ color: 0xffffff, map: padSheet(), normalMap: padKnit, normalScale: new THREE.Vector2(0.7, 0.7), roughness: 0.94, metalness: 0, envMapIntensity: 0.25 }), dark),
     hard: shaded(new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.62, metalness: 0.0, envMapIntensity: 0.6 }), dark),
     metal: shaded(new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.36, metalness: 0.85, envMapIntensity: 0.8 }), dark),
   };
@@ -1000,7 +1069,7 @@ export function buildCockpitInterior({ team, level = "high", footwellDrop, carbo
     return m;
   };
   const part = {};
-  if (!ghost) for (const [name, material] of [["tub skin", mats.carbon], ["tub fittings", mats.hard], ["tub metal", mats.metal], ["tub padding", mats.cloth], ["floor crumbs", mats.hard]]) part[name] = mesh(name, material, tub);
+  if (!ghost) for (const [name, material] of [["tub skin", mats.carbon], ["tub fittings", mats.hard], ["tub metal", mats.metal], ["tub padding", mats.pad], ["floor crumbs", mats.hard]]) part[name] = mesh(name, material, tub);
   part.legs = mesh("driver legs cloth", ghost ?? mats.suit, legs);
   if (!ghost) part.piping = mesh("suit piping", mats.cloth, legs);
   part.seat = mesh("carbon bucket seat", ghost ?? mats.carbon, seat);
