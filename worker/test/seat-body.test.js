@@ -41,8 +41,8 @@ describe("the driver's body in the seat", () => {
     expect(left.x).toBeLessThan(-6); // left turn: to the right
     expect(right.x).toBeCloseTo(-left.x, 9);
     expect(gas.z).toBeLessThan(-2.5);
-    expect(left.roll).toBeGreaterThan(0.8);
-    expect(left.roll).toBeLessThan(1.6);
+    expect(left.roll).toBeGreaterThan(0.7);
+    expect(left.roll).toBeLessThan(1.2); // deg: felt, hardly seen
   });
 
   it("never goes beyond its aim, whatever the load does", () => {
@@ -112,6 +112,36 @@ describe("the driver's body in the seat", () => {
     expect(slow.focus).toBe(0);
     expect(fast.focus).toBeGreaterThan(0.9);
     expect(calm.focus).toBe(0);
+  });
+
+  it("gets short knocks from kerbs, gears and the floor, each from its own side", () => {
+    const after = (what, seconds = 0.4, hz = 240) => { const body = new SeatBody(); what(body); return ride(() => ({}), seconds, hz, body); };
+    const far = (rows, key) => rows.reduce((a, r) => (Math.abs(r[key]) > Math.abs(a) ? r[key] : a), 0);
+    const left = after((b) => b.kerb(1, 1)), right = after((b) => b.kerb(-1, 1));
+    expect(far(left, "x")).toBeGreaterThan(1.5);
+    expect(far(right, "x")).toBeCloseTo(-far(left, "x"), 9);
+    expect(far(after((b) => b.gear(1)), "z")).toBeLessThan(-1.5); // back into the seat
+    expect(far(after((b) => b.gear(-1)), "z")).toBeGreaterThan(1.5);
+    expect(far(after((b) => b.strike(1)), "y")).toBeLessThan(-2.5);
+    for (const [what, key] of [[(b) => b.kerb(1, 1), "x"], [(b) => b.gear(1), "z"], [(b) => b.strike(1), "y"]]) {
+      const rows = after(what), most = Math.abs(far(rows, key));
+      expect(Math.max(...rows.filter((r) => r.t > 0.2).map((r) => Math.abs(r[key])))).toBeLessThan(most * 0.05); // over in a fifth of a second
+      for (const r of rows) expect(Math.abs(r.pitch) + Math.abs(r.yaw) + Math.abs(r.roll)).toBe(0); // the world does not jump
+    }
+    // At 30 pictures a second a knock is still there
+    for (const hz of RATES) expect(far(after((b) => b.kerb(1, 1), 0.4, hz), "x")).toBeGreaterThan(1.3);
+    // A long kerb is a patter of ten a second at most
+    const body = new SeatBody(); let knocks = 0;
+    ride(() => { body.kerb(1, 1); if (body.kerbs.age === 0) knocks++; return {}; }, 3, 60, body);
+    expect(knocks).toBeGreaterThan(20);
+    expect(knocks).toBeLessThan(33);
+  });
+
+  it("comes loose in the back when the rear slides, and flies on when the car stops", () => {
+    const held = at(ride(() => ({ latG: 2.5 }), 2), 2).x, loose = at(ride((t) => ({ latG: 2.5, slide: t > 1.4 ? 1 : 0 }), 2), 2).x;
+    expect(Math.abs(loose)).toBeLessThan(Math.abs(held) * 0.65);
+    const body = new SeatBody(); body.hit(0, 0, -1, 1); // into a wall
+    expect(Math.max(...ride(() => ({}), 0.5, 60, body).map((r) => r.z))).toBeGreaterThan(15);
   });
 
   it("is still when the driver chooses calm, and starts level on a hill", () => {

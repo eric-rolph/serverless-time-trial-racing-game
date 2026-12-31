@@ -79,7 +79,7 @@ export class CockpitFeel {
     this._compDelta = new Float64Array(4);
     this._headScale = 0.65;
     this.body = new SeatBody();
-    this._seat = { dt: 0, latG: 0, lonG: 0, pitch: 0, roll: 0, gaze: 0, moving: 0, strength: 0, steady: 0, idle: true, speed: 0, carried: 1, rough: 0, tow: 0 };
+    this._seat = { dt: 0, latG: 0, lonG: 0, pitch: 0, roll: 0, gaze: 0, moving: 0, strength: 0, steady: 0, idle: true, speed: 0, carried: 1, rough: 0, tow: 0, slide: 0 };
     this.reset();
   }
 
@@ -108,7 +108,7 @@ export class CockpitFeel {
     this.lonVel = 0;
     this.lookYaw = 0;
     this.body.reset();
-    this.rough = 0;
+    this.rough = this.stopHeld = 0;
     this.rackKick = 0;
     this.rackKickVel = 0;
     this.gravelPhase = 0;
@@ -171,6 +171,7 @@ export class CockpitFeel {
     const heaveKick = (-dy * 0.34 - Math.abs(dz) * 0.09 - Math.abs(dx) * 0.06) * amp * headScale;
     const pitchKick = (dz * 1.45 - dy * 0.42) * amp * headScale;
     const rollKick = dx * 1.35 * amp * headScale;
+    this.body.hit(dx, dy, dz, sev);
     const rackSign = Math.abs(dx) > 0.12 ? Math.sign(dx) : (dz !== 0 ? -Math.sign(dz) : 1);
     const rackImpulse = rackSign * (0.55 + 0.45 * Math.abs(dx)) * 4.4 * amp;
 
@@ -409,6 +410,7 @@ export class CockpitFeel {
     this.shiftFovKick *= Math.exp(-11.5 * dt);
     if (Math.abs(this.shiftFovKick) < 1e-4) this.shiftFovKick = 0;
 
+    const gearWay = this.prevGear >= 1 && gear >= 1 ? Math.sign(gear - this.prevGear) : 0;
     // Sequential dogbox shift impulse (crisp mechanical longitudinal surge + torque-cut pitch kick + driveline thud)
     if (!idle && gear != null && this.prevGear != null && gear !== this.prevGear && moving > 0.2) {
       const shiftEnergy = 0.82 + 0.32 * clamp(spd / 55, 0, 1);
@@ -728,6 +730,15 @@ export class CockpitFeel {
     // What the driver himself perceives (seat-body.js). The gaze lies in the bend ahead and not on the hands; in a slide it
     // goes where the car goes
     const seat = this._seat;
+    if (!idle && moving > 0.15) {
+      if (this.kerbBuzzEnv > 0.15) this.body.kerb(this.kerbBuzzSide, this.kerbBuzzEnv);
+      // At speed the air holds the springs against their stops all the time: only a sudden one is a blow
+      const stop = clamp(finite(subtickShock?.bumpstop), 0, 1), blow = Math.max(clamp(finite(scrapeIntensity), 0, 1), stop - this.stopHeld);
+      this.stopHeld += (stop - this.stopHeld) * (1 - Math.exp(-4 * dt));
+      if (blow > 0.2) this.body.strike(blow);
+      if (gearWay) this.body.gear(gearWay);
+    }
+    seat.slide = clamp((Math.abs(rearSlipAvg) - 0.13) / 0.17, 0, 1) * moving;
     seat.dt = dt; seat.latG = latG; seat.lonG = lonG; seat.pitch = att.pitch; seat.roll = att.roll;
     seat.gaze = gazeInto(0.15 * heldRim(st) + 0.85 * wheelForBend(rawApexCurv)) * (1 - counterBlend) + vSlip * 0.35 * counterBlend;
     seat.speed = spd; seat.tow = draftLevel; seat.carried = contacts ? this._carried(tireLoads) : 0; seat.rough = this.rough;

@@ -98,6 +98,26 @@ describe("wheel contact in cockpit and chase views", () => {
   });
 });
 
+it("knocks the driver's seat for kerbs, gears and a blow of the springs, not for springs that lie on their stops", () => {
+  const camera = new CockpitFeel(), p = frame();
+  camera.step(p);
+  p.subtickShock = { maxVel: .1, asymVel: 0, bumpstop: .8 };
+  camera.step(p);
+  expect(camera.body.floor.size).toBeGreaterThan(.5);
+  let blows = 0;
+  for (let k = 0; k < 240; k++) { camera.step(p); if (k > 60 && camera.body.floor.age < .02) blows++; }
+  expect(blows).toBe(0);
+  p.subtickShock = { maxVel: 1.4, asymVel: 1.2, bumpstop: .8 };
+  camera.step(p);
+  expect(camera.body.kerbs.side).toBe(1);
+  p.gear++;
+  camera.step(p);
+  expect(camera.body.gears.size).toBe(-1);
+  p.gear = 0; // reverse is no gear change on the move
+  camera.step(p);
+  expect(camera.body.gears.size).toBe(-1);
+});
+
 it("matches recorded wheel loads and part flags to curr through seeks and a short last interval", () => {
   const ticks = new DataView(new ArrayBuffer(11 * 8)), tape = new ReplayTape(11, ticks);
   const state = new DataView(new ArrayBuffer(200)); // SimStateV1, capture three distinct wheel snapshots

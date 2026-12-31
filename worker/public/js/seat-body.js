@@ -54,7 +54,7 @@ const IN = 13, OUT = 4.5; // 1/s: the belts hold after 0.25 s, the body comes ba
 const GAZE = 4.4, LEAN = 3.4, LEVEL = 4.5; // 1/s
 const DEG = 180 / Math.PI;
 /** How far the world seems to tilt under a sideways load in g (+ = left turn), deg: the load is felt, the horizon stays the horizon. */
-export const leanFelt = (g) => 1.45 * Math.tanh(g / 1.7);
+export const leanFelt = (g) => 1.1 * Math.tanh(g / 1.7);
 
 export class SeatBody {
   constructor() {
@@ -63,16 +63,33 @@ export class SeatBody {
     /** Of the eye in the car: mm to the left, up and forward; deg up, to the left and tilted to the left. bank: the slow tilt of the road, rad. */
     this.out = { x: 0, y: 0, z: 0, pitch: 0, yaw: 0, roll: 0, bank: 0 };
     this.press = new Friction(0.3); this.push = new Friction(0.3); // g
-    this.side = new Lag(); this.fore = new Lag(); this.gaze = new Lag(); this.lean = new Lag(); this.wind = new Lag(); this.hum = new Lag();
+    this.side = new Lag(); this.fore = new Lag(); this.gaze = new Lag(); this.lean = new Lag(); this.wind = new Lag(); this.hum = new Lag(); this.loose = new Lag();
+    this.kerbs = new Knock(0.018); this.gears = new Knock(0.028); this.floor = new Knock(0.022); this.blow = new Knock(0.07);
+    this.thrown = { x: 0, y: 0, z: 0 };
     this.roadPitch = new Lag(); this.roadRoll = new Lag();
     this.reset();
   }
 
   reset() {
-    for (const part of [this.press, this.push, this.side, this.fore, this.gaze, this.lean, this.wind, this.hum]) part.reset();
+    for (const part of [this.press, this.push, this.side, this.fore, this.gaze, this.lean, this.wind, this.hum, this.loose, this.kerbs, this.gears, this.floor, this.blow]) part.reset();
     this.time = this.focus = 0;
     this.fresh = true;
     for (const k in this.out) this.out[k] = 0;
+  }
+
+  // What the car says. Each is one short knock; a new one waits until the last is nearly gone, so that a row of them stays a
+  // patter of ten a second at most and never becomes a shake.
+  /** A kerb under one side (+1 left): the seat knocks from there. */
+  kerb(side, size) { if (this.kerbs.age > 0.095) this.kerbs.start(clamp(num(size), 0, 1), Math.sign(side)); }
+  /** A gear goes in: up (+1) presses the driver back for a moment, down (-1) lets him come forward. */
+  gear(way) { this.gears.start(-Math.sign(way)); }
+  /** The floor strikes the road, size 0 to 1: a knock from below. */
+  strike(size) { if (this.floor.age > 0.13) this.floor.start(clamp(num(size), 0, 1)); }
+  /** The car hits something; x, y, z: which way it is thrown (left, up, forward), size 0 to 1.5. The body flies on the other way. */
+  hit(x, y, z, size) {
+    const long = Math.hypot(x, y, z) || 1, much = 20 * Math.min(1.5, num(size));
+    this.thrown.x = -x / long; this.thrown.y = -y / long; this.thrown.z = -z / long;
+    this.blow.start(much);
   }
 
   /**
@@ -80,9 +97,10 @@ export class SeatBody {
    * latG (+ = left turn), lonG (+ = gas), pitch and roll of the car (rad, nose up, right side down), gaze (rad, + = left: where
    * the bend ahead lies), strength (0 = calm, 1 = natural, up to 1.55), steady (0 to 1: how much of the car's own nodding and
    * rocking the eyes take out), idle: the picture stands. speed (m/s), carried (0 to 1: how much of the car's weight lies on
-   * the road), rough (0 to 1: how hard the road works on the wheels), tow (0 to 1: in the torn air behind another car).
+   * the road), rough (0 to 1: how hard the road works on the wheels), tow (0 to 1: in the torn air behind another car),
+   * slide (0 to 1: the rear has let go).
    */
-  step({ dt = 1 / 60, latG = 0, lonG = 0, pitch = 0, roll = 0, gaze = 0, moving = 1, strength = 1, steady = 0.8, idle = false, speed = 0, carried = 1, rough = 0, tow = 0 }) {
+  step({ dt = 1 / 60, latG = 0, lonG = 0, pitch = 0, roll = 0, gaze = 0, moving = 1, strength = 1, steady = 0.8, idle = false, speed = 0, carried = 1, rough = 0, tow = 0, slide = 0 }) {
     const o = this.out, s = idle ? 0 : clamp(num(strength), 0, 1.6);
     latG = clamp(num(latG), -4, 4); lonG = clamp(num(lonG), -4, 4); pitch = num(pitch); roll = num(roll);
     if (this.fresh || idle) {
@@ -92,8 +110,8 @@ export class SeatBody {
     // Load. Braking: forward into the belts once, and held there: the wheel comes a centimetre nearer. Gas: back into the seat.
     const fore = -this.push.step(lonG, dt), side = this.press.step(latG, dt);
     const z = this.fore.step(12 * Math.tanh(fore / 3), IN, OUT, dt);
-    // Corners: pressed to the outside and held
-    const x = this.side.step(-9 * Math.tanh(side / 2.2), IN, OUT, dt);
+    // Corners: pressed to the outside and held. When the rear lets go, so does the seat: that is the first sign of a slide
+    const x = this.side.step(-9 * Math.tanh(side / 2.2), IN, OUT, dt) * (1 - 0.5 * this.loose.step(clamp(num(slide), 0, 1), 14, 6, dt));
     // Speed. The hum of the road in the seat: a fraction of a millimetre, 11 and 14 times a second, growing with speed and with
     // the roughness of the road. It stops while the car floats over a crest, and it is quieter in a fast corner, where the air
     // holds the car down: drivers say that it feels best there.
@@ -104,9 +122,10 @@ export class SeatBody {
     // Wind on the helmet: it presses the head back and holds it there; behind another car the torn air plucks at it
     const wind = this.wind.step(-2.5 * pace * pace, 3, 3, dt);
     const pluck = clamp(num(tow), 0, 1) * pace * 0.7;
-    o.x = clamp(s * (x + 0.35 * hum * Math.sin(11 * t + 1) + pluck * Math.sin(9 * t)), -28, 28);
-    o.y = clamp(s * (-0.18 * Math.abs(z) + 0.8 * hum * (0.6 * Math.sin(11 * t) + 0.4 * Math.sin(14 * t))), -14, 14); // the belts pull down as well
-    o.z = clamp(s * (z + wind), -32, 32);
+    const kerb = this.kerbs.step(dt), gear = this.gears.step(dt), floor = this.floor.step(dt), blow = this.blow.step(dt), way = this.thrown;
+    o.x = clamp(s * (x + 1.8 * kerb * this.kerbs.side + blow * way.x + 0.35 * hum * Math.sin(11 * t + 1) + pluck * Math.sin(9 * t)), -28, 28);
+    o.y = clamp(s * (-0.18 * Math.abs(z) - 2 * kerb - 3 * floor + blow * way.y + 0.8 * hum * (0.6 * Math.sin(11 * t) + 0.4 * Math.sin(14 * t))), -14, 14); // the belts pull down as well
+    o.z = clamp(s * (z + wind + 1.8 * gear + blow * way.z), -32, 32);
     this.focus = Math.min(1, s) * smooth(0.6, 1, pace);
 
     // The view. The gaze lies in the bend ahead; the world tilts with the load that is felt, never with the hands
