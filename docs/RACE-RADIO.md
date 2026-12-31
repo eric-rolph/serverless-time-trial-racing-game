@@ -12,6 +12,8 @@ In **Setup → Sound**, choose **Spotter + engineer** to hear both members of th
 | Engineer | A lower American male voice. Starting position, pace, car condition, strategy and finish. | Ask for the gap with F3, then change a tyre-only pit order. |
 | Trackside | A quieter PA in the stands, marshals and individual fans. These voices move relative to the camera. | Uncheck **Trackside voices** to keep the two crew voices and crowd cheers. |
 
+On a standing start the engineer calls your grid position once, provided the recording is ready with at least 2.6 seconds to go. A late call stays on screen. Pause or lights out ends the briefing. A pit request during it still registers without a second voice talking over the start.
+
 **Spotter only** keeps spoken warnings about traffic and flags. Pit holds and wheel loss still have a warning tone and a caption. **Text only** keeps captions and alert tones. **Off** silences the radio. Switching away from full radio suspends trackside speech and remembers the preference.
 
 Apex plays edited, local recordings. The new cast uses 241 performances made with OpenAI Sound and 17 earlier library takes. No browser voice or speech service fills in missing words. When a clip is unavailable or would omit live information, read the exact caption. An urgent call can also play a tone. A late download never speaks an old message.

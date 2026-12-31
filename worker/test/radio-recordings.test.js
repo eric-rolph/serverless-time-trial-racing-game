@@ -145,6 +145,54 @@ describe("recorded race radio", () => {
     e.cancelSpeech();
   });
 
+  it("plays the briefing once while the countdown idles the car and cancels it on pause", async () => {
+    const { e, warm, audio, takes } = rig();
+    await warm();
+    audio.still = true;
+    audio.setStill = vi.fn(value => { audio.still = value; });
+    e.setStill(true);
+    audio.stopRadioVoice.mockClear();
+    e.briefGrid("P4. Watch the lights.", "grid_4", 3500, 1);
+    const order = e.query("box", { box: true, repairSec: 0, nextCompound: "S" }, 1.2);
+    expect(order.boxConfirmed).toBe(true);
+    expect(order.message).toBeTruthy();
+    expect(takes.map(c => c.id)).toEqual(["v_grid_4"]);
+    expect(audio.still && e.still).toBe(true);
+    expect(takes[0].preview).toBe(true);
+    e.setStill(true, true);
+    expect(audio.stopRadioVoice).not.toHaveBeenCalled();
+    e.setStill(true);
+    expect(audio.stopRadioVoice).toHaveBeenCalledOnce();
+    expect(e.boxConfirmed).toBe(true);
+    e.setStill(true, true);
+    expect(e.still).toBe(true);
+    expect(takes).toHaveLength(1);
+    for (let i = 1; i <= 8; i++) expect(RADIO.v_engineer_1.clips["v_grid_" + i][1] / 48000).toBeLessThan(2.3);
+  });
+
+  it.each(["spotter", "text", "off"])("does not open audio for a grid call in %s mode", async mode => {
+    const { e, warm, audio, takes, voiceClips } = rig();
+    await warm();
+    voiceClips.setMode(mode);
+    audio.still = true;
+    e.setStill(true);
+    e.briefGrid("P3. Watch the lights.", "grid_3", 3500, 1);
+    expect(e.still && audio.still).toBe(true);
+    expect(takes).toEqual([]);
+  });
+
+  it.each([["grid", 1500], ["grid", 0], ["replay", 4000], ["pause", 4000]])(
+    "keeps a late or inactive briefing on screen without opening the radio in %s at %i ms", async (scene, ms) => {
+      const { e, warm, audio, takes } = rig();
+      await warm();
+      audio.scene = scene;
+      audio.still = true;
+      e.setStill(true);
+      expect(e.briefGrid("P2. Watch the lights.", "grid_2", ms, 1).message).toBe("P2. Watch the lights.");
+      expect(e.still && audio.still).toBe(true);
+      expect(takes).toEqual([]);
+    });
+
   it.each([false, true])("an accepted VSC replaces the overlap caption and sound together, warm=%s", async hot => {
     const { e, warm, spot, takes, cues, voiceClips } = rig();
     if (hot) await warm();

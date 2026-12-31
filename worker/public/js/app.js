@@ -5346,6 +5346,12 @@ function startAIQualifying() {
   towerRowsByKey.clear();
   renderRaceTower(true);
 }
+function gridRadioMs() {
+  return countdownMs > 0 && started && isLiveAiRace() && running() && !document.hidden &&
+    !viewer && !raceReplayViewer && !frozen && !photo.active && !drill && !carGivenUp
+    ? countdownMs : 0;
+}
+
 async function startAIRace({ qualifyingLapMs = null } = {}) {
   if (graphicsLost || config.open || stagingGrid || balanceTest) return;
   if (menu.open) menu.close();
@@ -5435,8 +5441,8 @@ async function startAIRace({ qualifyingLapMs = null } = {}) {
   const briefing = gridBriefing(setup.playerGridPos);
   const gridCallout = briefing?.text || aiRace.getGridRadioCallout?.(setup.playerGridPos)
     || `Alright, starting P${setup.playerGridPos} on the grid — keep your eye on the lights and get a clean launch.`;
-  engineer.emitExternal?.(`${gridCallout} ${season.rivalLine(aiRace.cars.map((c) => c.profile))}`.trim(),
-    "engineer", ENGINEER_PRIORITY.STRATEGY, performance.now() * 0.001, { category: "grid_briefing", code: briefing?.code, emotion: "focused" });
+  engineer.briefGrid(`${gridCallout} ${season.rivalLine(aiRace.cars.map((c) => c.profile))}`.trim(),
+    briefing?.code, gridRadioMs(), performance.now() * 0.001);
   if (goalNotice) setStatus(goalNotice, "bad");
   else setStatus(`You start in place ${setup.playerGridPos}. ${raceSettings.laps} laps`, "ok");
 }
@@ -12391,7 +12397,7 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
 
   // RaceEngineerDirector live tactical & thermal telemetry update (zero-GC)
   const engStill = idle || !started || !!viewer || !!raceReplayViewer || frozen || photo.active || hold || !!drill || carGivenUp;
-  engineer.setStill(engStill);
+  engineer.setStill(engStill, gridRadioMs() > 0);
   // Drain on pause as well, so resuming cannot trigger an old message.
   const frontLock = audioRotors.takeFrontLock();
   if (!engStill) {

@@ -952,7 +952,10 @@ export class RaceEngineerDirector {
     if (this.muted) { this._flagPlace = 0; this.cancelSpeech(); }
   }
 
-  setStill(still) {
+  // Keep the car idle during the briefing. Pause, reset or an early start
+  // must still close this one transmission even when it was already idle.
+  setStill(still, onGrid = false) {
+    if (!onGrid && this._speaking && this._speakingCode?.startsWith("grid_")) this.cancelSpeech();
     if (still && !this.still) {
       this._flagPlace = 0;
       this._damageHold = 0;
@@ -1085,7 +1088,7 @@ export class RaceEngineerDirector {
     ev.words = opts?.words ?? null;
     ev.timeSec = t;
     ev.boxConfirmed = this._boxConfirmed;
-    // Explicit player-triggered preview (e.g. toggling the engineer ON from a menu) may speak while paused.
+    // The radio check and the live grid briefing can open the radio alone while the car is idle.
     ev.preview = Boolean(opts?.preview);
     ev.interrupt = interrupts(category);
 
@@ -1097,6 +1100,16 @@ export class RaceEngineerDirector {
     }
 
     return ev;
+  }
+
+  briefGrid(message, code, remainingMs, timeSec) {
+    // Allow one take through the radio gate while other calls stay silent.
+    // Our longest take is 2.24 s. Keep the final lights clear, even on a slow grid.
+    const play = code && remainingMs >= 2600 && this.audio?.scene === "grid" &&
+      this.enabled && this.voiceEnabled && !this.muted && this.voiceClips?.mode === "full";
+    if (play) this.setStill(true);
+    return this.emit("grid_briefing", message, ENGINEER_PRIORITY.STRATEGY, timeSec,
+      { source: "engineer", code: play ? code : undefined, preview: play, emotion: "focused" });
   }
 
   notifySteward(decision, timeSec = null) {
