@@ -67,7 +67,7 @@ export class Body {
     this.feet = [0, 1].map(() => ({ x: 0, z: 0, yaw: 0, heel: 0, y: 0, tx: 0, tz: 0, tyaw: 0, theel: 0, fx: 0, fz: 0, vx: 0, vz: 0, fyaw: 0, t: 1, walking: false, width: 0, dur: 0.3, high: 0.08 }));
     this.hands = [0, 1].map(() => ({ key: "", t: 1, dur: 0.2, now: new Float64Array(9), from: new Float64Array(9), to: new Float64Array(9), roll: 0, curl: new Float64Array(3), curlFrom: new Float64Array(3), curlTo: GRIP.LOOSE, miss: 0, free: true }));
     this.look = new Float64Array([0, 1.4, 4]); this.hy = 0; this.hp = 0;
-    this.stepWidth = 0; this.seatHeight = 0; this.lastSeat = 0; this.floor = 0; this.stride = 0.75; this.slid = 0; this.fresh = true; this.swing = 0;
+    this.kneeOut = 0; this.stepWidth = 0; this.seatHeight = 0; this.lastSeat = 0; this.floor = 0; this.stride = 0.75; this.slid = 0; this.fresh = true; this.swing = 0;
   }
 
   /** Where the body belongs: a point on the ground, the way it faces, and a stance in its own frame (+z ahead, +x left). */
@@ -162,9 +162,15 @@ export class Body {
         const toe = f.yaw + clamp(near(f.tyaw - f.yaw), -0.40, 0.40);
         const heel = 0.145 * g * (Math.sin(toe - yaw) - Math.sin(other.yaw - yaw));
         const turnRoom = Math.min(0.05, Math.abs(this.yawV) * 0.01);
+        // At a fast crossover the swing filter needs some stopping
+        // distance before the inside edge of the shoe reaches the pad.
+        // Reserve v²/2a for a sideways stop with part of the available
+        // acceleration still following the forward arc.
+        const inward = tool ? 0 : Math.min(0, f.vx * u + f.vz * v);
+        const braking = Math.min(0.14, inward * inward / 160) * smooth((-inward - 3.2) / 0.8);
         // Cap the sideways reach on a walk. A larger stance can
         // collapse the hips when two consecutive steps turn away.
-        const span = clamp(side, width + turnRoom + Math.max(0, heel), tool ? Infinity : 0.51);
+        const span = clamp(side, width + turnRoom + Math.max(0, heel) + braking, tool ? Infinity : 0.51);
         const push = (span - side) * smooth(f.t / 0.2);
         x += u * push; z += v * push;
         // A long stride across a bend can leave the feet farther apart
@@ -453,12 +459,23 @@ export class Body {
   }
 
   _legs(step) {
-    const f = this.f;
+    const f = this.f, trigger = this.hands[1];
+    // Let the pads pass each other when walking. At pickup a close
+    // stance needs a little more room until the rear foot tucks under.
+    // Ease the pole back on a recall, even if the hand changes target.
+    let spread = 0;
+    if (this.stepWidth) spread = 0.25 * smooth((this.hip[1] - 0.70) / 0.09);
+    else if (trigger.key === "gun" && trigger.t < 0.5) {
+      const a = this.feet[0], b = this.feet[1];
+      const width = (a.x - b.x) * Math.cos(this.yaw) - (a.z - b.z) * Math.sin(this.yaw);
+      spread = 0.42 * smooth((0.38 - width) / 0.12) * smooth((0.5 - trigger.t) / 0.25);
+    }
+    this.kneeOut += clamp(spread - this.kneeOut, -3.5 * step, 3.5 * step);
     for (let k = 0; k < 2; k++) {
       const g = k ? -1 : 1, b = (BONE.LEG + k * BONE.SIDE) * 12, t = this.feet[k]; copy(f, b, 0); move(f, b, g * HIP_X, -HIP_H, 0);
       const jx = f[b + 9], jy = f[b + 10], jz = f[b + 11]; sole(t.heel, _s); const ax = t.x - Math.sin(t.yaw) * _s[1], ay = t.y + _s[0], az = t.z - Math.cos(t.yaw) * _s[1];
       let ux = ax - jx, uy = ay - jy, uz = az - jz; const far = Math.hypot(ux, uy, uz) || 1e-6, d = clamp(far, 0.12, THIGH + SHIN - 1e-4); ux /= far; uy /= far; uz /= far;
-      const yaw = this.yaw + near(t.yaw - this.yaw) * 0.6 + g * 0.10; let px = Math.sin(yaw), py = 0.12, pz = Math.cos(yaw);
+      const yaw = this.yaw + near(t.yaw - this.yaw) * 0.6 + g * (0.10 + this.kneeOut); let px = Math.sin(yaw), py = 0.12, pz = Math.cos(yaw);
       const s = px * ux + py * uy + pz * uz; px -= s * ux; py -= s * uy; pz -= s * uz; let l = 1 / (Math.hypot(px, py, pz) || 1); px *= l; py *= l; pz *= l;
       const a = clamp((THIGH * THIGH + d * d - SHIN * SHIN) / (2 * THIGH * d), -1, 1); let q = Math.sqrt(1 - a * a), cx = ux * a + px * q, cyy = uy * a + py * q, cz = uz * a + pz * q;
       // Rotate the pole on the intersection circle. The previous knee
