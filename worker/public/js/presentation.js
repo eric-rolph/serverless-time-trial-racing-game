@@ -1287,6 +1287,29 @@ export function carSkyShade() {
   return _skyShadeTex;
 }
 
+let _carHighTex = null;
+/** How high the car stands over each place of the sheet, from above: 255 = CAR_HIGH metres. For the shadows the lamps throw. */
+const CAR_HIGH = 0.95;
+function carHigh() {
+  if (_carHighTex) return _carHighTex;
+  const W = 64, H = 120, data = new Uint8Array(W * H);
+  const boxes = CAR_BOXES.flatMap(([a, b, ...yz]) => a > 0 ? [[a, b, ...yz], [-b, -a, ...yz]] : [[-b, b, ...yz]]);
+  for (let j = 0; j < H; j++) for (let i = 0; i < W; i++) {
+    const x = ((i + 0.5) / W - 0.5) * SKY_SHEET[0], z = ((j + 0.5) / H - 0.5) * SKY_SHEET[1];
+    let top = 0;
+    for (const b of boxes) if (x >= b[0] && x <= b[1] && z >= b[4] && z <= b[5]) top = Math.max(top, b[3]);
+    data[j * W + i] = Math.round(255 * Math.min(1, top / CAR_HIGH));
+  }
+  _carHighTex = new THREE.DataTexture(data, W, H, THREE.RedFormat);
+  // read coarser the further a shadow runs: its edge grows soft with the way, and no part falls between two looks
+  _carHighTex.generateMipmaps = true;
+  _carHighTex.minFilter = THREE.LinearMipmapLinearFilter;
+  _carHighTex.magFilter = THREE.LinearFilter;
+  _carHighTex.unpackAlignment = 1;
+  _carHighTex.needsUpdate = true;
+  return _carHighTex;
+}
+
 /**
  * Reusable sculpted multi-lobe contact shadow factory (shared texture/geometry, zero per-frame allocs).
  * Works for both the hero car (4-wheel array) and pooled AI rivals (pose object `{ pos, yaw, quat, lift, visible }`).
@@ -1298,7 +1321,7 @@ export function carSkyShade() {
  */
 export function createContactPatch(scene, ground = null, stationAt = null) {
   const { tex, geo } = getContactPatchAssets();
-  const patchWetUniform = { value: 0 }, skyShade = { value: 0 }, lampShadows = { value: [new THREE.Vector4(), new THREE.Vector4(), new THREE.Vector4()] }, wide = { value: new THREE.Vector2(1, 1) };
+  const patchWetUniform = { value: 0 }, skyShade = { value: 0 }, lampShadows = { value: [new THREE.Vector4(), new THREE.Vector4(), new THREE.Vector4()] }, wide = { value: new THREE.Vector2(1, 1) }, sharp = { value: 0 };
   const mat = new THREE.MeshBasicMaterial({
     map: tex,
     transparent: true,
@@ -1308,13 +1331,15 @@ export function createContactPatch(scene, ground = null, stationAt = null) {
     polygonOffsetFactor: -2,
     polygonOffsetUnits: -3,
   });
-  mat.customProgramCacheKey = () => "apex_contact_patch_lamps_v3";
+  mat.customProgramCacheKey = () => "apex_contact_patch_lamps_v5";
   mat.onBeforeCompile = (shader) => {
     shader.uniforms.uPatchWet = patchWetUniform;
     shader.uniforms.uPatchSky = skyShade;
     shader.uniforms.uSkyShade = { value: carSkyShade() };
     shader.uniforms.uLampShadow = lampShadows;
     shader.uniforms.uPatchWide = wide;
+    shader.uniforms.uPatchSharp = sharp;
+    shader.uniforms.uCarHigh = { value: carHigh() };
     shader.vertexShader = shader.vertexShader
       .replace("#include <common>", "#include <common>\nuniform vec2 uPatchWide;\nvarying vec2 vPatchXZ;")
       .replace("#include <uv_vertex>", "#include <uv_vertex>\nvMapUv = (uv - 0.5) * uPatchWide + 0.5;")
@@ -1326,6 +1351,8 @@ uniform float uPatchSky;
 uniform sampler2D uSkyShade;
 uniform vec4 uLampShadow[3];
 uniform vec2 uPatchWide;
+uniform float uPatchSharp;
+uniform sampler2D uCarHigh;
 varying vec2 vPatchXZ;`)
       .replace("#include <map_pars_fragment>", `#include <map_pars_fragment>
 // The car stands between this place and a lamp: its outline from above, looked up a little nearer to the lamp for each height
@@ -1333,6 +1360,20 @@ float lampShade(vec4 s) {
   vec2 step1 = vec2(s.x, -s.y) / vec2(3.2, ${(512 / 96).toFixed(4)});
   float open = (1.0 - 0.6 * textureLod(map, vMapUv - step1 * 0.12, 2.6).a) * (1.0 - 0.6 * textureLod(map, vMapUv - step1 * 0.30, 3.0).a) * (1.0 - 0.6 * textureLod(map, vMapUv - step1 * 0.48, 3.2).a) * (1.0 - 0.55 * textureLod(map, vMapUv - step1 * 0.66, 3.4).a);
   return s.w * (1.0 - open);
+}
+// The same with the edge a lamp draws: whatever of the car reaches up into the way from this place to the lamp.
+// Each look takes in the ground up to the next one and a height up to the next one, so the eight of them leave one
+// shadow and not eight outlines, and its edge is the softer the further it lies from what throws it
+float lampCast(vec4 s) {
+  if (s.w < 0.004) return 0.0;
+  float dark = 0.0, wide = log2(max(length(s.xy) * ${(CAR_HIGH / 8 / (SKY_SHEET[0] / 64)).toFixed(3)}, 1.0)) + 0.6;
+  for (int i = 0; i < 8; i++) {
+    float high = (float(i) + 0.5) * ${(CAR_HIGH / 8).toFixed(5)};
+    float top = textureLod(uCarHigh, (vPatchXZ - s.xy * high) / vec2(${SKY_SHEET[0].toFixed(2)}, ${SKY_SHEET[1].toFixed(2)}) + 0.5, min(wide + 1.6 * high, 3.6)).r * ${CAR_HIGH.toFixed(2)};
+    dark = max(dark, smoothstep(max(high - ${(CAR_HIGH / 8).toFixed(3)} - 0.22 * high, 0.03), high + 0.02, top));
+
+  }
+  return s.w * dark;
 }`)
       .replace(
         "#include <map_fragment>",
@@ -1347,7 +1388,9 @@ float lampShade(vec4 s) {
         }
         // What the car hides of a sky that shines from everywhere. A fifth comes back from the road beside it and from below the car
         if (uPatchSky > 0.001) diffuseColor.a = 1.0 - (1.0 - mix(1.0, 0.6, uPatchSky) * diffuseColor.a) * (1.0 - 0.82 * opacity * uPatchSky * textureLod(uSkyShade, vPatchXZ / vec2(${SKY_SHEET[0].toFixed(2)}, ${SKY_SHEET[1].toFixed(2)}) + 0.5, 0.0).r);
-        if (uPatchWide.x > 1.5) diffuseColor.a = 1.0 - (1.0 - diffuseColor.a) * (1.0 - opacity * min(0.62, lampShade(uLampShadow[0]) + lampShade(uLampShadow[1]) + lampShade(uLampShadow[2])));`,
+        if (uPatchWide.x > 1.5) diffuseColor.a = 1.0 - (1.0 - diffuseColor.a) * (1.0 - opacity * (uPatchSharp > 0.5
+          ? min(0.7, lampCast(uLampShadow[0]) + lampCast(uLampShadow[1]) + lampCast(uLampShadow[2]))
+          : min(0.62, lampShade(uLampShadow[0]) + lampShade(uLampShadow[1]) + lampShade(uLampShadow[2]))));`,
       );
   };
   const mesh = new THREE.Mesh(geo, mat);
@@ -1370,10 +1413,18 @@ float lampShade(vec4 s) {
     if (!night) return;
     lampsNear(at.x, at.y, at.z, lamps);
     turn.copy(mesh.quaternion).conjugate();
-    // Between them the lamps hold the light that the one drawn shadow leaves, and a share of its own
+    // On the high step each lamp draws the car's own outline. The lamp that the drawn shadows already fall away from
+    // is left to them, where they reach: the others hold the light that those leave
+    const cast = WORLD_ATMO.uLampCast?.value, where = WORLD_ATMO.uLampCastAt?.value;
+    sharp.value = WORLD_ATMO.uLampSharp?.value ?? 0;
+    const drawn = cast && cast.w > 0 ? cast.w * (1 - THREE.MathUtils.smoothstep(Math.max(Math.abs(at.x - where.x), Math.abs(at.z - where.z)) / where.w, 0.6, 0.9)) : 0;
     for (let k = 0; k < 3; k++) {
+      const far = Math.hypot(lamps[k].x, lamps[k].z) || 1, flat = Math.hypot(cast?.x ?? 0, cast?.z ?? 0) || 1;
+      // Standing water mirrors more than it is lit, and a drawn shadow hardly shows on it: there this sheet holds all of them
+      const same = drawn * (1 - 0.85 * patchWetUniform.value) * THREE.MathUtils.smoothstep(-(lamps[k].x * cast.x + lamps[k].z * cast.z) / (far * flat), 0.6, 0.95);
+
       run.set(lamps[k].x, 0, lamps[k].z).applyQuaternion(turn);
-      lampShadows.value[k].set(run.x, run.z, 0, 0.72 * lamps[k].w);
+      lampShadows.value[k].set(run.x, run.z, 0, (sharp.value ? 1 : 0.72) * lamps[k].w * (1 - same));
     }
   };
 

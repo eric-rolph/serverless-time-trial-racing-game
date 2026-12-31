@@ -108,10 +108,9 @@ static void test_table( void )
 	CHECK( law_ok, "paved materials: grip = 1 + 1.25 (texture - 0.25), the slope of the tyre lab" );
 	CHECK( off_road_ok, "nothing beside the racing surface grips as well as bedded-in asphalt" );
 	CHECK( sane, "every number of the table inside its range" );
-	CHECK( kRow[SURFACE_MAT_GRASS].grip == 0.55f && kRow[SURFACE_MAT_GRASS].wet == 0.62f &&
-			   kRow[SURFACE_MAT_GRASS].rolling == 0.095f && kRow[SURFACE_MAT_GRASS].roll_v == 12.0f &&
-			   kRow[SURFACE_MAT_GRASS].soft == 0.82f,
-		   "grass keeps the numbers of today's kernel" );
+	CHECK( kRow[SURFACE_MAT_GRASS].grip < kRow[SURFACE_MAT_GRAVEL].grip && kRow[SURFACE_MAT_GRASS].roll_v == 0.0f &&
+			   kRow[SURFACE_MAT_GRASS].rolling < kRow[SURFACE_MAT_GRAVEL].dig,
+		   "grass holds and drags less than the gravel of a trap" );
 	CHECK( kRow[SURFACE_MAT_PAINT].grip == 0.935f && kRow[SURFACE_MAT_KERB].grip == 0.935f,
 		   "paint and kerb keep today's 0.935" );
 	CHECK( strcmp( kRow[0].name, "asphalt" ) == 0 && strcmp( kRow[SURFACE_MAT_RUNOFF_ABRASIVE].name, "run-off-abrasive" ) == 0 &&
@@ -451,7 +450,7 @@ static void test_contact( void )
 	CHECK( c.material == SURFACE_MAT_KERB && c.param == 2u && surface_old_kind( &c ) == SIM_SURFACE_KERB,
 		   "the kerb carries its kind" );
 	AT( 5.5f );
-	CHECK( c.material == SURFACE_MAT_GRASS && c.limit > 0.49f && c.limit < 0.51f && fabsf( c.mu - 0.55f ) < 1e-5f &&
+	CHECK( c.material == SURFACE_MAT_GRASS && c.limit > 0.49f && c.limit < 0.51f && fabsf( c.mu - 0.45f ) < 1e-5f &&
 			   surface_old_kind( &c ) == SIM_SURFACE_GRASS,
 		   "grass, half a metre beyond the limit" );
 	AT( -7.0f );
@@ -558,7 +557,7 @@ static void test_contact( void )
 	}
 	q.lateral = 5.5f;
 	surface_contact( &road, &q, 0, 27.8f, 1.0f, &c );
-	CHECK( fabsf( c.mu - 0.55f * 0.62f ) < 1e-4f, "wet grass: 0.55 times 0.62, as today" );
+	CHECK( fabsf( c.mu - 0.45f * 0.62f ) < 1e-4f, "wet grass: 0.45 times 0.62" );
 	{
 		float last = 2.0f, worst = 0.0f;
 		for ( int w = 0; w <= 100; ++w )
@@ -1197,19 +1196,12 @@ static void test_power( void )
 			}
 			printf( "\n" );
 			loses &= g[3] >= POWER_LOSS_G[f] && g[4] >= POWER_LOSS_G[f];
-			// From 150 km/h with half the throttle the car is all but
-			// coasting, and today's grass drags harder there than a bed does
-			// (its 12 N per m/s and wheel, from version 2, which has no
-			// source; the beds have theirs since package 3b).
-			if ( f == 0 || speeds[k] <= 120.0f )
-			{
-				below_grass &= g[3] > g[1] + 0.05f && g[4] > g[1] + 0.05f;
-			}
+			below_grass &= g[3] > g[1] + 0.05f && g[4] > g[1] + 0.05f;
 			no_gift &= g[1] > g[0] && g[2] > g[0];
 		}
 	}
 	CHECK( loses, "gravel and sand: the car loses speed at full and at half throttle from 80 to 200 km/h" );
-	CHECK( below_grass, "gravel and sand slow a car under power more than grass does (half throttle: up to 120 km/h)" );
+	CHECK( below_grass, "gravel and sand slow a car under power more than grass does, at every speed" );
 	CHECK( no_gift, "grass and soil never drive better than the road" );
 }
 
@@ -1408,25 +1400,31 @@ static void test_lane( void )
 			// and its steeper load law takes more from the heavy tyre than
 			// it gives the light one: 9 to 12 % less than on the smooth
 			// road, against 5 to 8 % on the tyre of version 2.
+			// Grass holds so little that the older tyre, too, loses 12 %
+			// there to the swinging load.
 			grip_ok &= brake > 0.0f && as_road > 0.0f &&
-					   fabsf( brake / as_road - 1.0f ) < ( ( g_more & SIM_FEATURE_TYRE2 ) != 0u ? 0.15f : 0.10f );
+					   fabsf( brake / as_road - 1.0f ) <
+						   ( ( g_more & SIM_FEATURE_TYRE2 ) != 0u || mats[k] == SURFACE_MAT_GRASS ? 0.15f : 0.10f );
 		}
 	}
 	if ( ( g_more & SIM_FEATURE_TYRE2 ) != 0u )
 	{
 		// The friction level of the tyre of version 3 is the rubber's on firm
 		// ground. Grass and gravel hold a locked tyre as they held the tyre of
-		// version 2: 0.89 and 0.74 of the load when laid as the road (gravel
-		// 0.87 before package 3b took its grip from 0.60 to 0.48).
-		printf( "   locked on loose ground with the tyre of version 3: grass holds %.2f of the load, gravel %.2f (version 2: 0.89 and 0.74)\n", loose_held[0], loose_held[1] );
-		CHECK( fabsf( loose_held[0] / 0.89f - 1.0f ) < 0.10f && fabsf( loose_held[1] / 0.74f - 1.0f ) < 0.10f,
-			   "grass and gravel hold the tyre of version 3 as they held the tyre of version 2, within 10 %" );
+		// version 2: 0.68 and 0.74 of the load when laid as the road (gravel
+		// 0.87 before package 3b took its grip from 0.60 to 0.48, grass 0.89
+		// before question 20 took its grip from 0.55 to 0.45).
+		printf( "   locked on loose ground with the tyre of version 3: grass holds %.2f of the load, gravel %.2f (version 2: 0.68 and 0.74)\n", loose_held[0], loose_held[1] );
+		// On grass the steeper load law of the newer tyre takes a sixth: the
+		// load swings more than the little grip can follow.
+		CHECK( fabsf( loose_held[0] / 0.68f - 1.0f ) < 0.18f && fabsf( loose_held[1] / 0.74f - 1.0f ) < 0.10f,
+			   "grass and gravel hold the tyre of version 3 as they held the tyre of version 2, within 10 % (grass 18 %)" );
 	}
 	CHECK( drag_ok, "road, shoulder and outer ground coast within 10 % of the material's own figure" );
 	CHECK( free_ok, "paved run-off beside the road and off the corridor drags like the road: version 2's verge is not counted beside the map" );
 	CHECK( grip_ok, ( g_more & SIM_FEATURE_TYRE2 ) != 0u
 						? "a material holds a sliding tyre alike as road, as shoulder and as outer ground, within 15 %"
-						: "a material holds a sliding tyre alike as road, as shoulder and as outer ground, within 10 %" );
+						: "a material holds a sliding tyre alike as road, as shoulder and as outer ground, within 10 % (grass 15 %)" );
 
 	// A limit of its own on each side: 7 m on the left, 10 m on the right.
 	Lane L = { SURFACE_MAT_RUNOFF, SURFACE_MAT_RUNOFF, SURFACE_MAT_RUNOFF, SURFACE_MAT_ASPHALT, 7.0f, 10.0f, 160.0 };

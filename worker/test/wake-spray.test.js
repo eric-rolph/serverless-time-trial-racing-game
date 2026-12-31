@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as THREE from "../public/vendor/three.module.js";
 import { MAX_SPRAY, SPRAY_LAYER, WakeSpray, sprayShare } from "../public/js/wake-spray.js";
 import { PostProcessPipeline } from "../public/js/postprocess.js";
+import { WORLD_ATMO } from "../public/js/lighting.js";
 
 const wind = new THREE.Vector3(-1.5, 0, 0.5), still = new THREE.Vector3();
 const DT = 1 / 60;
@@ -131,7 +132,21 @@ describe("the spray behind a car", () => {
     spray.prewarm(false);
     expect(spray.mesh.visible).toBe(false);
   });
+
+  it("takes the floodlight from the circuit's own map of lamp light, wherever it hangs", () => {
+    const { spray } = drive({ sec: 0.1 });
+    const u = spray.material.uniforms;
+    // the very objects the world's shaders read: a new circuit or a new night reaches the spray without a call
+    for (const name of ["uCircuitLightMap", "uCircuitBounds", "uNightLampStrength"]) expect(u[name]).toBe(WORLD_ATMO[name]);
+    expect(spray.material.vertexShader).toMatch(/lamps = textureLod\(uCircuitLightMap, lit, 0\.0\)/);
+    expect(spray.material.vertexShader).toMatch(/lamps\.r \* uNightLampStrength/);
+    // against its lamp it glows, with the lamp behind the camera it is a thin veil
+    expect(spray.material.vertexShader).toMatch(/dot\(-toEye, from \/ max\(oneSide, 1e-3\)\)/);
+    // one map more for the puffs, far below what a phone allows
+    expect(spray.material.fragmentShader.match(/uniform (highp )?sampler2D/g).length + spray.material.vertexShader.match(/uniform (highp )?sampler2D/g).length).toBeLessThanOrEqual(13);
+  });
 });
+
 
 describe("the pass that draws it", () => {
   const gl = new Proxy({ NO_ERROR: 0, FRAMEBUFFER_COMPLETE: 1, checkFramebufferStatus: () => 1, getError: () => 0, getParameter: () => 0 },
