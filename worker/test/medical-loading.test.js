@@ -5,6 +5,7 @@ import { crashKind, loadModules, makeRig, measure } from "../../tools/crew_clip.
 import { HURT } from "../../tools/medic_clip.mjs";
 import { bones, standing } from "../public/js/crew-figures.js";
 import { Person } from "../public/js/medical-people.js";
+import { vehicleGeometry } from "../public/js/rescue-models.js";
 
 const root = fileURLToPath(new URL("../../", import.meta.url));
 
@@ -119,4 +120,18 @@ it("allows equivalent shoulder angles at a sideways reach and a fresh grip after
   p.P[18] = -0.9;
   p.write(p.out, true);
   expect(p.out[19]).toBeCloseTo(-0.9);
+});
+
+it("keeps the ambulance's loading table clear for the stretcher that is pushed in", () => {
+  const p = vehicleGeometry("ambulance").attributes.position.array;
+  // Where the stretcher stands in the end (medical-scenes.js, load): 0.20 m left of the middle, its mattress at 1.245 m,
+  // the feet of the folded frame 0.29 m below it, grips and handles included.
+  let inside = 0, deck = 0;
+  for (let i = 0; i < p.length; i += 3) {
+    const x = Math.abs(p[i] + 0.20), y = p[i + 1], z = p[i + 2];
+    if (x < 0.310 && z > -2.84 && z < -0.42 && y > 0.957 && y < 1.70) inside++;
+    if (x < 0.345 && z > -2.80 && z < -0.40 && y > 0.93 && y < 0.957) deck++;
+  }
+  expect(inside).toBe(0);
+  expect(deck).toBeGreaterThan(3);
 });
