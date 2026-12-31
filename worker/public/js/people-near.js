@@ -1078,7 +1078,11 @@ export function createNearPeople({ atmosphere, crowdVertex, uniforms: crowd, poo
     let n = 0;
     for (let q = 0; q < A.length && n < SHADE_MAX; q++) {
       const a = A[q], f = a.fr;
-      if (!a.active || !a.shown || a.ghost || a.zeroed || !a.posed || !a.onScreen || a.act === RIDING) continue;
+      if (!a.active || !a.shown || a.ghost || a.zeroed || !a.posed || !a.onScreen || a.act === RIDING || a.attachTo >= 0) continue;
+      // A cheer temporarily replaces the riding pose. Only bring the contact
+      // shadow back on the ground as the child's shoes approach it.
+      const contact = a.setDown ? 1 - ramp(.015, .18, a.lift) : 1;
+      if (contact <= 0) continue;
       const ex = a.x - eye.x, ey = a.y - eye.y, ez = a.z - eye.z;
       if (ex * ex + ey * ey + ez * ez > SHADOW_R * SHADOW_R * wide * wide) continue;
       // Frames of nine turns and a place: 0 between the feet, 12 pelvis, 36 head
@@ -1097,7 +1101,7 @@ export function createNearPeople({ atmosphere, crowdVertex, uniforms: crowd, poo
       const gx = lie[s + 2] || 0, gz = lie[s + 3] || 0;
       M[k] = uz * w; M[k + 1] = (uz * gx - ux * gz) * w; M[k + 2] = -ux * w; M[k + 4] = 0; M[k + 5] = 1; M[k + 6] = 0; M[k + 8] = ux * h; M[k + 9] = (ux * gx + uz * gz) * h; M[k + 10] = uz * h;
       M[k + 12] = mx; M[k + 13] = a.y + 0.02 + (mx - a.x) * gx + (mz - a.z) * gz; M[k + 14] = mz; M[k + 15] = 1;
-      dark.array[n++] = 0.36 + 0.36 * low;
+      dark.array[n++] = contact * (0.36 + 0.36 * low);
     }
     actorShades = shade.count = n; shade.visible = n > 0;
     if (n) shade.instanceMatrix.needsUpdate = dark.needsUpdate = true;
