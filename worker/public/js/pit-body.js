@@ -159,6 +159,13 @@ export class Body {
         const span = clamp(side, width + turnRoom + Math.max(0, heel), tool ? Infinity : 0.51);
         const push = (span - side) * smooth(f.t / 0.2);
         x += u * push; z += v * push;
+        // A long stride across a bend can leave the feet farther apart
+        // than the knees can span upright. Shorten the step before landing.
+        if (!tool && this.stepWidth) {
+          const forward = (x - other.x) * v - (z - other.z) * u;
+          const trim = forward - clamp(forward, -0.88, 0.88);
+          x -= v * trim; z += u * trim;
+        }
       }
       let gx = (x - f.x) * (f.t >= 1 ? 1 : far), gz = (z - f.z) * (f.t >= 1 ? 1 : far); const g = Math.hypot(gx, gz), most = FOOT * dt * (tool ? 1 : smooth(Math.min(f.t, 1 - start) / 0.19)); if (g > most) { gx *= most / g; gz *= most / g; } // what is missing then is another step
       if (!tool && dt > 0) {
@@ -195,7 +202,15 @@ export class Body {
     // When both shoes trail their targets during acceleration, start before
     // the second leg is forced to reach past its limit.
     if ((air === 0 || (air === 1 && run > 0.5 && other.t > 0.62 - 0.14 * run)) && (Math.max(na, nb) > travel || Math.min(na, nb) > 0.30)) {
-      const f = na >= nb ? a : b, d = Math.min(far0, na >= nb ? na : nb);
+      // Release the planted shoe that limits rotation. Two steps with
+      // the other foot would leave the hips twisted into the crouch.
+      const stuck = f => {
+        if (!f.width || f.t < 1 || !(reaching || this.stepWidth)) return false;
+        const turn = near(this.yaw - f.yaw);
+        return Math.abs(turn) > 0.83 && turn * near(this.yawTo - this.yaw) > 0.2;
+      };
+      const f = stuck(a) ? a : stuck(b) ? b : na >= nb ? a : b;
+      const d = Math.min(far0, f === a ? na : nb);
       f.width = this.stepWidth; f.walking = !braced; f.vx = f.vz = 0; f.t = 0; f.fx = f.x; f.fz = f.z; f.fyaw = f.yaw; f.dur = clamp(0.17 + 0.22 * d, 0.18, 0.36) * (this.haste > 11 ? 0.85 : 1.1); f.high = 0.035 + 0.10 * d;
       // Leave room between the heel and the thigh on the short tuck
       // under a crouch while the right hand first reaches for the gun.
@@ -227,7 +242,7 @@ export class Body {
         for (const foot of this.feet) {
           const gap = Math.sign(this.yawV) * near(this.yaw - foot.yaw);
           const remaining = (foot.t === 1 ? 0.98 : 1.24) - gap;
-          const speed = 12 * smooth(remaining / 0.48);
+          const speed = 9 * smooth(remaining / 0.48);
           this.yawV = clamp(this.yawV, -speed, speed);
         }
       }

@@ -90,17 +90,18 @@ describe("wheel gun handoff", () => {
     });
   }
 
-  for (const [side, hz, hurry] of [[1, 60, true], [1, 24, false], [-1, 50, true], [-1, 25, false]]) {
-    it(`keeps the knees and ankles apart through the turns at ${hz} Hz`, () => {
+  for (const [side, hz, hurry] of [[1, 60, true], [1, 24, false], [-1, 50, true], [-1, 25, false], [1, 50, false], [-1, 30, true]]) {
+    it(`keeps the knees and ankles apart through the turns at ${hz} Hz in garage ${side}`, () => {
       const crew = new PitCrew(1, side, true), car = start(), dt = 1 / hz;
       crew.room.open = true;
-      let knees = Infinity, ankles = Infinity;
+      let knees = Infinity, ankles = Infinity, walking = Infinity;
       for (let i = 0; i < 25 * hz; i++) {
         car.home = i < hz * 0.5 || i >= 14 * hz;
         car.hurry = hurry && !car.home;
         crew.update(dt, car);
         for (let k = 0; k < 12; k += 3) {
-          const f = crew.people[k].f;
+          const f = crew.people[k].f, way = crew.room.ways[k];
+          if (Math.abs(way.v) > 1 && way.s > 1 && way.s < way.len - 1) walking = Math.min(walking, f[10]);
           const separation = j => {
             const u = (BONE.LEG + j) * 12 + 9, v = u + 12 * BONE.SIDE;
             return Math.hypot(f[u] - f[v], f[u + 1] - f[v + 1], f[u + 2] - f[v + 2]);
@@ -109,20 +110,22 @@ describe("wheel gun handoff", () => {
           ankles = Math.min(ankles, separation(4));
         }
       }
+      expect(Number.isFinite(walking)).toBe(true);
+      expect(walking).toBeGreaterThan(0.55);
       expect(knees).toBeGreaterThan(0.12);
       expect(ankles).toBeGreaterThan(0.11);
     });
   }
 
-  for (const [side, recall, again] of [[1, 6.2, 6.44], [-1, 6.62, 6.8]]) {
-    it(`turns the moving knee with the hips on a recall at ${recall}s`, () => {
+  for (const [side, recall, again, hz] of [[1, 6.2, 6.44, 60], [-1, 6.62, 6.8, 60], [1, 6.62, 6.8, 30], [1, 6.5, 6.65, 120]]) {
+    it(`turns the moving knee with the hips on a recall at ${recall}s and ${hz} Hz`, () => {
       const crew = new PitCrew(1, side, true), car = start(), prev = [];
       crew.room.open = true;
       let peak = 0, twist = 0, spacing = 1;
-      for (let i = 0; i < 9 * 60; i++) {
-        const t = i / 60;
+      for (let i = 0; i < 9 * hz; i++) {
+        const t = i / hz;
         car.home = t < 0.5 || (t >= recall && t < again);
-        crew.update(1 / 60, car);
+        crew.update(1 / hz, car);
         if (t < 6) continue;
         for (let k = 0; k < 4; k++) {
           const b = crew.people[k * 3];
@@ -130,7 +133,7 @@ describe("wheel gun handoff", () => {
           spacing = Math.min(spacing, distance(boot(0), boot(1)));
           for (const [leg, foot] of b.feet.entries()) {
             const id = k * 2 + leg, p = point(b.f, BONE.LEG + leg * BONE.SIDE + 3, 0, 0);
-            if (prev[id]) peak = Math.max(peak, distance(prev[id], p) * 60);
+            if (prev[id]) peak = Math.max(peak, distance(prev[id], p) * hz);
             prev[id] = p;
             const a = foot.yaw - b.yaw;
             if (foot.t === 1) twist = Math.max(twist, Math.abs(Math.atan2(Math.sin(a), Math.cos(a))));
