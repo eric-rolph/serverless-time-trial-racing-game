@@ -1022,3 +1022,17 @@ R70 passed the 242 targeted regressions. A fresh comparison to the Australian re
 - **P2, preserve the quieter improvements.** Both listeners' reports of a vocal release and cyclic idle mapped to PR 243. Idle scored 6.50 / 5.50 against 5.50 / 4.00, box taps 6.25 / 5.00 against 4.50 / 5.00. Retain the quiet valve and pressure responses while listening from the grid, apron and box. Compare decay direction and length from the same throttle input.
 
 Do not promote this version. Keep the live launch as a control and the [new gearbox studies](SOUND-GENERATION.md) separate from production content.
+
+## 31 December 2026 · R73 and R74, gearbox load
+
+Two new simulated listeners each heard 23 masked pairs in opposite orders. Both gave the identical-file comparison equal scores. See the [436 trial records](SOUND-ONBOARD-TRIALS.csv) for repeats and positions. The largest loudness difference was below 0.0004 LU. These are diagnostic scores from two listeners. They cannot establish a population preference.
+
+| Comparison | R74 realism / place | Control realism / place | Distinct listener and scene combinations |
+|---|---:|---:|---:|
+| Live PR 243 | 5.30 / 4.82 | 5.36 / 5.13 | 34 |
+| Australian 2026 recording | 5.23 / 5.30 | 7.28 / 6.12 | 6 |
+| Launch against live | 4.80 / 4.30 | 5.60 / 4.80 | 2 |
+
+The launch is still the first repair. Hear the four changes at 7.18, 7.97, 8.92 and 10.27 seconds. Both listeners heard edits in the pull. At the second engagement the recorded crank has already fallen from 6,952 to 5,627 kernel rpm over four frames. The live rear shaft data is valid. Pitch interpolation for missing telemetry cannot repair that cut. Compare twenty millisecond windows around the engagement instead. The dry worklet fell about 22 dB. The auxiliary path used to cover most of that drop. R73 made that path lose about 11 dB too. Keep a lower mechanical order tied to the turning shaft, let the high combustion orders recede separately and use the smaller ratio change to vary the return.
+
+The listeners associated a vocal release with the previous version. On the revision the harshness was more metallic. Reduce the steady upper rasp while retaining short valve and load details. At idle the new sound was diffuse, especially from the apron and box. Compare the first wall return and driver position at fixed throttle. Check the road and helmet apart from the engine. R74 lowered the steady pavement band from about −20 to −27 dBFS in a fast dry sample. That change alone did little for the shift. Both versions passed 242 focused tests. The broader R74 run passed 451 tests across 16 suites. Keep this experiment off production.
