@@ -12,6 +12,8 @@
 // thirtieths of a second from --from on, to look for flicker between neighbours.
 // --only pace measures the time a picture takes with a full field at the start of a race: --surface dry|wet, --weather a
 // situation (or --lights a plain light), --frames how many. The weather runs from --from seconds on; --still holds it there.
+// --only run saves a piece of the running lap as single pictures; --only nightpack films the field in a --weather situation
+// (--surface dry|wet); --only road --weather <situation> shows the ground under it.
 // --shots high,kerb takes a part of the road pictures. --game <checkout> photographs another checkout with this tool, for matched before and after pictures.
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
@@ -250,6 +252,39 @@ async function pace(surface) {
   await page.close();
 }
 
+// A piece of the lap as it runs, picture by picture at the game's own sixty a second: what swings, flickers or pops
+// between neighbours. --weather a situation, --moments where it begins, --frames how many, --every ticks between two.
+async function run(surface) {
+  const page = await open(surface);
+  await page.evaluate(() => document.getElementById("watchGuide").click());
+  await page.waitForFunction(() => __sttr.replayTape, null, { timeout: 60000 });
+  await page.evaluate(() => { __sttr.replayTape.playing && document.getElementById("playRecording").click(); hold(); });
+  const key = option("--weather"), frames = Number(option("--frames") ?? 24), every = Number(option("--every") ?? 4);
+  if (key) assert.ok(await page.evaluate(key => __sttr.setWeather(key) && (__sttr.weatherTime(0), true), key), key + " cannot be shown");
+  else if (option("--lights")) await page.evaluate(mode => __sttr.setLighting(mode), option("--lights"));
+  for (const camera of list("--cameras", ["chase"])) {
+    await page.evaluate(mode => __sttr.setCamera(mode), camera);
+    for (const at of list("--moments", [.33]).map(Number)) {
+      await page.evaluate(async at => {
+        const seek = document.getElementById("replaySeek"), tape = __sttr.replayTape;
+        seek.value = Math.max(0, at - .02) * Number(seek.max);
+        seek.dispatchEvent(new Event("input"));
+        tape.playing = true;
+        for (let k = 0; k < 120 && Number(seek.value) / Number(seek.max) < at; k++) {
+          tick(16.7);
+          if (k % 15 === 0) await breathe();
+        }
+      }, at);
+      for (let k = 0; k < frames; k++) {
+        await page.evaluate(async n => { for (let j = 0; j < n; j++) tick(16.7); await breathe(); }, every - 1);
+        await save(page, `run-${key ?? option("--lights") ?? surface}-${camera}-${Math.round(at * 100)}-${String(k).padStart(3, "0")}`, 16.7);
+      }
+      await page.evaluate(() => { __sttr.replayTape.playing = false; });
+    }
+  }
+  await page.close();
+}
+
 // Rivals pass a camera that stands outside the road, as at a race. The player's car waits on the grid.
 async function pack(surface) {
   const page = await open(surface);
@@ -264,7 +299,9 @@ async function pack(surface) {
     game.setCamera("chase");
     game.skipCountdown();
   });
-  if (surface === "dry") await page.evaluate(mode => __sttr.setLighting(mode), option("--lights") ?? "overcast");
+  const key = option("--weather"), tag = key ?? surface;
+  if (key) assert.ok(await page.evaluate(key => __sttr.setWeather(key) && (__sttr.weatherTime(0), true), key), key + " cannot be shown");
+  else if (surface === "dry") await page.evaluate(mode => __sttr.setLighting(mode), option("--lights") ?? "overcast");
   // The game has already drawn what the wet road shows, for its own camera: once more for ours
   await page.evaluate(() => {
     window.mirror = ({ renderer, scene, camera }, { wetness, timeSec }) => {
@@ -310,7 +347,7 @@ async function pack(surface) {
       return { away, frames: k, speed: car.v, puffs: effects._smokeMesh?.count };
     }, [far, lens, moving]);
     console.log(surface, JSON.stringify(state));
-    await save(page, `${surface}-pack-${far}m`);
+    await save(page, `${tag}-pack-${far}m`);
   }
   // On board a rival that follows another one closely, then the lens beside the road as they go by
   for (const view of ["onboard", "side"]) {
@@ -355,7 +392,7 @@ async function pack(surface) {
       return { gap, frames: k, speed: car.v };
     }, view);
     console.log(surface, JSON.stringify(state));
-    await save(page, `${surface}-pack-${view}`);
+    await save(page, `${tag}-pack-${view}`);
   }
   await page.close();
 }
@@ -383,8 +420,9 @@ async function road(surface) {
     gravel: { eye: [-16, 12, 3.4], aim: [14, 10.5, 0], car: 26, lens: 38 },
     verge: { eye: [-150, 4, 1.6], aim: [-128, 7.8, 0], car: -100, lens: 38 },
   };
-  for (const light of surface === "wet" ? [null] : ["overcast", "midday"]) {
-    if (light) await page.evaluate(mode => __sttr.setLighting(mode), light);
+  for (const light of option("--weather") ? [option("--weather")] : surface === "wet" ? [null] : ["overcast", "midday"]) {
+    if (option("--weather")) assert.ok(await page.evaluate(key => __sttr.setWeather(key) && (__sttr.weatherTime(0), true), light), light + " cannot be shown");
+    else if (light) await page.evaluate(mode => __sttr.setLighting(mode), light);
     for (const [name, shot] of Object.entries(shots)) {
       if (option("--shots") && !option("--shots").split(",").includes(name)) continue;
       await page.evaluate(async shot => {
@@ -489,6 +527,7 @@ async function side() {
 
 try {
   if (only === "side") await side();
+  if (only === "run") await run(option("--surface") ?? "dry");
   if (only === "pace") await pace(option("--surface") ?? "wet");
   if (only === "series") for (const name of list("--series", Object.keys(SERIES))) await series(name);
   if (only === "weather") for (const surface of option("--surface") ? [option("--surface")] : ["dry", "wet"]) await weather(surface);
@@ -496,7 +535,8 @@ try {
   if (!only || only === "wet") await lap("wet");
   if (!only || only === "drypack") await pack("dry");
   if (!only || only === "pack") await pack("wet");
-  if (only === "road") await road("dry");
+  if (only === "nightpack") await pack(option("--surface") ?? "dry");
+  if (only === "road") await road(option("--surface") ?? "dry");
   if (only === "wetroad") await road("wet");
   await writeFile(join(out, "report.json"), JSON.stringify({ width, height, issues, report }, null, 2));
   if (issues.length) console.log("Page problems", [...new Set(issues)]);

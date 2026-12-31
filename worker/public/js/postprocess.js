@@ -547,6 +547,9 @@ void main() {
   } else {
     // Dry dusk/night tarmac grazing specular sheen strictly driven by glowing taillights, rotors, sparks & floodlights
     float emissiveGate = smoothstep(mix(0.32, 0.20, nightDrive), mix(1.75, 1.15, nightDrive), hitLuma);
+    // Under the floodlights white paint is as bright as a lamp was in the dark. Dry asphalt mirrors nothing that is only
+    // lit: what it shows must outshine the road itself many times, as a rear lamp or a glowing disc does
+    emissiveGate *= mix(1.0, smoothstep(14.0, 30.0, hitLuma / max(srcLum, 0.02)), nightDrive);
     reflCol = roughGlow * mix(0.95, 1.20, nightDrive) + crispCol * (mix(0.28, 0.42, nightDrive) * smoothstep(0.55, 2.0, hitLuma));
     conf = isRoad * roadRange * dryDuskRoad * emissiveGate * mix(0.36, 0.50, nightDrive);
   }
