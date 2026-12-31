@@ -291,7 +291,14 @@ export class PitRoom {
     for (let k = 0; k < m; k++) { this._spot(w, k, px, pz); if (k) { const l = Math.hypot(p[0] - x, p[1] - z) || 1e-6; dx = (p[0] - x) / l; dz = (p[1] - z) / l; if (left <= l || k === m - 1) { x += dx * Math.min(left, l); z += dz * Math.min(left, l); break; } left -= l; } x = p[0]; z = p[1]; }
     if (home && (!w.load || to < 0)) { dx = -dx; dz = -dz; }
     let aside = 0; w.slow = 1; if (people && w.v !== 0) for (let j = 0; j < people.length; j++) { // nobody walks through a colleague: behind one who walks he slows down, round one who stands he steps aside
-      if (j === i) continue; const o = people[j].at, rx = o[0] - x, rz = o[2] - z, d = Math.hypot(rx, rz), front = rx * dx + rz * dz; if (d > 0.72 || front < -0.12) continue;
+      if (j === i) continue; const o = people[j].at, rx = o[0] - x, rz = o[2] - z, d = Math.hypot(rx, rz), front = rx * dx + rz * dz;
+      // The second rear tyre shares two turns with the far front and
+      // near rear gun operators. Leave an extra wheel width in line.
+      if (!home && hurry && w.order === 1 && w.held === 1 && front > .35 && d < .72 + THICK[1]) {
+        const crossing = j === (this.side > 0 ? 3 : 0) || j === (this.side > 0 ? 6 : 9);
+        if (crossing && !this.ways[j].there) w.slow = Math.min(w.slow, .5);
+      }
+      if (d > 0.72 || front < -0.12) continue;
       const u = this.ways[j], goes = u && !u.there && Math.abs(u.v) > 0.4 && Math.sin(people[j].yaw) * dx + Math.cos(people[j].yaw) * dz > 0.3;
       if (goes) {
         if (front > .08 || j < i && (w.queue < .25 || front >= -.04))
@@ -305,6 +312,12 @@ export class PitRoom {
     // At walking pace there is no space for a sidestep into the
     // front stack while crossing to collect the first rear tyre.
     if (w.order === 0 && !home && !hurry && w.s < stop && aside * this.side < 0) aside = 0;
+    // As the first front tyre leaves its stack, the near-side remover
+    // must step around the gun operator on the lane side of the door.
+    if (!home && i === (this.side > 0 ? 1 : 4) && w.s > 5.8) {
+      const carrier = this.loads[2];
+      if (carrier.held === 1 && carrier.toStack < .8) aside = this.side * Math.abs(aside);
+    }
     const dodge = Math.max(-0.55, Math.min(0.55, aside)) * Math.min(1, w.s / 0.5);
     if (gun) {
       // The avoidance offset belongs to the floor. Rotating an old lateral

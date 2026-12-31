@@ -77,16 +77,20 @@ function intrusion(fig, crew, i, k, vertices) {
 }
 
 // Mirror the garage and the call. Include both a slow and a fast frame rate.
-for (const [side, hurry, hz, recall = 13, again = Infinity] of [
+for (const [side, hurry, hz, recall = 13, again = Infinity, wait = 8] of [
   [-1, false, 60], [1, true, 60], [1, true, 64], [-1, true, 24], [1, false, 120],
   // Low rates catch the last step around the stack and a rear crossing.
   [-1, true, 21], [1, true, 21], [-1, true, 22], [-1, true, 30], [1, true, 30],
+  // The initial wait can change the order through the two shared turns.
+  [1, true, 20, 13, Infinity, .5], [-1, true, 22, 13, Infinity, .5],
+  [-1, true, 25, 13, Infinity, 6.56],
   // Withdraw the call, then send the crew back out with a wheel in the aisle.
   [1, false, 22, 3.5, 6], [1, false, 60, 3.5, 6], [-1, false, 60, 3.5, 6],
   [-1, false, 30, 3.7, 6], [1, false, 60, 3.5, 6.2],
   [1, true, 30, 1.8, 2.2], [1, true, 60, 14, 22.15],
 ]) {
-  const repeat = Number.isFinite(again), suffix = repeat ? ` on recall at ${recall}s and restart at ${again}s` : "";
+  const repeat = Number.isFinite(again);
+  const suffix = repeat ? ` on recall at ${recall}s and restart at ${again}s` : wait < 8 ? ` after a ${wait}s wait` : "";
   it(`keeps lifted blankets clear of helmets and nearby crew in garage ${side}, hurry ${hurry} at ${hz} Hz${suffix}`, () => {
     const crew = new PitCrew(1, side, true), fig = new PitFigures({ THREE });
     const car = { x: 0, z: -220, y: .3, yaw: 0, v: 0, lift: 0, prog: 0,
@@ -102,7 +106,7 @@ for (const [side, hurry, hz, recall = 13, again = Infinity] of [
       expect(crew.dress(fig, { suit: [1, 1, 1], hat: [1, 1, 1], trim: [1, 1, 1] })).toBe(true);
       const carried = [0, 0, 0, 0];
       let depth = 0, where = "";
-      const start = repeat ? 0 : -8 * hz, end = repeat ? (again + 12) * hz : 33 * hz;
+      const start = repeat ? 0 : -Math.round(wait * hz), end = repeat ? (again + 12) * hz : 33 * hz;
       for (let tick = start; tick <= end; tick++) {
         car.home = tick < (repeat ? hz / 2 : 0) || (tick >= recall * hz && tick < again * hz);
         car.hurry = hurry && !car.home;
