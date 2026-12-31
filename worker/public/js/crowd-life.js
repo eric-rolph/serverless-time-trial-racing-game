@@ -467,6 +467,10 @@ class Actor {
     this.gait = 0;
     this.leaving = false; this.leaveT = 0; this.leaveWait = 0; this.exiting = false;
     this.attachTo = -1; this.ride = null; this.setDown = null;
+    // A slot can carry a rider or be lowered, never both. The child keeps
+    // its own landing record even if the parent's slot has been reassigned.
+    this.ridePose = i < MAX_CROWD ? { x: 0, y: 0, z: 0, pitch: 0, roll: 0, lift: 0, bx: 0, bz: 0,
+      back: 0, raise: 0, spread: 0, twist: 0, bend: 0 } : null;
     this.stand = -1;
     this.anchor = null;
     this.lift = 0; // height above the ground while dropping off someone's shoulders
@@ -1499,6 +1503,8 @@ export class CrowdLife {
       const a = new Actor(i, T);
       this._actors.push(a);
     }
+    // Used only while writing one rider's two legs into the instance buffers.
+    this._seatedLeg = new Float64Array(this._actors[0].tread.leg.length);
     this._vigs = [];
     for (let i = 0; i < MAX_VIG; i++) this._vigs.push(new Vignette(i));
     this._fires = [];
@@ -4319,9 +4325,10 @@ export class CrowdLife {
     a.lift = Math.max(0, a.y - h.y);
     if (h.ride && a.lift > 0 && a.posed && !a.zeroed) {
       const f = a.fr;
-      a.setDown = { legs: h.ride.legs, x: f[F_PELV + 9], y: f[F_PELV + 10], z: f[F_PELV + 11],
-        pitch: h.fin[SB], roll: h.fin[SR], lift: a.lift,
-        bx: Math.sin(h.yaw), bz: Math.cos(h.yaw) };
+      const down = a.setDown = a.ridePose;
+      down.x = f[F_PELV + 9]; down.y = f[F_PELV + 10]; down.z = f[F_PELV + 11];
+      down.pitch = h.fin[SB]; down.roll = h.fin[SR]; down.lift = a.lift;
+      down.bx = Math.sin(h.yaw); down.bz = Math.cos(h.yaw);
     }
     a.x = h.x + Math.cos(h.yaw) * 0.45;
     a.z = h.z - Math.sin(h.yaw) * 0.45;
@@ -5148,12 +5155,11 @@ export class CrowdLife {
   _seatRider(parent, kid) {
     const ratio = kid.scale / parent.scale;
     const size = clamp((ratio - .566) / .136, 0, 1); // .60/1.06 to .66/.94
-    const seat = parent.ride = {
-      legs: kid.tread.leg.slice(),
-      y: SH_Y - .002 + .139 * ratio, back: mix(.145, .176, size),
-      raise: mix(-.256, -.348, size), spread: mix(.374, .426, size),
-      twist: mix(-.542, -.817, size), roll: mix(.965, 1.038, size), bend: mix(-.277, .084, size),
-    };
+    const seat = parent.ride = parent.ridePose;
+    seat.y = SH_Y - .002 + .139 * ratio; seat.back = mix(.145, .176, size);
+    seat.raise = mix(-.256, -.348, size); seat.spread = mix(.374, .426, size);
+    seat.twist = mix(-.542, -.817, size); seat.roll = mix(.965, 1.038, size);
+    seat.bend = mix(-.277, .084, size);
     const p = parent.pose, k = kid.pose;
     p[LR] = p[RR] = seat.raise; p[LA] = p[RA] = seat.spread;
     p[LE] = p[RE] = 2.56; p[LT] = p[RT] = seat.twist; p[SB] = .08; p[HP] = .13;
@@ -5161,12 +5167,12 @@ export class CrowdLife {
     k[LR] = k[RR] = .39; k[LA] = k[RA] = .36; k[LE] = k[RE] = .66; k[LT] = k[RT] = .07;
   }
 
-  _riderLegs(gait, seat, down, stage) {
+  _riderLegs(gait, down, stage) {
     // A seated rider spreads the thighs across the shoulders. Rolling
     // the whole leg out as in a wide stance would kick both shins away.
     // During release bring the knees up, clear the shoulders, then fold
     // the legs back under the hips. Preserve the gait's landing solution.
-    const leg = (down || seat).legs;
+    const leg = this._seatedLeg;
     leg.set(gait);
     const across = down ? 1 - smooth01((stage - .20) / .56) : 1;
     const tuck = down ? .21 * smooth01(stage / .10) * (1 - smooth01((stage - .11) / .26)) : 0;
@@ -9071,7 +9077,7 @@ export class CrowdLife {
       w[2] = -w[0]; w[3] = -w[1]; w[4] = 3;
     }
     // legs
-    const leg = host?.ride || down ? this._riderLegs(G.leg, host?.ride, down, stage) : G.leg;
+    const leg = host?.ride || down ? this._riderLegs(G.leg, down, stage) : G.leg;
     for (let side = 0; side < 2; side++) {
       const sg = side === 0 ? 1 : -1, q = side * 6, foot = side ? F_FOOTR : F_FOOTL;
       fCopy(tmp, 0, fr, F_PELV);
