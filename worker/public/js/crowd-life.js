@@ -9870,16 +9870,23 @@ export class CrowdLife {
       const pad = (b === 3 ? -.114 : b === 4 ? -.05 : b === 5 ? -.02 : b === 6 ? -.06 : -.03) + .15 * a.skinGirth;
       a.cupWrist[1] += pad * w; a.cupWrist[3] -= pad * w;
     }
-    if (a.ride && a.act === A_CARRY_KID && !a.panicStage && !a.dodge && !a.taken) {
+    // Let go with both hands before swinging into cover. The rendered
+    // cuffs have more roll than the generic grip feeding the hand springs.
+    const release = a.role === R_PARENT && a.ridePose?.release >= 0 && !a.own && !a.moving &&
+      !a.dodge && !a.taken && !a.cupWrist[4] ? 1 - smooth01((a.time - a.ridePose.release) / .14) : 0;
+    if (release || a.ride && a.act === A_CARRY_KID && !a.panicStage && !a.dodge && !a.taken) {
       // Detailed wrists use signed angles. The simple palms mirror them
       // in the shader, including their bend in the plane of the fingers.
       const w = a.cupWrist, p = this._palm.array, j = a.mi * 8, b = a.skinBody;
-      const { roll, bend } = a.ride;
-      p[j] = p[j + 4] = -roll; p[j + 1] = p[j + 5] = bend;
+      const { roll, bend } = a.ridePose, grip = release || 1;
+      for (let k = j; k <= j + 4; k += 4) {
+        p[k] = mix(p[k], -roll, grip);
+        p[k + 1] = mix(p[k + 1], bend, grip);
+      }
       // The heavy build has longer palms. Fit the other cuffs with a
       // few degrees of forearm roll, keeping the grip centre in place.
-      w[0] = roll + (b === 3 ? -.22 : b === 1 ? .11 : b === 0 ? -.055 : b === 5 ? .05 : 0);
-      w[1] = bend + (b === 3 ? -.11 : b === 0 || b === 1 ? .05 : 0);
+      w[0] = (roll + (b === 3 ? -.22 : b === 1 ? .11 : b === 0 ? -.055 : b === 5 ? .05 : 0)) * grip;
+      w[1] = (bend + (b === 3 ? -.11 : b === 0 || b === 1 ? .05 : 0)) * grip;
       w[2] = -w[0]; w[3] = -w[1]; w[4] = 3;
     }
     // legs

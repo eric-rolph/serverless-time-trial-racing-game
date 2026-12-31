@@ -157,6 +157,24 @@ describe("Shoulder rides at the circuit", () => {
       cl.dispose();
     });
 
+  it("unwinds both wrist frames on the way out of the shin grip", () => {
+    const { cl, parent, step } = family(137);
+    for (let frame = 0; frame < 240; frame++) step(frame, 60);
+    const index = parent.mi * 8;
+    let roll = cl._palm.array[index], cuff = parent.cupWrist[0], peak = 0;
+    cl.notify("crash", { pos: new THREE.Vector3(parent.x + 6, parent.y, parent.z), severity: .9, nearStand: true });
+    for (let i = 0; i < 11; i++) {
+      step(240 + i, 60);
+      const p = cl._palm.array, w = parent.cupWrist;
+      peak = Math.max(peak, Math.abs(p[index] - roll), Math.abs(p[index + 4] - roll),
+        Math.abs(w[0] - cuff), Math.abs(w[2] + cuff));
+      roll = p[index]; cuff = w[0];
+    }
+    expect(peak).toBeLessThan(.22);
+    expect(parent.cupWrist[4]).toBe(0);
+    cl.dispose();
+  });
+
   it("uses the same pooled records at the seat, on the way down and after landing", () => {
     const { cl, parent, kid, step, pool } = family(137);
     for (let frame = 0; frame < 120; frame++) step(frame, 60);
