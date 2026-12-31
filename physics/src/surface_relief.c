@@ -637,7 +637,7 @@ float relief_texture( const Road* r, uint32_t sample, float l )
 // P = 10 m, h = 50 mm and U = 80 m/s it makes about 5 kN s/m for the car. So
 // it is a damper between floor and road that grows with speed. The form is
 // that estimate; the size is FITTED: three times as much, 100 N s/m per m/s
-// on each axle, so that the measure above reads 0.18 to 0.32 on the four of
+// on each axle, so that the measure above reads 0.17 to 0.38 on the four of
 // the six stored circuits where it can be read (0.03 to 0.10 without). What
 // stands in it beside the air is not known.
 //
