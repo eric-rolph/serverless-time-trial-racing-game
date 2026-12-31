@@ -185,6 +185,18 @@ describe("the driver's body in the seat", () => {
     expect(new SeatBody().step({}).y).toBeCloseTo(0, 9);
   });
 
+  it("stays where it is in a pause, and starts afresh after a jump to another place", () => {
+    const body = new SeatBody(), braking = { lonG: -3.5, latG: 2, gaze: 0.1, pitch: 0.02, speed: 60 };
+    const before = { ...ride(() => braking, 1, 60, body).at(-1) };
+    const pause = ride(() => ({ ...braking, idle: true }), 1, 60, body).at(-1);
+    for (const key of ["x", "y", "z", "pitch", "yaw", "roll"]) expect(pause[key]).toBe(before[key]);
+    expect(body.belts).toBe(0);
+    const after = body.step({ ...braking, dt: 1 / 60 }); // and goes on without a jerk
+    expect(Math.abs(after.z - before.z)).toBeLessThan(0.3);
+    const jump = body.step({ ...braking, pitch: -0.05, idle: true });
+    expect(Math.abs(jump.x) + Math.abs(jump.z) + Math.abs(jump.pitch) + Math.abs(jump.yaw)).toBe(0);
+  });
+
   it("is still when the driver chooses calm, and starts level on a hill", () => {
     for (const r of ride((t) => ({ latG: 3 * Math.sin(t), lonG: -3, gaze: 0.1, speed: 80, rough: 1, tow: 1, strength: 0 }), 3)) {
       expect(Math.abs(r.x) + Math.abs(r.y) + Math.abs(r.z) + Math.abs(r.yaw) + Math.abs(r.roll)).toBe(0);

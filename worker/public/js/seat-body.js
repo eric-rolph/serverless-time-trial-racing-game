@@ -90,6 +90,7 @@ export class SeatBody {
     this.side = new Lag(); this.fore = new Lag(); this.gaze = new Lag(); this.lean = new Lag(); this.wind = new Lag(); this.hum = new Lag(); this.loose = new Lag(); this.strap = new Lag();
     this.kerbs = new Knock(0.018); this.gears = new Knock(0.028); this.floor = new Knock(0.022); this.blow = new Knock(0.07);
     this.thrown = { x: 0, y: 0, z: 0 };
+    this.wasPitch = this.wasRoll = 0;
     this.roadPitch = new Lag(); this.roadRoll = new Lag();
     this.reset();
   }
@@ -122,16 +123,23 @@ export class SeatBody {
    * One picture of `dt` seconds.
    * latG (+ = left turn), lonG (+ = gas), pitch and roll of the car (rad, nose up, right side down), gaze (rad, + = left: where
    * the bend ahead lies), strength (0 = calm, 1 = natural, up to 1.55), steady (0 to 1: how much of the car's own nodding and
-   * rocking the eyes take out), idle: the picture stands. speed (m/s), carried (0 to 1: how much of the car's weight lies on
-   * the road), rough (0 to 1: how hard the road works on the wheels), tow (0 to 1: in the torn air behind another car),
+   * rocking the eyes take out), idle: the picture stands. speed (m/s), carried (1: the wheels lie on the road with the car's weight
+   * and the air's load, less over a crest), rough (0 to 1: how hard the road works on the wheels), tow (0 to 1: in the torn air behind another car),
    * slide (0 to 1: the rear has let go), tired (0 to 1), strapped (false: on the grid, belts loose and visor up).
    */
   step({ dt = 1 / 60, latG = 0, lonG = 0, pitch = 0, roll = 0, gaze = 0, moving = 1, strength = 1, steady = 0.8, idle = false, speed = 0, carried = 1, rough = 0, tow = 0, slide = 0, tired = 0, strapped = true }) {
-    const o = this.out, s = idle ? 0 : clamp(num(strength), 0, 1.6);
+    const o = this.out, s = clamp(num(strength), 0, 1.6);
     latG = clamp(num(latG), -4, 4); lonG = clamp(num(lonG), -4, 4); pitch = num(pitch); roll = num(roll);
-    if (this.fresh || idle) {
+    const moved = Math.abs(pitch - this.wasPitch) + Math.abs(roll - this.wasRoll) > 0.01;
+    this.wasPitch = pitch; this.wasRoll = roll;
+    if (idle) { // a pause holds the driver where he is; a jump to another place on the lap starts afresh
+      this.belts = this.visorWind = 0;
+      if (moved || this.fresh) { this.reset(); o.bank = roll; }
+      return o;
+    }
+    if (this.fresh) {
       this.roadPitch.reset(pitch); this.roadRoll.reset(roll);
-      if (this.fresh) this.strap.reset(strapped ? 1 : 0);
+      this.strap.reset(strapped ? 1 : 0);
       this.fresh = false;
     }
     // Load. Braking: forward into the belts once, and held there: the wheel comes a centimetre nearer. Gas: back into the seat.
@@ -142,7 +150,7 @@ export class SeatBody {
     // Speed. The hum of the road in the seat: a fraction of a millimetre, 11 and 14 times a second, growing with speed and with
     // the roughness of the road. It stops while the car floats over a crest, and it is quieter in a fast corner, where the air
     // holds the car down: drivers say that it feels best there.
-    this.time = idle ? this.time : (this.time + dt) % 1000; // both sines start again there
+    this.time = (this.time + dt) % 1000; // both sines start again there
     const pace = clamp(num(speed) / FAST, 0, 1.1), grip = smooth(0.45, 0.85, carried) * (1 - 0.45 * smooth(1, 3, Math.abs(side)));
     const hum = this.hum.step(pace * Math.sqrt(pace) * (0.35 + 0.65 * clamp(num(rough), 0, 1)) * grip, 30, 16, dt);
     const t = 2 * Math.PI * this.time;
@@ -152,10 +160,10 @@ export class SeatBody {
     // Before the start the belts are pulled tight, once: down and back into the seat
     const slack = 1 - this.strap.step(strapped ? 1 : 0, 6, 6, dt);
     this.visor = 1 - slack;
-    this.visorWind = idle ? 0 : Math.min(1, pace * pace + 0.6 * pluck);
-    this.belts = idle ? 0 : clamp((Math.abs(x - this.lastX) + Math.abs(z - this.lastZ)) / dt / 60, 0, 1);
+    this.visorWind = Math.min(1, pace * pace + 0.6 * pluck);
+    this.belts = clamp((Math.abs(x - this.lastX) + Math.abs(z - this.lastZ)) / dt / 60, 0, 1);
     this.lastX = x; this.lastZ = z;
-    if (!idle) this.breath.step(Math.abs(side), pace, tired, dt);
+    this.breath.step(Math.abs(side), pace, tired, dt);
     const kerb = this.kerbs.step(dt), gear = this.gears.step(dt), floor = this.floor.step(dt), blow = this.blow.step(dt), way = this.thrown;
     o.x = clamp(s * (x + 1.8 * kerb * this.kerbs.side + blow * way.x + 0.35 * hum * Math.sin(11 * t + 1) + pluck * Math.sin(9 * t)), -28, 28);
     o.y = clamp(s * (5 * slack - 0.18 * Math.abs(z) - 2 * kerb - 3 * floor + blow * way.y + 0.8 * hum * (0.6 * Math.sin(11 * t) + 0.4 * Math.sin(14 * t))), -14, 14); // the belts pull down as well
