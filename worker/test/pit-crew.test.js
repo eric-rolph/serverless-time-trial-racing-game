@@ -398,6 +398,20 @@ describe("the crew between two stops", () => {
   const blank = () => ({ near: false, x: 0, z: -400, y: 0.3, yaw: 0, v: 0, lift: 0, coming: false, serving: false, released: false, unseen: false, home: true, prog: 0, corner: [0, 0, 0, 0], wheels: [0, 1, 2, 3].map(() => [0, 0, 0]) });
   const team = (side) => { const crew = new PitCrew(1, side, true); crew.room.open = true; return crew; };
   const ground = (f) => [f[9], f[11]];
+  function expectSeated(crew) {
+    // Count distinct occupants at the actual stool locations. The wheel
+    // operators' support heights vary with the floor and thigh shape.
+    const seats = new Set();
+    for (const b of crew.people.slice(0, 12)) {
+      const [x, y, z] = b.f.subarray(9, 12);
+      if (b.seatHeight ? Math.abs(y - b.seatHeight) > 0.004 : y >= 0.62) continue;
+      const place = STOOLS.find(([sx, sz]) => Math.hypot(x - crew.side * sx, z - sz) < 0.16);
+      expect(place).toBeDefined();
+      expect(seats.has(place)).toBe(false);
+      seats.add(place);
+    }
+    expect(seats.size).toBe(STOOLS.length);
+  }
 
   for (const side of [1, -1]) it(`garages on the ${side > 0 ? "left" : "right"}: sits in the garage, comes out with the wheels when it is called, and goes back`, () => {
     const crew = team(side), car = blank(); let was = null, most = 0, what = "", close = 0;
@@ -409,8 +423,7 @@ describe("the crew between two stops", () => {
       was = now;
     } };
     run(2); most = close = 0;
-    const seated = crew.people.filter((b, i) => i < 12 && b.f[10] < 0.62);
-    expect(seated).toHaveLength(STOOLS.length);
+    expectSeated(crew);
     for (const b of crew.people.slice(0, 12)) expect(b.f[9] * side).toBeGreaterThan(2.15);
     for (const q of crew.corners) { expect(q.fresh.flat).toBe(1); expect(q.cover).toMatchObject({ x: q.fresh.x, y: q.fresh.y, z: q.fresh.z }); }
     expect(crew.corners.every((q) => q.gun[10] < 0.1)).toBe(true); // the guns lie at the marks
@@ -425,7 +438,7 @@ describe("the crew between two stops", () => {
     });
 
     car.home = true; run(20);
-    expect(crew.people.filter((b, i) => i < 12 && b.f[10] < 0.62)).toHaveLength(STOOLS.length);
+    expectSeated(crew);
     expect(crew.corners.every((q) => q.fresh.flat === 1)).toBe(true);
     expect(most, what).toBeLessThan(0.12); expect(close).toBeLessThan(60); // frames in 34 seconds in which two of nineteen brush against each other
   });
