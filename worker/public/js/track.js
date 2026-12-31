@@ -1844,7 +1844,7 @@ if ( apexEffWet > 0.01 ) {
 // tangent plane. Reproject from world space between updates and fall back to
 // the sky probe beyond the flat patch. Render only when water is present.
 const WATER_REFLECTION = /* glsl */ `
-float apexWetFilm = 0.0;
+float apexWetFilm = 0.0, apexFilmAlong = 1.0;
 float apexViewNdv = clamp(abs(dot(normalize(vViewPosition), nonPerturbedNormal)), 0.0, 1.0);
 float apexWaterFresnel = 0.04 + 0.96 * pow(max(0.0, 1.0 - apexViewNdv), 3.8);
 if (apexEffWet > .01) {
@@ -1854,6 +1854,7 @@ if (apexEffWet > .01) {
   float wetFilm = apexEffWet * (1.0 - clamp(apexWakeClear * 0.72 + apexWakeTire * 0.24, 0.0, 0.92)) * (1.0 - smoothstep(0.06, 0.48, apexSpatialDry) * 0.95);
   // One calm sheet: thicker in some long wide places than in others, pressed out where the tyres run
   float filmThick = smoothstep(0.30, 0.70, texture2D(uPuddleMap, vec2(station * 0.0052, apexRoadLat * 0.034)).g * 0.7 + apexMacro.r * 0.3);
+  apexFilmAlong = 0.62 + 0.38 * filmThick;
   float film = mix(0.76, 1.08, filmThick) * (1.0 - 0.26 * (1.0 - smoothstep(0.10, 0.60, apexTire)));
   float reflWeight = clamp(wetFilm * mix((0.06 + 0.88 * waterFresnel) * film, 0.02 + 0.96 * pow(1.0 - ndv, 4.6), apexPuddle), 0.0, 0.94);
   float planarCov = 0.0;
@@ -1946,28 +1947,33 @@ if (apexEffWet > .01) {
 // flat, narrow, broken by the stones and the rings of the rain (the mirror above is too coarse to hold a lamp). Dry, the
 // polished stones of the line give a wide soft sheen, which is what makes a lit road look lit. Every streak has the colour
 // of its lamp and its width: few and broad under the heads of masts, many and narrow under the small lamps of a truss.
+vec3 apexLamps = vec3(0.0);
 if (uLampGlint[0].w > 0.003) {
-  vec3 glN = normalize(inverseTransformDirection(mix(nonPerturbedNormal, normal, 0.5 - 0.4 * apexPuddle), viewMatrix) + vec3(apexRippleSlope.x, 0.0, apexRippleSlope.y) * (0.6 - 0.4 * apexPuddle)); // rings on a pool a hand wide would only sparkle
+  vec3 glN = normalize(inverseTransformDirection(mix(nonPerturbedNormal, normal, 0.5 - 0.4 * apexPuddle), viewMatrix) + vec3(apexRippleSlope.x, 0.0, apexRippleSlope.y) * 0.10); // the rings of the rain would lie on the road as bright rings of their own
   float glLine = 1.0 - smoothstep(0.10, 0.60, apexTire); // where the tyres polish the stones
   float glRough = mix(0.30 - 0.08 * glLine, mix(0.10, 0.07, apexPuddle), apexWetFilm);
-  vec3 glSum = lampGlints(vWorldPos, glN, glRough);
+  vec3 glSum = lampGlints(vWorldPos, glN, glRough, apexWetFilm);
   // seen flat along a dry road the stones stand before each other and hide their polished tops
   glSum *= mix(mix(0.25, 1.0, smoothstep(0.0, 0.22, apexViewNdv)), 1.0, apexWetFilm);
   vec3 glLight = mix(vec3(1.0, 0.965, 0.90), vec3(1.0), apexWetFilm) * (glSum
  * (0.45 + 0.55 * apexFine.a) * mix(0.6 * (0.5 + 0.5 * glLine), 9.0 * mix(0.5, 0.7, apexPuddle), apexWetFilm));
-  outgoingLight += glLight / (1.0 + 0.5 * apexWetFilm * glLight.g);
+  apexLamps = glLight;
 }
 // The small lamps of a truss hang four metres apart, and on a wet road each of them is an upright column of light: long,
 // soft, and broken where the film on the stones is thin.
 if (apexWetFilm > 0.02 && uNightLampStrength > 0.01) {
   vec2 rowAside = normalize(vec2(vWorldPos.z - cameraPosition.z, cameraPosition.x - vWorldPos.x));
-  float rowLean = (apexFine.b - 0.5) * 0.014 + (apexMed.r - 0.5) * 0.008 + (apexMicroA.a - 0.5) * 0.006 + dot(apexRippleSlope, rowAside) * 0.35;
+  float rowLean = (apexFine.b - 0.5) * 0.014 + (apexMed.r - 0.5) * 0.008 + (apexMicroA.a - 0.5) * 0.006 + dot(apexRippleSlope, rowAside) * 0.05;
   rowLean *= min(1.0, 2.5 * max(cameraPosition.y - vWorldPos.y, 0.0) / max(distance(cameraPosition.xz, vWorldPos.xz), 0.5)); // seen flat, the film leads it only up and down
-  float rowFilm = mix(smoothstep(0.36, 0.64, 0.6 * apexFine.g + 0.4 * apexMed.b), 1.0, apexPuddle);
+  // The film breaks them where the look falls down on it. Seen flat, each thin place would lie across them as a bar: there
+  // only the long thin places show that the tyres have pressed out, which run with them
+  float rowFlat = smoothstep(0.05, 0.30, apexViewNdv);
+  float rowFilm = mix(mix(apexFilmAlong, smoothstep(0.36, 0.64, 0.6 * apexFine.g + 0.4 * apexMed.b), 0.22 + 0.78 * rowFlat), 1.0, apexPuddle);
   vec3 row = lampRowOnWet(vWorldPos, rowLean, mix(0.115, 0.060, apexPuddle))
-    * (apexWetFilm * (0.22 + 0.95 * rowFilm) * (0.45 + 0.8 * apexFine.a + 0.4 * apexMicroA.b) * mix(5.4, 7.0, apexPuddle));
-  outgoingLight += row / (1.0 + 0.95 * row.g); // many lamps on one place: white, but not a hole in the picture
+    * (apexWetFilm * (0.22 + 0.95 * rowFilm) * mix(1.05, 0.45 + 0.8 * apexFine.a + 0.4 * apexMicroA.b, 0.3 + 0.7 * rowFlat) * mix(5.4, 7.0, apexPuddle));
+  apexLamps += row;
 }
+outgoingLight = mix(outgoingLight + apexLamps, lampSheen(outgoingLight, apexLamps, 0.62), apexWetFilm); // many lamps on one place: white, but not a hole in the picture
 // Fast analytic red rear-rain-light broken puddle glint (wet) + subtle localized
 // dry-night crimson taillight grazing asphalt sheen directly 0.4..3.2 m behind diffuser (0 extra lights)
 if (uCarWakePos.y > -500.0 && abs(vWorldPos.y - uCarWakePos.y) < 3.5 && (apexEffWet > 0.01 || uHeadlightInt > 0.25)) {
@@ -2849,6 +2855,7 @@ export function* buildTrackSections(track) {
     uWetSky: WORLD_ATMO.uSkyHorizonColor,
     uLampGlint: WORLD_ATMO.uLampGlint,
     uLampGlintLook: WORLD_ATMO.uLampGlintLook,
+    uLampLens: WORLD_ATMO.uLampLens,
     uLampRow: WORLD_ATMO.uLampRow,
   };
   const mirror = { value: null }, mirrorVP = { value: new THREE.Matrix4() };

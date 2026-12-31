@@ -299,25 +299,29 @@ vec4 lampOfRow(vec2 from, vec2 to, out vec2 beside) {
  * film widens it the nearer it comes to whoever looks, no two lamps are equally bright or white, and far down the row the
  * columns run together into one soft band. at = the place on the ground, lean = how far the uneven film turns the look aside,
  * rough = how far the film scatters it up and down. Every piece of the row adds its own, so nothing ends on a ruled line.
+ * A long lens brings the lamps nearer to each other than the film spreads their light, and would show one white sheet: the
+ * columns are as narrow in its picture as in any other (uLampLens).
  */
 export const LAMP_WET_GLSL = /* glsl */ `
+uniform float uLampLens;
 vec2 rowDice(vec2 lamp) { vec3 q = fract(vec3(lamp.xyx) * 0.1031); q += dot(q, q.yzx + 33.33); return fract((q.xx + q.yz) * q.zy); }
 vec3 lampRowOnWet(vec3 at, float lean, float rough) {
   vec2 from = cameraPosition.xz, to = at.xz - from;
   float eye = max(length(to), 0.5);
   to /= eye;
-  float px = length(vec2(length(dFdx(to)), length(dFdy(to))));
   vec3 V = normalize(cameraPosition - at), sum = vec3(0.0);
-  to = normalize(to + vec2(-to.y, to.x) * lean);
-  float wide = max(0.0052 + 0.036 * V.y, 1.2 * px);
+  float lens = mix(uLampLens, sqrt(uLampLens), 0.35);
+  to = normalize(to + vec2(-to.y, to.x) * (lean * lens));
+  float wide = (0.0052 + 0.036 * V.y) * lens;
   for (int i = 0; i < ${ROW_PIECES}; i++) {
     vec4 a = uLampRow[2 * i], b = uLampRow[2 * i + 1];
     if (a.w < 0.004) continue;
     vec2 toA = a.xz - from, toB = b.xz - from, e = toB - toA;
     if (dot(toA, to) < 0.5 && dot(toB, to) < 0.5) continue;
     // how far each end of the piece lies beside the look, in widths of a column
-    float endA = (to.x * toA.y - to.y * toA.x) / (max(length(toA), 0.5) * wide), endB = (to.x * toB.y - to.y * toB.x) / (max(length(toB), 0.5) * wide);
-    if (endA * endB > 0.0 && min(abs(endA), abs(endB)) > 4.0) continue;
+    float endA = to.x * toA.y - to.y * toA.x, endB = to.x * toB.y - to.y * toB.x, aside = 81.0 * wide * wide;
+    if (endA * endB > 0.0 && endA * endA > aside * dot(toA, toA) && endB * endB > aside * dot(toB, toB)) continue;
+    endA /= max(length(toA), 0.5) * wide; endB /= max(length(toB), 0.5) * wide;
     // A piece that ends where the next begins leaves that lamp to it (its number of lamps comes with a half added)
     float whole = floor(b.w), most = b.w - whole > 0.25 ? whole : whole - 1.0, d = to.x * e.y - to.y * e.x;
     float k = endA * endB < 0.0 ? clamp((toA.x * to.y - toA.y * to.x) / (abs(d) < 1e-4 ? 1e-4 : d), 0.0, 1.0) * whole : abs(endA) < abs(endB) ? 0.0 : whole;
@@ -338,26 +342,36 @@ vec3 lampRowOnWet(vec3 at, float lean, float rough) {
     if (k1 == k0) line.y = 0.0;
     vec3 one = (line.x * (0.55 + 0.9 * dA.x)) * mix(vec3(0.90, 1.0, 0.965), vec3(1.0, 0.94, 0.85), dA.y) + (line.y * (0.55 + 0.9 * dB.x)) * mix(vec3(0.90, 1.0, 0.965), vec3(1.0, 0.94, 0.85), dB.y);
     // Closer together than a column is wide: the piece is one stretch of light with soft ends, however it bends away
-    float dense = 1.77 * whole / max(abs(endA - endB), 1e-3) * 0.5 * abs(endA / sqrt(1.0 + endA * endA) - endB / sqrt(1.0 + endB * endB));
-    one = mix(vec3(0.955, 0.97, 0.91) * (dense / (1.0 + dense)), one, smoothstep(1.8, 2.8, gap));
+    float dense = 1.77 * whole / max(abs(endA - endB), 1e-3) * 0.5 * abs(endA / sqrt(9.0 + endA * endA) - endB / sqrt(9.0 + endB * endB));
+    one = mix(vec3(0.955, 0.97, 0.91) * (0.34 * dense / (1.0 + dense)), one, smoothstep(1.8, 2.8, gap));
     float mirror = 0.045 + 0.955 * pow(1.0 - max(dot(V, H), 0.0), 5.0);
     // the light of a lamp far down the row is spread over more road, and that of a wide column too
-    sum += one * (a.w * tall * tall * mirror * beyond / (1.0 + far * far / 3000.0) * min(1.0, 0.0085 / wide + 0.25));
+    sum += one * (a.w * tall * tall * mirror * beyond / (1.0 + far * far * uLampLens / 3000.0) * min(1.0, 0.0085 * lens / wide + 0.25));
   }
   return sum;
 }
 `;
 
-/** The lamps of the masts and fences near by as light on the ground: each lies on the line to whoever looks, as broad as the ground is rough. */
+/** What a wet ground shows of the lamps, all of them together, added to the light "on" it: near white, never a burnt sheet. */
+export const LAMP_SHEEN_GLSL = /* glsl */ `
+vec3 lampSheen(vec3 on, vec3 lamps, float most) {
+  float room = max(most - max(on.g, 0.0), 0.12 * most);
+  return on + lamps * (room / (room + max(lamps.g, max(lamps.r, lamps.b))));
+}
+`;
+
+/** Needs uLampLens. The lamps of the masts and fences near by as light on the ground: each lies on the line to whoever looks, as broad as the ground is rough; wet: a narrower column (tight = 1). */
 export const LAMP_GLINT_GLSL = /* glsl */ `
 uniform vec4 uLampGlint[6];
 uniform vec4 uLampGlintLook[6];
-vec3 lampGlints(vec3 at, vec3 n, float rough) {
-  vec3 V = normalize(cameraPosition - at), sum = vec3(0.0);
+vec3 lampGlints(vec3 at, vec3 n, float rough, float tight) {
+  vec3 V = normalize(cameraPosition - at), sum = vec3(0.0), aside = normalize(vec3(V.z, 0.0, 1e-5 - V.x));
+  float narrow = mix(1.0, 1.5 / uLampLens, tight) - 1.0;
   for (int k = 0; k < 6; k++) {
     vec3 to = uLampGlint[k].xyz - at;
     float far = length(to);
     vec3 H = normalize(to / far + V);
+    H = normalize(H + aside * (dot(H - n, aside) * narrow));
     float nh = dot(n, H), a = rough * rough + 0.8 * uLampGlintLook[k].a / (far * far); // the lamp has a size of its own
     float d = a / (nh * nh * (a - 1.0) + 1.0);
     sum += uLampGlintLook[k].rgb * (uLampGlint[k].w * d * d * (0.02 + 0.98 * pow(1.0 - max(dot(V, H), 0.0), 5.0)));
@@ -373,7 +387,7 @@ vec3 lampGlints(vec3 at, vec3 n, float rough) {
 export const LAMP_WET_PARS = `#ifndef LAMP_WET
 #define LAMP_WET
 uniform float uLampSharp; // 1 on the high step, the only one that pays for this beside the road
-${LAMP_ROW_GLSL}${LAMP_WET_GLSL}${LAMP_GLINT_GLSL}
+${LAMP_ROW_GLSL}${LAMP_WET_GLSL}${LAMP_GLINT_GLSL}${LAMP_SHEEN_GLSL}
 #endif
 `;
 export const lampsOnWetPaving = (wet, share = "0.5") => /* glsl */ `
@@ -381,10 +395,11 @@ if (uLampSharp > 0.5 && ${wet} > 0.02 && uNightLampStrength > 0.01) {
   vec3 lwN = normalize(mix(vec3(0.0, 1.0, 0.0), inverseTransformDirection(normal, viewMatrix), 0.35));
   vec2 lwAt = vAtmoWorldPos.xz;
   float lwLean = (0.006 * sin(lwAt.x * 2.7 + 1.9 * sin(lwAt.y * 1.3)) + 0.004 * sin(lwAt.y * 5.1 + lwAt.x * 3.3)) * min(1.0, 2.5 * max(cameraPosition.y - vAtmoWorldPos.y, 0.0) / max(distance(cameraPosition.xz, lwAt), 0.5));
-  float lwFilm = 0.55 + 0.45 * sin(lwAt.x * 1.9 + 1.7 * sin(lwAt.y * 1.1 + 0.6)) * sin(lwAt.y * 2.3 + 1.3 * sin(lwAt.x * 0.8));
+  float lwFlat = smoothstep(0.05, 0.3, (cameraPosition.y - vAtmoWorldPos.y) / max(distance(cameraPosition, vAtmoWorldPos), 0.5)); // seen flat, patches of the film would lie across a column as bars
+  float lwFilm = 0.55 + 0.45 * lwFlat * sin(lwAt.x * 1.9 + 1.7 * sin(lwAt.y * 1.1 + 0.6)) * sin(lwAt.y * 2.3 + 1.3 * sin(lwAt.x * 0.8));
   vec3 lwRow = lampRowOnWet(vAtmoWorldPos, lwLean, 0.15) * (5.4 * lwFilm);
-  vec3 lwAll = (lwRow + lampGlints(vAtmoWorldPos, lwN, 0.13) * (3.0 * smoothstep(0.1, 0.7, uNightDarken))) * (${share} * ${wet});
-  outgoingLight += lwAll / (1.0 + 2.6 * lwAll.g); // its stones stand up out of the film: a sheen, never a mirror
+  vec3 lwAll = (lwRow + lampGlints(vAtmoWorldPos, lwN, 0.13, 1.0) * (3.0 * smoothstep(0.1, 0.7, uNightDarken))) * (${share} * ${wet});
+  outgoingLight = lampSheen(outgoingLight, lwAll, 0.42); // its stones stand up out of the film: a sheen, never a mirror
 }
 `;
 
@@ -405,6 +420,7 @@ export const WORLD_ATMO = {
   uLampCast: { value: new THREE.Vector4(0, 1, 0, 0) },
   uLampCastAt: { value: new THREE.Vector4(0, 0, 0, 1) },
   uLampSharp: { value: 0 },
+  uLampLens: { value: 1 }, // how much a long lens narrows the picture: 1 for the camera behind the car, 0.2 for a television camera far away
   uCloudCover: { value: 0.43 },
   uCloudTime: { value: 0.0 },
   uSunDir: { value: new THREE.Vector3(0.95, 0.25, 0.20).normalize() },
@@ -609,19 +625,20 @@ uniform vec4 uLampGlintLook[6];
 #endif
 ` : ""}uniform vec4 uGlowAt[${GLOWS}];
 uniform vec3 uGlowTint[${GLOWS}];
+vec4 atmoLampHere = vec4(0.0); // what atmoLamps last read, for the light that comes from one side
 vec3 atmoLamps(vec3 wp) {
   if (uNightLampStrength < 0.004) return vec3(0.0);
+  vec4 lamps = atmoLampHere = atmoLampTexel(wp);
+  float race = lamps.r * 8.0;
   // Stands and screens light what is near them in their own colour, where the race lamps are aimed away
   vec3 glow = vec3(0.0);
-  for (int i = 0; i < ${GLOWS}; i++) {
+  if (race < 2.4) for (int i = 0; i < ${GLOWS}; i++) {
     vec3 d = wp - uGlowAt[i].xyz;
     float q = 1.0 - dot(d, d) / (uGlowAt[i].w * uGlowAt[i].w);
     if (q > 0.0) glow += uGlowTint[i] * (q * q);
   }
   // Once it is dark the cameras open up for the lit road: it is the brightest thing in the picture, not a grey band.
   // Under the race lamps their white is all the eye and the camera see: the other colours show where those are aimed away
-  vec4 lamps = atmoLampTexel(wp);
-  float race = lamps.r * 8.0;
   vec3 white = mix(vec3(0.985, 0.985, 0.975), vec3(${STAND_GLOW.map((v) => v.toFixed(2)).join(", ")}), 1.0 - smoothstep(-0.6, -0.05, lamps.a));
   return (white * (race * (${LAMP_DUSK.toFixed(2)} + ${LAMP_NIGHT.toFixed(2)} * smoothstep(0.4, 1.0, uNightDarken))) + glow * (1.0 - smoothstep(0.4, 2.4, race))) * (uNightLampStrength * ${clampScale(circuitLightScale)});
 }
@@ -820,7 +837,7 @@ float atmoVogelShadowFar( sampler2D shadowMap, vec2 shadowMapSize, float shadowI
 
     // Two thirds of the lamp light come from one side, with the shadows of the moon: a floodlit car needs form
     const lampKey = needWorldPos && circuitLight && shader.fragmentShader.includes("vec3 atmoLamps(")
-      ? `\n\t\t\tdirectLight.color += atmoLamps( vAtmoWorldPos ) * ( ${LAMP_KEY.toFixed(3)} * ( 1.0 - uLampAim ) / max( uSunDir.y, 0.5 ) );` : "";
+      ? `\n\t\t\tif ( uLampAim < 0.999 ) directLight.color += atmoLamps( vAtmoWorldPos ) * ( ${LAMP_KEY.toFixed(3)} * ( 1.0 - uLampAim ) / max( uSunDir.y, 0.5 ) );` : "";
     const patchedDirBlock = `\t\t/*atmoDirLit*/
 \t\t#if UNROLLED_LOOP_INDEX == 0
 \t\t\tdirectLight.color *= mix( 1.0, 0.36, uNightDarken );${lampKey}
@@ -885,17 +902,21 @@ if ( uNightDarken > 0.001 ) {
 
   if (circuitLight && shader.fragmentShader.includes("#include <lights_fragment_end>") && !shader.fragmentShader.includes("atmoClIrr") && shader.fragmentShader.includes("vec3 atmoLamps(")) {
     // The rest comes from all the other lamps, mostly from above
+    // The tyres of car.js know themselves by their state: how far out a place lies towards the shoulder, on the tread and on the wall
+    if (shader.fragmentShader.includes("uniform float uTireTemp")) shader.fragmentShader = "#define LAMP_RUBBER smoothstep( 0.80, 0.93, abs( vMapUv.y - 0.5 ) * 2.0 )\n" + shader.fragmentShader;
+    else if (shader.fragmentShader.includes("uniform float uSweep")) shader.fragmentShader = "#define LAMP_RUBBER smoothstep( 0.90, 0.98, length( vMapUv - 0.5 ) * 2.0 )\n" + shader.fragmentShader;
     const circuitLightBlock = `#include <lights_fragment_end>
 if ( uNightLampStrength > 0.004 ) {
   vec3 atmoClIrr = atmoLamps( vAtmoWorldPos );
   float atmoClLit = smoothstep( 0.25, 2.2, atmoClIrr.g ); // 1 where lamps light this place, 0 out in the night
-  // White paint and kerbs come near white and keep their shape. Pale sand and gravel are as light as they are, and beside a
-  // dark road they would draw the eye off it: the lamps are aimed so that they do not. They are known by their colour,
+  // White paint and kerbs come near white and keep their shape. Pale sand beside a dark road would draw the eye off it: the
+  // lamps are aimed so that it does not, and under their white it is beige and no longer red. It is known by its colour,
   // between the grey of stone and the full red or yellow of paint
   float atmoClTop = max( material.diffuseColor.r, 1e-3 ), atmoClTone = ( atmoClTop - material.diffuseColor.b ) / atmoClTop;
   float atmoClSand = smoothstep( 0.12, 0.26, atmoClTone ) * ( 1.0 - smoothstep( 0.62, 0.80, atmoClTone ) ) * smoothstep( 0.10, 0.24, atmoClTop )
     * smoothstep( 0.0, 0.08, ( atmoClTop - material.diffuseColor.g ) / atmoClTop ); // grass is greener than red
-  atmoClIrr *= 1.0 - uNightDarken * max( 0.16 * smoothstep( 0.35, 0.75, dot( material.diffuseColor, vec3( 0.333 ) ) ), 0.56 * atmoClSand );
+  atmoClIrr *= 1.0 - uNightDarken * max( 0.16 * smoothstep( 0.35, 0.75, dot( material.diffuseColor, vec3( 0.333 ) ) ), 0.66 * atmoClSand * smoothstep( 0.15, 0.55, atmoClTop ) );
+  material.diffuseColor = mix( material.diffuseColor, vec3( 1.05, 1.0, 0.88 ) * dot( material.diffuseColor, vec3( 0.2126, 0.7152, 0.0722 ) ), 0.60 * atmoClSand * uNightDarken );
 
   vec3 atmoViewUp = normalize( ( viewMatrix * vec4( 0.0, 1.0, 0.0, 0.0 ) ).xyz );
   float atmoClUp = mix( 0.40, 0.18, uNightDarken ) + mix( 0.60, 0.82, uNightDarken ) * clamp( dot( geometryNormal, atmoViewUp ) * 0.5 + 0.5, 0.0, 1.0 ); // a dark road throws little back up
@@ -916,7 +937,7 @@ if ( uNightLampStrength > 0.004 ) {
   if ( uLampAim > 0.01 ) {
     // The lamps stand where they stand: the light of the strongest ones comes from their side, with the drawn
     // shadows, and what the others give comes along the row, from ahead and from behind
-    vec4 atmoWay = atmoLampTexel( vAtmoWorldPos );
+    vec4 atmoWay = atmoLampHere;
     // Between two lamps that pull alike one of them still leads: the side the drawn shadows fall from
     vec3 atmoWayW = vec3( atmoWay.g, abs( atmoWay.a ), atmoWay.b ); // below zero: the stands' own light, from above like the rest
     atmoWayW += uLampCast.xyz * ( uLampCast.w * max( 0.0, 0.6 - length( atmoWayW ) ) * step( 0.004, atmoWay.r ) );
@@ -948,6 +969,21 @@ if ( uNightLampStrength > 0.004 ) {
         vec3 atmoHalf = normalize( atmoLamp.direction + geometryViewDir );
         float atmoEdge = pow( max( dot( geometryNormal, atmoHalf ), 0.0 ), 64.0 ) * step( 0.0, dot( geometryNormal, atmoLamp.direction ) );
         reflectedLight.directSpecular += atmoLamp.color * material.specularColor * ( 1.6 * atmoEdge * smoothstep( 0.08, 0.3, max( material.specularColor.r, material.specularColor.g ) ) );
+      #endif
+
+      #ifdef LAMP_RUBBER
+        // A tyre is black but for one crisp line of light along its shoulder, where the rubber turns over from the tread to
+        // the wall, and a broad weak sheen on the tread from the lamps ahead and behind
+        #ifdef USE_MAP
+          float atmoOut = LAMP_RUBBER;
+        #else
+          float atmoOut = 0.0;
+        #endif
+        vec3 atmoAlong = normalize( ( viewMatrix * vec4( - atmoWayW.z, 0.45, atmoWayW.x, 0.0 ) ).xyz );
+        if ( dot( atmoAlong, geometryViewDir ) > 0.0 ) atmoAlong = normalize( ( viewMatrix * vec4( atmoWayW.z, 0.45, - atmoWayW.x, 0.0 ) ).xyz );
+        float atmoLine = pow( max( dot( nonPerturbedNormal, atmoHalf ), 0.0 ), 36.0 ) + 0.55 * pow( 1.0 - atmoClNdv, 3.0 ) * max( dot( nonPerturbedNormal, atmoLamp.direction ) + 0.25, 0.0 );
+        float atmoSheen = pow( max( dot( nonPerturbedNormal, normalize( atmoAlong + geometryViewDir ) ), 0.0 ), 14.0 );
+        reflectedLight.directSpecular += ( RECIPROCAL_PI * ( 0.42 * atmoLine * atmoOut + 0.028 * atmoSheen * ( 1.0 - atmoOut ) ) ) * atmoClIrr;
       #endif
 
       vec3 atmoWN = inverseTransformDirection( geometryNormal, viewMatrix );
@@ -1853,6 +1889,18 @@ class PaintProbe {
 }
 
 let _lamps = null; // what _buildPoles found, for lampsNear()
+let _lampCells = new Map(); // and which of them reach a square of LAMP_CELL metres: a street has a thousand, and every car asks for its own in every picture
+const LAMP_CELL = 32, NO_LAMPS = [], lampCell = (x, z) => (Math.floor(x / LAMP_CELL) + 4096) * 8192 + Math.floor(z / LAMP_CELL) + 4096;
+function knowLamps(lamps) {
+  _lamps = lamps;
+  _lampCells = new Map();
+  for (const s of lamps ?? []) {
+    for (let x = Math.floor((s.pos.x - s.reach) / LAMP_CELL); x <= (s.pos.x + s.reach) / LAMP_CELL; x++) for (let z = Math.floor((s.pos.z - s.reach) / LAMP_CELL); z <= (s.pos.z + s.reach) / LAMP_CELL; z++) {
+      const key = lampCell(x * LAMP_CELL, z * LAMP_CELL), list = _lampCells.get(key);
+      if (list) list.push(s); else _lampCells.set(key, [s]);
+    }
+  }
+}
 const _most = new Float64Array(8), _whose = new Array(8).fill(null);
 
 /**
@@ -1866,11 +1914,14 @@ export function lampsNear(x, y, z, out) {
   const n = out.length;
   let sum = 0, own = 0;
   _most.fill(0); _whose.fill(null);
-  for (let i = 0; i < _lamps.length; i++) {
-    const s = _lamps[i], ox = x - s.pos.x, oz = z - s.pos.z, h2 = ox * ox + oz * oz, r2 = s.reach * s.reach;
+  const near = _lampCells.get(lampCell(x, z)) ?? NO_LAMPS;
+  for (let i = 0; i < near.length; i++) {
+    const s = near[i], ox = x - s.pos.x, oz = z - s.pos.z, h2 = ox * ox + oz * oz, r2 = s.reach * s.reach;
     if (h2 >= r2 || s.level <= 0) continue;
-    const e = lampOnGround(s, ox, oz, h2, r2);
+    let e = lampOnGround(s, ox, oz, h2, r2);
     sum += e;
+    // A lamp overhead only darkens the ground below the car. Those further up and down the road draw the outlines one can read
+    if (!s.row) e *= 0.35 + Math.min(1.6, Math.sqrt(h2) / Math.max(2, s.pos.y - y));
     let k = n + 1;
     while (k > 0 && e > _most[k - 1]) k--;
     if (k > n) continue;
@@ -1881,15 +1932,15 @@ export function lampsNear(x, y, z, out) {
   for (let k = 0; k < n; k++) own += Math.max(0, _most[k] - next);
   // Under a row of many small lamps no single one has a share worth a shadow: the nearest few stand for all of them, and
   // the car throws a fan of soft shadows that begins at its tyres
-  const all = Math.max(own, sum * 0.35);
+  const all = Math.max(own, sum * 0.35), top = Math.max(_most[0] - next, 1e-6);
   for (let k = 0; k < n; k++) {
     const s = _whose[k], e = _most[k];
     if (!s) break;
     const ox = x - s.pos.x, oz = z - s.pos.z, far = Math.hypot(ox, oz), run = Math.min(1.9, far / Math.max(2, s.pos.y - y)) / Math.max(far, 0.01);
     // Photographs show two to four faint outlines under masts, the second hardly weaker than the first. The lamps of a row
     // are one long lamp: what it throws is faint and has no edge (y: how soft)
-    const share = Math.max(0, e - next) / (s.row ? all : sum);
-    out[k].set(ox * run, s.row ? 1 : 0, oz * run, strength * (s.row ? 0.55 * share : 0.42 * (1 - Math.exp(-5 * share))));
+    const share = Math.max(0, e - next) / (s.row ? all : top);
+    out[k].set(ox * run, s.row ? 1 : 0, oz * run, strength * (s.row ? 0.55 * share : 0.40 * Math.min(1, sum / 1.2) * Math.pow(share, 0.6)));
   }
   return out;
 }
@@ -1930,8 +1981,9 @@ export function lampWayAt(x, z, out) {
   out.set(0, 0, 0);
   if (!_lamps) return 0;
   let sum = 0, row = 0;
-  for (let i = 0; i < _lamps.length; i++) {
-    const s = _lamps[i], ox = x - s.pos.x, oz = z - s.pos.z, h2 = ox * ox + oz * oz, r2 = s.reach * s.reach;
+  const near = _lampCells.get(lampCell(x, z)) ?? NO_LAMPS;
+  for (let i = 0; i < near.length; i++) {
+    const s = near[i], ox = x - s.pos.x, oz = z - s.pos.z, h2 = ox * ox + oz * oz, r2 = s.reach * s.reach;
     if (h2 >= r2 || s.level <= 0) continue;
     const e = lampOnGround(s, ox, oz, h2, r2), w = e * e / Math.sqrt(h2 + s.rise * s.rise);
     sum += e;
@@ -2142,7 +2194,7 @@ export class Lighting {
     this._activeEnvId = -1;
     this._poleLampPos = [];
     this._rowPieces = [];
-    _lamps = null;
+    knowLamps(null);
     this._poleLights = [];
     this._circuitLightMap = null;
     WORLD_ATMO.uCircuitLightMap.value = getFallbackCircuitLightMap();
@@ -2722,26 +2774,26 @@ export class Lighting {
           // The small open lamps of a truss or a fence burn white from every side but straight behind: a string of beads.
           // The bead is drawn just in front of its housing
           float small = 1.0 - smoothstep(.3, .7, size);
-          // Each is aimed at its own piece of road: one looks into the lens and burns, the next looks past it and is a dull disc
-          vec3 aim = normalize(mat3(modelViewMatrix) * (normalize(mat3(instanceMatrix) * panelNormal) + instanceMatrix[0].xyz / size * (fract(dot(instanceMatrix[3].xz, vec2(.618, .414))) - .5) * 2.4));
+          // Each is aimed at its own piece of road: a degree or two apart, so that neighbours shine nearly alike
+          vec3 aim = normalize(mat3(modelViewMatrix) * (normalize(mat3(instanceMatrix) * panelNormal) + instanceMatrix[0].xyz / size * (fract(dot(instanceMatrix[3].xz, vec2(.618, .414))) - .5) * .08));
           float into = max(dot(aim, normalize(-p.xyz)), 0.);
-          vBead = small * smoothstep(-.3, .06, facing) * (.07 + 2.1 * into * into);
+          vBead = small * smoothstep(-.3, .06, facing) * (.36 + 1.8 * into * into);
           // One lamp keeps its light to itself: where a long lens or a look along the row brings them close, each halo and
           // each bead takes the half way to the next one at most, or the string becomes a glowing tube
           vec4 q = modelViewMatrix * (instanceMatrix * vec4(0.,0.,0.,1.) + vec4(instanceMatrix[0].xyz * (every / size), 0.));
           float room = q.z < -1. ? length(q.xy / q.z - p.xy / p.z) * -p.z * .5 / (8. * size * wide) : 1.;
-          vRoom = mix(vec2(1.), clamp(vec2(room / .42, room / .13), vec2(.06, .3), vec2(1.)), small);
+          vRoom = mix(vec2(1.), clamp(vec2(room / .42, room / .13), vec2(.06, .15), vec2(1.)), small);
           vShine.w = mix(vShine.w, 1.5 * smoothstep(.55, .9, into) * sqrt(vRoom.x), small);
           vShine.y = max(vShine.y, .10); // from behind only the air round the housing shines
           // In the rain and under low cloud the air glows wide and dim round every small lamp: a string of them is a band of light
-          vBead *= mix(vRoom.y, 0., mirrored); // the road draws the columns of light below them itself, a coarse picture of them would only sparkle
+          vBead *= vRoom.y;
           // where the row runs away from a long lens its lamps stand before each other
           vHaze = small * moist;
           float spread = 1. + 1.6 * vHaze * sharp * smoothstep(8., 30., -p.z);
           vShine.z *= spread;
           p.xyz *= 1.0 - small * min(.6 / max(-p.z, 1.), .3);
           p.xy += position.xy * (size * wide * spread);
-          gl_Position = projectionMatrix * p;
+          gl_Position = small * mirrored > .5 ? vec4(2., 2., 2., 1.) : projectionMatrix * p; // the wet road draws the small lamps itself: in its mirror picture each would be one more loose spot
         }`,
       fragmentShader: /* glsl */ `
         uniform float strength;
@@ -2763,7 +2815,7 @@ export class Lighting {
           // The lamp itself: small and hard when the air is clear
           float core = exp(-dot(real,real) * mix(130., 52., moist)) * .8 * vShine.x;
           // A bead is as large as the lamp is, or as small as a picture can hold without flicker, and has an edge
-          float bead = dot(vUV, vUV) / pow(max(.075 / vShine.z, (1. + .5 * min(vBead, 1.)) * fwidth(vUV.x)), 2.);
+          float bead = dot(vUV, vUV) / pow(max(min(.075, .09 * vRoom.y) / vShine.z, 1.3 * fwidth(vUV.x)), 2.); // never wider than its place beside the next one
           core += (exp(-bead * bead) * 9. + exp(-bead * .16) * .22) * vBead;
           float damp = max(0., 1. - length(vUV));
           air += damp * damp * damp * .055 * vHaze * mix(.15, 1., vRoom.x);
@@ -2925,7 +2977,7 @@ export class Lighting {
       v.set(g?.x ?? 0, g?.y ?? -999, g?.z ?? 0, g?.reach ?? 1);
       WORLD_ATMO.uGlowTint.value[i].fromArray(g ? g.tint : [0, 0, 0]).multiplyScalar(g?.power ?? 0);
     });
-    _lamps = this._poleLampPos;
+    knowLamps(this._poleLampPos);
     const bakedMap = bakeCircuitLightMap(this._poleLampPos.concat(strips), track, faces.userData.fence);
     this._relightMap = bakedMap.relight ?? null;
     // Every lamp has its own brightness (1 lit, 0 dead) on the panels: a falling mast flickers and dies there
@@ -2993,10 +3045,11 @@ export class Lighting {
     top.fill(0); who.fill(null);
     const row = WORLD_ATMO.uLampRow.value;
     for (let k = 0; k < ROW_PIECES; k++) row[2 * k].w = 0;
+    if (cam) WORLD_ATMO.uLampLens.value = THREE.MathUtils.clamp(2 / cam.projectionMatrix.elements[5], 0.12, 1);
     // A lamp that burns by day in the rain is no more than a speck beside the grey sky: water and lacquer show the sky then
     const dark = brightness * THREE.MathUtils.smoothstep(WORLD_ATMO.uNightDarken.value, 0.1, 0.7);
     if (brightness > 0.02 && this._qualityTier < 2) {
-      let fx = p.x, fz = p.z;
+      let fx = p.x, fz = p.z, rx = fx, rz = fz; // the place for single lamps, and the one for the row
       if (cam) {
         let x = p.x - cam.position.x, z = p.z - cam.position.z, far = Math.hypot(x, z);
         const e = cam.matrixWorld.elements, ahead = Math.hypot(e[8], e[10]) || 1;
@@ -3004,22 +3057,33 @@ export class Lighting {
         if (far > 45 && -(x * e[8] + z * e[10]) < 0.9 * far * ahead) { fx = cam.position.x; fz = cam.position.z; far = 0; }
         if (far < 3) { x = -e[8]; z = -e[10]; far = ahead; }
         fx += x / far * 22; fz += z / far * 22;
+        // What lies on the road between a far camera and the car comes from the lamps between them
+        const on = Math.min(far + 22, 80);
+        rx = cam.position.x + x / far * on; rz = cam.position.z + z / far * on;
       }
       const pieces = this._rowPieces ?? [];
       if (pieces.length) {
         // the nearest pieces, each with a strength that has run out before another takes its place
         const nearest = this._rowNear ??= [];
         nearest.length = 0;
+        // The road shows a lamp straight below where the camera sees it, so those in its view come first, and a long lens sees them further away
+        const e = cam?.matrixWorld.elements, fl = e ? Math.hypot(e[8], e[10]) || 1 : 1, ax = e ? -e[8] / fl : 0, az = e ? -e[10] / fl : 0;
+        const wide = cam ? Math.atan(1 / cam.projectionMatrix.elements[0]) : Math.PI, reach = ROW_FAR / Math.sqrt(cam ? WORLD_ATMO.uLampLens.value : 1);
         for (const q of pieces) {
-          q.d = Math.hypot(q.x - fx, q.z - fz);
-          if (q.d > ROW_FAR) continue;
+          q.d = Math.hypot(q.x - rx, q.z - rz);
+          if (q.d > reach) continue;
+          if (cam) {
+            const x = q.x - cam.position.x, z = q.z - cam.position.z, off = Math.acos(THREE.MathUtils.clamp((x * ax + z * az) / (Math.hypot(x, z) || 1), -1, 1)) - wide;
+            q.d *= 1 + 1.4 * THREE.MathUtils.smoothstep(off, 0.1, 0.7);
+            if (q.d > reach) continue;
+          }
           let k = nearest.length;
           while (k > 0 && nearest[k - 1].d > q.d) k--;
           if (k > ROW_PIECES) continue;
           nearest.splice(k, 0, q);
           if (nearest.length > ROW_PIECES + 1) nearest.length = ROW_PIECES + 1;
         }
-        const last = nearest[ROW_PIECES]?.d ?? ROW_FAR;
+        const last = nearest[ROW_PIECES]?.d ?? reach;
         for (let k = 0; k < Math.min(ROW_PIECES, nearest.length); k++) {
           const q = nearest[k], lit = (q.a.level + q.b.level) / 2;
           row[2 * k].set(q.a.pos.x, q.a.pos.y, q.a.pos.z, dark * lit * (1 - THREE.MathUtils.smoothstep(q.d, last * 0.72, last)));

@@ -265,6 +265,8 @@ export function buildTruss(lamps, steel, lampMaterial, merge) {
   for (const mesh of [poles, panes, pylons]) {
     mesh.instanceMatrix.needsUpdate = true;
     mesh.computeBoundingSphere();
+    // A thousand pieces of thin steel for a small blurred picture, twice in every frame. Wet road and lacquer draw the lamps themselves (uLampRow)
+    mesh.userData.skipProbe = true;
   }
   poles.castShadow = pylons.castShadow = false; // thin steel ten metres up: its shadow is lost in the light of the next lamp
   poles.receiveShadow = pylons.receiveShadow = true;
