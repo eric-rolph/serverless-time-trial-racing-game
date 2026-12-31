@@ -6,13 +6,13 @@ import * as F from "../public/js/crew-figures.js";
 import { Feet, beyond } from "../../tools/gait_check.mjs";
 
 const ground = () => 0;
-function pickup(seed, angle, aisle, hz, check) {
+function pickup(seed, angle, aisle, hz, check, pass = 0, surface = ground) {
   const c = Math.cos(angle), s = Math.sin(angle);
   const stand = { base: [0, 0, 0], right: [c, 0, -s], fwdOut: [s, 0, c],
     L: 54, tiers: 9, aisleXs: [aisle], isMain: true };
   const cl = new CrowdLife({
     scene: new THREE.Scene(), THREE, seed, applyWorldAtmosphere: null,
-    ambience: { userData: { sampleGroundHeight: ground, crowdStands: [stand] } },
+    ambience: { userData: { sampleGroundHeight: surface, crowdStands: [stand] } },
     layout: null, track: null,
   });
   cl.externalCamps = cl.externalRescue = true;
@@ -28,7 +28,16 @@ function pickup(seed, angle, aisle, hz, check) {
     const type = CROWD_LIFE_LIMITS.vignettes.indexOf("beachball");
     const v = cl._vigs.find(v => v.active && v.type === type);
     const ball = cl._props[v.p[0]];
+    let crossing;
     for (let i = 0; i < hz * 30; i++) {
+      if (pass && v.phase >= 2) {
+        const guard = cl._actors[v.f[12]];
+        if (guard.moveLen - guard.moveD < 2.5 || v.phase === 3) {
+          crossing ??= i;
+          ctx.carPos.set(pass * 35 * ((i - crossing) / hz - 2.1), 0, -16);
+          ctx.carSpeed = 35;
+        }
+      }
       cl.update(1 / hz, ctx);
       if (v.phase !== 3 || v.t + 1 / hz <= .8) continue;
       const a = cl._actors[v.f[12]];
@@ -87,3 +96,40 @@ it("a new route and a recycled actor both discard a turn in progress", () => {
     assert.equal(a.vergeTurn, 0);
   });
 });
+
+const bank = (x, z) => .05 * x - .035 * z;
+for (const [seed, angle, hz, pass, surface] of [
+  [137, 0, 24, 0, ground], [39, 0, 120, -1, ground], [43, .37, 60, 0, bank],
+]) {
+  it(`cups the ball before the lift and keeps its stripes in place at ${hz} Hz`, () => {
+    pickup(seed, angle, 0, hz, (cl, ctx, a, ball) => {
+      const matrix = cl._propArr[ball.kind].subarray(ball.idx * 16, ball.idx * 16 + 16);
+      const hand = off => a.fr.slice(off + 9, off + 12);
+      const distance = (p, q) => Math.hypot(p[0] - q[0], p[1] - q[1], p[2] - q[2]);
+      const before = matrix.slice(), left = hand(48), right = hand(60);
+      const dx = ball.x - a.x, dz = ball.z - a.z;
+      assert.equal(ball.owner, -1);
+      if (pass) assert(a.gazeCar && a.gazeT > 0);
+      assert(Math.sin(a.yaw) * dx + Math.cos(a.yaw) * dz > .65);
+      assert(Math.abs(Math.cos(a.yaw) * dx - Math.sin(a.yaw) * dz) < .005);
+      for (let k = 0; k <= hz; k++) {
+        if (k) {
+          if (pass) ctx.carPos.x += pass * 35 / hz;
+          cl.update(1 / hz, ctx);
+          assert.equal(ball.owner, a.i);
+          assert(!beyond(a.fin));
+          if (k === 1) {
+            assert(distance(before.subarray(12), matrix.subarray(12)) < .015);
+            for (let j = 0; j < 12; j++) assert(Math.abs(matrix[j] - before[j]) < .02);
+            assert(Math.max(distance(left, hand(48)), distance(right, hand(60))) < .016);
+          }
+        }
+        assert(ball.y >= surface(ball.x, ball.z) + .2099);
+        for (const palm of [hand(48), hand(60)]) {
+          const r = distance(matrix.subarray(12), palm);
+          assert(r > .23 && r < .29, `palm centre ${r} m from ball`);
+        }
+      }
+    }, pass, surface);
+  });
+}

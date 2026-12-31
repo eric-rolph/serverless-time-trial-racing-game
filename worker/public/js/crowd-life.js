@@ -733,6 +733,62 @@ function cameraHand(a, palms, c, side, grip, pad) {
   palms[(a.mi * 2 + k) * 4 + 2] = k ? .71 : grip.curl;
 }
 
+// The ball is light and wide. Bring both palms down on either side
+// and take it up with the chest, keeping the stance solver's shoulders.
+const BALL_REACH = .73, BALL_RADIUS = .21;
+const beachShoulder = new Float64Array(3), beachWrist = new Float64Array(12);
+function cradleBall(life, a, b, hold) {
+  if (hold <= 0) return;
+  const f = a.fr, P = a.fin, h = a.scale, root = beachShoulder, palm = life._palm.array;
+  const t = a.vergeTurn ? a.routeD / a.speed : 0;
+  const direction = a.yaw + P[SY] * smooth01(t / .4);
+  const s = Math.sin(direction), c = Math.cos(direction);
+  if (a.vergeTurn) {
+    const rise = smooth01((t - .035) / .53), load = smooth01(t / .19);
+    const reach = mix(.33, .405, rise) * h;
+    const down = mix(.44, .26, rise) * h;
+    b.x = mix(a.x + BALL_REACH * h * s, f[33] + SH_Y * f[27] + reach * s, load);
+    b.y = mix(b.floorY, f[34] + SH_Y * f[28] - down, load);
+    b.z = mix(a.z + BALL_REACH * h * c, f[35] + SH_Y * f[29] + reach * c, load);
+    // The first few centimetres of lift may still be over rising grass.
+    if (t < .34) b.y = Math.max(b.y, life._ground(b.x, b.z, a.y) + BALL_RADIUS);
+  }
+  // Leave room for the knees on the way down. The hands touch
+  // opposite sides of the 42 cm ball, with the cuffs farther out.
+  const span = BALL_RADIUS + (.0535 + (.11 + .18 * hold) * (1 - hold)) * h;
+  for (let side = 1; side >= -1; side -= 2) {
+    const i = side > 0 ? LR : RR, j = side > 0 ? LT : RT;
+    const raise = P[i], spread = P[i + 1], bend = P[i + 2], twist = P[j];
+    shoulderAt(P, side, 0, 0, 0, a.yaw, h, root);
+    for (let k = 0; k < 3; k++)
+      root[k] = f[F_TORSO + 9 + k] + side * SH_X * f[F_TORSO + k] + SH_Y * f[F_TORSO + 3 + k] - root[k];
+    const tx = b.x + side * c * span, tz = b.z - side * s * span;
+    let x = tx, y = b.y, z = tz, roll = 0, tilt = 0;
+    // Recompute the reach after turning the palm at the cuff.
+    const w = beachWrist;
+    for (let k = 0; k < 2; k++) {
+      armTo(P, side, root[0], root[1], root[2], a.yaw, h, x, y, z, .46);
+      wristFrame(a, P, side, flatWrist, w);
+      roll = Math.atan2(s * w[8] - c * w[6], c * w[0] - s * w[2]);
+      tilt = Math.asin(clamp((c * w[3] - s * w[5]) / h, -.72, .72));
+      if (k) break;
+      const r = .05 * Math.tan(.5 * tilt), co = Math.cos(roll), sn = Math.sin(roll);
+      x = tx - r * (h * c + w[0] * co - w[6] * sn);
+      y = b.y - r * (w[1] * co - w[7] * sn);
+      z = tz - r * (-h * s + w[2] * co - w[8] * sn);
+    }
+    const at = side > 0 ? 0 : 2, hand = side > 0 ? a.leftHand : a.rightHand;
+    a.cupWrist[at] = roll * hold;
+    a.cupWrist[at + 1] = tilt * hold;
+    a.cupWrist[4] |= 1 << (at / 2);
+    const iPalm = a.mi * 8 + at * 2;
+    palm[iPalm + 2] = mix(palm[iPalm + 2], .31, hold);
+    hand[2] = mix(hand[2], .19, hold);
+    P[i] = mix(raise, P[i], hold); P[i + 1] = mix(spread, P[i + 1], hold);
+    P[i + 2] = mix(bend, P[i + 2], hold); P[j] = mix(twist, P[j], hold);
+  }
+}
+
 class Prop {
   constructor(kind, idx) {
     this.kind = kind;
@@ -6867,11 +6923,21 @@ export class CrowdLife {
     }
     const s = v.f[12] >= 0 ? this._actors[v.f[12] | 0] : null;
     if (!s || !s.active || s.vig !== v.i) return v.t > 4;
-    // Let the pickup lead the gaze as the head passes over the ball.
+    // Leave the reserved foot mark in place. After bouncing, the ball
+    // rolls to a stop in front of the approaching steward on either verge.
+    if (v.phase === 2 && v.t - dt < 1 && s.moveLen > 3 && !s.dodge && !s.panicStage && !s.taken) {
+      const w = 1 - Math.max(0, 1 - v.t) ** 2, step = BALL_REACH * s.scale / s.moveLen;
+      const x = mix(v.f[3], s.tx + step * (s.tx - s.sx), w);
+      const z = mix(v.f[5], s.tz + step * (s.tz - s.sz), w);
+      ball.rx += (z - ball.z) / BALL_RADIUS; ball.rz -= (x - ball.x) / BALL_RADIUS;
+      ball.x = x; ball.z = z; ball.y = this._ground(x, z, s.y) + BALL_RADIUS;
+    }
+    // Let the pickup lead the gaze as he bends over the ball.
     if (v.phase === 2 && s.lookMode === L_PROP && !s.dodge && !s.panicStage &&
         !s.taken && s.moveLen - s.moveD < .85) s.lookMode = L_NONE;
     if (v.phase === 2 && !s.moving) { this._setAct(s, A_PICKUP); v.phase = 3; v.t = 0; }
     if (v.phase === 3 && v.t > 0.8) {
+      ball.floorY = ball.y;
       this._attachProp(bi, s.i, AT_HAND_R);
       this._setAct(s, A_IDLE);
       s.lookMode = L_NONE;
@@ -8017,6 +8083,11 @@ export class CrowdLife {
   _gazeAt(a, out) {
     if (a.gazeCar) {
       if (!a.gazeCar.on) { a.gazeT = 0; return false; }
+      // Watch the landing through the last step and the lift. A look at
+      // a passing car can otherwise turn the hips away from both palms.
+      if (a.role === R_SECURITY && !a.dodge && !a.panicStage && !a.taken &&
+          (a.vergeTurn ? a.routeD < .9 * a.speed :
+            a.moveLen - a.moveD < 1.4 && this._vigs[a.vig]?.type === V_BEACHBALL)) return false;
       const lead = a.camera ? .18 : .12;
       out.set(a.gazeCar.x + a.gazeCar.vx * lead, a.gazeCar.y + 0.5, a.gazeCar.z + a.gazeCar.vz * lead);
     } else out.set(a.gazeX, a.gazeY, a.gazeZ);
@@ -8771,6 +8842,20 @@ export class CrowdLife {
       tg[SR] = .09 * lead * shift; tg[SY] = -.15 * lead * shift;
       freeArms = false;
     }
+    const cradling = a.role === R_SECURITY && !a.dodge && !a.panicStage && !a.taken &&
+      (a.vergeTurn || act === A_PICKUP && this._vigs[a.vig]?.type === V_BEACHBALL);
+    if (cradling) {
+      // Crouch over planted heels, then rise as the return turn starts.
+      const down = a.vergeTurn ? 1 - smooth01(a.routeD / (.38 * a.speed)) : smooth01(a.actT / .32);
+      if (down > 0) {
+        tg[HL] = tg[HR] = mix(.03, 1.01, down); tg[KL] = tg[KR] = mix(.06, 2.1, down);
+        tg[SB] = 1.31 * down; tg[HP] = .26 * down;
+        legsSet = true;
+      }
+      tg[LR] = tg[RR] = .98 * down; tg[LE] = tg[RE] = .36;
+      tg[LA] = tg[RA] = .25;
+      freeArms = false;
+    }
     a.gait = TAU * G.ph + Math.PI / 2;
     if (G.walk > 0.01 && a.attachTo < 0 && !a.set) {
       // as real people do it, each in his own way (human-gait.js)
@@ -8883,6 +8968,11 @@ export class CrowdLife {
       const dy = this._v3.y - (seen ? fr[F_HEAD + 10] + (crew ? 0.15 : 0.10) * a.scale : a.y + (crew ? 1.59 : 1.55) * a.scale);
       let rel = wrapPi(Math.atan2(dx, dz) - a.yaw);
       if (Math.abs(rel) > 2.2 && rel * a.pose[HY] < 0) rel = Math.sign(a.pose[HY]) * Math.abs(rel); // behind them: over the shoulder they look over already
+      if (cradling && a.vergeTurn && gaze && a.gazeCar) {
+        // Once upright, glance along the verge without whipping back
+        // to follow a car that has already gone by.
+        rel = clamp(rel, -.75, .75) * smooth01((a.routeD / a.speed - .9) / .4);
+      }
       const sy = own ? 0 : camera ? clamp(rel * .72, -.79, .79) : clamp(rel * 0.35, -0.6, 0.6); // hands at work stay at work: only the head turns
       tg[SY] += sy;
       // A hand on the radio or an arm extended towards the car can
@@ -9045,6 +9135,12 @@ export class CrowdLife {
       const focus = smooth01(a.sip * 1.7);
       tg[HY] *= 1 - focus; tg[SY] *= 1 - focus;
       tg[HP] = mix(tg[HP], 0.15, focus);
+    }
+
+    if (cradling) {
+      // Breathing comes back on the way up. Filter its first movement,
+      // too, so it cannot jerk the elbows of the almost straight arms.
+      for (let c = SB; c <= HP; c++) { tg[c] += osc[c]; osc[c] = 0; }
     }
 
     // Ease base pose toward targets, then add oscillators
@@ -9286,6 +9382,8 @@ export class CrowdLife {
       if (handle.attach === AT_BOTH) l = r;
     }
     if (a.propL >= 0) l = this._props[a.propL].kind === P_TRAY ? HANDS.PALM : HANDS.GRIP;
+    if (a.role === R_SECURITY && !a.dodge && !a.panicStage && !a.taken &&
+        (a.vergeTurn || act === A_PICKUP && this._vigs[a.vig]?.type === V_BEACHBALL)) l = r = HANDS.TUCK;
     const exchange = this._vigs[a.vig];
     if (exchange?.response?.take && a.i === exchange.a[1]) r = HANDS.GRIP;
     if (a.sale && !a.panicStage && !a.dodge) r = a.sale.grip(a);
@@ -9614,6 +9712,11 @@ export class CrowdLife {
           carrySnack(a, F_TORSO, F_HEAD, right);
         }
         const scene = this._vigs[a.vig];
+        if (a.role === R_SECURITY) {
+          if (a.vergeTurn && right?.kind === P_BALL) cradleBall(this, a, right, 1);
+          else if (scene?.type === V_BEACHBALL && scene.phase === 3 && a.act === A_PICKUP)
+            cradleBall(this, a, this._props[scene.p[0]], smooth01((scene.t - .08) / .52));
+        }
         if (scene?.response && scene.phase >= 2 && a.role === R_FAN) reactionPose(scene, a);
         if (scene?.type === V_PIT_HIGHFIVE && scene.phase === 1 && a.act === A_HIGHFIVE && !a.react)
           meetPalms(a, this._A(scene, scene.a[0] === a.i ? 1 : 0), scene.t, scene.f[5]);
@@ -9672,6 +9775,18 @@ export class CrowdLife {
       fWrite(tmp, 0, this._bodyArr[M_FARM], (i * 2 + side) * 16);
       fTrans(tmp, 0, 0, -FARM, 0);
       fCopy(fr, side === 0 ? F_HANDL : F_HANDR, tmp, 0);
+    }
+    if (a.role === R_SECURITY && a.cupWrist[4] === 3 && (a.vergeTurn || a.act === A_PICKUP)) {
+      const palm = this._palm.array, j = a.mi * 8;
+      const w = a.vergeTurn ? 1 : smooth01((a.actT - .08) / .52);
+      // The simple hands mirror the bend. The detailed fingertips have
+      // different lengths and need a few degrees of extra wrist pitch.
+      palm[j] = mix(a.leftHand[0], palm[j], w); palm[j + 4] = mix(a.rightHand[0], palm[j + 4], w);
+      palm[j + 1] = mix(a.leftHand[1], a.cupWrist[1] - .281, w);
+      palm[j + 5] = mix(a.rightHand[1], -a.cupWrist[3] - .281, w);
+      const b = a.skinBody;
+      const pad = (b === 3 ? -.114 : b === 4 ? -.05 : b === 5 ? -.02 : b === 6 ? -.06 : -.03) + .15 * a.skinGirth;
+      a.cupWrist[1] += pad * w; a.cupWrist[3] -= pad * w;
     }
     if (a.ride && a.act === A_CARRY_KID && !a.panicStage && !a.dodge && !a.taken) {
       // Detailed wrists use signed angles. The simple palms mirror them
@@ -9898,7 +10013,17 @@ export class CrowdLife {
       case P_TRAY: oy = 1.08; oz = 0.36; break;
       case P_LAPTOP: oy = 1.02; oz = 0.3; break;
       case P_TYRE: oy = p.y0 || 0.14; oz = 0.85; break;
-      case P_BALL: oy = -0.06; oz = 0.12; upright = true; break;
+      case P_BALL:
+        if (a.vergeTurn && !a.dodge && !a.panicStage && !a.taken) {
+          // Keep the last stripe orientation and turn it with the hands.
+          fInit(tmp, 0, 1, p.x, p.y, p.z);
+          const start = Math.atan2(a.tx - a.sx, a.tz - a.sz) - a.vergeTurn;
+          fRotY(tmp, 0, a.yaw - start + a.fin[SY] * smooth01(a.routeD / (.4 * a.speed)));
+          fRotX(tmp, 0, p.rx); fRotY(tmp, 0, p.ry); fRotZ(tmp, 0, p.rz);
+          fWrite(tmp, 0, arr, o);
+          return;
+        }
+        oy = -0.06; oz = 0.12; upright = true; break;
       case P_FLAG: oy = -0.03; this._setKit(p, a.time * 5.5, a.act === A_FLAG ? 1 : 0.12, 0); break;
       case P_KIT:
         if (p.attach === AT_BOTH) { this._writeBoth(p, a, arr, o); return; }
