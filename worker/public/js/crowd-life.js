@@ -297,6 +297,13 @@ function clamp(v, lo, hi) {
 function mix(a, b, t) {
   return a + (b - a) * t;
 }
+// Distance covered while the fraction of missing speed falls from
+// weight to zero with a smoothstep. Both endpoint accelerations vanish.
+function easeStep(d, ramp, weight) {
+  const t = d / ramp;
+  return d * (1 - weight + weight * t * t * (1 - .5 * t));
+}
+
 function smooth01(t) {
   const c = t < 0 ? 0 : t > 1 ? 1 : t;
   return c * c * (3 - 2 * c);
@@ -323,6 +330,11 @@ class Actor {
     this.panicStage = 0; this.panicT = 0; this.panicX = 0; this.panicZ = 0;
     this.fleeAge = 0; this.fleeSpeed = 0; this.fleePush = 0; this.fleeCheck = 0; this.fleeLook = 0;
     this.moving = false; this.speed = 1.3;
+    this.routeD = this.turnAhead = this.strideSpeed = 0;
+    this.depart = this.arrive = 1;
+    this.previousBend = this.bend = 0;
+    this.exitX = this.exitZ = this.entryX = this.entryZ = 0;
+    this.entryR = this.exitR = 0;
     this.sx = 0; this.sy = 0; this.sz = 0; this.tx = 0; this.ty = 0; this.tz = 0; this.moveLen = 0; this.moveD = 0;
     this.path = new Float32Array(MAX_PATH * 3); this.pathN = 0; this.pathI = 0;
     this.gait = 0;
@@ -3086,6 +3098,15 @@ export class CrowdLife {
   }
 
   _spawn(role, x, y, z, yaw, v) {
+    // A released group may still be visible at its exit after
+    // the original spot has opened up for another scene. Reserve
+    // those feet too, without separating actors in the same scene.
+    if (v?.anchor && v.stand < 0) {
+      for (const b of this._actors) {
+        if (!b.active || !b.leaving || b.attachTo >= 0 || b.vig === v.i) continue;
+        if (Math.abs(b.y - y) < .5 && (b.x - x) ** 2 + (b.z - z) ** 2 < .20) return -1;
+      }
+    }
     const a = this._idle(0, MAX_CROWD);
     return a ? this._enter(a, role, x, y, z, yaw, v) : -1;
   }
@@ -3117,6 +3138,7 @@ export class CrowdLife {
     a.panicStage = 0; a.panicT = 0;
     a.hazard = null;
     a.moving = false; a.pathN = 0; a.pathI = 0; a.speed = 1.3;
+    a.routeD = a.turnAhead = 0;
     a.leaving = false; a.leaveT = 0; a.leaveWait = 0; a.exiting = false;
     a.attachTo = -1;
     a.stand = v ? v.stand : -1; // anyone cast into a stand scene stands on its tiers
@@ -3326,6 +3348,7 @@ export class CrowdLife {
       a.x = a.path[o]; a.y = a.path[o + 1]; a.z = a.path[o + 2];
     } else if (a.moving) { a.x = a.tx; a.y = a.ty; a.z = a.tz; }
     a.moving = false; a.pathN = 0; a.pathI = 0;
+    a.routeD = a.turnAhead = 0;
   }
   _queue(a, x, y, z) {
     if (!a.moving) { this._startSeg(a, x, y, z); return; }
@@ -3334,7 +3357,12 @@ export class CrowdLife {
     a.path[o] = x; a.path[o + 1] = y; a.path[o + 2] = z;
     a.pathN++;
   }
-  _startSeg(a, x, y, z) {
+  _startSeg(a, x, y, z, carry = false) {
+    a.depart = carry ? a.arrive : 1;
+    a.previousBend = carry ? a.bend : 0;
+    a.entryR = carry ? a.exitR : 0;
+    a.entryX = a.exitX; a.entryZ = a.exitZ;
+    a.routeD = a.turnAhead = 0;
     if (a.tread) a.tread.flight = null;
     a.sx = a.x; a.sy = a.y; a.sz = a.z;
     a.tx = x; a.ty = y; a.tz = z;
@@ -6693,7 +6721,17 @@ export class CrowdLife {
           continue;
         }
         a.lodAcc += dt;
-        if (!a.inView && a.posed && !attached && !security && a.dist > 12) continue;
+        if (!a.inView && a.posed && !attached && !security && a.dist > 12) {
+          // A responder can walk in and out of the picture while
+          // carrying something. Keep the stride on its way, including
+          // the final settling step. A parked responder needs no work.
+          if (!a.cast) continue;
+          const g = a.tread;
+          if (!g.going && g.U[0] < 0 && g.U[1] < 0 && g.x === a.x && g.z === a.z && g.yaw === a.yaw) {
+            a.lodAcc = 0;
+            continue;
+          }
+        }
         if (a.dist > 70 && a.posed && !security && ((i & 1) !== lodFrame)) continue;
         this._evalPose(a, a.lodAcc);
         a.lodAcc = 0;
@@ -7020,6 +7058,55 @@ export class CrowdLife {
     return Math.min(step + 1e-7 >= left ? Math.max(step, left) : step, room);
   }
 
+  _walkCorner(a) {
+    const len = a.moveLen;
+    a.strideSpeed = a.speed;
+    a.exitR = 0;
+    let bend = 0, arrive = 1;
+    for (let k = a.pathI; k < a.pathN; k++) {
+      const dx = a.path[k * 3] - a.tx, dz = a.path[k * 3 + 2] - a.tz;
+      const d = Math.hypot(dx, dz);
+      if (d < .001) continue;
+      const x = a.tx - a.sx, z = a.tz - a.sz;
+      const dot = x * dx + z * dz;
+      bend = Math.atan2(z * dx - x * dz, dot);
+      const cos = clamp(dot / (d * len), 0, 1);
+      arrive = 1 - cos * cos;
+      if (cos > 0 && cos < 1) {
+        // Join shallow changes of heading with a tangent arc. Even
+        // in a narrow aisle its midpoint stays within 3 cm of the mark.
+        a.exitX = dx / d - x / len; a.exitZ = dz / d - z / len;
+        a.exitR = Math.min(.49 * len, .49 * d, .26 * cos, .12 / Math.sqrt(2 - 2 * cos));
+      }
+      break;
+    }
+    a.arrive = arrive;
+    a.bend = bend;
+  }
+
+  // Integrate an ease in velocity, not a blend of two poses. Work
+  // in metres at cruising speed. The two ramps add their lost time
+  // to the journey, so there is no compensating sprint in the middle.
+  _walkSegment(a, travel) {
+    const len = a.moveLen;
+    if (len < .001) return len + travel;
+    if (!a.routeD) this._walkCorner(a);
+    const { strideSpeed: speed, bend, arrive } = a;
+    const ramp = Math.min(len * .49, speed * .38);
+    const duration = len + .5 * ramp * (a.depart + arrive);
+    const elapsed = a.routeD += travel, left = duration - elapsed;
+    // One continuous heading across the waypoint. The hips are
+    // already turning on the approach and finish over the next step.
+    const lead = Math.min(.54 * speed, .64 * duration);
+    const follow = Math.min(.28 * speed, .36 * duration);
+    a.turnAhead = bend * smooth01(.66 * (1 - left / lead))
+      - a.previousBend * smooth01(.34 * (1 - elapsed / follow));
+    if (left <= 0) return len - left;
+    if (elapsed < ramp) return easeStep(elapsed, ramp, a.depart);
+    if (left < ramp) return len - easeStep(left, ramp, arrive);
+    return elapsed - .5 * ramp * a.depart;
+  }
+
   _move(a, dt) {
     if (!a.moving) return;
     if (a.f_delay > 0) return;
@@ -7033,13 +7120,20 @@ export class CrowdLife {
     }
     const flight = a.tread?.flight;
     if (flight) dt *= flight.n / (flight.n + 1) * Math.min(1, 1.03 * Math.sqrt(a.scale) / a.speed);
-    if (sale && !a.dodge && !a.panicStage) {
+    // Keep timed rescues, dodges, stairs and counter service on
+    // their respective clocks. An ordinary walker owns the stride.
+    const walk = a.tread && !a.cast && !a.own && !a.dodge && !a.panicStage &&
+      !sale && !scene?.response && !isRescueRole(a.role) && scene?.type !== V_SECURITY_RUN &&
+      a.stand < 0 && a.faceMode === FM_MOVE && a.speed > 0 && a.routeD >= 0;
+    if (walk) a.moveD = this._walkSegment(a, a.speed * dt);
+    else if (sale && !a.dodge && !a.panicStage) {
       // Come to rest before reaching across the counter or turning with a
       // full tray. Keep speed through a waypoint on the stairs.
       const start = Math.min(1, 0.13 + scene.t / 0.37);
       const stop = a.pathI < a.pathN ? 1 : Math.min(1, 0.08 + (a.moveLen - a.moveD) / 0.32);
       a.moveD += a.speed * dt * start * stop;
     } else a.moveD += a.panicStage === 4 && !a.dodge ? this._escapeStep(a, dt) : a.speed * dt;
+    if (!walk) { a.routeD = -1; a.turnAhead = 0; }
     // A frame may span several waypoints. Spend the remaining distance on
     // the next segment so the gait never sees a false stop at a corner.
     while (a.moveD >= a.moveLen) {
@@ -7049,8 +7143,9 @@ export class CrowdLife {
       if (a.pathI < a.pathN) {
         const o = a.pathI * 3;
         a.pathI++;
-        this._startSeg(a, a.path[o], a.path[o + 1], a.path[o + 2]);
-        a.moveD = remaining;
+        this._startSeg(a, a.path[o], a.path[o + 1], a.path[o + 2], walk);
+        if (!walk) a.routeD = -1;
+        a.moveD = walk ? this._walkSegment(a, remaining) : remaining;
         a.moving = true;
       } else {
         a.moving = false;
@@ -7063,6 +7158,16 @@ export class CrowdLife {
     if (a.tread?.flight) return followStairs(a, a.tread.flight, u);
     a.x = a.sx + (a.tx - a.sx) * u;
     a.z = a.sz + (a.tz - a.sz) * u;
+    if (walk) {
+      const left = a.moveLen - a.moveD;
+      if (a.moveD < a.entryR) {
+        const k = .25 * (a.entryR - a.moveD) ** 2 / a.entryR;
+        a.x += k * a.entryX; a.z += k * a.entryZ;
+      } else if (left < a.exitR) {
+        const k = .25 * (a.exitR - left) ** 2 / a.exitR;
+        a.x += k * a.exitX; a.z += k * a.exitZ;
+      }
+    }
     a.y = a.sy + (a.ty - a.sy) * u;
     // On open ground they follow the terrain, not the straight line between two points
     if (a.stand < 0) a.y = this._floor(a, a.x, a.z);
@@ -7086,7 +7191,7 @@ export class CrowdLife {
       return;
     } else if (a.moving && a.faceMode === FM_MOVE) {
       const dx = a.tx - a.sx, dz = a.tz - a.sz;
-      if (dx * dx + dz * dz > 1e-6) want = Math.atan2(dx, dz);
+      if (dx * dx + dz * dz > 1e-6) want = Math.atan2(dx, dz) + (a.turnAhead || 0);
     } else if (a.faceMode === FM_YAW) want = a.faceYaw;
     else if (a.faceMode === FM_LOOK && a.lookMode !== L_NONE) {
       this._lookTarget(a, this._v3);
@@ -7780,7 +7885,22 @@ export class CrowdLife {
       if (act !== A_POSE || !a.brace) {
         osc[SB] += G.walk * mix(0.028 * u, 0.13 + 0.012 * G.v, r) * (1 - 1.6 * G.back) + w * O[0]; osc[SR] += w * O[1]; osc[SY] += w * O[2];
         osc[HP] += w * O[3] - G.walk * mix(0.010, 0.09, r); osc[HY] += w * O[4];
+        // Strip the captured shoulder sway out of the line of sight
+        // when a walker has to watch where the next step lands.
+        if (a.routeD > 0 && freeArms) {
+          const steady = .78 * smooth01(Math.abs(G.w) * .42 + Math.abs(a.turnAhead));
+          osc[HY] -= steady * w * (O[2] + O[4]);
+        }
       }
+    }
+    if (!a.cast && !a.own && !a.set && !a.taken && !a.dodge && !a.panicStage &&
+        a.routeD > 0 && (act === A_WALK || act === A_RUN || act === A_IDLE)) {
+      // Transfer weight to the first step and check it on the last.
+      // The pose springs let the shoulders settle after the stop.
+      const check = clamp(G.acc * .012, -.058, .062);
+      tg[SB] += check;
+      tg[HP] -= check * .7;
+      tg[SR] -= clamp(G.w * G.v * .014, -.075, .075);
     }
     if (freeArms && a.role === R_FAN && a.vig >= 0 && !a.dodge && !a.panicStage) {
       const v = this._vigs[a.vig];
@@ -7879,12 +7999,17 @@ export class CrowdLife {
         // A walker looks round a corner before reaching the waypoint. Explicit
         // gaze targets win. Never move the feet or change a collision path here.
         if (!hasLook && a.moving && a.faceMode === FM_MOVE && a.pathI < a.pathN && a.speed > 0) {
-          const ahead = smooth01(1 - (a.moveLen - a.moveD) / (0.46 * a.speed));
-          const o = a.pathI * 3, dx = a.path[o] - a.tx, dz = a.path[o + 2] - a.tz;
+          const ahead = smooth01(1 - (a.moveLen - a.moveD) / ((a.routeD > 0 ? .70 : .46) * a.speed));
+          let o = a.pathI * 3, dx = a.path[o] - a.tx, dz = a.path[o + 2] - a.tz;
+          // A repeated waypoint is a single turn for both eyes and feet.
+          while (ahead && dx * dx + dz * dz < 1e-6 && o + 3 < a.pathN * 3) {
+            o += 3;
+            dx = a.path[o] - a.tx; dz = a.path[o + 2] - a.tz;
+          }
           if (ahead && dx * dx + dz * dz > 0.01) {
             const angle = clamp(wrapPi(Math.atan2(dx, dz) - a.yaw), -1.25, 1.25);
             tg[HY] += angle * ahead * 0.52;
-            tg[SY] += angle * ahead * ahead * 0.19;
+            tg[SY] += angle * ahead * ahead * (a.routeD > 0 ? .12 : .19);
           }
         }
       }
@@ -7904,7 +8029,7 @@ export class CrowdLife {
 
     // Who turns begins with the eyes, then come the shoulders, and the hips and feet follow: never all in one piece like a door
     if (!a.exact && !a.brace && !a.taken && !a.set && act !== A_LIE && !(a.own && a.ownRate > 1e3)) {
-      const lead = clamp(G.w, -3, 3);
+      const lead = clamp(G.w, -3, 3) * (a.routeD > 0 && a.moving && !hasLook ? .30 : 1);
       tg[SY] += 0.11 * lead;
       // Stabilise the head as the shoulders turn under it.
       tg[HY] += (a.tracking ? -0.11 : hasLook ? 0.05 : 0.17) * lead;

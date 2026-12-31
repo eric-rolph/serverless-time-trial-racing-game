@@ -1113,7 +1113,7 @@ export function shoulderAt(P, side, x, y, z, yaw, s, out) {
  * Bend one arm (side +1 left, -1 right) of a pose so that its wrist comes to a point in the world. `twist` swings
  * the elbow out (0 straight down). Returns how much is missing if the point is out of reach [m].
  */
-export function armTo(P, side, x, y, z, yaw, s, tx, ty, tz, twist = 0.35) {
+export function armTo(P, side, x, y, z, yaw, s, tx, ty, tz, twist = 0.35, palm = false) {
   hips(P, x, y, z, yaw, s); chest(P); move(F1, side * SH_X, SH_Y, 0);
   const i2 = 1 / (s * s), dx = tx - F1[9], dy = ty - F1[10], dz = tz - F1[11];
   let ax = (F1[0] * dx + F1[1] * dy + F1[2] * dz) * i2, ay = (F1[3] * dx + F1[4] * dy + F1[5] * dz) * i2, az = (F1[6] * dx + F1[7] * dy + F1[8] * dz) * i2;
@@ -1122,6 +1122,14 @@ export function armTo(P, side, x, y, z, yaw, s, tx, ty, tz, twist = 0.35) {
   const elbow = Math.acos(clamp((u * u - UARM * UARM - FARM * FARM) / (2 * UARM * FARM), -1, 1));
   const hy = -(UARM + FARM * Math.cos(elbow)), hz = FARM * Math.sin(elbow), o = side > 0 ? 5 : 8;
   // The hand after the twist about the upper arm, then the arm out to the side, then up. Far to one side the forearm has to swing that way
+  if (palm && hz > .001) {
+    // As the wreck rolls, a palm moving across the chest can pull
+    // the elbow past the ribs. Use the remaining swivel about the
+    // upper arm first. Solve for the same wrist point at 0.78 rad
+    // of adduction, with some freedom left for the shoulder.
+    const need = (-side * ax + Math.sin(.78) * hy) / (Math.cos(.78) * hz);
+    if (need > Math.sin(twist)) twist = Math.asin(Math.min(.993, need));
+  }
   let t = -side * twist;
   if (Math.abs(ax) > Math.sqrt((Math.sin(t) * hz) ** 2 + hy * hy) * 0.999) t = (ax < 0 ? -1 : 1) * Math.asin(Math.min(1, 1.02 * Math.sqrt(Math.max(0, ax * ax - hy * hy)) / Math.max(1e-6, hz) + 0.01));
   const x1 = Math.sin(t) * hz, z1 = Math.cos(t) * hz, rho = Math.sqrt(x1 * x1 + hy * hy), a = Math.atan2(-hy, x1), b = Math.acos(clamp(ax / rho, -1, 1));
@@ -1152,7 +1160,7 @@ export function touch(P, side, x, y, z, yaw, s, px, py, pz, nx, ny, nz, twist = 
     const l = Math.sqrt(fx * fx + fy * fy + fz * fz) || 1; fx /= l; fy /= l; fz /= l;
     const n = fx * nx + fy * ny + fz * nz, off = (0.034 - Math.min(0.065 * n, -0.03 * n)) * s, a = 0.045 * s;
     const tx = px - (fx - nx * n) * a + nx * off, ty = py - (fy - ny * n) * a + ny * off, tz = pz - (fz - nz * n) * a + nz * off;
-    miss = armTo(P, side, x, y, z, yaw, s, tx, ty, tz, twist);
+    miss = armTo(P, side, x, y, z, yaw, s, tx, ty, tz, twist, true);
     copy(F2, F1); // F1 is the chest moved to this shoulder; from there to the forearm
     const o = side > 0 ? 5 : 8;
     rotX(F2, -P[o]); rotZ(F2, side * P[o + 1]); rotY(F2, -side * P[side > 0 ? 18 : 19]); rotX(F2, -P[o + 2]);

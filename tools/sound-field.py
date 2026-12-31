@@ -20,15 +20,17 @@ docs = (root / "docs/SOUND-SOURCES.md").read_text(encoding="utf8")
 inputs = dict(re.findall(r"/sounds/(\d+)/\).*?([0-9a-f]{64})", docs))
 
 
-def sample(number, start, stop, lo, hi):
+def sample(number, start, stop, lo, hi, channel):
     path = next(p for p in source.rglob("*.mp3") if re.match(rf"(fs-)?{number}([_.])", p.name))
     if sha256(path.read_bytes()).hexdigest() != inputs[str(number)]:
         raise ValueError(f"Wrong master for {number}")
     pcm = subprocess.check_output([
         "ffmpeg", "-v", "error", "-threads", "1", "-i", str(path), "-ss", str(start),
-        "-t", str(stop-start), "-ar", str(hz), "-ac", "1", "-f", "f32le", "-"
+        "-t", str(stop-start), "-ar", str(hz), "-ac", "1" if channel is None else "2", "-f", "f32le", "-"
     ])
     x = np.frombuffer(pcm, "<f4").astype(float)
+    if channel is not None:
+        x = x.reshape(-1, 2)[:, channel]
     if abs(len(x) - round((stop-start)*hz)) > 2:
         raise ValueError(f"Short read for {number}")
     return signal.sosfiltfilt(signal.butter(3, (lo, hi), "bandpass", fs=hz, output="sos"), x)
@@ -45,8 +47,33 @@ def steady(x, origin, rate):
     return np.interp(np.arange(int(phase[-1])), phase, x)
 
 
-def cut(key, number, start, end, lo, hi, blend=0, rate=0):
-    x = sample(number, start, end, lo, hi)
+def idle_texture(x, seconds, overlap, seed):
+    """Assemble longer stretches without repeating an entire cough on each turn."""
+    rng = np.random.default_rng(seed)
+    n = round(overlap * hz)
+    out = np.empty(round(seconds * hz))
+    filled = 0
+    # Each edit keeps several firing cycles intact. Move the splice by
+    # up to one low-order period to line up the waveforms before blending.
+    weight = .5 - .5 * np.cos(np.linspace(0, np.pi, n))
+    while filled < len(out):
+        size = min(len(out)-filled, round(hz*rng.uniform(.126, .255)))
+        start = rng.integers(0, len(x)-size-n-1600)
+        if filled:
+            tail = out[filled-n:filled]
+            region = x[start:start+n+1600]
+            energy = np.insert(np.cumsum(region*region), 0, 0.)
+            scores = np.correlate(region, tail) / np.sqrt(np.maximum(1e-14, energy[n:]-energy[:-n]))
+            start += int(scores.argmax())
+            tail += weight * (x[start:start+n]-tail)
+            start += n
+        out[filled:filled+size] = x[start:start+size]
+        filled += size
+    return out
+
+
+def cut(key, number, start, end, lo, hi, blend=0, rate=0, channel=None):
+    x = sample(number, start, end, lo, hi, channel)
     if rate:
         x = steady(x, start, rate)
     if key == "drag":
@@ -55,6 +82,31 @@ def cut(key, number, start, end, lo, hi, blend=0, rate=0):
         from scipy.ndimage import uniform_filter1d
         rms = np.sqrt(np.maximum(0, uniform_filter1d(x*x, round(.079*hz))))
         x /= np.maximum(rms, .14*rms.max())**.94
+        # The pass has two stable ringing bands. Suppress only their
+        # coherent energy, keeping the fast, irregular tread impacts.
+        for centre, q, depth in [(1560, 3.2, .62), (900, 3.1, .36)]:
+            b, a = signal.iirpeak(centre, q, fs=hz)
+            x -= depth * signal.filtfilt(b, a, x)
+    if key == "rest":
+        # Keep individual strokes, taking the broad, repeating surge
+        # out of the short stationary microphone excerpt.
+        from scipy.ndimage import uniform_filter1d
+        energy = uniform_filter1d(x*x, round(.086*hz))
+        x /= np.maximum(energy, .08*energy.max())**.4
+        x = idle_texture(x, 5.214, .036, 185152)
+    if key == "mount":
+        x = idle_texture(x, 4.534, .016, 669622)
+    if key == "case":
+        # Remove the donor's acceleration envelope and strongest moving
+        # lines. Keep only the broadband strain above the firing orders.
+        from scipy.ndimage import uniform_filter1d
+        scale = np.sqrt(np.maximum(0, uniform_filter1d(x*x, round(.05*hz))))
+        x /= np.maximum(scale, .1*scale.max())
+        f, _, z = signal.stft(x, hz, nperseg=2048, noverlap=1536)
+        from scipy.ndimage import median_filter
+        floor = median_filter(abs(z), size=(23,1))
+        z *= np.minimum(1, 1.6*floor/(abs(z)+1e-9))
+        x = signal.istft(z, hz, nperseg=2048, noverlap=1536)[1][:len(x)]
     if key == "rasp":
         # Retain the launch's irregular exhaust pulses between harmonic
         # peaks. Leave the strong pitched orders to the engine worklet.
@@ -99,6 +151,9 @@ cut("lock", 104026, .175, .82, 365, 7500, .115)
 cut("crumple", 675475, .074, .951, 78, 2860)
 cut("visor", 328103, .015, .31, 165, 9600)
 cut("rotary", 788043, 1.922, 2.19, 370, 9600)
+cut("rest", 185152, 2.07, 3.79, 53, 1600, .127)
+cut("case", 669622, 2.55, 4.32, 580, 3500, .109)
+cut("mount", 669622, .058, 1.442, 195, 3140, .137, channel=0)
 write()
 
 bank, parts = "ground", []
@@ -108,6 +163,9 @@ cut("chips", 529225, 10.23, 12.99, 595, 9900, .24)
 cut("stalks", 340197, 6.46, 7.86, 655, 9500, .17)
 cut("road", 685074, 121.12, 124.45, 55, 4100, .31)
 cut("strip", 176215, 5.923, 6.84, 75, 3200, .12)
+# Store the two ears as synchronous loops in the existing mono bank.
+for channel, key in enumerate(("windL", "windR")):
+    cut(key, 685078, 32.5, 37.15, 280, 5700, .29, channel=channel)
 write()
 
 bank, parts = "storm", []
