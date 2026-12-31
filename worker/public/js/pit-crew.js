@@ -63,7 +63,7 @@ export class PitCrew {
     this.side = sideX; this.spare = spare; this.turn = Math.round(seed * 3);
     this.kinds = Array.from({ length: spare ? CREW + 4 : CREW }, (_, i) => ((i * 7 + seed * 3) % 5 < 2 ? CREW_B : CREW_A));
     this.people = this.kinds.map((kind, i) => new Body(seed + i * 1.37, kind === CREW_B));
-    this.signal = { turn: 0, rate: 0, curl: new Float64Array(3), recalled: false };
+    this.signal = { turn: 0, rate: 0, face: 0, rollRate: 0, curl: new Float64Array(3), recalled: false };
     this.rows = null; this.guns = null; this.jacks = null;
     // corners as the pit lane counts them: front left, front right, rear left, rear right
     this.corners = [0, 1, 2, 3].map((k) => ({ g: k % 2 ? -1 : 1, e: k < 2 ? 1 : -1, x: 0, y: REST, z: 0, p: 0, sx: 0, sz: 0, keep: 1,
@@ -467,22 +467,39 @@ export class PitCrew {
     const key = stop ? "halt" : direct ? "wave" : "lower";
     if (!active || b.fresh) {
       s.turn = b.fresh ? target : stop ? -1 : 2;
-      s.rate = 0;
+      s.rate = 0; s.face = smooth(s.turn); s.rollRate = 0;
     } else {
       hand.key = key; // continue this reach, without starting a second blend in hold()
       const step = Math.min(dt, 0.05), remaining = target - s.turn;
-      const speed = (s.turn < 0 || target < 0 ? 1.54 : 2.18) * Math.sign(remaining);
-      s.rate += clamp(speed - s.rate, -25 * step, 25 * step);
+      // A restrained release can still be recalled quickly from full reach.
+      const speed = (s.turn < 0 || target < 0 ? 1.54 : stop ? 2.18 : 1.8) * Math.sign(remaining);
+      // A new stop brakes the outward sweep in about 33 milliseconds.
+      // Ease back along the same arc with the normal acceleration.
+      if (stop && s.turn > 0 && s.rate > 0) s.rate = Math.max(0, s.rate - 55 * step);
+      else s.rate += clamp(speed - s.rate, -25 * step, 25 * step);
       const delta = s.rate * step;
       s.turn = remaining * (remaining - delta) <= 0 ? target : s.turn + delta;
       if (s.turn === target) s.rate = 0;
+      // Turn the palm toward the driver while the forearm brakes. Keep
+      // the wrist within a short arc of the arm on a second change of mind.
+      const bend = smooth(s.turn), aim = stop ? 0 : bend;
+      const pace = 2.75 * step;
+      const angle = clamp(aim - s.face, -pace, pace);
+      // Retain a fraction of the wrist momentum on short frames.
+      const change = 226 * step;
+      const d = stop ? Math.max(angle, (s.rollRate - change) * step)
+        : Math.min(angle, Math.max(0, s.rollRate + change) * step);
+      const face = clamp(s.face + d, bend - 0.13, bend + 0.13);
+      s.rollRate = step ? (face - s.face) / step : 0;
+      s.face = face;
     }
 
     // The open glove clears the front jack operator on approach. Fold the
     // elbow slightly through the sweep and let the torso follow it.
     const a = smooth(s.turn), rest = smooth(Math.max(-s.turn, s.turn - 1));
     const phase = a * Math.PI * 0.5 + rest * (s.turn < 0 ? -Math.PI : Math.PI * 0.5);
-    const roll = mix(mix(-0.21, 1.91, a), 2.13, rest), up = Math.cos(phase), out = Math.sin(phase), c = Math.cos(roll);
+    const face = s.face, point = phase + (face - a) * Math.PI * 0.5;
+    const roll = mix(mix(-0.21, Math.PI * 0.5, face), 2.13, rest), up = Math.cos(point), out = Math.sin(point), c = Math.cos(roll);
     // The planted knee can lower the pelvis on a short stop. Let the
     // raised hand travel with the solved hips instead of pulling it up.
     const hip = b.fresh ? b.hipTo : b.at;

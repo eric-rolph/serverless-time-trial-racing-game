@@ -62,6 +62,40 @@ describe("the signaller in front of the box", () => {
       expect(hand.free).toBe(true);
     });
 
+    for (const hz of [30, 60, 120]) {
+      it(`turns the palm first when a release is revoked, garage ${side} at ${hz} Hz`, () => {
+        for (const seconds of [0.23, 0.30, 0.62, 1.5]) {
+          const { actor, arm, hand, advance } = stop(side, hz);
+          const base = (9 + 13 * arm) * 12, f = actor.f;
+          // Measure the solved glove on the lane side, including the wrist rotation.
+          const palm = () => [0, 1, 2].map(k => f[base + 9 + k] - 0.03 * side * f[base + k] - 0.078 * f[base + 3 + k]);
+          const toward = () => side * f[base + 2]; // the glove normal projected toward -Z
+          const dt = 1 / hz;
+          advance(0.4);
+          advance(seconds, go);
+          const start = palm(), facing = toward();
+          let last = start, out = 0;
+          const cancel = { serving: seconds === 0.23, released: false, coming: true };
+          for (let n = 1; n <= Math.ceil(0.45 * hz); n++) {
+            advance(dt, cancel);
+            const now = palm();
+            expect(hand.key).toBe("halt");
+            expect(distance(last, now) * hz).toBeLessThan(4.2);
+            if (now[2] > last[2] + 0.00001) out = n * dt;
+            expect(now[2] - start[2]).toBeLessThan(seconds > 0.5 ? 0.001 : 0.030);
+            if (n === Math.ceil(hz / 60)) expect(toward()).toBeGreaterThan(facing);
+            last = now;
+          }
+          expect(out).toBeLessThan(0.033);
+          expect(toward()).toBeGreaterThan(0.95);
+          expect(-f[base + 4]).toBeGreaterThan(0.96);
+          advance(dt, go);
+          expect(hand.key).toBe("wave");
+          expect(distance(last, palm()) * hz).toBeLessThan(4.2);
+        }
+      });
+    }
+
     it(`obeys a new request, its withdrawal and fresh approval, garage ${side}`, () => {
       const { crew, hand, advance } = stop(side);
       advance(0.3, go);
