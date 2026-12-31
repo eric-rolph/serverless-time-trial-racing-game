@@ -1,0 +1,310 @@
+/**
+ * rescue-rig.js: how the wreck gets on the hook. One of the crew takes a strap from the locker of the crane truck, carries it over his shoulder
+ * to the car and hands one end through the slot of the roll hoop to a second one on the other side; both hang their eye on the hook, whose
+ * latch snaps shut. Two more have tied a guide rope to the front suspension and one to the crash structure at the tail: with these they
+ * steady the car while it hangs. The operator moves one lever for every movement of the crane, a moment before it moves.
+ *
+ *   const rig = new LiftRig(director, scene)      one for every scene of rescue.js
+ *   rig.work(c, k, dt)      c is at the hoop (k 0: he has the strap, 1: across from him)
+ *   rig.tie(c, k, dt) · rig.guide(c, k, dt)       a guide rope: tied to the car, then held (k 0 front, 1 tail)
+ *   rig.lift(v) · rig.step(v, dt)                 the car leaves the ground: from here on lift-load.js moves it
+ *   rig.draw(gear)
+ *
+ * Places on the car are in its own axes (crew-space.js). What the load does is in lift-load.js, straps and ropes are in lift-rope.js.
+ */
+import { armTo, CAR_RIDE } from "./crew-space.js";
+import { COM, LiftedLoad, LINE, SLOT, STRAP } from "./lift-load.js";
+import { Rope } from "./lift-rope.js";
+import { COLOURS, RED, STEEL } from "./lift-gear.js";
+
+const clamp = (v, a, b) => (v < a ? a : v > b ? b : v), mix = (a, b, t) => a + (b - a) * t;
+const ramp = (a, b, t) => { const x = clamp((t - a) / (b - a), 0, 1); return x * x * (3 - 2 * x); };
+export const HOOK_UP = 1.05;                                 // the hook over the origin of the car while they hang the strap on it [m]
+export const TAUT = SLOT[1] + Math.sqrt(((STRAP - 2 * SLOT[0]) / 2) ** 2 - SLOT[0] ** 2) + LINE; // the tip over the origin of the car when the strap has just become straight
+const THROUGH = 1.55, TAKEN = 2.0, SNAP = 4.95, AWAY = 5.15, FIRST = 3.7; export const DONE = 5.75; // s of the work at the hoop
+export const TIE = 2.4, CARRY_TIME = 1.7;                     // s: for one knot, at the locker
+const OVER_COM = 1.66;                                       // three straps: the hook so high over the origin of the car
+const NOSE = [0, 0.09, 2.36], NO_NOSE = [0, 0.15, 1.62], TAIL = [0, 0.125, -2.12]; // where the guide ropes are tied: round the nose behind the wing, or what is left of it, and the crash structure at the tail
+const OUT = 2.45, ALONG = [1.15, -1.15], ROPE_LONG = 4.2, NA = 12, NG = 16;
+const H = new Float64Array(12), A3 = new Float64Array(3), B3 = new Float64Array(3), C3 = new Float64Array(3), E1 = new Float64Array(3), E2 = new Float64Array(3), K3 = new Float64Array(3), T0 = new Float64Array(3), T1 = new Float64Array(3), Q4 = new Float64Array(8);
+const set = (o, x, y, z) => { o[0] = x; o[1] = y; o[2] = z; return o; }, lerp = (o, a, b, t) => { for (let i = 0; i < 3; i++) o[i] = mix(a[i], b[i], t); return o; };
+
+export class LiftRig {
+  constructor(rd, sc) {
+    this.rd = rd; this.sc = sc; this.load = new LiftedLoad(); this.a = new Rope(NA, 0.35); this.b = new Rope(NA, 0.35); this.c = new Rope(NA, 0.35); this.thread = new Float64Array(6); this.points = new Float64Array(9);
+    this.guides = [0, 1].map(() => ({ rope: new Rope(NG, 0.08), state: 0, who: -1, t: 0, side: 1, x: 0, z: 0, gather: 0 })); this.levers = new Float32Array(4); this.lidT = this.lid = 0; this.cmd = { yaw: 0, main: 0, jib: 0, ext: 0, legs: 0 }; this.was = { yaw: 0, main: 0, jib: 0, ext: 0, legs: 0 };
+    this.reset();
+  }
+  reset() {
+    this.t = 0; this.from = 1.06; this.state = 0;       // 0 in the locker, 1 over a shoulder, 2 in their hands, 3 on the hook, 4 off the hook and on its way out through the hoop, 5 put away
+    this.side = 1; this.single = false; this.latch = 0; this.pull = 0.2; this.miss = this.gap = 0; this.fetchT = 0; this.sat = 0; this.wait = 0; this.live = false; this.off = 0; this.ratchet = 0; this.levers.fill(0); this.lid = this.lidT = 0; this.landT = 0; this.lidSide = 1; this.sideOk = false; this.three = false; this.hookFree = false; this.ran = false; this.offSide = 1; this.coil = 0; this.stowT = 0; this.a.whole = this.b.whole = this.c.whole = true; this.gap0 = this.gap1 = this.miss0 = this.miss1 = 0; this.seen0 = this.seen1 = -9;
+    for (const g of this.guides) { g.state = 0; g.who = -1; g.t = 0; g.gather = 0; g.seen = -9; }
+    for (const k in this.cmd) this.cmd[k] = this.was[k] = 0; this.load.live = false;
+  }
+  get secured() { return this.t >= SNAP; }
+  get released() { return this.t >= DONE; }
+
+  // ---------------------------------------------------------------- places
+  /** The hook as it hangs now. */
+  hook(v, o) { const C = v.crane, L = this.load; if (this.live) return set(o, L.hook[0], L.hook[1], L.hook[2]); const l = Math.hypot(C.swX, C.swZ, 2.2); return set(o, C.tipX + C.swX / l * LINE, C.tipY - LINE * 2.2 / l, C.tipZ + C.swZ / l * LINE); }
+  /** The slot of the hoop, or the middle between three straps, metres along the car; and the tip over its origin when it hangs. */
+  get along() { return this.three ? COM[2] : SLOT[2]; }
+  get taut() { return this.three ? OVER_COM + LINE : TAUT; }
+  /** Is the hoop still good for a strap? Silverstone 2022: round a rear wheel, the front suspension, the halo. */
+  look() { const sc = this.sc, s = this.side; this.three = sc.righted && (sc.flags >> 8 & 1) === 1 && sc.severity > 0.8; const p = this.points; p[0] = s * 0.35; p[1] = 0.30; p[2] = -1.12; p[3] = -s * 0.52; p[4] = 0.20; p[5] = 1.02; p[6] = s * 0.28; p[7] = 0.73; p[8] = -0.12; }
+  /** Metres out of the middle, toward the one who has the hook in his hands: the operator brings it to them one after the other. */
+  get reachOut() { return this.side * 0.24 * (1 - 2 * ramp(FIRST - 0.1, FIRST + 0.7, this.t)) * (1 - ramp(SNAP, DONE, this.t)); }
+  slot(s, o) { return this.rd.space.toWorld(this.sc.index, s * SLOT[0], SLOT[1], SLOT[2], o); }
+  /** Where the car's hoop is supposed to be, and the way it points: for the people on the ropes. */
+  _plan(v) { const C = v.crane, y = C.hookYaw; this.px = C.tipX; this.pz = C.tipZ; this.py = C.tipY - this.taut; this.ps = Math.sin(y); this.pc = Math.cos(y); }
+  /** A place to stand with guide rope k: well out on the side away from the truck, ahead of the nose or behind the tail. */
+  guidePlace(v, k, o) {
+    const sc = this.sc, g = this.guides[k], a = this.at(k), held = sc.loaded === 1; let x, z, s, c;
+    if (held) { this._plan(v); s = this.ps; c = this.pc; const ax = a[0] * g.side, az = a[2] - this.along; x = this.px + c * ax + s * az; z = this.pz - s * ax + c * az; }
+    else { s = Math.sin(sc.loaded === 2 ? v.yaw + (sc.backward ? Math.PI : 0) : sc.yaw); c = Math.cos(sc.loaded === 2 ? v.yaw + (sc.backward ? Math.PI : 0) : sc.yaw); const p = sc.posed ? sc.P : sc.pos; x = p.x + c * a[0] * g.side + s * a[2]; z = p.z - s * a[0] * g.side + c * a[2]; }
+    const w = this.away(v), ox = Math.cos(v.yaw) * w, oz = -Math.sin(v.yaw) * w, l = ALONG[k];
+    x += ox * OUT * 0.86 + s * l; z += oz * OUT * 0.86 + c * l;
+    const dx = x - v.x, dz = z - v.z, out = (dx * Math.cos(v.yaw) - dz * Math.sin(v.yaw)) * w, least = v.spec.W / 2 + 1.25; if (out < least) { x += ox * (least - out); z += oz * (least - out); } // never between the load and the truck
+    o[0] = x; o[1] = z; return o;
+  }
+  /** On which side of the truck the car lies: 1 its left. */
+  away(v) { if (!this.sat) { const sc = this.sc; this.sat = (sc.pos.x - v.x) * Math.cos(v.yaw) - (sc.pos.z - v.z) * Math.sin(v.yaw) >= 0 ? 1 : -1; } return this.sat; }
+
+  // ---------------------------------------------------------------- arms
+  /**
+   * Both hands to places in the world, the back as far down as that takes. l, r: null for a hand with nothing to do. w: how much of the way.
+   * Returns how far the worse of the two is from where it should be [m].
+   */
+  reach(c, l, r, w, lean = 0.10, most = 0.95, crouch = 0, twist = 0.4, blend = 0.10) {
+    let best = 9, at = lean, bend = lean;
+    for (let n = 0; n < 9; n++) {
+      const miss = this._bend(c, l, r, w, lean, bend, crouch, twist); if (miss < best - 0.002) { best = miss; at = bend; }
+      if (miss < 0.004 || bend >= most) break; bend = Math.min(most, bend + 0.15);
+    }
+    if (at !== bend) this._bend(c, l, r, w, lean, at, crouch, twist); // bent further than that the arms do not get up to it any more
+    this.rd.cast.castPose?.(c.h, c.P, blend); return best;
+  }
+  _bend(c, l, r, w, lean, bend, crouch, twist) {
+    const P = c.P, s = Math.sin(c.yaw), k = Math.cos(c.yaw), sc = c.scale, fore = this.from > 1.2 ? 0.15 : 0.26; let miss = 0;
+    P.fill(0); P[0] = mix(lean * 0.4, bend, w); P[3] = -0.12 * bend; P[11] = P[13] = 0.06 + crouch * w; P[12] = P[14] = 1.9 * P[11]; P[5] = P[8] = 0.10; P[7] = P[10] = 0.35;
+    for (let i = 0; i < 2; i++) {
+      const t = i ? r : l, q = i ? -1 : 1; if (!t) continue;
+      const x = c.px + (s * fore + k * q * 0.19) * sc, y = c.py + this.from * sc, z = c.pz + (k * fore - s * q * 0.19) * sc, d = armTo(P, q, c.px, c.py, c.pz, c.yaw, sc, mix(x, t[0], w), mix(y, t[1], w), mix(z, t[2], w), twist); if (d > miss) miss = d;
+    }
+    return miss;
+  }
+  _gap(c, side, t) { if (!t || !this.rd.cast.castHand?.(c.h, side, H)) return 0; const d = Math.hypot(H[9] - t[0], H[10] - t[1], H[11] - t[2]); return d < 0.9 ? d : 0; } // further off: nobody has drawn him lately
+  _fingers(c, name) { if (c.slingHands !== name) { c.slingHands = name; this.rd.cast.castHands?.(c.h, name || null); } }
+
+  // ---------------------------------------------------------------- the strap
+  /** At the locker: lid up, down with an arm, and out with it over the shoulder. True when he has it. */
+  fetch(c, v, dt) {
+    this.lidT = 1; this.lidSide = c.lockerSide || 1; this.fetchT += dt; const K = v.spec.crane.locker, t = this.fetchT, s = this.lidSide, u = ramp(0.3, 0.8, t) * (1 - ramp(1.15, 1.65, t));
+    v.toWorld(this.rd._v0, s * (K.x - 0.05), K.y - 0.24, K.z + 0.05); const p = this.rd._v0; set(T0, p.x, p.y, p.z); v.toWorld(p, s * (K.x + 0.10), K.y + 0.06, K.z - 0.16); set(T1, p.x, p.y, p.z);
+    this.from = 0.84; this.reach(c, s > 0 ? T0 : T1, s > 0 ? T1 : T0, Math.max(u, 0.02), 0.06, 0.36, 0.95); this.from = 1.06; c.act = "FETCH"; c.hold = -1;
+    if (t > 0.95 && !this.state) { this.state = 1; this.a.lay(T0[0], T0[1], T0[2], T0[0], T0[1] - 0.5, T0[2], STRAP / 2); this.b.lay(T0[0], T0[1], T0[2], T0[0] + 0.03, T0[1] - 0.5, T0[2], STRAP / 2); this.a.pin(1, false); this.b.pin(1, false); this.carrier = c.id; }
+    if (t < CARRY_TIME) return false;
+    this.lidT = 0; this.rd.cast.castPose?.(c.h, null); return true;
+  }
+  /** The other way round: off the shoulder, into the locker, lid down. */
+  putAway(c, v, dt) {
+    if (this.state !== 1 && this.state !== 5) return true;
+    if (this.state === 1 && !this.stowT) this.stowT = 1e-4; this.stowT += dt; this.lidT = this.stowT < 1.35 ? 1 : 0; this.lidSide = c.lockerSide || 1; const K = v.spec.crane.locker, t = this.stowT, s = this.lidSide, u = ramp(0.3, 0.85, t) * (1 - ramp(1.2, 1.7, t)), p = this.rd._v0;
+    v.toWorld(p, s * (K.x - 0.05), K.y - 0.24, K.z + 0.08); set(T0, p.x, p.y, p.z); v.toWorld(p, s * (K.x - 0.03), K.y - 0.22, K.z - 0.12); set(T1, p.x, p.y, p.z);
+    this.from = 0.84; this.reach(c, s > 0 ? T0 : T1, s > 0 ? T1 : T0, Math.max(u, 0.02), 0.06, 0.36, 0.95); this.from = 1.06; c.act = "PUTS"; c.hold = -1; if (t > 0.9) this.state = 5;
+    if (t < 1.75) return false; this.lidT = 0; this.rd.cast.castPose?.(c.h, null); return true;
+  }
+  /** The car stands on the deck and the hook hangs beside it: both eyes off, the strap out through the hoop hand over hand, and over the shoulder. */
+  unhook(c, v, dt) {
+    this.off += dt; const t = this.off, s = Math.sin(c.yaw), k = Math.cos(c.yaw), out = ramp(1.5, 1.9, t); this.hook(v, K3);
+    const pull = t > 1.5 && t < 4.2 ? 0.5 - 0.5 * Math.cos((t - 1.5) * 2 * Math.PI / 0.68) : 0; // arm over arm
+    for (let i = 0; i < 2; i++) { const o = i ? T1 : T0, q = i ? -1 : 1, a = i ? pull : 1 - pull, f = mix(0.26, 0.56, a); o[0] = mix(K3[0] + k * q * 0.05, c.px + s * f + k * q * 0.10, out); o[1] = mix(K3[1] + (i ? 0.03 : -0.05), c.py + mix(1.15, 1.42, a) * c.scale, out); o[2] = mix(K3[2] - s * q * 0.05, c.pz + k * f - s * q * 0.10, out); }
+    const over = ramp(4.2, 4.9, t); this.from = 1.32; this.reach(c, T0, T1, ramp(0, 0.55, t) * (1 - over) + 0.01, 0.05, 0.5); this.from = 1.06; this._fingers(c, t < 4.8 ? "GRIP" : ""); c.act = "TAKES OFF"; c.hold = -1;
+    this.latch = ramp(0.7, 0.95, t) * (1 - ramp(1.35, 1.6, t)); set(this.gripA ??= new Float64Array(3), T0[0], T0[1], T0[2]); set(this.gripB ??= new Float64Array(3), T1[0], T1[1], T1[2]);
+    if (t > 1.45 && this.state === 3) { this.state = 4; this.hookFree = true; }
+    if (t > 4.75 && this.state === 4) { this.state = 1; this.carrier = c.id; this.stowT = 0; this.a.whole = this.b.whole = true; const x = c.px - k * 0.165, y = c.py + 1.47 * c.scale, z = c.pz + s * 0.165; this.a.lay(x, y, z, x + s * 0.15, y - 0.8, z + k * 0.15, 0.94); this.b.lay(x, y, z, x - s * 0.15, y - 0.8, z - k * 0.15, 0.94); this.a.pin(1, false); this.b.pin(1, false); }
+    if (t < 5.1) return false; this.rd.cast.castPose?.(c.h, null); return true;
+  }
+  /** The rope comes in arm over arm once the knot is off. */
+  gather(c, k, dt) {
+    const g = this.guides[k], s = Math.sin(c.yaw), n = Math.cos(c.yaw), p = 0.5 - 0.5 * Math.cos(g.gather * 2 * Math.PI / 0.62), w = 1 - ramp(2.2, 2.6, g.gather);
+    for (let i = 0; i < 2; i++) { const o = i ? T1 : T0, q = i ? -1 : 1, a = i ? p : 1 - p, f = mix(0.22, 0.52, a); set(o, c.px + s * f + n * q * 0.09, c.py + mix(1.0, 1.22, a) * c.scale, c.pz + n * f - s * q * 0.09); }
+    this.reach(c, T0, T1, Math.max(0.02, w), 0.03, 0.2); this._fingers(c, w > 0.5 ? "GRIP" : ""); c.act = "GATHERS"; c.hold = -1; const h = p > 0.5 ? T0 : T1; g.tx = h[0]; g.ty = h[1]; g.tz = h[2]; void dt;
+    if (g.gather > 2.55) this.rd.cast.castPose?.(c.h, null);
+  }
+  /** Seconds of the work, both of them together: nothing goes on before every hand is where it has to be. */
+  work(c, k, dt) {
+    const { sc, rd } = this, v = sc.vehicles[4]; if (!v) return;
+    const s0 = this.side, me = k ? -s0 : s0, S = rd.space, t = this.t, i = sc.index; this.hook(v, K3); S.toCar(i, K3[0], K3[1], K3[2], B3); const hx = B3[0], hy = B3[1], hz = B3[2];
+    const front = me > 0; // facing the car, the hand toward its nose is the left one on its left side
+    let fx, fy, fz, rx, ry, rz, w;
+    if (!k) { // he pushes one end through, then the other goes up to the hook
+      const a = ramp(0.45, 1.35, t), b = ramp(1.4, TAKEN, t), up = ramp(2.5, 3.6, t), st = ramp(2.1, 2.9, t);
+      fx = mix(mix(0.62, 0.235, a), 0.20, b); fy = mix(0.80, SLOT[1], a); fz = mix(-0.56, SLOT[2] - 0.07, a); fx = mix(fx, hx * me + 0.075, st); fy = mix(fy, hy - 0.03, st); fz = mix(fz, hz - 0.02, st);
+      rx = mix(0.60, hx * me + 0.045, up); ry = mix(0.72, hy + 0.045, up) + 0.10 * up * (1 - up) * 4; rz = mix(-0.70, hz - 0.06, up); w = ramp(0, 0.5, t) * (1 - (this.single ? ramp(AWAY, DONE, t) : ramp(FIRST + 0.05, FIRST + 0.6, t)));
+      if (this.single) { const d = ramp(2.0, 2.6, t), e = ramp(3.6, 4.05, t); fx = mix(mix(fx, -0.10, d * (1 - e)), fx, 0); fy += 0.26 * d * (1 - e); void e; } // nobody across from him: he reaches over for the other end
+    } else { // he is ready at the slot, takes it, draws it through and hangs it up
+      const on = ramp(TAKEN, 2.9, t), up = ramp(3.85, 4.70, t), st = ramp(3.9, 4.6, t);
+      fx = mix(0.235, 0.50, on); fy = mix(SLOT[1] + 0.04, 0.84, on); fz = mix(SLOT[2] - 0.05, -0.56, on); fx = mix(fx, hx * me + 0.045, up); fy = mix(fy, hy + 0.045, up) + 0.10 * up * (1 - up) * 4; fz = mix(fz, hz - 0.02, up);
+      rx = mix(0.34, hx * me + 0.08, st); ry = mix(0.80, hy - 0.05, st); rz = mix(-0.68, hz - 0.08, st); w = ramp(0.7, 1.4, t) * (1 - ramp(AWAY, DONE, t));
+    }
+    if (this.three) { const p = this.points; // no slot to go through: round the wheel, over the halo, and the third at the front suspension by the other one
+      if (!k) { const a = ramp(0.45, 1.35, t), b = ramp(1.4, TAKEN, t), st = ramp(2.1, 2.9, t); fx = mix(mix(0.72, 0.42, a), 0.30, b); fy = mix(mix(0.80, 0.42, a), 0.80, b); fz = mix(mix(-0.60, -1.04, a), -0.20, b); fx = mix(fx, hx * me + 0.075, st); fy = mix(fy, hy - 0.03, st); fz = mix(fz, hz + 0.02, st); }
+      else { const q = 0.04 * Math.sin(t * 6); fx = p[3] * me + 0.10; fy = p[4] + 0.10 + q; fz = p[5] + 0.05; rx = fx; ry = p[4] + 0.08 - q; rz = p[5] - 0.07; w = ramp(0.7, 1.4, t) * (1 - ramp(3.3, 3.9, t)); }
+    }
+    S.toWorld(i, me * fx, fy, fz, T0); S.toWorld(i, me * rx, ry, rz, T1); const l = front ? T0 : T1, r = front ? T1 : T0;
+    const miss = this.reach(c, l, r, w, 0.12, 1.28, 0.05), gap = w > 0.98 ? Math.max(this._gap(c, "L", l), this._gap(c, "R", r)) : 0;
+    this._fingers(c, t < AWAY ? "GRIP" : "OPEN"); c.act = "RIGS"; c.hold = -1;
+    if (k) { this.miss1 = miss; this.gap1 = gap; this.seen1 = rd.time; } else { this.miss0 = miss; this.gap0 = gap; this.seen0 = rd.time; }
+    if (k && !this.single) return; // he keeps the time for both
+    const ready = this.single || t < 0.6 || t >= AWAY || this.seen1 >= rd.time - 0.2 && this.miss1 < 0.05 && this.gap1 < 0.12, mine = t < 0.6 || t >= AWAY || miss < 0.05 && gap < 0.12;
+    this.state = Math.max(this.state, 2); if (ready && mine) { this.t += dt; this.wait = 0; } else if ((this.wait += dt) > 1.0) { this.t += dt * 0.6; } // a hand's breadth short: he stretches
+    this.latch = ramp(2.4, 2.8, this.t) * (this.t < SNAP ? 1 : 0); if (this.t >= SNAP) this.state = Math.max(this.state, 3);
+  }
+  /** Where the ends of the strap are, in every state of it. */
+  _strap(v, dt) {
+    const { sc, rd, a, b, side: s0 } = this, S = rd.space, i = sc.index; if (!this.state || this.state > 4) return;
+    this.hook(v, K3);
+    if (this.state === 1) { // over his shoulder: half in front, half behind
+      const c = rd.crew[this.carrier]; if (!c || c.h < 0 || c.phase !== 3) { this.state = 0; return; }
+      const s = Math.sin(c.yaw), k = Math.cos(c.yaw), x = c.px - k * 0.165, y = c.py + 1.47 * c.scale, z = c.pz + s * 0.165; for (let f = 1; f > -2; f -= 2) { const r = f > 0 ? a : b; r.pin(0, true, x, y, z); r.pin(1, false); r.length = 0.94; r.free(); for (let n = 1; n < NA; n++) { r.under(n, s * f, 0, k * f, s * f * c.px + k * f * c.pz + (n < 3 ? 0.10 : 0.165)); } r.step(dt); } return;
+    }
+    if (this.three) { this._threeStraps(dt); return; }
+    const t = this.t, L = STRAP - 2 * SLOT[0];
+    if (this.state === 2 && t < THROUGH) { // still one length: from one of his hands to the other
+      S.toWorld(i, s0 * mix(mix(0.62, 0.225, ramp(0.45, 1.35, t)), 0.12, ramp(1.4, THROUGH, t)), mix(0.80, SLOT[1], ramp(0.45, 1.35, t)), mix(-0.50, SLOT[2], ramp(0.45, 1.35, t)), E1); S.toWorld(i, s0 * 0.60, 0.72, -0.70, E2);
+      if (!a.whole) { a.whole = true; a.lay(E2[0], E2[1], E2[2], E1[0], E1[1], E1[2], STRAP); } a.length = STRAP; a.pin(0, true, E2[0], E2[1], E2[2]); a.pin(1, true, E1[0], E1[1], E1[2]); this._round(a, dt); a.step(dt); return;
+    }
+    this.slot(s0, A3); this.slot(-s0, B3); // two halves with the slot between them
+    const up0 = ramp(2.5, 3.6, t), on = ramp(TAKEN, 2.9, t), up1 = ramp(3.85, 4.70, t);
+    if (t < 3.6 && !this.live) { S.toWorld(i, s0 * 0.60, 0.72, -0.70, E2); S.toCar(i, K3[0], K3[1], K3[2], T0); S.toWorld(i, mix(s0 * 0.60, T0[0], up0), mix(0.72, T0[1], up0) + 0.4 * up0 * (1 - up0), mix(-0.70, T0[2], up0), E2); } else set(E2, K3[0], K3[1], K3[2]);
+    if (t < 4.70 && !this.live) { S.toCar(i, K3[0], K3[1], K3[2], T0); const x = mix(-0.15 - 0.35 * on, T0[0] * s0, up1); S.toWorld(i, s0 * x, mix(mix(SLOT[1], 0.84, on), T0[1], up1) + 0.4 * up1 * (1 - up1), mix(mix(SLOT[2], -0.54, on), T0[2], up1), E1); } else set(E1, K3[0], K3[1], K3[2]);
+    if (a.whole !== false) { a.whole = false; a.lay(E2[0], E2[1], E2[2], A3[0], A3[1], A3[2], L - 0.1); b.lay(B3[0], B3[1], B3[2], E1[0], E1[1], E1[2], 0.1); }
+    if (this.state === 4) { // both eyes are in his hands, he draws the strap out through the hoop
+      const g = this.gripA; b.length = Math.max(0.05, b.length - 0.85 * dt); b.pin(0, true, B3[0], B3[1], B3[2]); b.pin(1, false); a.pin(0, true, g[0], g[1], g[2]);
+      if (b.length > 0.06) { a.length = Math.max(0.3, Math.hypot(g[0] - A3[0], g[1] - A3[1], g[2] - A3[2]) * 1.07); a.pin(1, true, A3[0], A3[1], A3[2]); } else { a.pin(1, false); a.length = Math.max(0.55, a.length - dt * 0.9); }
+      this.coil = clamp(this.coil + dt * 0.4, 0, 1); this._round(a, dt); this._round(b, dt); a.step(dt); b.step(dt); return;
+    }
+    const db = Math.hypot(E1[0] - B3[0], E1[1] - B3[1], E1[2] - B3[2]), da = Math.hypot(E2[0] - A3[0], E2[1] - A3[1], E2[2] - A3[2]);
+    if (this.live || t >= 4.70) { a.length += (L / 2 - a.length) * Math.min(1, dt * 5); b.length = L - a.length; } else { b.length = clamp(db * 1.07 + 0.02, 0.06, L - da * 1.02); a.length = L - b.length; }
+    a.pin(0, true, E2[0], E2[1], E2[2]); a.pin(1, true, A3[0], A3[1], A3[2]); b.pin(0, true, B3[0], B3[1], B3[2]); b.pin(1, true, E1[0], E1[1], E1[2]);
+    this._round(a, dt); this._round(b, dt); a.step(dt); b.step(dt);
+  }
+  /** From the wheel, the front suspension and the halo to the hook, or to the hand that carries their eyes there. */
+  _threeStraps(dt) {
+    const S = this.rd.space, i = this.sc.index, t = this.t, up = ramp(2.5, 3.6, t), p = this.points, s0 = this.side, e = E2;
+    if (this.state === 4) e.set(this.gripA); else if (up < 1 && !this.live) { S.toWorld(i, s0 * 0.60, 0.72, -0.70, e); for (let k = 0; k < 3; k++) e[k] = mix(e[k], K3[k], up); } else e.set(K3);
+    for (let k = 0; k < 3; k++) {
+      const r = k === 0 ? this.a : k === 1 ? this.b : this.c, off = this.state === 4 && this.off > 2.6 + k * 0.4; S.toWorld(i, p[k * 3], p[k * 3 + 1], p[k * 3 + 2], A3);
+      const d = Math.hypot(e[0] - A3[0], e[1] - A3[1], e[2] - A3[2]); if (r.whole !== false) { r.whole = false; r.lay(e[0], e[1], e[2], A3[0], A3[1], A3[2], d * 1.05); }
+      r.pin(0, true, e[0], e[1], e[2]); r.pin(1, !off, A3[0], A3[1], A3[2]); r.length = this.live && this.load.legs ? this.load.leg[k * 4 + 3] : off ? Math.max(0.6, r.length - dt * 1.5) : d * 1.05; this._round(r, dt); r.step(dt);
+    }
+    this.coil = this.state === 4 ? clamp(this.coil + dt * 0.4, 0, 1) : 0;
+  }
+  /** On the car and on the ground, never in them: over the engine cover it lies on its back, beside it on whatever is nearest. */
+  _round(r) {
+    const S = this.rd.space, i = this.sc.index, w = S.wrecks[i], p = r.p, n = r.n, o = Q4;
+    for (let k = 1; k < n - 1; k++) {
+      const q = k * 3, x = p[q], y = p[q + 1], z = p[q + 2];
+      if (w.on) {
+        S.toCar(i, x, y, z, C3); const a = Math.abs(C3[0]), l = C3[2];
+        if (a < 0.74 && l > -1.05 && l < 0 && C3[1] < 1) { const h = a < 0.17 && l < -0.36 && l > -0.62 ? 0.60 : 0.47 - Math.max(0, -0.6 - l) * 0.35 - Math.min(0.13, Math.max(0, a - 0.2) * 0.6), R = w.R; S.toWorld(i, C3[0], h, l, C3); r.under(k, R[3], R[4], R[5], R[3] * C3[0] + R[4] * C3[1] + R[5] * C3[2]); continue; }
+        const d = S.surface(i, x, y, z, o); if (d < 0.12 && d > -0.10 && o[4] > -0.3) { r.under(k, o[3], o[4], o[5], o[3] * o[0] + o[4] * o[1] + o[5] * o[2] + 0.008); continue; }
+      }
+      const g = this.sc.loaded === 2 ? this.floorY : this.rd.ground(x, z); r.under(k, 0, 1, 0, (g === g ? g : -1e6) + 0.008);
+    }
+  }
+
+  // ---------------------------------------------------------------- the guide ropes
+  anchor(k, o) { const a = this.at(k); return this.rd.space.toWorld(this.sc.index, a[0], a[1], a[2], o); }
+  at(k) { return k ? TAIL : this.sc.flags >> 2 & 1 ? NO_NOSE : NOSE; }
+  /** Down to the wishbone or the tail, a knot, and up again. */
+  tie(c, k, dt) {
+    const g = this.guides[k]; g.t += dt; const u = ramp(0, 0.6, g.t) * (1 - ramp(TIE - 0.5, TIE, g.t)), q = 0.05 * Math.sin(g.t * 7) * u; this.anchor(k, T0); T1.set(T0); T0[1] += (k ? 0.07 : 0.13) + q; T1[1] += (k ? 0.05 : 0.11) - q; const s = Math.sin(c.yaw), n = Math.cos(c.yaw); T0[0] += n * 0.06; T0[2] -= s * 0.06; T1[0] -= n * 0.06; T1[2] += s * 0.06; for (const t of [T0, T1]) { t[0] -= s * 0.05; t[2] -= n * 0.05; }
+    if (k) this.reach(c, T0, T1, Math.max(0.02, u), 0.22, 1.0, 1.15, 0.3); else this.reach(c, T0, T1, Math.max(0.02, u), 0.5, 1.2, 0.55, 0.3); this._fingers(c, "WORK"); c.act = "RIGS"; c.hold = -1; g.who = c.id;
+    if (g.t > 0.9 && g.state === 0) { g.state = 1; this.anchor(k, A3); g.rope.lay(A3[0], A3[1], A3[2], T1[0], T1[1], T1[2], 0.5); }
+    if (g.t >= TIE) { g.state = 2; this._fingers(c, ""); return true; } return false;
+  }
+  /** Both hands on the rope, the weight against it: how far he leans back is what he pulls. */
+  guide(c, k, dt, moving) {
+    const g = this.guides[k], h = this.load.help[k], f = this.live && h.on ? h.f : 12; this.anchor(k, A3); g.who = c.id;
+    const dx = A3[0] - c.px, dz = A3[2] - c.pz, d = Math.hypot(dx, dz) || 1, s = Math.sin(c.yaw), n = Math.cos(c.yaw), ux = dx / d, uz = dz / d, pull = clamp(f / 250, 0, 1), work = 0.03 * Math.sin(this.rd.time * 1.3 + k * 2), up = clamp((A3[1] - c.py - 1.0) / d, -0.5, 0.9);
+    const lead = c.id & 1 ? 1 : -1; // which hand goes ahead
+    set(T0, c.px + ux * (0.47 + work) + n * 0.03 * lead, c.py + (1.10 + 0.34 * up) * c.scale, c.pz + uz * (0.47 + work) - s * 0.03 * lead); set(T1, c.px + ux * 0.20 - n * 0.10 * lead, c.py + (0.98 + 0.10 * up) * c.scale, c.pz + uz * 0.20 + s * 0.10 * lead);
+    const P = c.P; P.fill(0); P[0] = mix(0.03, -0.17, pull); P[2] = -0.24 * lead; P[3] = 0.02 + 0.10 * pull; const kn = moving ? 0.06 : 0.12 + 0.24 * pull; P[11] = kn + (lead > 0 ? 0.20 * pull : 0); P[13] = kn + (lead < 0 ? 0.20 * pull : 0); P[12] = 1.7 * kn; P[14] = 1.7 * kn;
+    armTo(P, lead, c.px, c.py, c.pz, c.yaw, c.scale, T0[0], T0[1], T0[2], 0.35); armTo(P, -lead, c.px, c.py, c.pz, c.yaw, c.scale, T1[0], T1[1], T1[2], 0.35);
+    this.rd.cast.castPose?.(c.h, P, moving ? 0.12 : 0.16); this._fingers(c, "GRIP"); c.act = "ROPE"; c.hold = -1; g.x = T0[0]; g.y = T0[1]; g.z = T0[2]; g.tx = T1[0]; g.ty = T1[1]; g.tz = T1[2]; g.seen = this.rd.time;
+  }
+  _ropes(v, dt) {
+    const S = this.rd.space, L = this.load;
+    if (this.live) this._plan(v);
+    for (let k = 0; k < 2; k++) {
+      const g = this.guides[k], r = g.rope, a = this.at(k), h = L.help[k]; if (!g.state) { h.on = false; continue; }
+      const held = g.seen >= this.rd.time - 0.25; if (g.state < 3) this.anchor(k, A3);
+      if (this.live) { // how he pulls: toward where the car should be, never more than a man can
+        if (held && !h.on) L.hold(k, true, a[0] * g.side, a[1], a[2]); else if (!held) h.on = false;
+        if (h.on) { const ax = a[0] * g.side, az = a[2] - this.along; h.tx = this.px + this.pc * ax + this.ps * az; h.tz = this.pz - this.ps * ax + this.pc * az; h.ty = this.py + a[1]; h.hx = g.x; h.hy = g.y; h.hz = g.z; }
+      } else h.on = false;
+      if (g.state === 3) { // cast off: it is gathered in, arm over arm
+        g.gather += dt; r.length = Math.max(0.35, r.length - dt * 1.5); r.pin(0, false); r.pin(1, true, g.tx ?? r.p[45], g.ty ?? 1, g.tz ?? r.p[47]); if (g.gather > 2.6) { g.state = 4; } }
+      else if (g.state === 1 || !held) { // while he ties it, and on his way to where he will stand, it is in his right hand
+        r.pin(0, true, A3[0], A3[1], A3[2]); const c = this.rd.crew[g.who]; if (c && c.phase === 3 && c.task === 19 && this.rd.cast?.castHand?.(c.h, "R", H)) { r.pin(1, true, H[9], H[10], H[11]); const d = Math.hypot(H[9] - A3[0], H[10] - A3[1], H[11] - A3[2]); r.length = Math.max(0.5, Math.min(ROPE_LONG + 1.5, Math.max(r.length - dt, d * 1.10))); } else { r.pin(1, false); r.length = Math.min(ROPE_LONG, r.length + dt * 3); }
+      }
+      else { const d = Math.hypot(g.x - A3[0], g.y - A3[1], g.z - A3[2]), f = h.on ? h.f : 0; r.pin(0, true, A3[0], A3[1], A3[2]); r.pin(1, true, g.x, g.y, g.z); r.length += (Math.min(ROPE_LONG + 1.5, d * mix(1.09, 1.002, clamp(f / 70, 0, 1))) - r.length) * Math.min(1, dt * 6); }
+      r.free(); for (let n = 0; n < NG; n++) { const gy = this.rd.ground(r.p[n * 3], r.p[n * 3 + 2]); if (gy === gy) r.under(n, 0, 1, 0, gy + 0.010); }
+      r.step(dt);
+    }
+    void S; void COM;
+  }
+
+  // ---------------------------------------------------------------- the lift
+  lift(v) {
+    const { sc, load: L, rd } = this, C = v.crane, up = sc.byPlayer ? 0 : CAR_RIDE; L.floor = (x, z) => this._floor(v, x, z);
+    this.hook(v, K3); this.floorY = v.y + 1.13; L.begin(sc.P.x, sc.P.y + up, sc.P.z, sc.Q.x, sc.Q.y, sc.Q.z, sc.Q.w, sc.flags, C.tipX, C.tipY, C.tipZ); L.hook.set(K3); if (this.three) L.sling(this.points, OVER_COM); this.live = true; this.landT = 0; void rd;
+  }
+  /** The deck where there is deck, else the ground. */
+  _floor(v, x, z) {
+    const e = v.body.elements, dx = x - e[12], dz = z - e[14], lx = dx * e[0] + dz * e[2], lz = dx * e[8] + dz * e[10];
+    if (Math.abs(lx) < 1.22 && lz < 1.60 && lz > -4.3) return e[13] + e[1] * lx + e[9] * lz + 1.13 * e[5];
+    const g = this.rd.ground(x, z); return g === g ? g : -1e3;
+  }
+  /** One frame: strap, ropes and load. The pose of the car goes to the scene. */
+  step(v, dt) {
+    const { sc, load: L } = this, C = v.crane; this.lid += clamp(this.lidT - this.lid, -dt / 0.5, dt / 0.4);
+    if (this.live) {
+      L.step(dt, C.tipX, C.tipY, C.tipZ); const up = sc.byPlayer ? 0 : CAR_RIDE; sc.P.set(L.p[0], L.p[1] - up, L.p[2]); sc.Q.set(L.q[0], L.q[1], L.q[2], L.q[3]);
+      const l = Math.hypot(L.hook[0] - C.tipX, L.hook[1] - C.tipY, L.hook[2] - C.tipZ) || 1; C.swX = (L.hook[0] - C.tipX) / l * 2.2; C.swZ = (L.hook[2] - C.tipZ) / l * 2.2; C.swU = C.swW = 0; C.lastX = NaN;
+    }
+    this._ropes(v, dt); this._strap(v, dt);
+  }
+  /** The two on the ropes cast off once it stands on the deck. */
+  castOff() { for (const g of this.guides) if (g.state === 1 || g.state === 2) { g.state = 3; g.gather = 0; } }
+
+  // ---------------------------------------------------------------- the crane and its levers
+  /** The crane follows its levers: what is ordered for it is here, and it gets going a moment later. */
+  obey(v, dt) {
+    const C = v.crane, K = this.cmd, W = this.was, k = 1 - Math.exp(-dt / 0.24), d = Math.max(dt, 1e-3);
+    this._lever(0, (K.yaw - W.yaw) / d * 2.2, dt); this._lever(1, (K.main - W.main) / d * 3.0, dt); this._lever(2, ((K.ext - W.ext) + (K.jib - W.jib) * 0.6) / d * 1.6, dt); this._lever(3, (K.legs - W.legs) / d * 1.4, dt);
+    C.yaw += (K.yaw - C.yaw) * k; C.main += (K.main - C.main) * k; C.jib += (K.jib - C.jib) * k; C.ext += (K.ext - C.ext) * k; C.legs += (K.legs - C.legs) * k;
+    W.yaw = K.yaw; W.main = K.main; W.jib = K.jib; W.ext = K.ext; W.legs = K.legs;
+    C.levers.set(this.levers); C.latch = this.latch; const n = this.lidSide > 0 ? 0 : 1; C.lids[n] = this.lid; C.lids[1 - n] = 0;
+  }
+  _lever(i, x, dt) { const l = this.levers; l[i] += (clamp(x, -1, 1) - l[i]) * (1 - Math.exp(-dt / 0.07)); }
+
+  // ---------------------------------------------------------------- drawing
+  draw(g, v) {
+    const sc = this.sc, q = sc.posed ? sc.Q : sc.Q0, fx = 2 * (q.x * q.z + q.w * q.y), fy = 2 * (q.y * q.z - q.w * q.x), fz = 1 - 2 * (q.x * q.x + q.y * q.y); // the car's own way ahead: the flat of the strap lies along it in the slot
+    if (this.state === 1) { const c = this.rd.crew[this.carrier]; if (c) { const s = Math.cos(c.yaw), k = -Math.sin(c.yaw); g.strap(this.a.p, NA, s, 0, k, COLOURS.green, 0.06, 2); g.strap(this.b.p, NA, s, 0, k, COLOURS.green, 0.06, 2); } }
+    else if (this.state >= 2 && this.state < 5) {
+      if (this.three && this.a.whole === false) for (const r of [this.a, this.b, this.c]) g.strap(r.p, NA, fx, fy, fz, COLOURS.green, 0.06, 1);
+      else if (this.a.whole) g.strap(this.a.p, NA, fx, fy, fz, COLOURS.green, 0.06, 3);
+      else {
+        g.strap(this.a.p, NA, fx, fy, fz, COLOURS.green, 0.06, 1);
+        if (this.state === 4 && this.coil > 0.25) { const p = this.loop ??= new Float64Array(33), q = this.gripB; for (let n = 0; n < 11; n++) { const e = n / 10 * Math.PI * 2; p[n * 3] = q[0] + fx * 0.09 * Math.sin(e); p[n * 3 + 1] = q[1] - 0.17 + 0.17 * Math.cos(e); p[n * 3 + 2] = q[2] + fz * 0.09 * Math.sin(e); } g.strap(p, 11, -fz, 0, fx, COLOURS.green, 0.06, 0); }
+        if (this.b.length > 0.07) { g.strap(this.b.p, NA, fx, fy, fz, COLOURS.green, 0.06, 2); const p = this.thread; this.slot(this.side, A3); this.slot(-this.side, B3); p.set(A3); p.set(B3, 3); g.strap(p, 2, fx, fy, fz, COLOURS.green, 0.06, 0); }
+      }
+    }
+    for (const k of this.guides) if (k.state && k.state < 4) g.rope(k.rope.p, NG, 0.0065);
+    void v; void RED; void STEEL;
+  }
+}

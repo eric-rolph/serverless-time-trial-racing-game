@@ -143,6 +143,10 @@ function vehicleShape(models, kind) {
   shapes.set(kind, S);
   return S;
 }
+/** Above the panel, among the levers of the crane. */
+function atLevers(v, x, y, z) { const K = v.spec.crane.stand, e = v.body.elements, dx = x - e[12], dy = y - e[13], dz = z - e[14], X = Math.abs(e[0] * dx + e[1] * dy + e[2] * dz), Y = e[4] * dx + e[5] * dy + e[6] * dz, Z = e[8] * dx + e[9] * dy + e[10] * dz; return X > K.x - 0.16 && Y > K.y + 0.05 && Math.abs(Z - K.z) < 0.24; }
+/** In the box behind the open lid, or in the opening before it. The solid of the truck knows nothing of it. */
+function inLocker(v, x, y, z) { const K = v.spec.crane.locker, e = v.body.elements, dx = x - e[12], dy = y - e[13], dz = z - e[14], X = Math.abs(e[0] * dx + e[1] * dy + e[2] * dz), Y = e[4] * dx + e[5] * dy + e[6] * dz, Z = e[8] * dx + e[9] * dy + e[10] * dz; return X > K.x - 0.30 && Y > K.y - 0.42 && Y < K.y + 0.12 && Math.abs(Z - K.z) < 0.42; }
 /** Signed distance from a point in vehicle space to its body, exact within 30 cm of it. */
 function bodyDist(S, x, y, z) {
   x = Math.abs(x);
@@ -294,6 +298,8 @@ export function overlaps(R, wrecks, solids, report, pool = R._pool || (R._pool =
         for (const v of nearV) {
           const S = vehicleShape(m.models, v.kind), e = v.body.elements, dx = x - e[12], dy = y - e[13], dz = z - e[14];
           if (A.carer && part < 10 && part !== 3 && v === rd.medical.van && v.doors[2] > 0.05 && Math.abs(e[0] * dx + e[1] * dy + e[2] * dz) < 0.85 && e[4] * dx + e[5] * dy + e[6] * dz > 0.7 && e[8] * dx + e[9] * dy + e[10] * dz < 0) continue; // through the open back doors
+          if ((hand || part === 5 || part === 8) && v.spec.crane?.stand && A.cr?.job === 11 && atLevers(v, x, hand ? y : y - 0.07, z)) continue; // round the knobs: the grid takes the whole row of rods for one block
+          if (v.spec.crane?.locker && /FETCH|PUTS/.test(A.cr?.act) && (hand || part === 5 || part === 8) && inLocker(v, x, y, z)) continue; // through the open lid of the strap's locker
           if (!(A.boarding && A.veh === v)) { const d = r - bodyDist(S, e[0] * dx + e[1] * dy + e[2] * dz, e[4] * dx + e[5] * dy + e[6] * dz, e[8] * dx + e[9] * dy + e[10] * dz); if (d > body) body = d; }
           for (const [k, b] of S.box) {
             if (k < 9 && v.doors[k - 5] < 0.05) continue; // a shut door is part of the body
@@ -357,7 +363,7 @@ export class DrawnWreck {
 
 const kind_ = (n) => crashKind(n);
 /** One whole rescue. Returns the faults and how it went. */
-export function measure(R, n, { kind = crashKind(n), seconds = kind.two ? 480 : 300, each = null, every = EVERY } = {}) {
+export function measure(R, n, { kind = crashKind(n), seconds = kind.two ? 560 : 360, each = null, every = EVERY } = {}) {
   const { rd, cl, ctx, cc } = R, dt = 1 / kind.fps, c = crash(R, n, kind), wrecks = [new DrawnWreck(R, c)], solids = solidsNear(R, c.pos.x, c.pos.z);
   const open = new Map(), faults = [], done = {}; let look = 0, people = 0, t = 0, looks = 0, near = 0, worst = 0, before = 0, driver = 0, arrived = 0;
   let secondIn = c.second ? 2.5 : Infinity;

@@ -1400,6 +1400,7 @@ function poseHeldWrecks() {
   if (out && !carGivenUp && !frozen && isLiveAiRace()) giveUpCar(false);
   if (mine?.active && !mine.removed && rescue.applyWreckPose?.(car)) {
     for (const w of wheelMeshes) rescue.applyWreckPose(w);
+    updateShadow(wheelMeshes, true, lighting.wetness, mine.lift || 0); // on the ground under it, and gone when it hangs high
   }
   if (!isLiveAiRace()) return;
   if (left?.size) for (const model of left.keys()) emptySeat(model, true);
