@@ -506,7 +506,8 @@ function drawGlove(ctx, px, layer, team) {
   // kind: red = knit (255), smooth print (128) or suede (0); green = how rough
   const ink = (c, h, kind) => colour ? c : high ? `rgb(${h},${h},${h})` : kind;
   const KNIT = "rgb(255,236,0)", SUEDE = "rgb(0,244,0)", PRINT = "rgb(128,105,0)", RUBBER = "rgb(128,150,0)";
-  const white = "#cfd1d2", dark = "#2c2e33", suede = "#4b4e55", teamInk = hex(team), print = "#25272b", side = "#3f4249";
+  // A glove that has been raced in is a light grey, not white
+  const white = "#a7a8a6", dark = "#2c2e33", suede = "#4b4e55", teamInk = hex(team), print = "#25272b", side = "#3f4249";
   ctx.setTransform(px, 0, 0, px, 0, 0);
   ctx.fillStyle = ink(dark, 128, KNIT);
   ctx.fillRect(0, 0, ATLAS.w, ATLAS.h);
@@ -524,8 +525,8 @@ function drawGlove(ctx, px, layer, team) {
   // Each fold is a soft valley with a lit ridge beside it, not a drawn line
   const folds = (x0, x1, y, spread, n, depth, kind, dark = .16) => {
     for (let k = 0; k < n; k++) {
-      const yy = y + (rnd() - .5) * 2 * spread, a = x0 + (x1 - x0) * rnd() * .4, b = x1 - (x1 - x0) * rnd() * .4, sag = (rnd() - .5) * 2.6, end = (rnd() - .5) * 1.6;
-      const shade = dark * (.5 + rnd()), deep = Math.round(depth + 26 * rnd()), wide = .5 + .9 * rnd();
+      const yy = y + (rnd() - .5) * 2 * spread, a = x0 + (x1 - x0) * rnd() * .22, b = x1 - (x1 - x0) * rnd() * .22, sag = (rnd() - .5) * 3.4, end = (rnd() - .5) * 3.2;
+      const shade = dark * (.5 + rnd()), deep = Math.round(depth - 14 + 26 * rnd()), wide = .7 + 1.1 * rnd();
       const line = (off, style, w) => { ctx.strokeStyle = style; ctx.lineWidth = w; ctx.beginPath(); ctx.moveTo(a, yy + off); ctx.quadraticCurveTo((a + b) / 2, yy + sag + off, b, yy + end + off); ctx.stroke(); };
       ctx.lineCap = "round";
       if (high) { line(-wide * .9, `rgb(${256 - deep + 20},${256 - deep + 20},${256 - deep + 20})`, wide * 1.3); line(0, `rgb(${deep},${deep},${deep})`, wide); }
@@ -551,11 +552,12 @@ function drawGlove(ctx, px, layer, team) {
     ctx.fillStyle = ink(teamInk, 128, KNIT);
     if (k === 0) ctx.fillRect(mid - seam, y, 2 * seam, at(d.ys[2] - 2) - y);
     else ctx.fillRect(mid - seam, at(d.ys[2] + 9), 2 * seam, 2.2);
-    // Over a bent joint the cloth is drawn tight and creases beside it; inside the joint it folds deep
+    // Over a bent joint the cloth is drawn tight and creases beside it; inside the joint it folds deep. Two or three
+    // creases that cross the whole back, each its own way: a stack of short ones reads as printed
     for (const j of [1, 2]) {
-      folds(mid - seam + 1, mid + seam - 1, at(d.ys[j]), 3.6, 7, 78, KNIT, .13);
-      folds(mid - seam + 1, mid + seam - 1, at(d.ys[j] - 9), 2.2, 2, 88, KNIT, .08);
-      for (const [a, b] of [[x, mid - seam - 1.5], [mid + seam + 1.5, x + w]]) folds(a, b, at(d.ys[j]), 2.4, 5, 52, SUEDE, .4);
+      folds(mid - seam + 1, mid + seam - 1, at(d.ys[j]), 3.2, d.thumb ? 2 : 3, 78, KNIT, .13);
+      folds(mid - seam + 1, mid + seam - 1, at(d.ys[j] - 9), 2.2, 1, 88, KNIT, .08);
+      for (const [a, b] of [[x, mid - seam - 1.5], [mid + seam + 1.5, x + w]]) folds(a, b, at(d.ys[j]), 2.4, 3, 52, SUEDE, .4);
     }
     // Silicone print on the pads of each bone, both halves of the palm side
     for (let j = 0; j < 3; j++) {
@@ -567,11 +569,11 @@ function drawGlove(ctx, px, layer, team) {
     if (d.thumb) {
       // The thumb is sewn in a little past its knuckle: up to that seam it is the palm's suede, so that the line
       // where it lies on the palm's cloth does not show
+      // where it lies on the palm's cloth does not show. The seam is flat and its thread the suede's own grey: a
+      // raised welt with pale stitches, seen along the thumb, broke up into a ragged edge
       const sewn = at(d.ys[1] + 17);
       ctx.fillStyle = ink(suede, 128, SUEDE); ctx.fillRect(x, sewn, w, y + h - sewn);
-      ctx.fillStyle = ink("#34363b", 190, SUEDE); ctx.fillRect(x, sewn - .55, w, 1.1);
-      ctx.fillStyle = ink("#c9cdd2", 150, SUEDE);
-      if (high || colour) for (const off of [-1.25, 1]) for (let xx = x + .4; xx < x + w - 1; xx += 1.9) ctx.fillRect(xx, sewn + off, 1.15, .32);
+      ctx.fillStyle = ink("#3c3f45", 140, SUEDE); ctx.fillRect(x, sewn - .35, w, .7);
     }
   };
   DIGITS.forEach((d, k) => d.thumb ? strip(...STRIP.thumbAt, d, k) : strip(2 + k * STRIP.finger, 2, STRIP.finger - 2, STRIP.long - 2, d, k));
@@ -636,7 +638,7 @@ function drawGlove(ctx, px, layer, team) {
     DIGITS.forEach((d, k) => {
       const [x, y, w, h] = d.thumb ? STRIP.thumbAt : [2 + k * STRIP.finger, 2, STRIP.finger - 2, STRIP.long - 2];
       const g = ctx.createLinearGradient(0, y, 0, y + h * .45);
-      g.addColorStop(0, "rgba(48,45,42,.22)"); g.addColorStop(1, "rgba(48,45,42,0)");
+      g.addColorStop(0, "rgba(48,45,42,.36)"); g.addColorStop(1, "rgba(48,45,42,0)");
       ctx.fillStyle = g; ctx.fillRect(x, y, w, h * .45);
     });
   }
