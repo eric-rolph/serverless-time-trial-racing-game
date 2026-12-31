@@ -1,16 +1,17 @@
 import {studio} from "./sound-studio.mjs";
 import {chromium} from "playwright";
-import {writeFile,mkdir,readFile} from "node:fs/promises";
+import {writeFile,mkdir,readFile,readdir} from "node:fs/promises";
 import {resolve} from "node:path";
 import assert from "node:assert/strict";
 const grip = process.argv[3] === "--grip";
 const wet = process.argv[3] === "--wet-strike";
 const cockpit = process.argv[3] === "--cockpit";
-const balance = cockpit || wet || process.argv[3] === "--balance";
+const laps = process.argv[3] === "--laps";
+const balance = cockpit || wet || laps || process.argv[3] === "--balance";
 const onboard = balance || process.argv[3] === "--onboard";
 const out = resolve(process.argv[2] || "audition");
 await mkdir(out,{recursive:true});
-const {server,url} = await studio(0, process.env.APEX_SOUND_ROOT || (onboard && process.argv[4] ? resolve(process.argv[4]) : undefined));
+const {server,url} = await studio(0, process.env.APEX_SOUND_ROOT || (!laps && onboard && process.argv[4] ? resolve(process.argv[4]) : undefined));
 const browser = await chromium.launch({channel:"chrome",args:["--disable-gpu","--mute-audio"]});
 try {
   const p = await browser.newPage();
@@ -34,7 +35,20 @@ try {
       cameras:[{camera:"cockpit"},{camera:"chase"},{mode:"replay"}],
       night:[{mode:"night"}], onset:[{probe:true,corner:0},{probe:true,corner:3,sky:"heavy"}]};
   });
-  if (onboard) {
+  if (laps) {
+    // Diagnostic input from sound-lap-replay.py. Only controls enter the graph.
+    for (const key of Object.keys(scenes)) delete scenes[key];
+    const folder = resolve(process.argv[4]);
+    for (const file of await readdir(folder)) {
+      if (!/^[a-z][a-z0-9-]*\.trace\.json$/.test(file)) continue;
+      const input = JSON.parse(await readFile(resolve(folder, file), "utf8"));
+      assert.equal(input.trace.length, 600);
+      assert.equal(input.ratios.length, 9);
+      assert(input.ratios.every(v => Number.isFinite(v) && v > 0));
+      scenes[file.split(".")[0]] = [input];
+    }
+    assert(Object.keys(scenes).length, "No lap traces found");
+  } else if (onboard) {
     for(const name of Object.keys(scenes)) delete scenes[name];
     if (balance) scenes.mix = [{mode:"stress",sky:"cloudburst",tyre:"slight slip",corner:1,material:"coarseAsphalt"}];
     scenes.bend = [{mode:"bend",redline:7500}];
@@ -66,7 +80,7 @@ try {
   for (const [name,items] of Object.entries(scenes)) {
     if (!grip && !onboard && process.argv[3] && !process.argv.slice(3).includes(name)) continue;
     await p.reload();
-    const seconds = grip ? 3.5 : ({launch:12,surfaces:1.15,rubber:1.5,rain:3,crowd:8,terrace:8,switches:8,cameras:2,onset:2.5})[name] || 6;
+    const seconds = laps ? 10 : grip ? 3.5 : ({launch:12,surfaces:1.15,rubber:1.5,rain:3,crowd:8,terrace:8,switches:8,cameras:2,onset:2.5})[name] || 6;
     const hz = 48000;
     const {peak,rms,blocks,levels} = await p.evaluate(async({hz,items,seconds,balance})=>{
       // Pair the session seed and transient source offsets across builds.
@@ -82,6 +96,7 @@ try {
       const {a,step}=await init({mask:items[0].abs!=null});
       if (Object.keys(a.detail.field.buffers).length !== 4 || !a.engine || !a.detail.controls.buffer || !a.detail.motion.buffer) throw Error("Missing bank or engine");
       clearInterval(a._timer);
+      if (items[0].ratios) a.setGearRatios(items[0].ratios);
       // Capture stereo branches before the vehicle mix. Channels 0 and 1
       // retain the ordinary listener mix, including compression and radio.
       const taps = balance && {engine:a.engineSlow,tyres:a.channels.tires,
