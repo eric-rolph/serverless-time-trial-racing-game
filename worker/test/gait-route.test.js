@@ -125,11 +125,13 @@ describe("walking a ground route", () => {
     [14, 2.15, 180, [16, 20, 43, 17, 25, 67, 12]],
     [515, 2.34, 112, [1000 / 48]],
     [515, 2.34, 152, [1000 / 48]],
+    // Almost stopped, with the old support knee behind a pivoting hip.
+    [93, 2.34, -179, [1000 / 165]],
   ]) {
     it(`pushes off without dragging a boot at ${degrees} degrees`, () => {
       const { cl, a, ctx } = walk(0, seed), feet = new Feet();
       const dir = degrees * Math.PI / 180, x = 4 * Math.sin(dir), z = 4 * Math.cos(dir);
-      const hz = ms.length > 1 ? 60 : 48;
+      const hz = ms.length > 1 ? 60 : Math.round(1000 / ms[0]);
       for (let i = 0; i < hz / 2; i++) cl.update(1 / hz, ctx);
       cl._moveTo(a, 0, 0, 0, pace);
       cl._queue(a, x, 0, z);
@@ -156,6 +158,22 @@ describe("walking a ground route", () => {
       cl.dispose();
     });
   }
+
+  it.each([[0, 5, 120], [2, 44, 144]])("keeps the gaze steady when a resting walker unfolds, role %i", (role, seed, hz) => {
+    const { cl, a, ctx } = walk(role, seed);
+    const dt = 1 / hz, look = () => a.yaw + a.fin[2] + a.fin[4];
+    for (let i = 0; i < hz / 2; i++) cl.update(dt, ctx);
+    let previous = look(), peak = 0;
+    cl._moveTo(a, 0, 0, 0, 2.2);
+    cl._queue(a, 0, 0, -4);
+    for (let i = 0; i < hz / 4; i++) {
+      cl.update(dt, ctx);
+      peak = Math.max(peak, hz * Math.abs(look() - previous));
+      previous = look();
+    }
+    expect(peak).toBeLessThan(3);
+    cl.dispose();
+  });
 
   it("keeps speed through a straight waypoint and yields to a dodge on the same tick", () => {
     const { cl, a } = walk(0, 3);

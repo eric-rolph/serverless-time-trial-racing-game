@@ -155,7 +155,7 @@ export class Gait {
       this.ph += dt * this.cad * 0.5 + take;
       this.advance -= take;
       if (this.ph > 1e4) this.ph -= 1e4;
-    } else if (was) { this.settle = 1.6; this.calm = 0.10 * some(this.seed, 9); }
+    } else if (was) { this.settle = 1.6; this.calm = this.walkRoute && Math.abs(this.w) > 2 ? 0 : 0.10 * some(this.seed, 9); }
   }
 
   /** Place of a side in its stride: 0 where its foot lands, DUTY where it leaves the ground. */
@@ -450,7 +450,12 @@ export class Gait {
     const swing = Math.max(this.U[0], this.U[1]);
     const release = swing >= 0 && this.going ? 1 - this.stairs * (1 - smooth(0, 0.54, swing)) : 1;
     this.short += (less - this.short) * ease(less > this.short ? 32 : 9 * release, dt);
-    const lag = mix(0.010, 0.030, Math.min(1, 1.6 * run) * W); if (this.short < less - lag) this.short = less - lag;
+    let lag = mix(.010, .030, Math.min(1, 1.6 * run) * W);
+    // Start to absorb a long step while the heel is coming down.
+    if (this.walkRoute && this.going && swing > .45) {
+      lag = mix(lag, .003, smooth(.45, .84, swing) * smooth(.10, .29, run));
+    }
+    if (this.short < less - lag) this.short = less - lag;
     if (this.walkRoute && this.n > 2 && !this.leans && !this.brace && !this.sat && (this.going || this.walk > .1)) {
       // Exchanging the support foot should not drop the pelvis in a frame.
       const rate = mix(.68, 1.15, run) * dt;
