@@ -4983,7 +4983,7 @@ export class EngineAudio {
       }
       if (this.cameraAirShelf) {
         const camShelfHz = cockpit ? 5400 : tcam || bumper ? 3800 : tv ? 1900 : 4200;
-        const camShelfDb = cockpit ? -2.6 : tcam ? 1.6 : bumper ? 2.4 : tv ? (-4.7 - 2 * distNorm + 1.3 * rear - 2.2 * front + sway * this._air.b) : 3.4;
+        const camShelfDb = cockpit ? -4.7 : tcam ? 1.6 : bumper ? 2.4 : tv ? (-4.7 - 2 * distNorm + 1.3 * rear - 2.2 * front + sway * this._air.b) : 3.4;
         target(this.cameraAirShelf.frequency, clampHz(camShelfHz, 1200, 6000, nyq), t, 0.04);
         target(this.cameraAirShelf.gain, clamp(camShelfDb, -12, 12), t, 0.04);
       }

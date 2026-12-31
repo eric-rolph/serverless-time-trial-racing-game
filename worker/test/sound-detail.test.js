@@ -487,7 +487,23 @@ it("keeps the two visor channels together through a calm-weather shift and relea
   frame(2.12,52,{wind:{right:12,forward:0}});
   expect(l.level._field).toBeLessThan(r.level._field);
   expect(l.src.playbackRate._field).toBe(r.src.playbackRate._field);
+  frame(2.4,52,{},false);
+  expect(d.field.loops.size).toBe(0);
+  a.quality=2;
+  frame(3,54);
+  expect(d.field.loops.size).toBe(0);
+});
+
+it("retains airspeed above 200 km/h, follows wake direction and fades before cleanup",()=>{
+  const {a,d}=tapRig();
+  d.field.buffers.ground={};
+  const frame=(t,v,input={},inside=true)=>{
+    a.ctx.currentTime=t;
+    d.sky.frame(input,v,1/60,1,inside,false,1);
+    d.field.finish(t);
+  };
   frame(2.16,61);
+  const l=d.field.loops.get("windL"), r=d.field.loops.get("windR");
   const pace = l.src.playbackRate._field, air = l.level._field;
   frame(2.20,84);
   expect(l.src.playbackRate._field).toBeGreaterThan(pace*1.12);
@@ -498,8 +514,8 @@ it("keeps the two visor channels together through a calm-weather shift and relea
   expect(l.level._field).toBeGreaterThan(r.level._field);
   expect(l.src.playbackRate._field).toBe(r.src.playbackRate._field);
   frame(2.4,52,{},false);
-  expect(d.field.loops.size).toBe(0);
-  a.quality=2;
-  frame(3,54);
+  expect(l.level._field).toBe(0);
+  expect(r.level._field).toBe(0);
+  frame(2.56,52,{},false);
   expect(d.field.loops.size).toBe(0);
 });

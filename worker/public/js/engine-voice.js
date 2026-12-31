@@ -343,7 +343,8 @@ export class EngineVoice {
       // With the car in gear the wheels drive the crank even after
       // plenum pressure has decayed. A rolling lift is distinct from
       // free revving, and heavy engine braking already loads the case.
-      const driven = gear >= 1 ? release*clamp(this.speed/32,0,1)*(1-back) : 0;
+      const driven = gear >= 1 && back > 0
+        ? release*clamp(this.speed/32,0,1)*smooth(0,.28,back)*(1-back) : 0;
       const strain = strokes * (.43*open + .33*this.recentLoad + .53*back + .44*driven);
       if (strain > .001) {
         const angle = TAU*this.phase;
