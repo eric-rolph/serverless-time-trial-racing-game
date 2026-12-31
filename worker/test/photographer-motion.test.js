@@ -163,4 +163,33 @@ describe("Trackside photography", () => {
     expect(a.cupWrist[4]).toBe(0);
     expect(prop.owner).toBe(-1);
   });
+
+  it.each([false, true])("releases the camera on a dodge without snapping back at recovery, rail %s", rail => {
+    const { cl, ctx, a, prop, camera } = photographer(rail);
+    ctx.carSpeed = 35; ctx.carPos.x = -12;
+    const dt = 1 / 60;
+    for (let i = 0; i < 80; ++i) cl.update(dt, ctx);
+    expect(prop.owner).toBe(a.i);
+    const carried = camera();
+    cl._jumpClear(a, { x: a.x - .25, z: a.z - 26, vx: 0, vz: 26, speed: 26, turn: 0 }, 1);
+    expect(a.dodge).toBeTruthy();
+    expect(a.camera).toBeNull();
+    expect(prop.owner).toBe(-1);
+    const before = new THREE.Vector3().setFromMatrixPosition(carried);
+    let recovered = false;
+    for (let i = 0; i < 5 * 60; ++i) {
+      const jumping = a.dodge;
+      const at = point(a, 48, 0, 0, 0);
+      cl.update(dt, ctx);
+      if (!i) expect(before.distanceTo(new THREE.Vector3().setFromMatrixPosition(camera()))).toBeLessThan(.025);
+      if (jumping && !a.dodge) {
+        expect(point(a, 48, 0, 0, 0).distanceTo(at)).toBeLessThan(.16);
+        recovered = true;
+      }
+      if (i === 100) expect(prop.y).toBeCloseTo(.05, 2);
+    }
+    expect(recovered).toBe(true);
+    expect(prop.active).toBe(false);
+    cl.dispose();
+  });
 });

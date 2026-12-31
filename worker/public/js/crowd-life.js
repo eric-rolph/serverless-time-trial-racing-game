@@ -2968,6 +2968,16 @@ export class CrowdLife {
       a.busy = true; a.react = 0; a.reactT = 0; a.leaving = false;
     }
     a.f_ground = 0; a.f_delay = 0;
+    // The trackside lens is carried in both hands. A photographer
+    // at the pit rail has a separate strap and no fitted lens here.
+    const camera = a.camera;
+    if (camera?.active && camera.owner === a.i) {
+      if (camera.zeroed) this._freeProp(camera);
+      else {
+        this._releaseProp(camera.gi, 2, 0, .6, 0);
+        camera.floorY = a.y + .05;
+      }
+    }
     if (a.propR >= 0 && !this._releaseReturnBall(a)) this._dropLoose(a);
     const p = this._v3;
     if (a.stand >= 0) {
