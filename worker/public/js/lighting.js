@@ -285,6 +285,7 @@ export const WORLD_ATMO = {
   // reaches, and its colour times its strength. Fixed for a circuit, so nothing comes or goes as the camera moves
   uGlowAt: { value: Array.from({ length: GLOWS }, () => new THREE.Vector4(0, -999, 0, 1)) },
   uGlowTint: { value: Array.from({ length: GLOWS }, () => new THREE.Vector3()) },
+  uLampGlintLook: { value: Array.from({ length: 6 }, () => new THREE.Vector4(1, 1, 1, 1)) }, // and for each its colour and how large it is against the head of a mast (a = that squared)
   uPoleGlow: { value: [new THREE.Vector4(0, -999, 0, 0), new THREE.Vector4(0, -999, 0, 0)] }, // place and strength of the two lamps that light the haze
   uHeroShadowWeight: { value: 1.0 },
   uLocalShade: { value: 0.0 },
@@ -2576,7 +2577,7 @@ export class Lighting {
       // Set the source just in front of the panel, clear of its housing.
       const normal = panelNormal.clone().transformDirection(m);
       pos.addScaledVector(normal, .38);
-      this._poleLampPos.push({pos, color, normal, distance:Infinity, level:1, down:false, lamp:1, reach:MAST_REACH * Math.sqrt(high), power:MAST_POWER, near:1, slot:i, set:0}); // from higher up a lamp reaches further
+      this._poleLampPos.push({pos, color, normal, distance:Infinity, level:1, down:false, lamp:1, reach:MAST_REACH * Math.sqrt(high), power:MAST_POWER, near:1, slot:i, set:0, shine:1, size:1}); // from higher up a lamp reaches further
       const own = 0.72 + 0.56 * ((i * 0.618034) % 1); // no two lamps are equally clean
       halos.setMatrixAt(i, m.setPosition(pos));
       halos.setColorAt(i, _haloTint.copy(color).multiplyScalar(own));
@@ -2593,13 +2594,13 @@ export class Lighting {
       small.geometry.computeBoundingSphere();
       const face = new THREE.Vector3().fromBufferAttribute(small.geometry.getAttribute("normal"), 0), color = new THREE.Color(0xfbfcff);
       // The lamps of a truss hang close together and are each a small part of the light (lamp-truss.js)
-      const kit = small.userData.lampKit ?? { reach: FENCE_REACH, power: FENCE_POWER, near: 0.32, glow: 0.46 };
+      const kit = small.userData.lampKit ?? { reach: FENCE_REACH, power: FENCE_POWER, near: 0.32, glow: 0.46, shine: 0.55, size: 0.12 };
       for (let i = 0; i < small.count; i++) {
         small.getMatrixAt(i, m);
         m.premultiply(small.matrixWorld);
         const pos = small.geometry.boundingSphere.center.clone().applyMatrix4(m), normal = face.clone().transformDirection(m);
         pos.addScaledVector(normal, 0.1);
-        this._poleLampPos.push({ pos, color, normal, distance: Infinity, level: 1, down: false, lamp: 1, reach: kit.reach, power: kit.power, near: kit.near, slot: i, set: 1 });
+        this._poleLampPos.push({ pos, color, normal, distance: Infinity, level: 1, down: false, lamp: 1, reach: kit.reach, power: kit.power, near: kit.near, slot: i, set: 1, shine: kit.shine, size: kit.size });
         halos.setMatrixAt(faces.count + i, m.scale(coneScale.setScalar(kit.glow)).setPosition(pos));
         halos.setColorAt(faces.count + i, _haloTint.copy(color).multiplyScalar(0.6 + 0.5 * ((i * 0.618034) % 1)));
       }
@@ -2732,7 +2733,7 @@ export class Lighting {
         if (s.level <= 0 || s.set < 0) continue;
         const d = Math.hypot(s.pos.x - fx, s.pos.z - fz);
         if (d > 150) continue;
-        const w = s.level * (s.set === 0 ? 1 : 0.55) * (1 - THREE.MathUtils.smoothstep(d, 55, 150));
+        const w = s.level * s.shine * (1 - THREE.MathUtils.smoothstep(d, 55, 150));
         let k = 7;
         while (k > 0 && w > top[k - 1]) k--;
         if (k > 6) continue;
@@ -2741,6 +2742,7 @@ export class Lighting {
       }
     }
     for (let k = 0; k < 6; k++) {
+      if (who[k]) WORLD_ATMO.uLampGlintLook.value[k].set(who[k].color.r, who[k].color.g, who[k].color.b, who[k].size);
       if (who[k]) out[k].set(who[k].pos.x, who[k].pos.y, who[k].pos.z, brightness * (top[k] - top[6]));
       else out[k].w = 0;
     }

@@ -1305,6 +1305,7 @@ uniform vec4 uMirrorPlane;
 uniform float uMirrorStrength;
 uniform vec3 uWetSky;
 uniform vec4 uLampGlint[6];
+uniform vec4 uLampGlintLook[6];
 uniform vec3 uCarWakePos;
 uniform vec3 uCarWakeFwd;
 uniform float uCarWakeSpeed;
@@ -1916,24 +1917,25 @@ if (apexEffWet > .01) {
 }
 // Each lamp near by lies on the road along the line to whoever looks. On water it is a streak: long where the look is
 // flat, narrow, broken by the stones and the rings of the rain (the mirror above is too coarse to hold a lamp). Dry, the
-// polished stones of the line give a wide soft sheen, which is what makes a lit road look lit.
+// polished stones of the line give a wide soft sheen, which is what makes a lit road look lit. Every streak has the colour
+// of its lamp and its width: few and broad under the heads of masts, many and narrow under the small lamps of a truss.
 if (uLampGlint[0].w > 0.003) {
   vec3 glN = normalize(inverseTransformDirection(mix(nonPerturbedNormal, normal, 0.5), viewMatrix) + vec3(apexRippleSlope.x, 0.0, apexRippleSlope.y) * 0.6);
   vec3 glV = normalize(cameraPosition - vWorldPos);
   float glLine = 1.0 - smoothstep(0.10, 0.60, apexTire); // where the tyres polish the stones
   float glRough = mix(0.30 - 0.08 * glLine, mix(0.10, 0.036, apexPuddle), apexWetFilm);
-  float glSum = 0.0;
+  vec3 glSum = vec3(0.0);
   for (int k = 0; k < 6; k++) {
     vec3 glTo = uLampGlint[k].xyz - vWorldPos;
     float glFar = length(glTo);
     vec3 glH = normalize(glTo / glFar + glV);
-    float glNh = dot(glN, glH), glA = glRough * glRough + 0.8 / (glFar * glFar); // the lamp has a size of its own
+    float glNh = dot(glN, glH), glA = glRough * glRough + 0.8 * uLampGlintLook[k].a / (glFar * glFar); // the lamp has a size of its own
     float glD = glA / (glNh * glNh * (glA - 1.0) + 1.0);
-    glSum += uLampGlint[k].w * glD * glD * (0.02 + 0.98 * pow(1.0 - max(dot(glV, glH), 0.0), 5.0));
+    glSum += uLampGlintLook[k].rgb * (uLampGlint[k].w * glD * glD * (0.02 + 0.98 * pow(1.0 - max(dot(glV, glH), 0.0), 5.0)));
   }
   // seen flat along a dry road the stones stand before each other and hide their polished tops
   glSum *= mix(mix(0.25, 1.0, smoothstep(0.0, 0.22, apexViewNdv)), 1.0, apexWetFilm);
-  outgoingLight += vec3(1.0, 0.965, 0.90) * (glSum
+  outgoingLight += mix(vec3(1.0, 0.965, 0.90), vec3(1.0), apexWetFilm) * (glSum
  * (0.45 + 0.55 * apexFine.a) * mix(0.6 * (0.5 + 0.5 * glLine), 9.0 * mix(0.5, 1.0, apexPuddle), apexWetFilm));
 }
 // Fast analytic red rear-rain-light broken puddle glint (wet) + subtle localized
@@ -2804,6 +2806,7 @@ export function* buildTrackSections(track) {
     uHeadlightInt: WORLD_ATMO.uHeadlightInt,
     uWetSky: WORLD_ATMO.uSkyHorizonColor,
     uLampGlint: WORLD_ATMO.uLampGlint,
+    uLampGlintLook: WORLD_ATMO.uLampGlintLook,
   };
   const mirror = { value: null }, mirrorVP = { value: new THREE.Matrix4() };
   const mirrorPlane = { value: new THREE.Vector4(0, 1, 0, 0) }, strength = { value: 0 };
