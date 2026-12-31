@@ -14,9 +14,10 @@ import { parseTrack } from "../worker/public/js/track.js";
 
 // Peaks of the first season's car, which weighed 1,350 kg, over the same lap as
 // fast as the same driver could take it: 0..1 for motors, metres for the head.
+// Head peak went from 0.019 to 0.010 m on 31 December 2026 on purpose: the view from the seat is calm (cockpit-feel.js).
 // Head peak rose from 0.017 to 0.019 m after the tauter roll/heave tuning
 // raised peak lateral acceleration (car-data.js LATERAL.dry 40.47 -> 40.94 m/s²).
-const BEFORE = { wheel: 0.82, low: 0.23, high: 0.655, head: 0.019 };
+const BEFORE = { wheel: 0.82, low: 0.23, high: 0.655, head: 0.010 };
 
 async function lap() {
   const root = new URL("../", import.meta.url);

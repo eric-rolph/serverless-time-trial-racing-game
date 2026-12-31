@@ -1,9 +1,10 @@
 import { readFileSync } from "node:fs";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { Vector3 } from "../public/vendor/three.module.js";
 import { makeKerbSampler } from "../public/js/kerb-profile.js";
-import { smoothedCurvature } from "../public/js/track.js";
+import { buildTrackMeshes, parseTrack, smoothedCurvature } from "../public/js/track.js";
 import { parseTrackBytes } from "../public/js/world-colliders.js";
+import { storedTwin, version2 } from "../../tools/v3-twin.mjs";
 
 function ribbon(track) {
   const pos = new Float32Array(track.S * 2 * 3);
@@ -111,4 +112,21 @@ describe("TRK1 v2 kerb geometry", () => {
     expect(gap).toBeLessThan(1e-9);
     expect(overlap).toBeGreaterThan(0.055);
   });
+});
+
+it("draws the kerbs of a version 3 circuit as those of its version 2 twin, which the car drives on", () => {
+  const own = { createImageData: (w, h) => ({ data: new Uint8ClampedArray(w * h * 4) }), getImageData: (x, y, w, h) => ({ data: new Uint8ClampedArray(w * h * 4) }), measureText: () => ({ width: 1 }),
+    createLinearGradient: () => ({ addColorStop() {} }), createRadialGradient: () => ({ addColorStop() {} }) };
+  vi.stubGlobal("document", { createElement: () => ({ getContext: () => new Proxy(own, { get: (target, key) => target[key] ?? (() => {}) }) }) });
+  const kerbs = (file) => {
+    const bytes = Uint8Array.from(file);
+    return buildTrackMeshes(parseTrack(bytes.buffer)).getObjectByName("Kerbs").geometry.attributes.position.array;
+  };
+  // 15: a map, but no living road, which has kerbs of its own (living-road.test.js)
+  const old = kerbs(version2("rot-916939")), now = kerbs(storedTwin("rot-916939", 15));
+  expect(now.length).toBe(old.length);
+  let far = 0;
+  for (let i = 0; i < now.length; i++) far = Math.max(far, Math.abs(now[i] - old[i]));
+  expect(far).toBeLessThan(0.002);
+  vi.unstubAllGlobals();
 });

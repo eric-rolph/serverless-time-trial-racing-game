@@ -88,6 +88,7 @@ import { Crumple } from "./crumple.js";
 import { DestructionManager } from "./destruction.js";
 import { buildScenery } from "./ambience.js";
 import { DroneCamera, courseDrones } from "./broadcast-drone.js";
+import { ChaseDrone } from "./chase-drone.js";
 import { PitExitTraffic } from "./pit-traffic.js";
 import { PitLaneManager, PIT_SERVICE_DURATION_SEC, pitRepairs } from "./pit-lane.js";
 import { WheelWork, wheelImpulse } from "./pit-work-timing.js";
@@ -343,6 +344,30 @@ if (early) performance.mark("startup:early-programs", { detail: renderer.info.pr
 scene.add(ambience);
 const drones = courseDrones(track), aerial = new DroneCamera(track);
 scene.add(drones.root);
+// Now and then a racing drone chases a fight or the leader for television. In races only, and nothing in the race knows of it.
+const chaser = new ChaseDrone(track, (Date.now() & 0xffffff) | 1), _chaseRows = [], _chaseRace = { on: false, calm: false };
+let chaserOnAir = false;
+scene.add(chaser.mesh);
+function flyChaser(dt, inPits) {
+  if (cameraMode !== "tv") chaserOnAir = false; // seen from another seat it is outside, and heard
+  const live = started && !viewer && !raceReplayViewer && !online?.race && isLiveAiRace(), cars = aiRace.cars;
+  _chaseRace.on = live && (aiRace.phase === "racing" || aiRace.phase === "cooldown");
+  _chaseRace.calm = _chaseRace.on && aiRace.phase === "racing" && !aiRace.vsc?.active && !aiRace.sc?.on && !(rescue?.caution?.level > 0) && !carGivenUp && lighting.wetness < 0.55;
+  if (_chaseRace.on) {
+    const n = cars.length;
+    while (_chaseRows.length < n + 1) _chaseRows.push({ total: 0, speed: 0, s: 0, lateral: 0, out: true, player: false });
+    _chaseRows.length = n + 1;
+    for (let i = 0; i < n; i++) {
+      const c = cars[i], r = _chaseRows[i];
+      r.out = !c.mesh || c.retired || c.finished || c.pitPhase !== "track"; r.player = false; r.total = c.totalDist; r.speed = c.v;
+      if (!r.out) chaser.place(r, c.s, c.mesh.position);
+    }
+    const me = _chaseRows[n];
+    me.out = !car.visible || aiRace.playerFinishTimeMs !== null || inPits; me.player = true; me.total = aiRace.playerTotalDist || 0; me.speed = curr.speed;
+    chaser.place(me, (curr.lapProgress || 0) * chaser.length, car.position);
+  }
+  chaser.update(dt, _chaseRows, _chaseRace);
+}
 track.resetTrackEvolution?.();
 const raceDayWorldGroup = ambience.children.find(
   (c) => c?.userData?.getPitCornerWorldPos || c?.userData?.updatePitCrewState,
@@ -1269,6 +1294,7 @@ function stepCrowdLife(dtSec, paused, finish = false) {
     n = gatherEmitters(rescue?.emitters, n);
     n = gatherEmitters(campLife?.emitters, n);
     n = gatherFires(n);
+    if (chaser.emitter.active && !chaserOnAir) _worldEmitters[n++] = chaser.emitter;
     _worldEmitters.length = n;
     audio.setWorldEmitters(_worldEmitters, camera.position);
   }
@@ -11058,12 +11084,13 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
     _wheelDmgArr[i] = sim.wheelDamage?.(i) ?? 0;
     _feelParams.wheelDamage[i] = viewer ? 0 : _wheelDmgArr[i] * wheelContact.roll[i];
   }
-  // Predictive upcoming track curvature (rad/m, +left / -right) over 25–50 m speed-scaled lookahead
+  flyChaser(idle || photo.active ? 0 : dtSec, drivingPit.onPitAsphalt);
+  // Predictive upcoming track curvature (rad/m, +left / -right) over 25 to 72 m, about 0.9 s ahead
   let apexCurvNow = 0;
   if (track.tangent && track.S > 4 && curr.speed > 5) {
     const progNow = Number.isFinite(curr.lapProgress) ? curr.lapProgress : 0;
     const stIdx = ((Math.floor(progNow * track.S) % track.S) + track.S) % track.S;
-    const lookM = Math.max(25, Math.min(50, 25 + Math.max(0, curr.speed - 20) * 0.55));
+    const lookM = Math.max(25, Math.min(72, curr.speed * 0.9)); // the head of a racing driver leads the turn by about a second
     const lookSamples = Math.max(2, Math.round(lookM / TRACK_AVG_DS));
     const t0 = track.tangent[stIdx];
     const t1 = track.tangent[(stIdx + lookSamples) % track.S];
@@ -11571,6 +11598,10 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
       }
       driver = chooseTvDriver(rivals, idle ? 0 : dtSec);
     }
+    // Trackside television takes the drone's picture while it chases, unless the viewer has chosen a driver himself
+    const byDrone = cameraMode === "tv" && !viewer && chaser.onAir && tvManualFocusIdx === null && rivals === aiRace.cars;
+    if (byDrone) { tvFocusIdx = _chaseRows[chaser.subject]?.player ? -1 : chaser.subject; tvFocusHoldSec = 0; driver = rivals[tvFocusIdx] ?? null; }
+    if (byDrone !== chaserOnAir) { chaserOnAir = byDrone; snapCamera = snapLens = true; }
     const body = driver?.mesh ?? car;
     const code = driver ? driver.profile?.code || driver.code || `CAR ${tvFocusIdx + 1}`
       : rivals?.length ? _infoBoardCachedCode || "YOU" : "";
@@ -11583,6 +11614,9 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
     if (cameraMode === "drone") {
       camera.userData.tvFocusCode = code;
       tvTargetFov = aerial.film(camera, body, focusStation, _tvTel.speed, idle ? 0 : dtSec, snapCamera, stable, rescue?.medical);
+    } else if (byDrone) {
+      camera.userData.tvFocusCode = code;
+      tvTargetFov = chaser.film(camera, body, focusStation, snapCamera);
     } else {
       tvTargetFov = filmDriver(body, code, focusStation, dtSec, rivals, inserts, curr.tick / TICK_RATE);
     }
@@ -11832,6 +11866,7 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
   lighting.update(timeSec, camera, idle, !started || photo.active);
   ambience.userData.updateAmbience?.(timeSec, lighting.wetness, car.position);
   drones.update(curr.tick / TICK_RATE, car.position, camera.position, started && !carGivenUp);
+  chaser.mesh.visible = chaser.flying && chaser.p.distanceToSquared(camera.position) > 0.36; // not from inside its own camera
   ambience.userData.focusVerge(camera);
   renderPitHud(pitSnap);
   // Active camera world velocity & viewer-right/forward/up basis for 3D HRTF audio, Doppler & AI LOD (zero GC)
@@ -12514,7 +12549,7 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
     _postFxParams.exposure = exposure;
     _postFxParams.capture = photo.capturing;
     _postFxParams.focusDistance = photo.active ? photo.focusDistance : camera.position.distanceTo(focusTargetObj.position);
-    _postFxParams.aperture = !started ? 5 : photo.active ? photo.aperture : cameraMode === "tv" ? Math.min(tvDofAp, tvBlur(camera.fov, _postFxParams.focusDistance)) : 0;
+    _postFxParams.aperture = !started ? 5 : photo.active ? photo.aperture : cameraMode === "tv" && !chaserOnAir ? Math.min(tvDofAp, tvBlur(camera.fov, _postFxParams.focusDistance)) : 0;
     _postFxParams.telephotoChroma = tvTeleChroma;
     _postFxParams.bloomStrength = lighting.bloomStrength ?? 0.40;
     _postFxParams.bloomThreshold = lighting.bloomThreshold ?? 1.05;
@@ -14426,6 +14461,7 @@ const sttrHandle = {
       sealWaitMs: r.sealWaitMs ?? 0, ghostedMask: r.staleMask ?? 0,
       botVisible: netField?.dots.filter(row => row.i >= 2).length ?? 0 } : null;
   },
+  chaser, // the racing drone of television
   get fault() { return sttrFault; }, // what went wrong while the shaders were being warmed up
   info: () => ({ wet, ranked: rankThisRun && !!sessionMgr.activeLapSession, ticks: ticks.length, frozen, invalid, started, countdownMs, speed: curr.speed, pos: curr.pos, quat: curr.quat, checkpoints: curr.checkpoints, lapProgress: curr.lapProgress, ghost: ghostCar.visible, camera: cameraMode, ffbNm: sim.ffbTorque(), rpm: sim.rpm(), gear: sim.gear(), shiftMode: shiftModeLabel() }),
   track: { center: track.center, tangent: track.tangent },
