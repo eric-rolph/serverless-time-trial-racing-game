@@ -142,7 +142,7 @@ void main() {
     }
     const dim = night * (1 - Math.min(1, Math.max(0, (far - 90) / 40))), s = v.index; if (dim < 0.03 || !(s < SLOTS)) return;
     const b = blue * dim, a = amber * dim, head = this.tint[s * 2], beat = this.tint[s * 2 + 1];
-    if (h > 0.05) head.set(4.6 * h * dim, 4.3 * h * dim, 3.7 * h * dim);
+    if (h > 0.05) head.set(7.4 * h * dim, 7.0 * h * dim, 6.0 * h * dim);
     if (b + a > 0.02) beat.set(0.25 * b + 4.2 * a, 0.9 * b + 1.7 * a, 5.6 * b + 0.12 * a);
     if (h > 0.05 || b + a > 0.02) this._beat(e, far, H[2], h * dim, beat);
     if (h > 0.05 || b + a > 0.02) { this.m++; this._lay(v, ground, s, H[2]); }

@@ -110,6 +110,8 @@ vec3 flAn = abs( vFlN.xyz ), flPx = dFdx( vFlP.xyz ), flPy = dFdy( vFlP.xyz ); v
 { // the plane this place lies in, along the axes of the vehicle
   if ( flAn.x > flAn.y && flAn.x > flAn.z ) { flQ = vFlP.zy; flQx = flPx.zy; flQy = flPy.zy; } else if ( flAn.y > flAn.z ) { flQ = vFlP.xz; flQx = flPx.xz; flQy = flPy.xz; } else { flQ = vFlP.xy; flQx = flPx.xy; flQy = flPy.xy; }
 }
+if ( flCode == 1.0 && flPane > 0.985 ) diffuseColor.rgb *= 0.30; // clear glass sends back no light of its own, only what it mirrors
+if ( flTex && flLamp > 1.5 && flLamp < 2.5 && diffuseColor.r > 1.5 * diffuseColor.b ) diffuseColor.rgb *= vec3( 0.50, 0.05, 0.045 ); // the red of a tail lamp is deep, on or off
 if ( flCode != 1.0 ) { // road dirt
   vec3 d = textureGrad( uFlDirt, flQ * 0.9, flQx * 0.9, flQy * 0.9 ).rgb; float a = vFleet.w / 255.0;
   float dust = smoothstep( 1.0 - a * 0.95, 1.25 - a * 0.55, 1.0 - d.r + a * 0.25 + ( d.g - 0.5 ) * 0.5 * a ) * 0.85, k = min( 0.92, ( dust + a * ( 0.20 + 0.28 * d.g ) ) * step( 0.004, a ) );
@@ -125,7 +127,8 @@ vec3 flDrop = vec3( 0.0 ); // rain on the skin: which way it bends the light, ho
 ${wet ? `{ float mpp = max( length( flQx ), length( flQy ) ), f = smoothstep( 0.12, 0.5, uWetness ) * ( 1.0 - smoothstep( 0.0016, 0.0060, mpp ) );
   if ( f > 0.0 && flAo > 0.68 && vFlP.y > 0.45 ) {
     for ( float s = 0.0; s < 1.5; s += 1.0 ) { vec2 g = flQ * ( 62.0 + 74.0 * s ), c = floor( g ), h = fract( sin( vec2( dot( c, vec2( 127.1, 311.7 ) ), dot( c, vec2( 269.5, 183.3 ) ) ) ) * 43758.5453 ), r = fract( g ) - 0.5 - ( h - 0.5 ) * 0.46; float w = mix( 0.10, 0.27, h.x ), on = smoothstep( w, w * 0.62, length( r ) ) * step( h.y, 0.72 ); flDrop += vec3( r / w * 0.62, 1.0 ) * on * f; }
-    if ( flAn.y < 0.6 ) { float u = flQ.x * 17.0 + 0.30 * sin( flQ.y * 8.0 + floor( flQ.x * 17.0 ) * 2.4 ), h = fract( sin( floor( u ) * 91.7 ) * 437.5 ), r = fract( u ) - 0.5, on = smoothstep( 0.16, 0.07, abs( r ) ) * step( h, 0.30 ) * f; flDrop = mix( flDrop, vec3( r * 6.0, 0.0, 1.0 ), on * 0.8 ); }
+    if ( flAn.y < 0.6 ) { float u = flQ.x * 17.0 + 0.30 * sin( flQ.y * 8.0 + floor( flQ.x * 17.0 ) * 2.4 ), h = fract( sin( floor( u ) * 91.7 ) * 437.5 ), r = fract( u ) - 0.5, v = fract( flQ.y * 0.8 + uLampTime * ( 0.16 + 0.5 * h ) + h * 9.0 ), on = smoothstep( 0.16, 0.07, abs( r ) ) * step( h, 0.34 ) * f * ( 0.30 + 0.70 * smoothstep( 0.75, 0.05, v ) ); flDrop = mix( flDrop, vec3( r * 6.0, 0.0, 1.0 ), on * 0.8 ); }
+    diffuseColor.rgb *= 1.0 - 0.30 * min( 1.0, flDrop.z ) * ( 0.45 + 0.55 * clamp( flDrop.y * 1.6, 0.0, 1.0 ) ); // a drop is dark at its upper edge and lets the light through below
   } }` : ""}`;
 const FRAG_NORMAL = `#include <normal_fragment_maps>
 vec3 flSkin = normal;
@@ -151,15 +154,25 @@ const fragLamps = (night) => `#include <emissivemap_fragment>
 if ( flLamp > 0.5 ) {
   float on = flLamp < 1.5 ? uLamps.x * 5.5 : flLamp < 2.5 ? uLamps.y * 1.7 : flLamp < 3.5 ? uLamps.z * 4.5 : flLamp < 4.5 ? uLamps.w * 6.0 : beaconAt( flLamp - 10.0 ) * 9.0;
   float lum = dot( flLens, vec3( 0.3, 0.5, 0.2 ) ), red = flLens.r > 1.8 * max( flLens.g, flLens.b ) ? 1.0 : 0.0;
-  vec3 lit = flLamp > 9.5 ? flLens : flLamp > 1.5 && flLamp < 2.5 ? flLens * vec3( 1.25, 0.8, 0.6 ) + vec3( 0.02, 0.0, 0.0 ) : flLens * 1.15 + 0.03;
+  vec3 lit = flLamp > 9.5 ? flLens : flLamp > 1.5 && flLamp < 2.5 ? flLens * vec3( 1.25, 0.30, 0.22 ) + vec3( 0.02, 0.0, 0.0 ) : flLens * 1.15 + 0.03;
   if ( flTex && ( flLamp < 1.5 || flLamp > 3.5 && flLamp < 4.5 ) ) lit = flLens.r > 1.6 * flLens.b ? flLens * 0.25 : mix( flLens, vec3( 1.0, 0.95, 0.86 ), 0.6 ) * smoothstep( 0.02, 0.55, lum ) * 1.25;
-  else if ( flTex && flCode < 3.5 && flLamp < 2.5 ) lit = flLens * red * vec3( 1.6, 0.9, 0.7 ) + vec3( 0.05, 0.0, 0.0 ) * red;
+  else if ( flTex && flCode < 3.5 && flLamp < 2.5 ) lit = red * ( vec3( 1.15, 0.020, 0.012 ) * ( 0.10 + 0.85 * smoothstep( 0.05, 0.40, lum ) ) + vec3( 1.0, 0.16, 0.08 ) * smoothstep( 0.50, 0.85, lum ) * 0.45 ); // deep red, only the diodes themselves are hot
   totalEmissiveRadiance += lit * on;
 }${night ? `
 // glass beads throw the light back to where it comes from
-if ( vSurf.w > 0.75 ) { float f = max( 0.0, dot( normal, normalize( vViewPosition ) ) ); totalEmissiveRadiance += diffuseColor.rgb * uNightLampStrength * ( 0.10 + 0.55 * f * f / ( 1.0 + length( vViewPosition ) * 0.025 ) ); }` : ""}`;
+if ( vSurf.w > 0.75 ) { float f = max( 0.0, dot( normal, normalize( vViewPosition ) ) ); totalEmissiveRadiance += diffuseColor.rgb * uNightLampStrength * ( 0.16 + 1.75 * f * f / ( 1.0 + length( vViewPosition ) * 0.022 ) ); }` : ""}`;
 // as on the race car: what the lacquer mirrors keeps only part of the sky's colour
-const FRAG_AO = `float flSky = dot( clearcoatSpecularIndirect, vec3( 0.2126, 0.7152, 0.0722 ) ); clearcoatSpecularIndirect = mix( vec3( flSky ), clearcoatSpecularIndirect, 0.45 );
+// The light of the surroundings comes from a soft picture without a horizon. Lacquer and glass are sharp enough to show one: dark ground, hills with a ragged top,
+// a pale strip of haze over them, the sky, and clouds in it. It only gives more or less of the light that is there, so it is right by day and by night.
+const fragAo = (night) => `float flSky = dot( clearcoatSpecularIndirect, vec3( 0.2126, 0.7152, 0.0722 ) ); clearcoatSpecularIndirect = mix( vec3( flSky ), clearcoatSpecularIndirect, 0.45 );
+if ( flCoat > 0.01 || flCode == 1.0 ) {
+  vec3 r = inverseTransformDirection( reflect( - normalize( vViewPosition ), flCode == 1.0 ? normal : clearcoatNormal ), viewMatrix ); float az = atan( r.x, r.z ), soft = 0.012 + 0.5 * min( 0.3, flDust ) + min( 0.06, fwidth( r.y ) );
+  float hill = 0.035 + 0.030 * sin( az * 3.0 + 1.3 ) + 0.018 * sin( az * 7.0 ) + 0.008 * sin( az * 17.0 + 0.7 ), up = max( 0.0, r.y );
+  vec2 c = r.xz / ( up + 0.28 ) * 1.7; float cl = sin( c.x * 1.3 + 1.7 * sin( c.y * 0.9 ) ) * sin( c.y * 1.7 + 1.1 * sin( c.x * 1.1 ) ) + 0.45 * sin( c.x * 3.7 + c.y * 2.1 + sin( c.y * 4.3 ) );
+  float sky = mix( 1.75, 0.80, smoothstep( 0.0, 0.55, up ) ) + 0.55 * smoothstep( 0.05, 0.85, cl ) * smoothstep( 0.06, 0.30, up );
+${night ? "  float nt = min( 1.0, uNightLampStrength ); sky *= mix( 1.0, 0.20, nt ); // over the floodlights the sky is black\n" : ""}  float k = mix( ${night ? "mix( 0.30, 0.85, nt )" : "0.30"}, mix( ${night ? "mix( 0.62, 0.22, nt )" : "0.62"}, sky, smoothstep( hill - soft, hill + soft, r.y ) ), smoothstep( - soft, soft, r.y + 0.004 ) );
+  clearcoatSpecularIndirect *= 1.35 * k; if ( flCode == 1.0 ) reflectedLight.indirectSpecular *= 1.5 * k;
+}
 #include <aomap_fragment>
 { float low = 0.5 + 0.5 * smoothstep( -0.2, 0.9, vFlP.y ), o = flAo * ( vFlN.y < 0.0 ? low : 1.0 ); reflectedLight.indirectDiffuse *= o; reflectedLight.indirectSpecular *= min( 1.0, o * 1.1 + 0.04 ); clearcoatSpecularIndirect *= min( 1.0, o * 1.1 + 0.04 ); if ( flAo < 0.7 ) { reflectedLight.directSpecular *= flAo; } }`;
 // one blend for everything: solid 1, lettering its own cover, glass the reflection over what lies behind it
@@ -179,7 +192,7 @@ const FRAG_END = `
  * z phase offset, w thins the vehicle out in a dot pattern. uPose: x 1 while the crew sits inside, y 0..1 roller shutters up.
  * uDent: two dents, each a place with its radius and a push with its crumple.
  */
-export function createVehicleMaterial(applyWorldAtmosphere = null, { lights = 0, key = "ApexRescueFleet2026_v6" } = {}) {
+export function createVehicleMaterial(applyWorldAtmosphere = null, { lights = 0, key = "ApexRescueFleet2026_v7" } = {}) {
   loadMaps();
   const mat = new THREE.MeshPhysicalMaterial({ color: 0xffffff, vertexColors: true, roughness: 1, metalness: 1, clearcoat: 1, clearcoatRoughness: 0.045, transparent: true, depthWrite: true });
   mat.blending = THREE.CustomBlending; mat.blendSrc = THREE.OneFactor; mat.blendDst = THREE.OneMinusSrcAlphaFactor; mat.blendSrcAlpha = THREE.OneFactor; mat.blendDstAlpha = THREE.OneMinusSrcAlphaFactor;
@@ -203,7 +216,7 @@ export function createVehicleMaterial(applyWorldAtmosphere = null, { lights = 0,
 if ( uBeacon.w > 0.001 && fract( 52.9829189 * fract( dot( gl_FragCoord.xy, vec2( 0.06711056, 0.00583715 ) ) ) ) < uBeacon.w * 1.02 ) discard;`)
       .replace("#include <color_fragment>", fragColor(wet))
       .replace("#include <roughnessmap_fragment>", "float roughnessFactor = roughness * flRough;").replace("#include <metalnessmap_fragment>", "float metalnessFactor = metalness * flMetal;")
-      .replace("#include <normal_fragment_maps>", FRAG_NORMAL).replace("#include <clearcoat_normal_fragment_begin>", FRAG_COAT_N).replace("#include <lights_physical_fragment>", FRAG_COAT).replace("#include <emissivemap_fragment>", fragLamps(night)).replace("#include <aomap_fragment>", FRAG_AO)
+      .replace("#include <normal_fragment_maps>", FRAG_NORMAL).replace("#include <clearcoat_normal_fragment_begin>", FRAG_COAT_N).replace("#include <lights_physical_fragment>", FRAG_COAT).replace("#include <emissivemap_fragment>", fragLamps(night)).replace("#include <aomap_fragment>", fragAo(night))
       .replace(/\}\s*$/, FRAG_END + "\n}\n");
   };
   return mat;

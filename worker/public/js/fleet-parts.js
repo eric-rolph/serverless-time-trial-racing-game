@@ -280,8 +280,14 @@ export function extinguisher(M, x, y, z, k = 1, pt = C.red) {
   M.smooth().tube([[x + 0.02 * k, y + 0.53 * k, z], [x + 0.075 * k, y + 0.50 * k, z], [x + 0.098 * k, y + 0.38 * k, z], [x + 0.095 * k, y + 0.14 * k, z]], 0.011 * k, C.cable, 4); M.cyl(x + 0.095 * k, y + 0.12 * k, z, 0.016 * k, 0.10 * k, "y", C.ink, 5, { r2: 0.011 * k }); M.flat();
 }
 export function strapOver(M, pts, w = 0.045, pt = C.strap) { if (M.far) return; const K = CELL.strap; let len = 0; for (let i = 0; i + 1 < pts.length; i++) { const a = pts[i], b = pts[i + 1], d = Math.hypot(b[0] - a[0], b[1] - a[1], b[2] - a[2]), u0 = len / K[4], u1 = (len += d) / K[4], v0 = (K[1] + 1) / 1024, v1 = (K[1] + 15) / 1024; for (const f of [1, -1]) { const q = [[a, -1, u0, v0], [b, -1, u1, v0], [b, 1, u1, v1], [a, 1, u0, v1]].map(([p, o, u, v]) => [[p[0], p[1], p[2] + (o * w) / 2], [0.1 + u, v]]); if (f > 0) M.quad(q[0][0], q[1][0], q[2][0], q[3][0], pt, q[0][1], q[1][1], q[2][1], q[3][1]); else M.quad(q[3][0], q[2][0], q[1][0], q[0][0], pt, q[3][1], q[2][1], q[1][1], q[0][1]); } } }
-/** Traffic cones, one in the other. */
-export function cones(M, x, y, z, n = 3, k = 1) { M.flat().box(x, y + 0.015 * k, z, 0.30 * k, 0.03 * k, 0.30 * k, C.orange); for (let i = 1; i < n; i++) M.box(x, y + (0.015 + i * 0.045) * k, z, 0.29 * k, 0.022 * k, 0.29 * k, C.orange); const b = (0.03 + (n - 1) * 0.045) * k; M.smooth().lathe(x, y + b, z, "y", [[0.115 * k, 0], [0.083 * k, 0.17 * k], [0.060 * k, 0.29 * k], [0.026 * k, 0.45 * k], [0.018 * k, 0.455 * k], [0.018 * k, 0.40 * k]], 12, (i) => (i === 1 ? C.reflWhite : i > 3 ? C.well : C.orange)); M.flat(); }
+/** Traffic cones, one in the other: soft plastic gone dull and grubby on rubber feet, held by three uprights. */
+const CONE = tinted(C.orange, { r: 0.40, g: 0.048, b: 0.012, rough: 0.72, coat: 0 }), FOOT = C.rubber;
+export function cones(M, x, y, z, n = 3, k = 1) {
+  M.flat().box(x, y + 0.015 * k, z, 0.30 * k, 0.03 * k, 0.30 * k, FOOT); for (let i = 1; i < n; i++) { M.box(x + (i & 1 ? 0.006 : -0.005) * k, y + (0.015 + i * 0.045) * k, z, 0.29 * k, 0.022 * k, 0.29 * k, FOOT); M.cyl(x, y + (0.015 + i * 0.045) * k, z, 0.118 * k, 0.034 * k, "y", CONE, 8); }
+  const b = (0.03 + (n - 1) * 0.045) * k; M.smooth().lathe(x, y + b, z, "y", [[0.115 * k, 0], [0.083 * k, 0.17 * k], [0.060 * k, 0.29 * k], [0.026 * k, 0.45 * k], [0.018 * k, 0.455 * k], [0.018 * k, 0.40 * k]], 12, (i) => (i === 1 ? C.reflWhite : i > 3 ? C.well : CONE));
+  if (!M.far) for (let i = 0; i < 3; i++) { const a = 0.4 + i * TAU / 3, c = Math.cos(a), s = Math.sin(a); M.tube([[x + c * 0.135 * k, y, z + s * 0.135 * k], [x + c * 0.130 * k, y + b + 0.10 * k, z + s * 0.130 * k], [x + c * 0.150 * k, y + b + 0.13 * k, z + s * 0.150 * k]], 0.006, C.steel, 4); }
+  M.flat();
+}
 
 // ---------------------------------------------------------------- the cab
 /** The same suits as the crew that gets out. */

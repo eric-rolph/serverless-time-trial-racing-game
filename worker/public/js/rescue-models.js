@@ -24,7 +24,7 @@ const BONE_NAMES = ["body", "wheelFL", "wheelFR", "wheelRL", "wheelRR", "doorFL"
 // ---------------------------------------------------------------- the fleet
 const CRANE = { shoulder: [0, 2.44, 1.98], main: 2.30, jib: 2.30, elbow: [0, 2.44, -0.32], tip: [0, 2.44, -2.76], ext: 2.0,
   // the levers: panel and row (x out, y up, z ahead, metres between two), the knobs; the lid of the strap's locker by its upper edge; the steps up to the deck
-  stand: { x: 1.185, y: 1.16, z: 2.215, pitch: 0.075, knob: [1.245, 1.335] }, locker: { x: 1.150, y: 0.89, z: 0.345 }, climb: { z: -0.78 } };
+  stand: { x: 1.185, y: 1.16, z: 2.30, pitch: 0.098, knob: [1.245, 1.335] }, locker: { x: 1.150, y: 0.89, z: 0.345 }, climb: { z: -0.78 } };
 const BOOM = { pivot: [0, 1.30, -1.62], outer: 3.0, head: [0, 1.30, 1.84], ext: 1.7 };
 /** Sizes in metres, mass in kg. axF and axR are axle positions along +Z. seats: where people sit, by door bone. */
 const SPECS = {
