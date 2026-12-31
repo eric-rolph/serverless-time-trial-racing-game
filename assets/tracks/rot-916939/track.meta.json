@@ -1,5 +1,5 @@
 {
-  "track_hash": "8ac31fe03ed42ea7",
+  "track_hash": "1bd3f312ccf94867",
   "seed": 916939,
   "bytes": 1940360,
   "sample_count": 1588,
@@ -25,6 +25,7 @@
     "car2",
     "controls",
     "surface",
-    "tyre2"
+    "tyre2",
+    "tyrelife"
   ]
 }

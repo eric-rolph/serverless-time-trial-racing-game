@@ -4027,15 +4027,20 @@ export class AIRaceManager {
       const inLane = absDLat < 2.2;
       if (inLane || Math.abs(dLat + (oVLat - c.vLat) * tLook) < 2.1) {
         const bold = c.stalkIdx === oi && c.stalkDist > 250; // he has studied this gearbox for a while
+        const stands = stuck && oV < 1;
         const room = (isPlayer ? 6.4 + env.caution * 2.2 : bold ? 5.1 : 5.4 + env.caution * 1.3)
           + (env.lap1 ? 2.6 : 0) + (this.wet ? 1.8 : 0) + (c.shy > 0 && isPlayer ? 3 : 0)
+          + (stands ? 6 : 0) // room to turn out from a standstill
           + Math.max(0, closing) * (0.16 + (1 - c.awareness) * 0.24)
           + (oAx < -6 ? clamp((-oAx - 6) * 0.25, 0, isPlayer ? 4.5 : 2.4) * (0.7 + 0.45 * env.caution) : 0);
         const dec = (isPlayer ? 0.55 : 0.72) * brakeAccel(oV, this.wet) * (1.06 - 0.22 * env.caution);
         // Closer than that already: hold the gap, behind the player open it again
         const vSafe = ds > room ? Math.sqrt(oV * oV + 2 * dec * (ds - room)) : isPlayer ? Math.max(0, oV - (room - ds) * 1.4) : oV;
-        obs.speedCap = Math.min(obs.speedCap, inLane ? vSafe : vSafe + 1.4);
-        if (absDLat < 2.05) {
+        // Behind something that will not move: creep round it. At a speed of nothing no wheel steers, and he
+        // would stand there for the rest of the race
+        const creep = !stands ? 0 : absDLat > 1.6 ? 2.5 : clamp(0.8 * (ds - 5.4), 0, 3.5);
+        obs.speedCap = Math.min(obs.speedCap, Math.max(creep, inLane ? vSafe : vSafe + 1.4));
+        if (absDLat < (stands ? 1.6 : 2.05)) {
           const close = 5.2, lift = 1.5;
           if (ds < close) obs.speedCap = Math.min(obs.speedCap, Math.max(0, oV - lift));
           else if (this.wet && ds < close + 0.5 * lift * CONTROL_SEC && oi >= 0 && !stuck &&

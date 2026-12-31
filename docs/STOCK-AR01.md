@@ -30,6 +30,8 @@ Kernel `03231035` at `433404b` (30 December 2026) gives the tyre of a version 3 
 
 Kernel `fcc17645` at `2bb69d8` (30 December 2026) repairs that life after its review: the wear by heat turns at one temperature for every compound, a tread that is worn through takes the carcass with it, loose ground rubs a tyre a fifth as much as asphalt, and the life factor of a session stops at 6 ([DRIVING-NEXT](DRIVING-NEXT.md) §8 item 17). All of it lies behind feature bit 6; on version 1 and 2 tracks the kernel takes the path it took, so version 5 keeps its number and its laps: all eight cases were driven again and verified with this kernel.
 
+Kernel `b2bbbdca` at `cdef072c` (30 December 2026) changes one row of the version 3 materials, grass ([DRIVING-NEXT](DRIVING-NEXT.md) question 20). Version 1 and 2 tracks do not read it, so version 5 keeps its numbers.
+
 ## Containment and scoring in v4
 
 [World version 6](CONTRACTS.md) includes the wire above the steel fence. Kernel `d26622ba` at `e7e04ac` limits closing speed as a rail folds and preserves the contact side as a wreck slides across a joint. The change starts a fresh leaderboard event.

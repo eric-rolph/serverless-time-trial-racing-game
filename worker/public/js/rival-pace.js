@@ -69,11 +69,11 @@ export const tyreLoad = (metres, absK) => WEAR_PER_LOAD * 0.001 * metres * (0.7 
 // rivals, the engineer and the pit window have to wear as it does: the figures above belong to the older tyre and
 // to raceWearRate, and gave a rival's medium 34 % of its tread a lap in a race of ten laps on `gp` where the
 // player's lost about 16 %. LIFE_WEAR scales tyreLoad to the kernel's medium (C3) at the guide's steady pace on
-// `gp`: 4.8 laps to 75 % of the tread at factor 6, 7.0 at 3.67 and 22.2 at real life (tools/tyre-sweep.mjs race
-// gp; a rival's wear is a straight line in the factor, the kernel's is not quite, so the figure is set for the
+// `gp`, driving the car of 2026 at its own pace (tools/tyre-sweep.mjs race gp: 4.0 laps to 75 % of the tread at
+// factor 6; 3.9 on rot-916939. With the speeds of the older car it was 4.8, and the figure 0.59; a rival's wear is a straight line in the factor, the kernel's is not quite, so the figure is set for the
 // races the game runs, 5 to 20 laps). Softer and harder are the kernel's own steps there, 0.875 and 1.19 times
 // the medium's laps. worker/test/tyre-life-rivals.test.js holds both against the kernel, within 15 %.
-const LIFE_WEAR = 0.59;
+const LIFE_WEAR = 0.72;
 /** Compounds as rivals, engineer and pit window count them on a circuit whose tyres have a life. */
 export const LIFE_TYRES = Object.freeze({
   S: Object.freeze({ grip: CAR.compounds.S.grip, wear: LIFE_WEAR / 0.875 }),
