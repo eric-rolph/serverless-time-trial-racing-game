@@ -45,7 +45,8 @@ try {
       assert.equal(input.trace.length, 600);
       assert.equal(input.ratios.length, 9);
       assert(input.ratios.every(v => Number.isFinite(v) && v > 0));
-      scenes[file.split(".")[0]] = [input];
+      scenes[file.split(".")[0]] = [input.location
+        ? (await import("./sound-location.mjs")).stationaryLocation(input) : input];
     }
     assert(Object.keys(scenes).length, "No lap traces found");
   } else if (onboard) {
@@ -100,7 +101,14 @@ try {
       if (items[0].surroundings) {
         const {track,colliders,roofs} = items[0].surroundings;
         a.setSurroundings(track,colliders,{roofs});
-        if (!a.echo || !a._profile?.roof.some(Boolean)) throw Error("Missing acoustic profile");
+        if (!a.echo || !a._profile || (!items[0].listener && !a._profile.roof.some(Boolean)))
+          throw Error("Missing acoustic profile");
+      }
+      if (items[0].listener) {
+        const {ear, forward, zones} = items[0].listener;
+        a.setListenerPose(...ear, ...forward);
+        a.setCrowdZones(zones);
+        a.trackside.unlocked = true;
       }
       // Capture stereo branches before the vehicle mix. Channels 0 and 1
       // retain the ordinary listener mix, including compression and radio.
@@ -148,7 +156,10 @@ try {
         }
         const t = f/60 - (items[0].abs!=null ? .75 : 0);
         step(items[i],t,1/60,items[i].trace?.[f]);
+        if (items[i].listener) a.updateRivals(null, "cockpit");
       }
+      if (items[0].listener && (!a.trackside.bed || !a.echo.sides.some(s => s.level > 0)))
+        throw Error("The stationary listener needs a live crowd bed and wall return");
       if (items[0].mode==="stands" && (!a.trackside.bed || !a.trackside.shots.length)) throw Error("Missing spectator loop or response");
       if (items[0].abs!=null && !a._activeRadioVoiceSrc) throw Error("Missing masked warning");
       if (render) await ctx.resume();

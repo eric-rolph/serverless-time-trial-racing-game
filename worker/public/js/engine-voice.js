@@ -78,6 +78,7 @@ export class EngineVoice {
     this.whistle = B(2600, 5); this.whistle2 = B(3900, 4); this.flutter = B(1300, 1.8); this.clunk = B(560, 2.2); this.clack = B(1900, 2.4); this.valves = B(2300, 3.2); this.tap = this.tapWas = 0; this.hunt = 0; this.huntTo = 0; this.huntIn = 0; this.motorBody = B(1300, 1.2);
     this.open = 0; this.rev = 900; this.boost = 0; this.heat = 0.4; this.wander = 0; this.wanderTo = 0; this.wanderIn = 0; this.blip = 0; this.dop = 1; this.spin = 0; this.lash = 0; this.lashPh = 0; this.brake = 0; this.speed = 0;
     this.recentLoad = 0;
+    this.lastTorque = this.slack = this.slackRate = 0;
     this.residual = 0;
     this.bankPressure = this.idleCharge = 0;
     this.takeup = 0; this.catchGain = 1; this.cutRpm = 0; this.charge = 1; this.cutOn = false; this.cutIn = 0; this.unburnt = 0; this.pitPh = 0; this.shiftCut = 0; this.cutAge=0; this.lastUp = 0; this.lastBlip = 0; this.lastGear = -1; this.surge = 0; this.surgePh = 0; this.ventOpen=false; this.clunkEnv = 0;
@@ -205,7 +206,7 @@ export class EngineVoice {
             s = (0.20 + 0.04 * idle + 0.80 * Math.pow(open, 0.85)) * (1 + (LUCK + 0.12 * (1 - open) + 0.10 * idle) * luck * (this.even ? 0.15 : 1)) * (1 + 0.16 * this.boost);
             if (idle && !this.even) {
               const closed = idle*(1-smooth(.01,.19,open));
-              s *= 1 + closed*(.93*this.idleCharge - 15*this.hunt);
+              s *= Math.max(.45, 1 + closed*(.43*this.idleCharge + .15*this.slack - 6*this.hunt));
             }
             // With all cylinders firing at light load, each burns less charge.
             const running = 1 - smooth(.25, .4, idle);
@@ -268,6 +269,20 @@ export class EngineVoice {
           if (!dead) this.cutRpm = 0;
           const split = this.even ? 0 : this.bankPressure*((.45+.51*smooth(6500,11000,rpm))*open+.86*idle);
           s *= STRONG[k]*(1+(k & 1 ? split : -split)); this.tap = Math.max(this.tap, luck * luck * 1.4 + 0.15);
+          // At fast idle the backlash is only audible when the
+          // next impulse actually takes up slack from a weaker one.
+          // Keep the strike locked to the firing, including blips.
+          if (idle && !this.even) {
+            // Approximate one torsional mode at firing intervals.
+            // Only a sufficiently strong reversal picks up the play.
+            this.slackRate = .76*this.slackRate + .17*(luck-this.slack);
+            this.slack += this.slackRate;
+            const take = Math.max(0, s - this.lastTorque - .048);
+            // Excite the cover on the same stroke as the valves. A
+            // separate sharp resonance sounds like a loose relay.
+            if (aux) this.tap += idle * (1-open) * Math.min(1.7, take * (6 + 7*this.slack));
+          } else this.slack = this.slackRate = 0;
+          this.lastTorque = s;
           this.hit[k] += s * Math.pow(this.kd[k], late); this.hitFast[k] += s * Math.pow(this.ka, late);
           // The reaction at the mounts changes direction with the bank.
           // Keep the strength of the actual firing, including torque cuts.
@@ -354,7 +369,7 @@ export class EngineVoice {
       // The long intake resonates at half the firing frequency.
       // Lose some coherence there as the ports approach peak flow.
       // Neither the low-speed pulse nor closed-throttle pumping changes.
-      const column = breath*(1-.66*held);
+      const column = breath*(1-.66*held)*(1-.49*high);
       const draw = (.51-.16*held)*column + wB*((.22+.19*this.takeup+.12*held)*flowIn + .8*settle) + admission * ((.35-.23*held)*(a-b) + .47*rush);
       const box0 = this.box[0], box1 = this.box[1], z0 = box0.x[box0.i], z1 = box1.x[box1.i];
       let air = this.snorkel.step(column + knockLoad + .25*pipeEnd) + this.trumpet.step((1-.34*this.takeup)*(draw + (.93-.44*rev)*push)) + .69*this.airRush.step(draw * (.5 + .8*open));
@@ -377,7 +392,7 @@ export class EngineVoice {
       if (this.clunkEnv > 1e-3) { this.clunkEnv *= 1 - 1 / (0.012 * r); small += (this.clunk.step(wA) * 2.2 + this.clack.step(wB) * 1.2) * this.clunkEnv; }
       // Valves and gears of the camshafts: quiet metallic ticks, only to be made out while the engine idles. Each is a knock
       // that rings, not a burst of noise: dozens of those a second run together into static.
-      const knock = this.tap - this.tapWas; this.tapWas = this.tap; this.tap *= 1 - 1 / (0.0004 * r); small += this.valves.step(knock) * (0.03 + 0.15 * idle);
+      const knock = this.tap - this.tapWas; this.tapWas = this.tap; this.tap *= 1 - 1 / (0.0004 * r); small += this.valves.step(knock) * (0.03 + .115 * idle);
       const measured=at(x.deploy,i,-1), recovered=at(x.recover,i,-1);
       const deploy=measured>=0?Math.min(1,measured):open*smooth(8,25,this.speed)*(1-.8*smooth(68,82,this.speed));
       const harvest=recovered>=0?Math.min(1,recovered):Math.max(this.brake,.45*back)*smooth(10,26,this.speed);
@@ -407,10 +422,30 @@ export class EngineVoice {
         // faster than the low vibration. Keep the cam phase running
         // even between strokes with little or no charge.
         const contact = (.27+.73*open)*this.charge;
-        const lift = sin(7*angle) + (.49+.36*contact)*sin(15*angle);
+        const lowCam = sin(7*angle), highCam = sin(15*angle);
+        const lift = lowCam + (.49+.36*contact)*highCam;
         small += strain * (secondary * (.48 + .26*this.rock + .22*push + .12*driven - .18*held)
           + lift*(.17+.07*open+.06*back+.17*this.lash+.07*secondary+.09*driven-.11*held)
           + (.32+.36*this.lash)*hard + 1.68*contact*knock);
+        // The cover carries both the cam and the shaft. Once the
+        // shafts load up, four and eight reversals per turn break
+        // through the low engine note. Compute both on the same
+        // crank, including the instant combustion cuts out.
+        if (high) {
+          const fourth = 1-2*secondary*secondary, eighth = 2*fourth*fourth-1;
+          // Multiplying the cam orders gives the fourth and
+          // eleventh crank orders. The latter breaks through under
+          // load, especially where it excites the case near 2 kHz.
+          const upper = fourth - 2*lowCam*highCam;
+          const pull = .5+.5*contact;
+          const train = sin(5*angle)*(.31+.51*this.bankPressure) + sin(9*angle)*(.18+.40*release);
+          const caseRing = (.21+.23*this.rock)*fourth + (.18+.44*push)*eighth;
+          // The loaded flank carries this mode. It dies out under
+          // torque interruption, even when crank speed stays high.
+          const ring = contact*contact*(.06+.23*smooth(9500,11600,rpm))*
+            (.29+.71*smooth(4,7,gear))*(.74+this.bankPressure+.43*push);
+          small += high*strain*(train + pull*caseRing + .13*lift*secondary + ring*upper);
+        }
         // The first returning pressure pulse also travels through
         // the engine mounts, ahead of the filtered exhaust note.
         small += open*crack*(1-this.charge)*1.65*this.catchGain;
