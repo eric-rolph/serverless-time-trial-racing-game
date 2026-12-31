@@ -181,4 +181,16 @@ describe("the measured steering wheel", () => {
     expect(WHEEL_GRIP.y).toBeLessThan(.045);
     expect(WHEEL_GRIP.y).toBeGreaterThan(-.05);
   });
+
+  it("has caps of dull moulded plastic, each still in a colour of its own", () => {
+    const { rim } = build(), caps = named(rim, "wheel buttons"), c = new Color(), hsl = { h: 0, s: 0, l: 0 }, seen = new Set();
+    expect(caps.material.roughness).toBeGreaterThan(.4);
+    for (let k = 0; k < 12; k++) {
+      caps.getColorAt(k, c);
+      c.getHSL(hsl);
+      expect(hsl.s).toBeLessThan(.72); // no cap as loud as a sweet
+      seen.add(c.getHexString());
+    }
+    expect(seen.size).toBeGreaterThanOrEqual(8); // green, white and pale blue come twice
+  });
 });
