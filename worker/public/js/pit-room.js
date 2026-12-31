@@ -189,7 +189,7 @@ export class PitRoom {
     if (!home && w.stopLine && w.s < w.stopLine + 1.45) {
       const carrier = this.loads[0];
       if (!carrier.there && carrier.toStack < 2.85) {
-        const room = w.stopLine - w.s + 1.2 * Math.max(0, carrier.toStack - (gun ? 1 : .6));
+        const room = w.stopLine - w.s + 1.2 * Math.max(0, carrier.toStack - (gun ? 1.35 : .6));
         to = Math.min(to, Math.sqrt(18 * Math.max(0, room)));
       }
     }
@@ -302,6 +302,9 @@ export class PitRoom {
     // slightly behind them. Keep priority until clear of the knot.
     if (home || !hurry || w.v > 2.2) w.queue = 0;
     else if (w.slow < .35) w.queue += dt;
+    // At walking pace there is no space for a sidestep into the
+    // front stack while crossing to collect the first rear tyre.
+    if (w.order === 0 && !home && !hurry && w.s < stop && aside * this.side < 0) aside = 0;
     const dodge = Math.max(-0.55, Math.min(0.55, aside)) * Math.min(1, w.s / 0.5);
     if (gun) {
       // The avoidance offset belongs to the floor. Rotating an old lateral
@@ -356,11 +359,13 @@ export class PitRoom {
     // down sweeps the tread through the neighbouring stack.
     // On approach the top carrier turns in the last step, so the
     // trailing leg clears the lower wheel before the knees bend.
+    // The rear carrier turns earlier to clear the wider tread.
+    const turnDistance = !home && w.order === 0 ? 1.1 : .82;
     const approaching = !home && w.onTop && w.s < stop && !w.held;
-    if (atStack || ((approaching || (home && w.load && w.held > 0)) && Math.abs(w.s - stop) < .82)) {
+    if (atStack || ((approaching || (home && w.load && w.held > 0)) && Math.abs(w.s - stop) < turnDistance)) {
       const q = STACKS[i < 6 ? 0 : 1];
       const facing = Math.atan2(this.side * q[0] - x, q[1] - z);
-      const turn = atStack ? 1 : smooth(1 - Math.abs(w.s - stop) / .82);
+      const turn = atStack ? 1 : smooth(1 - Math.abs(w.s - stop) / turnDistance);
       yaw += Math.atan2(Math.sin(facing - yaw), Math.cos(facing - yaw)) * turn;
     }
     b.place(x, z, yaw, bends ? STOOP : w.load && w.held > 0 ? LOAD : fast ? RUN : WALK);
@@ -399,7 +404,11 @@ export class PitRoom {
       if (b.lastSeat) b.hipTo[1] = b.lastSeat + (b.hipTo[1] - b.lastSeat) * smooth(w.s / .42);
     }
     if (gun && home && w.stool && w.s < 0.85) b.seatHeight = (w.thick ? 0.704 : 0.685) + this.base - this.floor(x);
-    b.look[0] = x + Math.sin(yaw) * 4; b.look[1] = bends ? 0.4 : 1.2; b.look[2] = z + Math.cos(yaw) * 4;
+    // Once the wheel is upright, look over the tread to keep the
+    // visor clear as the carrier turns through the doorway.
+    b.look[0] = x + Math.sin(yaw) * 4;
+    b.look[1] = bends ? 0.4 : w.load && w.held === 1 ? 1.5 : 1.2;
+    b.look[2] = z + Math.cos(yaw) * 4;
     if (w.load && (w.held > 0 || bends)) { /* the hands are on the wheel: see carry() */ } else if (fast) for (let k = 0; k < 2; k++) this._swing(b, k); else { b.rest(0); b.rest(1); }
     return true;
   }

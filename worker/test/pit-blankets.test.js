@@ -80,12 +80,13 @@ function intrusion(fig, crew, i, k, vertices) {
 for (const [side, hurry, hz, recall = 13, again = Infinity] of [
   [-1, false, 60], [1, true, 60], [-1, true, 24], [1, false, 120],
   // Low rates catch the last step around the stack and a rear crossing.
-  [-1, true, 22], [-1, true, 30], [1, true, 30],
+  [-1, true, 21], [1, true, 21], [-1, true, 22], [-1, true, 30], [1, true, 30],
   // Withdraw the call, then send the crew back out with a wheel in the aisle.
   [1, false, 22, 3.5, 6], [1, false, 60, 3.5, 6], [-1, false, 60, 3.5, 6],
+  [-1, false, 30, 3.7, 6], [1, false, 60, 3.5, 6.2],
   [1, true, 30, 1.8, 2.2], [1, true, 60, 14, 22.15],
 ]) {
-  const repeat = Number.isFinite(again), suffix = repeat ? ` on recall at ${recall}s` : "";
+  const repeat = Number.isFinite(again), suffix = repeat ? ` on recall at ${recall}s and restart at ${again}s` : "";
   it(`keeps lifted blankets clear of helmets and nearby crew in garage ${side}, hurry ${hurry} at ${hz} Hz${suffix}`, () => {
     const crew = new PitCrew(1, side, true), fig = new PitFigures({ THREE });
     const car = { x: 0, z: -220, y: .3, yaw: 0, v: 0, lift: 0, prog: 0,
