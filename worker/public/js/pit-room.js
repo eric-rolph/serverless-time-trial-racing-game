@@ -122,6 +122,7 @@ export class PitRoom {
           if (w.sit > 0 || (planted(b.feet[0]) && planted(b.feet[1]))) w.sit = Math.min(1, w.sit + dt);
         } else if (w.t > delay - 0.9) w.sit = Math.max(0, w.sit - dt / Math.max(0.48, Math.min(0.83, delay)));
         const stand = 1 - smooth((w.sit - 0.24) / 0.76);
+        const rise = home ? stand : 1 - smooth((w.sit - 0.24) / 0.50);
         // The twelve-sided cushion tops out at 0.4975 m. The two suits
         // have different thigh profiles. A lower floor tilts the thigh
         // farther down across the front edge, especially at the first stool.
@@ -135,8 +136,15 @@ export class PitRoom {
         b.seatDepth = 0.078 + 0.4 * drop + (w.thick && floor < 0.04 ? 0.012 : 0);
         b.seatBack = w.thick ? 0.065 : 0.035;
         b.hipTo[0] += Math.sin(face) * 0.31 * stand; b.hipTo[2] += Math.cos(face) * 0.31 * stand;
-        b.hipTo[1] = b.seatHeight + (0.855 - b.seatHeight) * stand;
-        b.leanTo = (0.15 + 0.11 * seat.lean) * (1 - stand) + 0.12 * stand + 0.43 * Math.sin(Math.PI * stand);
+        b.hipTo[1] = b.seatHeight + (0.855 - b.seatHeight) * rise;
+        // Hinge forward over planted boots before lifting. On the way back,
+        // keep the shoulders forward until the suit is carrying the weight.
+        const fold = smooth((1 - w.sit) / 0.09) * smooth((w.sit - 0.21) / 0.46);
+        const neutral = (0.15 + 0.11 * seat.lean) * (1 - stand) + 0.12 * stand;
+        b.leanTo = neutral + ((home ? 0.66 : 0.83) - neutral) * fold;
+        // A folded hip rotates the underside of the thigh into the seat.
+        // Release the additional clearance as the trunk comes upright.
+        if (home) b.seatDepth -= 0.004 * smooth((b.lean - neutral) / 0.30);
       }
       if (gun) b.stepWidth = STEP_WIDTH;
       const n = (b.clock / 6.5 + i * 0.37) % 3, side = i % 2 ? 1 : -1, c = Math.cos(w.yaw), s = Math.sin(w.yaw), to0 = n < 1.6 ? 0.2 : n < 2.4 ? side * 1.4 : -0.6; // most watch the lane, now and then one speaks to his neighbour
@@ -176,6 +184,13 @@ export class PitRoom {
     if (bends) { const q = STACKS[i < 6 ? 0 : 1]; yaw = Math.atan2(this.side * q[0] - x, q[1] - z); }
     b.place(x, z, yaw, bends ? STOOP : w.load && w.held > 0 ? LOAD : fast ? RUN : WALK);
     if (gun) b.stepWidth = STEP_WIDTH;
+    // With no warning the route can start on the first tick. Pitch the
+    // shoulders over the boots as the hips move forward off the cushion.
+    if (gun && !home && w.stool && delay < 0.20 && w.s < 0.42) {
+      const fold = 1 - smooth(w.s / 0.42);
+      b.leanTo += (0.83 - b.leanTo) * fold;
+      if (b.lastSeat) b.hipTo[1] = b.lastSeat + (b.hipTo[1] - b.lastSeat) * smooth(w.s / 0.19);
+    }
     if (gun && home && w.stool && w.s < 0.85) b.seatHeight = (w.thick ? 0.704 : 0.685) + this.base - this.floor(x);
     b.look[0] = x + Math.sin(yaw) * 4; b.look[1] = bends ? 0.4 : 1.2; b.look[2] = z + Math.cos(yaw) * 4;
     if (w.load && (w.held > 0 || bends)) { /* the hands are on the wheel: see carry() */ } else if (fast) for (let k = 0; k < 2; k++) this._swing(b, k); else { b.rest(0); b.rest(1); }
