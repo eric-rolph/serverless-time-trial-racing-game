@@ -52,7 +52,7 @@ class Quality(unittest.TestCase):
             off = Q.racing_line(q, side, np.full(len(q), room))
             self.assertLessEqual(np.abs(off).max(), room + 1e-9)
             self.assertGreater(np.abs(off).max(), .9 * room)
-            self.assertLess(lap(off), .96 * lap(np.zeros(len(q))))
+            self.assertLess(lap(off), .97 * lap(np.zeros(len(q))))     # the car of 2026 gains 3.9 % on the oval
 
     def test_speeds_follow_the_car(self):
         q, corners = stadium_oval()
@@ -70,18 +70,54 @@ class Quality(unittest.TestCase):
         text = (HERE.parent / "worker/public/js/car-data.js").read_text(encoding="utf-8")
         self.assertIn(f'export const KERNEL = "{Q.KERNEL}";', text)
         self.assertIn(f"export const SPEED_STEP = {Q.STEP};", text)
+        text = text.replace("\r\n", "\n").split("\n  2026: {", 1)[1]       # circuits are judged with the car of 2026
         self.assertEqual(Q.VMAX, float(text.split("topSpeed: ", 1)[1].split(",", 1)[0]))
-        for name, table in (("export const ACCEL = ", Q.ACCEL), ("dry: ", Q.BRAKE), ("LATERAL = {\n  dry: ", Q.LATERAL)):
-            at = text.replace("\r\n", "\n").split(name, 1)[1]
+        for name, table in (("accel: ", Q.ACCEL), ("braking: {\n      dry: ", Q.BRAKE), ("lateral: {\n      dry: ", Q.LATERAL)):
+            at = text.split(name, 1)[1]
             self.assertEqual(tuple(json.loads(at[:at.index("]") + 1])), tuple(float(x) for x in table), name)
 
     def test_score_prefers_the_better_lap(self):
-        """The old circuits were made for a slower car; the oval has nothing to offer at all."""
+        """A lap told as a story beats the circuits of the old generator, whose links all bend, and the oval,
+        which has nothing to offer at all. Half of the points are for what laps of real circuits have."""
         q, corners = stadium_oval()
-        oval = Q.score(Q.measure(q, np.zeros(len(q)), np.full(len(q), 13.0), corners), "flowing")[0]
-        real = Q.judge(TRACKS / "rot-916937" / "track.bin")[1]
-        self.assertLess(oval + 20, real)
-        self.assertTrue(0 <= oval < real <= 100)
+        oval = Q.score(Q.measure(q, np.zeros(len(q)), np.full(len(q), 13.0), corners), "flowing", hills=False)[0]
+        old = Q.judge(TRACKS / "rot-916938" / "track.bin")
+        plan = D.ranked(941002, 0, "flowing", 0, want=12, tries=400, keep=1, driven=6)[0][0]
+        told = Q.measure(plan["q"], np.zeros(len(plan["q"])), np.full(len(plan["q"]), 13.0), [])
+        new, parts = Q.score(told, "flowing", hills=False)
+        self.assertLess(max(oval, Q.score(old[0], "flowing", hills=False)[0]) + 12, new)
+        self.assertTrue(0 <= oval < new <= 100)
+        self.assertGreater(parts["straights"], old[2]["straights"] + .3)
+        self.assertGreater(told["shape"]["st2"], 300)
+        self.assertLess(old[0]["shape"]["st2"], 150)
+
+    def test_the_lap_is_read_as_corners_and_straights(self):
+        """lap_shape() on a lap whose numbers are known: two half circles of 60 m and two straights of 700 m."""
+        q, corners = stadium_oval()
+        sh = Q.measure(q, np.zeros(len(q)), np.full(len(q), 13.0), corners)["shape"]
+        self.assertEqual((sh["n"], sh["stops"], sh["fastcor"]), (2, 2, 0))
+        self.assertAlmostEqual(sh["turn_km"], 360 / 1.777, delta=12)
+        self.assertTrue(540 < sh["st2"] <= sh["straight"] < 700)
+        self.assertEqual(sh["st3"], 0)
+        self.assertEqual(sh["flip"], 0)
+        for c in sh["cs"]:
+            self.assertAlmostEqual(c["deg"], 190, delta=12)      # the line turns in a little early and unwinds late
+            self.assertTrue(110 < c["v"] < 140 and .55 < c["even"] < .75)
+
+    def test_a_pass_and_an_answer(self):
+        """Two heavy stops in a row count as a pair when the second comes 5 to 13 s after the first."""
+        def lap(between):
+            turn, n = math.pi * 30, int(between / 2.5)
+            p, h, pts = np.zeros(2), 0., []
+            for run, bend in ((700, 1), (between, 1), (700, 1), (between, 1)):
+                for length, k in ((run, 0.), (turn, 1 / 60.)):
+                    for _ in range(int(round(length / 2.5))):
+                        pts.append(p.copy()); h += k * 2.5; p = p + 2.5 * np.array([math.cos(h), math.sin(h)])
+            q = np.array(pts); q = q[:len(q) // 2 * 2]
+            return Q.measure(q, np.zeros(len(q)), np.full(len(q), 13.), [])
+        self.assertEqual(lap(380)["pairs"], 2)
+        self.assertNotIn("answer", Q.principles(lap(110)))
+        self.assertIn("answer", Q.principles(lap(380)))
 
     def test_the_nearest_likeness_is_the_same_map(self):
         q, _ = stadium_oval()
