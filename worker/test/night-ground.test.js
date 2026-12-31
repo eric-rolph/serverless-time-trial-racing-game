@@ -79,7 +79,7 @@ function measure(file, ext) {
     const u = Math.floor((c[i][0] - bounds.x) * bounds.z * size), v = Math.floor((c[i][2] - bounds.y) * bounds.w * size);
     roadWay = Math.min(roadWay, from(data[(v * size + u) * 4 + 3]));
   }
-  const screens = WORLD_ATMO.uGlowTint.value.filter((g) => g.z > g.x && g.z > 0).length;
+  const screens = WORLD_ATMO.uGlow.value.filter(({ tint: g }) => g.z > g.x && g.z > 0).length;
   return { truss: Boolean(group.getObjectByName("Lamp truss pylons")), warm: warm / lit, roadWay, screens, road: median(road), darkest: Math.min(...wide) / median(wide), even: low(even, 0.1), evenMid: median(even), beside: median(beside), runoff: median(runoff), runoffs: runoff.length, behind: median(behind), behindHigh: low(behind, 0.9) };
 }
 

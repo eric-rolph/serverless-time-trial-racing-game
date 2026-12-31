@@ -448,9 +448,9 @@ export const WORLD_ATMO = {
   uLampRow: { value: Array.from({ length: ROW_PIECES * 2 }, () => new THREE.Vector4(0, -999, 0, 0)) },
   uLampRowShare: { value: 0.0 }, // share of the light ahead of the car that comes from such a row: it throws no one shadow
   // Light that is neither the race lamps' nor the stands': the cold glow of a big screen. Place and metres it reaches,
-  // and its colour times its strength. Fixed for a circuit, so nothing comes or goes as the camera moves
-  uGlowAt: { value: Array.from({ length: GLOWS }, () => new THREE.Vector4(0, -999, 0, 1)) },
-  uGlowTint: { value: Array.from({ length: GLOWS }, () => new THREE.Vector3()) },
+  // and its colour times its strength. Fixed for a circuit, so nothing comes or goes as the camera moves. A structure and
+  // not two arrays: three.js sends an array to the graphics card again for every material, a structure only when it changes
+  uGlow: { value: Array.from({ length: GLOWS }, () => ({ at: new THREE.Vector4(0, -999, 0, 1), tint: new THREE.Vector3() })) },
   uLampGlintLook: { value: Array.from({ length: 6 }, () => new THREE.Vector4(1, 1, 1, 1)) }, // and for each its colour and how large it is against the head of a mast (a = that squared)
   uPoleGlow: { value: [new THREE.Vector4(0, -999, 0, 0), new THREE.Vector4(0, -999, 0, 0)] }, // place and strength of the two lamps that light the haze
   uHeroShadowWeight: { value: 1.0 },
@@ -623,8 +623,8 @@ ${lampPoints ? `#if defined( USE_CLEARCOAT ) && !defined( LAMP_POINTS )
 ${LAMP_ROW_GLSL}uniform vec4 uLampGlint[6];
 uniform vec4 uLampGlintLook[6];
 #endif
-` : ""}uniform vec4 uGlowAt[${GLOWS}];
-uniform vec3 uGlowTint[${GLOWS}];
+` : ""}struct Glow { vec4 at; vec3 tint; };
+uniform Glow uGlow[${GLOWS}];
 vec4 atmoLampHere = vec4(0.0); // what atmoLamps last read, for the light that comes from one side
 vec3 atmoLamps(vec3 wp) {
   if (uNightLampStrength < 0.004) return vec3(0.0);
@@ -633,9 +633,9 @@ vec3 atmoLamps(vec3 wp) {
   // Stands and screens light what is near them in their own colour, where the race lamps are aimed away
   vec3 glow = vec3(0.0);
   if (race < 2.4) for (int i = 0; i < ${GLOWS}; i++) {
-    vec3 d = wp - uGlowAt[i].xyz;
-    float q = 1.0 - dot(d, d) / (uGlowAt[i].w * uGlowAt[i].w);
-    if (q > 0.0) glow += uGlowTint[i] * (q * q);
+    vec3 d = wp - uGlow[i].at.xyz;
+    float q = 1.0 - dot(d, d) / (uGlow[i].at.w * uGlow[i].at.w);
+    if (q > 0.0) glow += uGlow[i].tint * (q * q);
   }
   // Once it is dark the cameras open up for the lit road: it is the brightest thing in the picture, not a grey band.
   // Under the race lamps their white is all the eye and the camera see: the other colours show where those are aimed away
@@ -915,7 +915,7 @@ if ( uNightLampStrength > 0.004 ) {
   float atmoClTop = max( material.diffuseColor.r, 1e-3 ), atmoClTone = ( atmoClTop - material.diffuseColor.b ) / atmoClTop;
   float atmoClSand = smoothstep( 0.12, 0.26, atmoClTone ) * ( 1.0 - smoothstep( 0.62, 0.80, atmoClTone ) ) * smoothstep( 0.10, 0.24, atmoClTop )
     * smoothstep( 0.0, 0.08, ( atmoClTop - material.diffuseColor.g ) / atmoClTop ); // grass is greener than red
-  atmoClIrr *= 1.0 - uNightDarken * max( 0.16 * smoothstep( 0.35, 0.75, dot( material.diffuseColor, vec3( 0.333 ) ) ), 0.66 * atmoClSand * smoothstep( 0.15, 0.55, atmoClTop ) );
+  atmoClIrr *= 1.0 - uNightDarken * max( 0.16 * smoothstep( 0.35, 0.75, dot( material.diffuseColor, vec3( 0.333 ) ) ), 0.76 * atmoClSand * smoothstep( 0.15, 0.55, atmoClTop ) );
   material.diffuseColor = mix( material.diffuseColor, vec3( 1.05, 1.0, 0.88 ) * dot( material.diffuseColor, vec3( 0.2126, 0.7152, 0.0722 ) ), 0.60 * atmoClSand * uNightDarken );
 
   vec3 atmoViewUp = normalize( ( viewMatrix * vec4( 0.0, 1.0, 0.0, 0.0 ) ).xyz );
@@ -2200,7 +2200,7 @@ export class Lighting {
     WORLD_ATMO.uCircuitLightMap.value = getFallbackCircuitLightMap();
     WORLD_ATMO.uCircuitBounds.value.set(0, 0, 0, 0);
     WORLD_ATMO.uNightLampStrength.value = 0.0;
-    for (const tint of WORLD_ATMO.uGlowTint.value) tint.set(0, 0, 0);
+    for (const { tint } of WORLD_ATMO.uGlow.value) tint.set(0, 0, 0);
     this._A = COND.golden;
     this._B = COND.golden;
     this._u = 0;
@@ -2972,10 +2972,10 @@ export class Lighting {
       if (!track?.center?.some((c) => Math.abs(c[0] - l.x) < 26 && Math.abs(c[2] - l.z) < 26)) continue; // those by the circuit
       strips.push({ pos: new THREE.Vector3(l.x + l.nx * 0.7, 0, l.z + l.nz * 0.7), color: STAND_LIGHT, normal: NO_SIDE, level: 1, reach: 12, power: 0.5, own: true });
     }
-    WORLD_ATMO.uGlowAt.value.forEach((v, i) => {
+    WORLD_ATMO.uGlow.value.forEach(({ at, tint }, i) => {
       const g = glows[i];
-      v.set(g?.x ?? 0, g?.y ?? -999, g?.z ?? 0, g?.reach ?? 1);
-      WORLD_ATMO.uGlowTint.value[i].fromArray(g ? g.tint : [0, 0, 0]).multiplyScalar(g?.power ?? 0);
+      at.set(g?.x ?? 0, g?.y ?? -999, g?.z ?? 0, g?.reach ?? 1);
+      tint.fromArray(g ? g.tint : [0, 0, 0]).multiplyScalar(g?.power ?? 0);
     });
     knowLamps(this._poleLampPos);
     const bakedMap = bakeCircuitLightMap(this._poleLampPos.concat(strips), track, faces.userData.fence);
