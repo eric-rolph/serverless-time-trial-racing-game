@@ -4,18 +4,18 @@
 // allocations; zero effect on physics or replay determinism.
 import { contactPulse, travelSlip } from "./wheel-contact.js";
 import { roadContactMask } from "./haptics.js";
-import { gazeInto, heldRim, leanFelt, wheelForBend } from "./onboard-motion.js";
+import { gazeInto, heldRim, wheelForBend } from "./onboard-motion.js";
+import { SeatBody } from "./seat-body.js";
 import * as THREE from "../vendor/three.module.js";
 
 const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
+const DEG = 180 / Math.PI;
 const finite = (v, fallback = 0) => (Number.isFinite(v) ? v : fallback);
 // The AR-01 corners at up to 2.9 g and brakes at 3.7 g. The head follows small
 // loads in full and big ones less and less, so that the view never swings
 // further than a driver can look through.
 const headLoad = (g) => g / Math.sqrt(1 + (g / 3.6) * (g / 3.6));
 const applyDeadzone = (v, dz) => (Math.abs(v) < dz ? 0 : v - Math.sign(v) * dz);
-
-const GAZE = 4.4, LEAN = 3.4; // 1/s, both without overshoot: the view needs about a second from one corner to the next
 
 // Scratch math objects (module-level, never allocated per frame)
 const _fwd = new THREE.Vector3();
@@ -60,8 +60,13 @@ export class CockpitFeel {
       pitchOffset: 0,
       rollOffset: 0,
       lookYaw: 0,
-      eyeYaw: 0, // cockpit and helmet: measured on a real driver (onboard-motion.js)
+      eyeX: 0, // cockpit and helmet: the driver's own body (seat-body.js), m and rad; the rest is for the cameras on the car
+      eyeY: 0,
+      eyeZ: 0,
+      eyePitch: 0,
+      eyeYaw: 0,
       eyeRoll: 0,
+      eyeBank: 0,
       rackKick: 0,
       gradeRoll: 0,
       shiftFovKick: 0,
@@ -72,6 +77,8 @@ export class CockpitFeel {
     this.prevComp = new Float32Array(4);
     this._compDelta = new Float64Array(4);
     this._headScale = 0.65;
+    this.body = new SeatBody();
+    this._seat = { dt: 0, latG: 0, lonG: 0, pitch: 0, roll: 0, gaze: 0, moving: 0, strength: 0, steady: 0, idle: true };
     this.reset();
   }
 
@@ -99,7 +106,7 @@ export class CockpitFeel {
     this.lonPos = 0;
     this.lonVel = 0;
     this.lookYaw = 0;
-    this.eyeYaw = this.eyeYawVel = this.eyeLean = this.eyeLeanVel = 0;
+    this.body.reset();
     this.rackKick = 0;
     this.rackKickVel = 0;
     this.gravelPhase = 0;
@@ -120,7 +127,7 @@ export class CockpitFeel {
     this.out.pitchOffset = 0;
     this.out.rollOffset = 0;
     this.out.lookYaw = 0;
-    this.out.eyeYaw = this.out.eyeRoll = 0;
+    this.out.eyeX = this.out.eyeY = this.out.eyeZ = this.out.eyePitch = this.out.eyeYaw = this.out.eyeRoll = this.out.eyeBank = 0;
     this.out.rackKick = 0;
     this.out.gradeRoll = 0;
     this.out.shiftFovKick = 0;
@@ -707,17 +714,13 @@ export class CockpitFeel {
     const apexRate = turningIn ? 10.5 : 7.2;
     this.lookYaw += (apexTarget - this.lookYaw) * (1 - Math.exp(-apexRate * dt));
 
-    // What the driver perceives, which is not what a camera on his helmet records: his brain takes the movement of his own
-    // head out of the picture. The world stays upright and calm, the gaze lies in the bend ahead and not on the hands, and a
-    // quick flick from left to right does not swing the view. The tilt follows the load that is felt, never the wheel.
-    const eyeTo = gazeInto(0.15 * heldRim(st) + 0.85 * wheelForBend(rawApexCurv)) * (1 - counterBlend) * moving * gGain + apexTarget * counterBlend;
-    const leanTo = leanFelt(hLat) * moving * gGain;
-    for (let s = 0; s < steps; s++) {
-      this.eyeYawVel += (GAZE * GAZE * (eyeTo - this.eyeYaw) - 2 * GAZE * this.eyeYawVel) * h;
-      this.eyeYaw += this.eyeYawVel * h;
-      this.eyeLeanVel += (LEAN * LEAN * (leanTo - this.eyeLean) - 2 * LEAN * this.eyeLeanVel) * h;
-      this.eyeLean += this.eyeLeanVel * h;
-    }
+    // What the driver himself perceives (seat-body.js). The gaze lies in the bend ahead and not on the hands; in a slide it
+    // goes where the car goes
+    const seat = this._seat;
+    seat.dt = dt; seat.latG = latG; seat.lonG = lonG; seat.pitch = att.pitch; seat.roll = att.roll;
+    seat.gaze = gazeInto(0.15 * heldRim(st) + 0.85 * wheelForBend(rawApexCurv)) * (1 - counterBlend) + vSlip * 0.35 * counterBlend;
+    seat.moving = moving; seat.strength = gGain / 0.65; seat.steady = hLock; seat.idle = idle;
+    const eye = this.body.step(seat);
 
     // Clamp outputs tightly inside helmet visor clearance box
     this.out.headX = clamp(this.latPos, -0.028, 0.028);
@@ -729,8 +732,8 @@ export class CockpitFeel {
     this.out.pitchOffset = clamp(horizonPitch + this.pitchShock + gPitchNod, -0.18, 0.18);
     this.out.rollOffset = clamp(-this.rollShock + gRollLean, -0.12, 0.12);
     this.out.lookYaw = this.lookYaw;
-    this.out.eyeYaw = this.eyeYaw;
-    this.out.eyeRoll = clamp(this.eyeLean - this.rollShock, -0.16, 0.16);
+    this.out.eyeX = eye.x / 1000; this.out.eyeY = eye.y / 1000; this.out.eyeZ = eye.z / 1000;
+    this.out.eyePitch = eye.pitch / DEG; this.out.eyeYaw = eye.yaw / DEG; this.out.eyeRoll = eye.roll / DEG; this.out.eyeBank = eye.bank;
     this.out.rackKick = clamp(this.rackKick, -0.038, 0.038);
     this.out.gradeRoll = this.gradeRoll;
     this.out.shiftFovKick = this.shiftFovKick;

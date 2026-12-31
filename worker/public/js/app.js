@@ -11495,7 +11495,7 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
     _cockpitErgo.calibrated = fixedCockpitFovEl.checked;
     car.userData.placeCockpitEye(
       camera, gLatShift, gLonShift, Number(cockpitFovEl.value), feel,
-      horizonLockVal, glanceYawSmooth, feel.gradeRoll ?? 0, _cockpitErgo,
+      horizonLockVal, glanceYawSmooth, feel.eyeBank, _cockpitErgo,
     );
     snapCamera = false;
   } else if (cameraMode === "tcam") {

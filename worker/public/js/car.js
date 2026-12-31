@@ -11875,9 +11875,9 @@ export function buildCar(colorOrLivery = SCARLET, opacity = 1, withWheels = fals
   // Keep the eye inside the helmet at visor height. The downward gaze is
   // defined by the useful viewport fraction so the wheel remains legible
   // across vertical FOV changes without stretching or relocating the car.
-  // When `feel` (CockpitFeel output) is supplied, applies vestibulo-ocular
-  // horizon lock, 2nd-order neck/suspension shock motion, and look-to-apex
-  // while keeping `camera.up` clean for all other camera seats.
+  // `feel` (CockpitFeel output) moves the driver's body in the seat, turns the
+  // gaze into the bend and keeps the horizon steady (seat-body.js), and leaves
+  // `camera.up` clean for all other camera seats.
   const gaze = new THREE.Vector3();
   const _chassisUp = new THREE.Vector3();
   const _worldUp = new THREE.Vector3(0, 1, 0);
@@ -11891,11 +11891,10 @@ export function buildCar(colorOrLivery = SCARLET, opacity = 1, withWheels = fals
     const isHelmet = Boolean(ergo?.isHelmet);
     if (isHelmet && driverGroup) driverGroup.visible = false;
     const helmetForwardZ = isHelmet ? 0.015 : 0;
-    const helmetGain = isHelmet ? 1.15 : 1.0;
 
-    const shift = feel ? feel.headX : lateral * .24;
-    const eyeY = .579 + seatY + (feel ? feel.headY : 0);
-    const eyeZ = -.073 + seatZ + helmetForwardZ + (feel ? feel.headZ : longitudinal * .22);
+    const shift = feel ? feel.eyeX : lateral * .24;
+    const eyeY = .579 + seatY + (feel ? feel.eyeY : 0);
+    const eyeZ = -.073 + seatZ + helmetForwardZ + (feel ? feel.eyeZ : longitudinal * .22);
     // The centre of a calibrated screen is at eye level. For narrow manual
     // angles ease out the original downward tilt so the horizon stays in view.
     const tilt = ergo?.calibrated ? 0 : fov < 34 ? .203 * (fov / 34) ** 2
@@ -11913,11 +11912,11 @@ export function buildCar(colorOrLivery = SCARLET, opacity = 1, withWheels = fals
       camera.up.copy(_chassisUp).lerp(_worldUp, hLock).normalize();
       camera.lookAt(gaze);
       camera.up.set(0, 1, 0);
-      const totalYaw = (feel.eyeYaw ?? (feel.lookYaw || 0) * helmetGain) + gYaw;
+      const totalYaw = feel.eyeYaw + gYaw;
       if (totalYaw) camera.rotateY(totalYaw);
-      const totalPitch = ((feel.pitchOffset || 0) * helmetGain + seatPitch) * gCos;
+      const totalPitch = (feel.eyePitch + seatPitch) * gCos;
       if (totalPitch) camera.rotateX(totalPitch);
-      const totalRoll = ((feel.eyeRoll ?? (feel.rollOffset || 0) * helmetGain) - gRoll * hLock * 0.55) * gCos;
+      const totalRoll = (feel.eyeRoll - gRoll * hLock * 0.55) * gCos;
       if (totalRoll) camera.rotateZ(totalRoll);
     } else {
       camera.up.set(0, 1, 0);

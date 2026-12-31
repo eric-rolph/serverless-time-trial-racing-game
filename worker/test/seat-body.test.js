@@ -1,0 +1,95 @@
+import { describe, expect, it } from "vitest";
+import { SeatBody } from "../public/js/seat-body.js";
+
+const RATES = [30, 60, 144];
+/** The body over `seconds` at `hz` pictures a second; input(t) gives what the car does. */
+function ride(input, seconds, hz = 60, body = new SeatBody()) {
+  const rows = [];
+  for (let k = 1; k <= Math.round(seconds * hz); k++) rows.push({ t: k / hz, ...body.step({ dt: 1 / hz, ...input(k / hz) }) });
+  return rows;
+}
+const at = (rows, t) => rows.reduce((a, b) => (Math.abs(b.t - t) < Math.abs(a.t - t) ? b : a));
+/** Half the swing of `key` at `f` swings a second. */
+function swing(rows, key, f) {
+  let a = 0, b = 0;
+  for (const r of rows) { a += r[key] * Math.cos(2 * Math.PI * f * r.t); b += r[key] * Math.sin(2 * Math.PI * f * r.t); }
+  return 2 * Math.hypot(a, b) / rows.length;
+}
+
+describe("the driver's body in the seat", () => {
+  it("goes forward into the belts once under braking, is held there and comes back without a swing", () => {
+    const rows = ride((t) => ({ lonG: t > 1 && t < 3 ? -3.5 : 0 }), 6);
+    const held = at(rows, 2.9).z;
+    expect(held).toBeGreaterThan(8); // about a centimetre nearer to the wheel
+    expect(held).toBeLessThan(12);
+    expect(at(rows, 1.25).z).toBeGreaterThan(held * 0.75); // quickly in
+    expect(at(rows, 3.25).z).toBeGreaterThan(held * 0.35); // slowly out
+    expect(Math.abs(at(rows, 4.5).z)).toBeLessThan(1.5);
+    let turns = 0;
+    for (let k = 2; k < rows.length; k++) {
+      const now = rows[k].z - rows[k - 1].z, before = rows[k - 1].z - rows[k - 2].z;
+      if (now * before < -1e-12) turns++;
+    }
+    expect(turns).toBe(1);
+    expect(Math.min(...rows.map((r) => r.z))).toBeGreaterThan(-0.01);
+    // The view does not nod with it
+    expect(Math.max(...rows.map((r) => Math.abs(r.pitch)))).toBe(0);
+  });
+
+  it("is pressed to the outside of a corner and back into the seat on the gas", () => {
+    const left = at(ride(() => ({ latG: 3 }), 3), 3), right = at(ride(() => ({ latG: -3 }), 3), 3), gas = at(ride(() => ({ lonG: 1.3 }), 3), 3);
+    expect(left.x).toBeLessThan(-6); // left turn: to the right
+    expect(right.x).toBeCloseTo(-left.x, 9);
+    expect(gas.z).toBeLessThan(-2.5);
+    expect(left.roll).toBeGreaterThan(0.8);
+    expect(left.roll).toBeLessThan(1.6);
+  });
+
+  it("never goes beyond its aim, whatever the load does", () => {
+    // Loads that jump at random moments: the body stays between what it has been asked for
+    let seed = 7; const rand = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
+    for (let run = 0; run < 40; run++) {
+      const jumps = Array.from({ length: 12 }, () => [rand() * 8, (rand() - 0.5) * 7, (rand() - 0.6) * 6]).sort((a, b) => a[0] - b[0]);
+      const now = (t) => jumps.findLast((j) => j[0] <= t) ?? [0, 0, 0];
+      const rows = ride((t) => ({ latG: now(t)[1], lonG: now(t)[2] }), 9);
+      const most = (i, f) => Math.max(...jumps.map((j) => Math.abs(f(j[i]))));
+      expect(Math.max(...rows.map((r) => Math.abs(r.x)))).toBeLessThanOrEqual(9 * Math.tanh(most(1, (g) => g) / 2.2) + 1e-9);
+      expect(Math.max(...rows.map((r) => Math.abs(r.z)))).toBeLessThanOrEqual(12 * Math.tanh(most(2, (g) => g) / 3) + 1e-9);
+    }
+  });
+
+  it("leaves hardly anything between half a swing and three swings a second", () => {
+    for (const f of [0.5, 0.75, 1, 1.5, 2, 3]) {
+      const w = (t) => Math.sin(2 * Math.PI * f * t);
+      // A fast corner held with small corrections and a pumping pedal: the friction of the belts swallows it
+      const held = ride((t) => ({ latG: 2.2 + 0.3 * w(t), lonG: -1 + 0.3 * w(t), gaze: 0.05 }), 24).slice(12 * 60);
+      for (const key of ["x", "y", "z"]) expect(swing(held, key, f)).toBeLessThan(0.15); // mm
+      for (const key of ["yaw", "roll", "pitch"]) expect(swing(held, key, f)).toBeLessThan(0.05); // deg
+      // A car that nods and rocks by a degree on its springs moves the view by a fraction of that
+      const rock = ride((t) => ({ pitch: w(t) / 57.3, roll: 0 }), 24).slice(12 * 60);
+      const seen = swing(rock.map((r) => ({ t: r.t, all: r.pitch + w(r.t) })), "all", f);
+      expect(seen).toBeLessThan(f < 1 ? 0.8 : f < 2 ? 0.45 : 0.25);
+    }
+  });
+
+  it("is the same at 30, 60 and 144 pictures a second", () => {
+    const drive = (t) => ({ // brake, turn in, a quick flick to the other side, out on the gas, over a crest
+      lonG: t < 0.5 ? 0.6 : t < 1.7 ? -3.4 : t < 3.4 ? -0.4 : 1.2,
+      latG: 3 * Math.tanh((t - 1.6) * 5) * (t > 1.2 && t < 2.6 ? 1 : 0) - 3 * Math.tanh((t - 2.6) * 6) * (t >= 2.6 && t < 3.6 ? 1 : 0),
+      gaze: t > 0.9 && t < 2 ? 0.12 : t < 3 && t > 2 ? -0.12 : 0,
+      pitch: 0.05 * Math.sin(t * 2.2), roll: 0.02 * Math.sin(t * 3), moving: 1,
+    });
+    const rides = RATES.map((hz) => ride(drive, 6, hz)), limit = { x: 0.6, y: 0.2, z: 0.9, pitch: 0.12, yaw: 0.25, roll: 0.06, bank: 0.004 };
+    for (let t = 0.5; t < 6; t += 0.5) for (const key in limit) {
+      const seen = rides.map((rows) => at(rows, t)[key]);
+      expect(Math.max(...seen) - Math.min(...seen), key + " at " + t).toBeLessThan(limit[key]);
+    }
+  });
+
+  it("is still when the driver chooses calm, and starts level on a hill", () => {
+    for (const r of ride((t) => ({ latG: 3 * Math.sin(t), lonG: -3, gaze: 0.1, strength: 0 }), 3)) {
+      expect(Math.abs(r.x) + Math.abs(r.y) + Math.abs(r.z) + Math.abs(r.yaw) + Math.abs(r.roll)).toBe(0);
+    }
+    expect(Math.abs(new SeatBody().step({ pitch: 0.1, roll: 0.05 }).pitch)).toBeLessThan(1e-9);
+  });
+});
