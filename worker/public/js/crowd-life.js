@@ -8818,7 +8818,7 @@ export class CrowdLife {
         // Reserve the full fingers of the detailed rig under the pane.
         // The clapping arms already have a compact contact pose.
         const hand = free && close ? .105 * (1 - Math.max(meeting, a.gestureWrist)) : 0;
-        this._foldIn(a, fin, (back + .1) / a.scale - hand, -sn * st.fx - cs * st.fz, sn * st.fz - cs * st.fx, dt);
+        this._foldIn(a, fin, (back + .1) / a.scale - hand, -sn * st.fx - cs * st.fz, sn * st.fz - cs * st.fx, dt, free && close && a.hop >= 0 && a.spring > 0);
       }
     }
     if (gap > 0) closeClap(fin, gap, meeting);
@@ -9001,7 +9001,7 @@ export class CrowdLife {
   }
 
   /** Right behind the glass of the front rail: elbows back and no deep bow, so nothing reaches through the pane. */
-  _foldIn(a, fin, room, square, side, dt) {
+  _foldIn(a, fin, room, square, side, dt, lifted = false) {
     const near = smooth01((.68 - room) / .18), tuck = smooth01((Math.abs(side) - .48) * 2.4) * near;
     if (tuck) {
       // In a turn the outside shoulder can still lead into the rail
@@ -9038,7 +9038,10 @@ export class CrowdLife {
         // enough space for the actual forearm on this frame.
         const trailing = a.was[q + 2] - QUICK[q + 2] * dt;
         if (trailing > elbow) {
-          const reach = hand * Math.sin(Math.min(Math.PI / 2, upper + trailing));
+          // On takeoff both the current and the trailing forearm can
+          // already be above the horizontal. Use the reach on that arc.
+          const high = lifted && a.was[q] + trailing - fin[SB] > Math.PI / 2;
+          const reach = hand * Math.sin(Math.min(high ? Math.PI : Math.PI / 2, upper + trailing));
           upper = Math.min(upper, Math.asin(clamp((margin - reach) / UARM, -.65, 1)));
         }
       }

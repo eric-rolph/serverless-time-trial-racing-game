@@ -403,12 +403,10 @@ void nearVertex(out vec3 oPos, out vec3 oNrm) {
       float c = sqrt(max(0.0, 1.0 - s * s));
       mat2 flex = mat2(c, -s, s, c);
       vec2 knuckle = vec2(-0.018 * side, body == ${BODY.heavy} ? -0.362 : -0.317);
-      // A closed fist bends again beyond the knuckle. Leave the palm,
-      // cups and handoffs on the ordinary grip curve.
-      bool fist = nFrom == 1 && nWrist.y > 6.5 && clap == 0.0;
-      if ((fist && nCurl > 0.48) || (nFrom == 1 && nCurl > 0.88 && all(equal(nWrist, vec2(0.0))))) {
+      vec2 rest = l.xy, restNormal = ln.xy;
+      if (nFrom == 1 && nCurl > 0.88 && all(equal(nWrist, vec2(0.0)))) {
         vec2 joint = knuckle - vec2(0.010 * side, 0.058);
-        float close = fist ? 1.48 * smoothstep(0.48, 0.923, nCurl) : 1.50 * smoothstep(0.88, 0.975, nCurl);
+        float close = 1.50 * smoothstep(0.88, 0.975, nCurl);
         float bend = side * close * smoothstep(-0.014, 0.023, joint.y - l.y);
         float sn = sin(bend), cs = cos(bend);
         mat2 distal = mat2(cs, -sn, sn, cs);
@@ -417,6 +415,36 @@ void nearVertex(out vec3 oPos, out vec3 oNrm) {
       }
       l.xy = knuckle + flex * (l.xy - knuckle);
       ln.xy = flex * ln.xy;
+      if (nFrom == 1 && nWrist.y > 6.5 && clap == 0.0 && nCurl > 0.48) {
+        // Only a standing spectator's fist. Each bind hand has a different
+        // knuckle centre (xy), finger length (z) and relaxed curl (w).
+        vec4 rig;
+        if (body == ${BODY.man}) rig = vec4(0.003, 0.341, 0.088, 0.043);
+        else if (body == ${BODY.woman}) rig = vec4(0.011, 0.336, 0.109, 0.024);
+        else if (body == ${BODY.child}) rig = vec4(0.007, 0.350, 0.100, 0.029);
+        else if (body == ${BODY.heavy}) rig = vec4(0.021, 0.399, 0.096, 0.024);
+        else if (body == ${BODY.elder}) rig = vec4(0.010, 0.330, 0.106, 0.038);
+        else if (body == ${BODY.jacket}) rig = vec4(0.000, 0.324, 0.099, 0.026);
+        else rig = vec4(-0.008, 0.351, 0.095, 0.008);
+        // The simplified fingers span the whole palm in one triangle.
+        // Shorten their arc so the tip cannot fold back through its base.
+        bool coarse = nEx.z == 1.0;
+        if (coarse && body == ${BODY.child}) rig.yz += vec2(0.018, -0.018);
+        float h = -rest.y - rig.y, t = max(0.0, h) / rig.z;
+        float pressure = smoothstep(0.36, 0.975, nCurl);
+        float angle = (coarse ? 2.0 : 4.07) * pressure;
+        float radius = rig.z * (1.0 - (coarse ? 0.48 : 0.20) * pressure) / angle;
+        float x = (-side * rest.x - rig.x - rig.w * t * pressure)
+          * (1.0 - 0.30 * pressure * smoothstep(0.0, 0.4, t));
+        // Preserve thickness inside the curve without inverting the skin.
+        float d = radius - x, span = radius * 0.31;
+        float r = d >= span ? d : span / (2.0 - d / span);
+        float sn = sin(angle * t), cs = cos(angle * t);
+        vec2 folded = h > 0.0 ? vec2(-side * (rig.x + radius - r * cs), -rig.y - r * sn) : rest;
+        float amount = smoothstep(0.48, 0.70, nCurl) * smoothstep(-0.038, 0.0, h);
+        l.xy = mix(l.xy, folded, amount);
+        ln.xy = mix(ln.xy, mat2(cs, -side * sn, side * sn, cs) * restNormal, amount);
+      }
     }
     if (nFrom == 0 && (k == 4 || k == 6) && arm > 1.91 && any(notEqual(nLap, vec2(0.0)))) {
       // The hand changes direction at the cuff, not at the elbow.

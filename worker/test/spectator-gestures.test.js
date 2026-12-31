@@ -230,10 +230,10 @@ describe("movement between reactions", () => {
     expect(clearance).toBeGreaterThan(.02);
   });
 
-  it("keeps applause together behind the front glass during a pass", () => {
+  function overtake(seed) {
     const stand = { base: [0, 0, 0], right: [1, 0, 0], fwdOut: [0, 0, -1], L: 30, isMain: true, tiers: 5, stepH: .49, stepD: 1.06 };
     const ambience = { userData: { sampleGroundHeight: () => .49, crowdStands: [stand] } };
-    const cl = new CrowdLife({ THREE, scene: new THREE.Scene(), ambience, seed: 5, layout: null, track: null });
+    const cl = new CrowdLife({ THREE, scene: new THREE.Scene(), ambience, seed, layout: null, track: null });
     cl._dirTimer = cl._pitCd = 1e9;
     cl.externalCamps = true; cl._figWait = 99;
     const ctx = {
@@ -249,6 +249,24 @@ describe("movement between reactions", () => {
     }
     for (let i = 0; i < 60; i++) cl.update(1 / 60, ctx);
     cl.notify("overtake", { gained: 2, toP1: true });
+    return { cl, ctx, row };
+  }
+
+  it("raises the upper arm continuously as the elbow clears the front glass on takeoff", () => {
+    const { cl, ctx, row } = overtake(39);
+    const a = row[12].a;
+    for (let i = 0; i < 21; ++i) cl.update(1 / 60, ctx);
+    expect(a.react).toBe(JUMP);
+    for (let i = 0; i < 7; ++i) {
+      const previous = a.fin[5];
+      cl.update(1 / 60, ctx);
+      expect(a.fin[5]).toBeGreaterThan(previous);
+    }
+    expect(a.clearance).toBeGreaterThan(.02);
+  });
+
+  it("keeps applause together behind the front glass during a pass", () => {
+    const { cl, ctx, row } = overtake(5);
     let through = 0;
     const launches = new Set();
     for (let i = 1; i <= 360; i++) {
