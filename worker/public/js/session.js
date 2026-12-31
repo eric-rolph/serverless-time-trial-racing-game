@@ -297,7 +297,7 @@ const QUALITY = {
 export const SEAT = {
   calm: { headMotion: 0, horizonLock: 100, visorEdge: false },
   natural: { headMotion: 65, horizonLock: 80, visorEdge: true, cameraLock: false },
-  raw: { headMotion: 100, horizonLock: 50, visorEdge: true, cameraLock: false },
+  raw: { headMotion: 100, horizonLock: 60, visorEdge: true, cameraLock: false },
 };
 
 function choices(box, sets, attribute, order) {
