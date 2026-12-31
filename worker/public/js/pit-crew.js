@@ -394,21 +394,27 @@ export class PitCrew {
     if (!W.side || W.missing || wait) {
       b.haste = 6; b.place(G * (2.72 + 0.80 * side), (this.reentry?.fromWing ? 6.58 : 6.20) + 0.10 * side, -G * (1.5 - 2.6 * side * (this.home ? 1 : 0) - 0.3 * side), side ? STAND : EASY); if (this.home && (b.clock / 11 | 0) % 3) this._aim(b, G * (side ? 2.7 : 3.6), 1.5, 6.3); else this._aim(b, this.driver[0], 1.1, this.driver[2]); if (side) { b.rest(0); b.rest(1); } else this._fold(b); this._wingStep(b, dt); return;
     }
+    // Keep the same starting mark when the walking team bends to reach.
+    // A detour through the usual waiting spot would leave both boots trailing.
+    const sx = x + g * (this.reentry ? 1.50 : ready ? 1.95 : 2.2);
+    const sz = z + (this.reentry ? 2.85 : 3.75);
     if (!W.on) {
-      const lane = this.reentry && !ready && g === G;
       b.haste = 9;
-      b.place(x + g * (ready ? 1.95 : lane ? 1.72 : 2.2), z + (lane ? 4.04 : 3.75), Math.PI + g * 0.55, ready ? READY : EASY);
+      b.place(sx, sz, Math.PI + g * 0.55, ready ? READY : EASY);
       this._aim(b, this.driver[0], 0.6, this.driver[2]);
       if (ready) this._poise(b); else { b.rest(0); b.rest(1); }
       this._wingStep(b, dt); return;
     }
-    const go = after(W.w, 0.050, 0.145), move = after(W.w, 0.24, 0.08), end = this.mode === "go" && this.gone > 0.2, half = W.half[side];
+    const go = this.reentry ? brisk(W.w / 0.20) : after(W.w, 0.050, 0.145);
+    const move = after(W.w, 0.24, 0.08), end = this.mode === "go" && this.gone > 0.2, half = W.half[side];
     // As the old wing rises, keep the carrier under the load instead of
     // asking the arms alone to take up the vertical speed at the turn.
     if (this.reentry && W.w > DETACH) b.quick = 4.55;
     if (go < 1) { // to the end of the wing
       const c = Math.cos(U.yaw), s = Math.sin(U.yaw), yaw = U.yaw - g * 1.42, hx = U.x + c * g * half - Math.sin(yaw) * 0.42, hz = U.z - s * g * half - Math.cos(yaw) * 0.42;
-      if (go < 0.72) this._poise(b); else this._bear(b, U, g, half, 0.42, 0, BENT, 0.30); b.place(mix(x + g * 1.95, hx, go), mix(z + 3.75, hz, go), Math.PI + g * 0.55 + near(yaw - Math.PI - g * 0.55) * smooth((go - 0.4) / 0.6), go > 0.10 ? BENT : READY); if (go < 0.9) b.haste = 7;
+      if (go < 0.72) this._poise(b); else this._bear(b, U, g, half, 0.42, 0, BENT, 0.30);
+      b.place(mix(sx, hx, go), mix(sz, hz, go), Math.PI + g * 0.55 + near(yaw - Math.PI - g * 0.55) * smooth((go - 0.4) / 0.6), go > 0.10 ? BENT : READY);
+      if (go < 0.9) b.haste = 7;
     } else this._bear(b, U, g, half, mix(0.42, 0.32, move), 0, move > 0.5 ? PUSH : BENT, 0.34);
     if (end || W.w > 0.9) this._aim(b, this.driver[0], 0.8, this.driver[2]); else this._aim(b, move > 0.5 ? mix(U.x, G * 2.7, 0.5) : U.x, move > 0.5 ? 0.9 : U.y, move > 0.5 ? U.z + 1.2 : U.z);
     this._wingStep(b, dt);
