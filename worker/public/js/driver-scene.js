@@ -653,13 +653,25 @@ class Actor {
       if (glove.f !== AT.HAND_L && glove.f !== AT.HAND_R) continue;
       // The loose shell still overlaps the worn cuff for the first
       // few centimetres. Reveal the freed wrist during that overlap.
-      if (this.loosening) m.bare[i] = glove.held < 0.12 ? 0 : 1;
+      if (this.loosening) m.bare[i] = glove.held < 0.13 ? 0 : 1;
       const index = b.pos[hand ? BONES.index2R : BONES.index2L];
       const thumb = b.pos[hand ? BONES.thumb2R : BONES.thumb2L];
       const middle = b.pos[hand ? BONES.finger2R : BONES.finger2L];
+      if (glove.held < 0.24) {
+        // The fingertips catch the top. Once the cuff comes loose it
+        // swings under the grip while the bare hand slips out.
+        const fall = kit.reach((glove.held - 0.015) / 0.178);
+        const prev = kit.reach((glove.held - b.dt - 0.015) / 0.178);
+        turn(_v, glove.wq, set(_v, 1, 0, 0));
+        const lever = Math.hypot(_v[0], _v[2]);
+        if (lever > 0.001 && fall > prev) {
+          axisQ(_q, -_v[2] / lever, 0, _v[0] / lever, 1.02 * (fall - prev));
+          qmul(glove.wq, _q, glove.wq);
+        }
+      }
       // Pin the tip to the actual hand. The palm requested by the
       // script can differ from the wrist after the arm solve.
-      const grip = kit.reach((glove.held - 0.066) / 0.154);
+      const grip = kit.reach((glove.held - 0.037) / 0.13);
       // Roll the first glove between the two pinches while the
       // newly freed hand closes over it. Its tip changes hands.
       const slide = i && hand ? kit.reach((glove.held - this.exchange) / 0.18) : 1;
@@ -1963,7 +1975,7 @@ class Actor {
       m.pullGlove(i);
       // Let the fingers close before the arm draws back.
       pinch(0.300, 0.075, 0.396, 0.40, "hold");
-      m.hands[j].late = 0.17;
+      m.hands[j].late = 0.22;
       yield 0.40;
     }
     this.loosening = false;

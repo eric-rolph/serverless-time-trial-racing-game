@@ -240,6 +240,9 @@ it.each([24, 30, 60, 90, 120])("keeps a hand on the loose glove through the tran
       }
       if (m.bare[i] && !revealed[i]) {
         revealed[i] = true;
+        // The loose cuff must already hang below the pinched top.
+        kit.turn(delta, item.wq, kit.set(delta, 1, 0, 0));
+        expect(delta[1]).toBeGreaterThan(0.68);
         const wrist = b.pos[i ? BONES.handR : BONES.handL];
         expect(kit.len(kit.sub(delta, wrist, item.wp))).toBeLessThan(0.23);
         expect(kit.len(kit.sub(delta, b.limbs[1 - i].palm, item.wp))).toBeLessThan(0.13);
