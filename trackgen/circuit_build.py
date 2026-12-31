@@ -762,7 +762,7 @@ def lay(cand, seed, variant, name, biome, salt=0):
     land = Land(c, C, D.stream(seed, variant, 3, cand["try"], salt), biome)
     if not land.ok:
         return None
-    corners = D.corner_list(c, land.n); bends = [(o["i0"] - 8, o["i1"] + 8) for o in corners if o["type"] == "bend"]
+    corners = D.corner_list(c, land.n); bends = [(o["i0"] - 8, o["i1"] + 8) for o in corners if o["r"] > 150]
     land.set_bank(c["bank"], C["cross"], bends); land.frames()
     m = Q.measure(c["xz"], land.y, c["width"], corners); points, parts = Q.score(m, name)
     if _level_fast(c, m["trace"]["v"], land.n):

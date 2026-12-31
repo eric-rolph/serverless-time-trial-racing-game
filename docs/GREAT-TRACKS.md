@@ -162,6 +162,13 @@ stadium (stop and go, repeated passing places), mountain (a climb, a blind top, 
 | Blind judging against real maps, ours found at most 65 % | | **open**, see below |
 | World gate, venue rules | | 30 of 30, 30 of 30 |
 
+- **An independent judge** built another 60 plans and 30 finished circuits (seeds 655100 to 655159) and accepted them, with 7.5
+  of 10 for the fun of driving. On his 30, both principles held on 29, blind places stayed inside the limit on 29, one bend of 22 degrees
+  leaned out at 284 km/h, and one circuit had its first stop behind a crest. All three came from last-resort candidates or from
+  gentle bends within a straight. Since then such a bend falls to its own inside, a circuit with a blind first stop comes last of all, and the
+  camera rule, which only matters in a town, no longer turns mountain circuits down. In cut-outs of 1.1 km he found 14 of 24 of ours
+  and took 10 of 24 real ones for ours; with heights 19 of 24, but he knew most of the real pieces by name. In 36 races of three laps
+  with eight cars, 2 cars retired, both at a hairpin right after the start.
 - **Telling them from real ones.** Cut-outs of 1.1 km, real driven lines and ours mixed: the builder himself found 18 of 36 of
   ours in three rounds during this work, which is guessing. He is no fresh judge, so the target stays open. A plain classifier does find a difference, as before: 73 % of our
   finished circuits by the line and 87 % with the heights (and it calls 43 % of the real laps ours); from round to round and
