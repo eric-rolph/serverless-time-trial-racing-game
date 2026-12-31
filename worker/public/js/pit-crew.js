@@ -73,7 +73,7 @@ export class PitCrew {
     this.driver = new Float64Array([0, 0.9, 0]);
     // the nose with its front wing: `on` it is changed in this stop, `w` how far that has come, `side` the jack stands at the side for it
     this.wing = { on: false, w: 0, dur: 5, side: false, way: 0, pivot: [0.6, -0.12, 2.1], torn: [false, false, false], half: [0.97, 0.97], old: { x: 0, y: 0, z: 0, yaw: 0 }, neu: { x: 0, y: 0, z: 0, yaw: 0 } };
-    this.room = new PitRoom(sideX); this.home = false; this.hot = false; this.parked = [0, 0]; // the garage they sit in between two stops, and how far the jacks are parked there
+    this.room = new PitRoom(sideX, this.kinds); this.home = false; this.hot = false; this.parked = [0, 0]; // the garage they sit in between two stops, and how far the jacks are parked there
     this.stand = [3.55, 4.3];                     // where the new one waits: in the garage, and ahead
   }
 
