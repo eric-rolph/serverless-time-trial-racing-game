@@ -83,6 +83,7 @@ export class Gait {
   }
 
   reset() {
+    this.walkRoute = false;
     this.cut = true;
     this.fixedLift = false;
     this.leaningIn = false;
@@ -372,9 +373,14 @@ export class Gait {
     const w = L !== R ? 11 : this.relax ? 8 : 4.5;
     this.sideV += (w * w * (to - this.side) - 2 * w * this.sideV) * h; this.side = clamp(this.side + this.sideV * h, -1.5, 1.5); // a spring that never overshoots
     const p = this.ph - Math.floor(this.ph), over = Math.sin(2 * Math.PI * (p - 0.06)) - (this.limp ? (this.bad ? 0.5 : -0.5) * this.limp : 0), sw = this.swing;
+    const lastX = this.dx, lastRoll = this.roll;
     this.dx = keep * mix(0.050 * this.side, sw * (mix(0.020, 0.008, run) + 0.008 * this.heavy + 0.012 * this.limp) * over, W);
     this.roll = keep * mix(0.055 * this.side, (0.062 - 0.028 * run) * over, W);
     const c = Math.cos(this.yaw), n = Math.sin(this.yaw);
+    if (this.walkRoute && keep && this.n > 2) {
+      this.dx = clamp(this.dx, lastX - .40 * dt, lastX + .40 * dt);
+      this.roll = clamp(this.roll, lastRoll - 1.35 * dt, lastRoll + 1.35 * dt);
+    }
     const dz = ((this.X[0] - this.X[1]) * n + (this.Z[0] - this.Z[1]) * c) / s;
     this.turn += (keep * -clamp(dz * 0.16, -0.12, 0.12) * W - this.turn) * ease(20, dt);
     this._height(hips, dt, W, run, y, p);
@@ -393,7 +399,7 @@ export class Gait {
     let high = this.soft;
     this.low = clamp((want - this.soft - 0.03) / 0.25, 0, 1);
     if (W > 0.001) {
-      const travel = Math.min(1.1, this.v / s * this.DUTY[0] * 2 / this.cad), most = 0.893 - 0.010 * this.load - 0.022 * this.back - 0.012 * this.heavy;
+      const travel = Math.min(1.1, this.v / s * this.DUTY[0] * 2 / this.cad), most = (this.walkRoute ? .882 : .893) - 0.010 * this.load - 0.022 * this.back - 0.012 * this.heavy;
       rolled(this._strike(0, 1));
       const plan = mix(0.335, 0.50, this.back) * travel; if (!(this.front > 0)) this.front = plan;
       this.reach += (this.front - this.reach) * (this.reach > 0 ? ease(9, dt) : 1); this.lower += (this.drop - this.lower) * ease(9, dt);
@@ -404,13 +410,17 @@ export class Gait {
     let most = 9;
     const c = Math.cos(this.yaw), n = Math.sin(this.yaw), base = this.base;
     for (let i = 0; i < 2; i++) {
-      const u = this.U[i], air = u >= 0;
+      const u = this.U[i], under = this.walkRoute && u === 0 && this.run < .35 && this.U[1 - i] > 0;
+      const air = u >= 0 && !under;
       // Descending a steep aisle, transfer weight before the foot lands.
       // Project to the end of the swing so the extra stride still ahead
       // of the hips does not make the supporting knee fold too early.
       const down = air && this.going ? smooth(0.012, 0.055, (base - this.YT[i]) / s) : 0;
-      if (air && (down ? u < 0.23 : u < 0.6 || this.going) || !air && !this.FLAT[i]) continue;
-      const left = down ? (1 - u) * this.DUR[i] : 0;
+      // On the level, prepare to take weight before heel strike.
+      // Project the hips as well as the landing point of the boot.
+      const next = this.walkRoute && this.going && air && !down && u >= .55;
+      if (!next && (air && (down ? u < 0.23 : u < 0.6 || this.going) || !air && !this.FLAT[i])) continue;
+      const left = down || next ? (1 - u) * this.DUR[i] : 0;
       const g = i ? -1 : 1, late = !air && this.going && this._phase(i) > this.DUTY[i] * 0.5;
       let lift = air ? this._strike(i, 1) : this.P[i];
       // Turning on a planted foot can leave its toes facing ahead of
@@ -428,7 +438,8 @@ export class Gait {
       const lx = c * kx - n * kz - this.dx - g * HIP_X, lz = n * kx + c * kz + g * HIP_X * Math.sin(this.turn);
       const reach = (py - base) / s + at[1] + Math.sqrt(Math.max(0.09, LONGEST * LONGEST - lx * lx - lz * lz)) + HIP_H - g * this.roll * HIP_X;
       const soon = down ? left * clamp(16 * (base - y) / s, 0, 0.85) : air ? 0.20 * (1 - (u - 0.6) / 0.4) : 0;
-      const target = down ? mix(high, reach + soon, down * smooth(0.23, 0.96, u)) : reach + soon;
+      const target = next ? mix(high, reach - mix(.006, .014, run), smooth(.55, .965, u))
+        : down ? mix(high, reach + soon, down * smooth(0.23, 0.96, u)) : reach + soon;
       if (target < most) most = target;
     }
     let less = Math.max(0, high - most);
@@ -440,6 +451,13 @@ export class Gait {
     const release = swing >= 0 && this.going ? 1 - this.stairs * (1 - smooth(0, 0.54, swing)) : 1;
     this.short += (less - this.short) * ease(less > this.short ? 32 : 9 * release, dt);
     const lag = mix(0.010, 0.030, Math.min(1, 1.6 * run) * W); if (this.short < less - lag) this.short = less - lag;
+    if (this.walkRoute && this.n > 2 && !this.leans && !this.brace && !this.sat && (this.going || this.walk > .1)) {
+      // Exchanging the support foot should not drop the pelvis in a frame.
+      const rate = mix(.68, 1.15, run) * dt;
+      const next = clamp(high - Math.max(0, this.short), this.high - rate, this.high + rate);
+      this.short = Math.max(0, high - next);
+      high = Math.max(high, next);
+    }
     this.high = high - this.short; this.up = this.high + (base - y) / s;
   }
   _ease(dt, hips, y) { this.low = 0; this.high = this.up = this.soft = hips; this.base = y; this.softV = this.short = 0; this.lean *= 1 - ease(4, dt); this.dx *= 1 - ease(6, dt); this.roll *= 1 - ease(6, dt); this.turn *= 1 - ease(6, dt); this.side = this.sideV = 0; }
@@ -482,6 +500,7 @@ export class Gait {
         // Accelerating from a short step, both feet can already
         // trail the body before the next scheduled swing. Pick up
         // the rear one while the other can still carry the weight.
+        const urgent = this.walkRoute && behind > .475 && this.v > .75 * s && this.AGE[i] > .18 && this.AGE[j] > .027;
         const trailing = behind > .44 && this.AGE[i] > .30 && this.v > 1.05 * s &&
           (this.x - this.X[j]) * this.vx + (this.z - this.Z[j]) * this.vz > .15 * this.v * s;
         if ((away || caught) && this.U[j] >= 0) {
@@ -493,7 +512,7 @@ export class Gait {
           }
         } else if (this.U[j] < 0 || this.run > 0.5) {
           if (p >= duty && this.DUE[i]) { this._lift(i, 2 * (1 - duty) / this.cad); this._aim(i, y, ground); }
-          else if (((stretched || caught || trailing) && this.AGE[j] > 0.05 || behind > .60 && this.short > .07 && this.v > 1.2 * s) &&
+          else if ((urgent || (stretched || caught || trailing) && this.AGE[j] > 0.05 || behind > .60 && this.short > .07 && this.v > 1.2 * s) &&
                    this.AGE[i] > 0.12 && this.U[j] < 0) {
             // When the rear leg is already at full length, release
             // it as the other foot lands. An extra double-support
@@ -699,6 +718,12 @@ export class Gait {
       const pivot = this.openKnee * g > 0 ? this.openKnee : 0;
       let t = clamp(wrap(w - face) + pivot, -0.95, 0.95), ct = Math.cos(t), st = Math.sin(t);
       const fx = st * f[o] + ct * f[o + 6], fy = st * f[o + 1] + ct * f[o + 7], fz = st * f[o + 2] + ct * f[o + 8];
+      // At toe-off, lift the heel before snapping the knee straight.
+      const easing = this.walkRoute && keep && this.going && rollForward &&
+        this.U[i] < 0 && lift > 0 && lift < 1 && lie < .001 && was[q + 3] > .12 + 12 * this.dt;
+      const spanLimit = easing
+        ? Math.max(LONGEST - .009, Math.sqrt(THIGH * THIGH + SHANK * SHANK + 2 * THIGH * SHANK * Math.cos(was[q + 3] - 12 * this.dt)))
+        : LONGEST;
       for (let turn = 0; turn < 8; turn++) {
         rolled(lift); if (lie > 0.001) { at[0] *= 1 - lie; at[1] = mix(at[1], this.LOW[i] || this.HY[i], lie); }
         at[1] += raise;
@@ -732,9 +757,9 @@ export class Gait {
           }
           if (adjust) continue;
         }
-        if (turn === 7 || D <= LONGEST + 0.0005 || lie > 0.5 || this.U[i] >= 0 || lift >= 1.15) break;
+        if (turn === 7 || D <= spanLimit + 0.0005 || lie > 0.5 || this.U[i] >= 0 || lift >= 1.15) break;
         // out of reach: the heel comes up before the foot leaves its place, or the toes where the foot is ahead
-        if (rollForward) lift = Math.min(1.15, Math.max(lift, 0) + (D - LONGEST) * 7 + 0.004);
+        if (rollForward) lift = Math.min(1.15, Math.max(lift, 0) + (D - spanLimit) * 7 + 0.004);
         else { if (lift <= -0.5) break; lift = Math.max(-0.5, Math.min(lift, 0) - (D - LONGEST) * 9 - 0.004); }
       }
       if (!this.held && this.leans && this.U[i] >= 0 && D < LONGEST - 0.003) { // through the air the leg swings back, straight: a knee that is raised would go into what he leans over
@@ -747,7 +772,9 @@ export class Gait {
       // bends it in one frame. Taper the reach only off the ground.
       if (this.U[i] > 0 && !this.held && !this.flight && !this.leans && !this.shuffle[i] && lie < .001) {
         const u = this.U[i], margin = LONGEST - D;
-        const flex = (.024 + .052 * this.run) * smooth(0, .17, Math.min(u, 1 - u));
+        const flex = this.walkRoute
+          ? mix(.115, .142, this.run) * smooth(0, .23, u) * smooth(0, .32, 1 - u)
+          : (.024 + .052 * this.run) * smooth(0, .17, Math.min(u, 1 - u));
         D = LONGEST - .5 * (margin + Math.sqrt(margin * margin + flex * flex));
       }
       if (D > LONGEST) { if (this.U[i] < 0 && D > LONGEST + 0.012) this.miss++; D = LONGEST; }
@@ -779,13 +806,29 @@ export class Gait {
       if (keep && e > 0.999 && lie < 0.001) {
         // A stair walker has time to fold the knee before the next
         // tread. Do not spend the limit reserved for a running step.
-        const reach = (this.flight ? 13.8 : SWIFT[3]) * this.dt, knee = clamp(k, was[q + 3] - reach, was[q + 3] + reach);
+        const swing = this.walkRoute && this.U[i] >= 0;
+        const reach = (this.flight ? 13.8 : swing ? mix(13.5, 20, this.run) : SWIFT[3]) * this.dt;
+        let knee = clamp(k, was[q + 3] - reach, was[q + 3] + reach);
+        if (swing && k > knee) {
+          // Leave enough height for the toes as the knee folds.
+          const free = Math.max(0, this.C[i] - Math.max(.015 / s, .024 * smooth(.025, .12, this.U[i])) * smooth(0, .085, this.U[i]));
+          let span = l / (s * s) + free;
+          const need = Math.sqrt(THIGH * THIGH + SHANK * SHANK + 2 * THIGH * SHANK * Math.cos(knee));
+          if (need > span && lift > .12 && this.C[i] > .006) {
+            rolled(lift);
+            const height = at[1];
+            lift -= Math.min(.21, lift - .12, (need - span) * 9);
+            rolled(lift);
+            span += Math.max(0, height - at[1]);
+          }
+          knee = Math.max(knee, Math.acos(clamp((span * span - THIGH * THIGH - SHANK * SHANK) / (2 * THIGH * SHANK), -.92, 1)));
+        }
         if (knee !== k) {
           const length = Math.sqrt(THIGH * THIGH + SHANK * SHANK + 2 * THIGH * SHANK * Math.cos(knee));
           const align = Math.asin(clamp(z1 * D / length, -1, 1)) - (h - be);
           const change = Math.atan2(SHANK * Math.sin(knee), THIGH + SHANK * Math.cos(knee)) - be + align;
           out[q + 2] += change;
-          if (this.flight) out[q + 3] = knee;
+          if (swing || this.flight) out[q + 3] = knee;
           out[q + 4] = clamp(lift - up + h + change - knee, ANKLE_MIN, 1.0);
         }
       }

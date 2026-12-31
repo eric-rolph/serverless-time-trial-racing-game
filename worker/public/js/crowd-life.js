@@ -7837,6 +7837,9 @@ export class CrowdLife {
     const G = a.tread;
     const rail = a.railSlot >= 0 && this._vigs[a.vig]?.type === V_PIT_HIGHFIVE ? this._vigs[a.vig] : null;
     G.sideStep = rail?.phase === 3 && !a.panicStage && !a.dodge;
+    // Keep ordinary turns separate from timed or supported steps.
+    G.walkRoute = a.routeD > 0 && !a.cast && !a.own && !a.set && !a.taken && !a.dodge &&
+      !a.panicStage && a.railSlot < 0 && a.stand < 0 && !isRescueRole(a.role);
     G.clock(a.x, a.z, a.yaw, a.scale, dt);
     // Only standing spectators with their hands free. Seated, working,
     // scripted and emergency poses keep their own timing and contacts.
