@@ -646,7 +646,7 @@ What would have to change with it, all in one step: mass layout and inertia (`ve
 | Item | Rule for the generator |
 |---|---|
 | Era | Each seed is modern, heritage or street. It sets the ranges below and the mix of materials. |
-| Width | Modern 12 to 15 m, heritage 9.5 to 12 m, street 8.5 to 12 m with sudden changes at blocks. Change at most 1 m in 20 m elsewhere. |
+| Width | Modern 12 to 15 m, heritage 9.5 to 12 m, street 8.5 to 12 m with sudden changes at blocks. (Built: modern 12 m or more, mountain circuits 11 m, street circuits 11 m and on some 9.6 m between houses.) Change at most 1 m in 20 m elsewhere. |
 | Start straight | Grid 15 m wide to the exit of the first corner. Line at least 250 m before the first corner. Grade at most 2 %. [FIA Appendix O from memory, not verified] |
 | Crossfall and crown | §7. Tilt toward the lower side of the land. Transitions at least 40 m. |
 | Kerbs per corner | Entry outside: flat. Apex: teeth, taller the slower the corner, sausage behind it only below 110 km/h. Exit outside: sunk rumble strip 1.5 to 2.5 m, then 1 to 2 m of artificial turf. Corners above 200 km/h: flat kerbs only. |

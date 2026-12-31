@@ -113,7 +113,7 @@ files are unchanged. Four files do the work:
 - `circuit_designer.py` draws the lap. It tells it first as a story (two or three straights, the
   stop at the end of each, linked bends, one loaded corner, the corner that decides the next
   straight), makes every corner a vertex with an angle and a radius and solves the lengths of the
-  straights so that the loop closes. Links between corners stay straight. Each seed has two
+  straights so that the loop closes. Links between corners bend a little, as real roads do. Each seed has two
   principles of well-loved circuits as its signature. See [GREAT-TRACKS](GREAT-TRACKS.md).
 - `circuit_quality.py` is the judge. It lays a racing line, drives it with the grip,
   brakes and power of the game's own car and reads the lap as corners and straights. It gives
@@ -126,7 +126,7 @@ files are unchanged. Four files do the work:
   that carries most of the height, laid through the place on the lap that the seed is known for (a climb to
   a stop, a falling stop, a plunge down a long straight, a dip before a fast corner, a crest that hides
   one). At most two small hills and small waves lie on it. The road is laid over it as a smoothed
-  profile, and each earthwork limits how far the land may
+  profile that cuts through crests which would hide the road too often, and each earthwork limits how far the land may
   differ from its own height: nothing at the road, more with every metre away.
   Straights fall 1.8 to 2.5 % toward the lower side of the land.
 - `circuit_build.py` places banks, camp terraces and barriers, builds the mesh and
