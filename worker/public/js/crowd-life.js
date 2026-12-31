@@ -404,7 +404,10 @@ function stopServing(a, sale) {
   exit.start = a.time;
   for (let i = 0; i < ARMS.length; i++) exit.arms[i] = a.fin[ARMS[i]];
   for (let i = 0; i < 5; i++) exit.arms[ARMS.length + i] = a.cupWrist[i];
-  if (a === sale.staff) {
+  if (a !== sale.staff) {
+    // Keep an arm that was still down by the buyer's side below the lip.
+    exit.reach = smooth01((a.fin[RE] - .52) / .78);
+  } else {
     exit.lean = a.fin[SB];
     exit.reach = clamp(sale.staffUp * (sale.tray ? 1.18 : 1), 0, 1);
     exit.take = sale.pull * (1 - sale.release);
@@ -463,7 +466,7 @@ class Actor {
     this.path = new Float32Array(MAX_PATH * 3); this.pathN = 0; this.pathI = 0;
     this.gait = 0;
     this.leaving = false; this.leaveT = 0; this.leaveWait = 0; this.exiting = false;
-    this.attachTo = -1;
+    this.attachTo = -1; this.ride = null; this.setDown = null;
     this.stand = -1;
     this.anchor = null;
     this.lift = 0; // height above the ground while dropping off someone's shoulders
@@ -3320,7 +3323,7 @@ export class CrowdLife {
     a.moving = false; a.pathN = 0; a.pathI = 0; a.speed = 1.3;
     a.routeD = a.turnAhead = 0;
     a.leaving = false; a.leaveT = 0; a.leaveWait = 0; a.exiting = false;
-    a.attachTo = -1;
+    a.attachTo = -1; a.ride = null; a.setDown = null;
     a.stand = v ? v.stand : -1; // anyone cast into a stand scene stands on its tiers
     a.railSlot = -1; a.railWait = 0;
     a.inPit = !!v && (v.type === V_PIT || v.type === V_PIT_CHEER || v.type === V_PIT_HIGHFIVE);
@@ -4314,10 +4317,17 @@ export class CrowdLife {
     const h = this._actors[a.attachTo];
     a.attachTo = -1;
     a.lift = Math.max(0, a.y - h.y);
+    if (h.ride && a.lift > 0 && a.posed && !a.zeroed) {
+      const f = a.fr;
+      a.setDown = { legs: h.ride.legs, x: f[F_PELV + 9], y: f[F_PELV + 10], z: f[F_PELV + 11],
+        pitch: h.fin[SB], roll: h.fin[SR], lift: a.lift,
+        bx: Math.sin(h.yaw), bz: Math.cos(h.yaw) };
+    }
     a.x = h.x + Math.cos(h.yaw) * 0.45;
     a.z = h.z - Math.sin(h.yaw) * 0.45;
     a.y = h.y;
     a.stand = h.stand;
+    h.ride = null;
     if (h.act === A_CARRY_KID) this._setAct(h, A_IDLE);
   }
 
@@ -5132,6 +5142,60 @@ export class CrowdLife {
     return true;
   }
 
+  // A rider is already seated on the first visible frame. Scale the two
+  // holds together in the parent's shoulder frame. Smaller children need
+  // the elbows closer and both wrists bent farther around their shins.
+  _seatRider(parent, kid) {
+    const ratio = kid.scale / parent.scale;
+    const size = clamp((ratio - .566) / .136, 0, 1); // .60/1.06 to .66/.94
+    const seat = parent.ride = {
+      legs: kid.tread.leg.slice(),
+      y: SH_Y - .002 + .139 * ratio, back: mix(.145, .176, size),
+      raise: mix(-.256, -.348, size), spread: mix(.374, .426, size),
+      twist: mix(-.542, -.817, size), roll: mix(.965, 1.038, size), bend: mix(-.277, .084, size),
+    };
+    const p = parent.pose, k = kid.pose;
+    p[LR] = p[RR] = seat.raise; p[LA] = p[RA] = seat.spread;
+    p[LE] = p[RE] = 2.56; p[LT] = p[RT] = seat.twist; p[SB] = .08; p[HP] = .13;
+    k[HL] = k[HR] = 1.79; k[KL] = k[KR] = 1.35; k[HA] = .55; k[SB] = -.23;
+    k[LR] = k[RR] = .39; k[LA] = k[RA] = .36; k[LE] = k[RE] = .66; k[LT] = k[RT] = .07;
+  }
+
+  _riderLegs(gait, seat, down, stage) {
+    // A seated rider spreads the thighs across the shoulders. Rolling
+    // the whole leg out as in a wide stance would kick both shins away.
+    // During release bring the knees up, clear the shoulders, then fold
+    // the legs back under the hips. Preserve the gait's landing solution.
+    const leg = (down || seat).legs;
+    leg.set(gait);
+    const across = down ? 1 - smooth01((stage - .20) / .56) : 1;
+    const tuck = down ? .21 * smooth01(stage / .10) * (1 - smooth01((stage - .11) / .26)) : 0;
+    const wide = down ? .42 * smooth01((stage - .035) / .145) * (1 - smooth01((stage - .27) / .23)) : 0;
+    for (let q = 0; q <= 6; q += 6) {
+      leg[q] += (q ? -1 : 1) * (across * leg[q + 1] + wide);
+      leg[q + 1] *= 1 - across;
+      leg[q + 2] += tuck;
+      leg[q + 3] -= .6 * tuck;
+    }
+    return leg;
+  }
+
+  _lowerRider(a, stage, over, pelvisH) {
+    // Clear the shoulders, then settle beside the parent over the existing
+    // descent. Start from the rendered seat. Adding standing hip height on
+    // release would lift the child a second time.
+    const f = a.fr, down = a.setDown, end = this._tmp;
+    fCopy(end, 0, f, F_ROOT);
+    fTrans(end, 0, over, pelvisH, 0);
+    const high = down.y + .07 * smooth01(stage / .20);
+    const out = smooth01((stage - .13) / .52), land = smooth01((stage - .08) / .92);
+    const back = .478 * smooth01((stage - .045) / .33) * (1 - smooth01((stage - .38) / .56));
+    f[F_ROOT + 9] += (1 - out) * (down.x - end[9]) - down.bx * back;
+    f[F_ROOT + 10] += (1 - land) * (high - end[10]) - land * a.lift;
+    f[F_ROOT + 11] += (1 - out) * (down.z - end[11]) - down.bz * back;
+    if (!a.lift) a.setDown = null;
+  }
+
   _sShoulders(v) {
     const p = this._v1;
     this._spot(v, (this._rand() - 0.5) * 2, 0, 0, p);
@@ -5140,6 +5204,7 @@ export class CrowdLife {
     if (par < 0 || kid < 0) return false;
     const P = this._actors[par], K = this._actors[kid];
     this._setAct(P, A_CARRY_KID);
+    this._seatRider(P, K);
     P.busy = true;
     this._setAct(K, A_RIDE);
     K.attachTo = par;
@@ -7019,7 +7084,7 @@ export class CrowdLife {
         if (attached) {
           const h = this._actors[a.attachTo];
           if (!h.active) { this._freeActor(a); continue; }
-          a.x = h.nx; a.y = h.ny; a.z = h.nz; a.yaw = h.yaw;
+          a.x = h.nx; a.y = h.ny; a.z = h.nz; a.yaw = h.ride ? wrapPi(h.yaw + h.fin[SY]) : h.yaw;
         } else if (!a.taken && !a.set) {
           if (a.lift > 0) {
             const speed = a.role === R_VENDOR ? (a.dropSpeed += 9.81 * dt) : 4.5;
@@ -8009,11 +8074,18 @@ export class CrowdLife {
         rate = 20;
         break;
       case A_CARRY_KID:
-        tg[LR] = 2.55; tg[RR] = 2.55; tg[LA] = 0.42; tg[RA] = 0.42; tg[LE] = 1.25; tg[RE] = 1.25; tg[SB] = -0.03;
+        if (a.ride) {
+          const seat = a.ride;
+          tg[LR] = tg[RR] = seat.raise; tg[LA] = tg[RA] = seat.spread;
+          tg[LE] = tg[RE] = 2.56; tg[LT] = tg[RT] = seat.twist;
+          tg[SB] = .08 + .012 * Math.sin(a.breath);
+        } else {
+          tg[LR] = 2.55; tg[RR] = 2.55; tg[LA] = 0.42; tg[RA] = 0.42; tg[LE] = 1.25; tg[RE] = 1.25; tg[SB] = -0.03;
+        }
         break;
       case A_RIDE:
         tg[HA] = 0.55; tg[HL] = 1.35; tg[HR] = 1.35; tg[KL] = 1.35; tg[KR] = 1.35; legsSet = true;
-        tg[LR] = 0.9; tg[RR] = 0.9; tg[LE] = 1.1; tg[RE] = 1.1; tg[LT] = 0.5; tg[RT] = 0.5;
+        tg[LR] = tg[RR] = .39; tg[LA] = tg[RA] = .36; tg[LE] = tg[RE] = .66; tg[LT] = tg[RT] = .07;
         osc[SR] = 0.04 * Math.sin(t * 1.6);
         break;
       case A_EXTINGUISH:
@@ -8307,8 +8379,20 @@ export class CrowdLife {
 
     // Locomotion legs (and arm swing when the arms are free)
     if (a.attachTo >= 0) {
+      const host = this._actors[a.attachTo];
+      if (host.ride) {
+        tg[SB] -= .23;
+        tg[SR] -= .75 * host.fin[SR];
+        // Feed the upper body's rhythm through the pose springs. A car
+        // crossing the cheer radius can interrupt either half of a wave.
+        const effort = act === A_CHEER ? smooth01(a.actT / .28) : 1;
+        for (let c = SB; c <= RE; c++) {
+          tg[c] += effort * osc[c];
+          osc[c] = 0;
+        }
+      }
       // On someone's shoulders: any arm pose, always straddling legs
-      tg[HA] = 0.55; tg[HL] = tg[HR] = 1.35; tg[KL] = tg[KR] = 1.35;
+      tg[HA] = 0.55; tg[HL] = tg[HR] = host.ride ? 1.79 : 1.35; tg[KL] = tg[KR] = 1.35;
       osc[HL] = osc[HR] = osc[KL] = osc[KR] = 0; osc[BOB] = 0;
       legsSet = true;
     }
@@ -8452,6 +8536,11 @@ export class CrowdLife {
         osc[BOB] += 0.08 * lift;
         rate = Math.max(rate, 12);
       }
+    }
+
+    if (act === A_CARRY_KID && a.ride) {
+      tg[HP] += .13;
+      for (const joint of ARMS) osc[joint] = 0;
     }
 
     // The rib cage opens on the in-breath. The head stays level as the chest
@@ -8603,6 +8692,7 @@ export class CrowdLife {
       case A_CARRY: if (a.propR < 0 && a.propL < 0) l = r = HANDS.GRIP; break;
       case A_SCREEN: l = r = HANDS.UPRIGHT; break;
       case A_CUTTER: case A_SPREAD: case A_SWEEP: l = r = HANDS.GRIP; break;
+      case A_CARRY_KID: if (a.ride) l = r = HANDS.GRIP; break;
       case A_GUARD: l = r = HANDS.FIST; break;
       case A_SEPARATE: l = r = HANDS.PALM; break;
       case A_WIPE: l = HANDS.PALM; break;
@@ -8789,6 +8879,20 @@ export class CrowdLife {
     fRotX(fr, F_ROOT, P[RP]);
     if (a.spin) fRotY(fr, F_ROOT, a.spin);
     if (a.roll) fRotZ(fr, F_ROOT, a.roll);
+    const host = a.attachTo >= 0 ? this._actors[a.attachTo] : null;
+    const down = a.setDown;
+    const stage = down ? 1 - clamp(a.lift / down.lift, 0, 1) : 1;
+    if (host?.ride) {
+      // Keep the simulation seat on the neck. Follow the actual shoulder
+      // frame for the rendered pelvis, including pitch and weight shift.
+      fCopy(fr, F_ROOT, host.fr, F_TORSO);
+      fTrans(fr, F_ROOT, 0, host.ride.y, -host.ride.back);
+      for (let j = 0; j < 9; j++) fr[F_ROOT + j] *= s / host.scale;
+    } else if (down) {
+      const hold = 1 - smooth01(stage / .45);
+      fRotX(fr, F_ROOT, hold * down.pitch);
+      fRotZ(fr, F_ROOT, hold * down.roll);
+    }
     let pelvisH = 0;
     const G = a.tread;
     let over = 0, roll = 0, turn = 0;
@@ -8801,6 +8905,7 @@ export class CrowdLife {
       G.solve(a.y, pelvisH, this._tread);
       const k = G.blend * G.blend * (3 - 2 * G.blend);
       pelvisH += (G.up - pelvisH) * k; over = G.dx * k; roll = G.roll * k; turn = G.turn * k;
+      if (down) this._lowerRider(a, stage, over, pelvisH);
     } else {
       // The parent supports this rider. There is no floor under either foot.
       G.blend = 0; G.on = false;
@@ -8814,6 +8919,25 @@ export class CrowdLife {
     fRotZ(fr, F_PELV, roll);
     fWrite(fr, F_PELV, this._bodyArr[M_PELVIS], i * 16);
     G.legs(fr, F_PELV, P, HL, KL, HR, KR, HA);
+    const exit = a.saleExit, retreat = exit ? a.time - exit.start : Infinity;
+    // An interrupted customer bends away from the ledge while taking
+    // cover. Leave the foot placements, turn and escape route untouched.
+    const counter = a.panicStage && a.role === R_FAN && exit?.start >= 0 && !a.taken && !a.dodge && !a.own && !a.cast
+      ? a.anchor?.booth : null;
+    let recoil = 0, sideOn = 0, swing = 0;
+    if (counter?.available()) {
+      const dx = a.x - counter.customer[0], dz = a.z - counter.customer[2];
+      const s = Math.sin(counter.yaw), c = Math.cos(counter.yaw);
+      // Hold the outside shoulder back when escaping along the window.
+      const d = Math.max(Math.abs(s * dx + c * dz), Math.abs(c * dx - s * dz) - (counter.truck ? 2.05 : 3.15));
+      const angle = a.yaw - counter.yaw;
+      recoil = (1 - smooth01((d - .16) / .58)) * smooth01(retreat / .095);
+      P[SB] = mix(P[SB], .29 * Math.cos(angle), recoil);
+      sideOn = Math.sin(angle);
+      P[SR] = mix(P[SR], .28 * sideOn, recoil);
+      P[SY] *= 1 - recoil;
+      swing = smooth01((Math.hypot(dx, dz) - .30) / .55);
+    }
     // torso
     fCopy(fr, F_TORSO, fr, F_BASE);
     fTrans(fr, F_TORSO, 0, WAIST, 0);
@@ -8846,7 +8970,6 @@ export class CrowdLife {
       this.medical?.shot?.support?.(a, F_TORSO);
       this.medical?.supportHelmet?.(a, F_TORSO);
     }
-    const exit = a.saleExit, retreat = exit ? a.time - exit.start : Infinity;
     a.cupWrist.fill(0);
     // The cup and palms follow the last frame of the torso and head.
     // Injury and evasion always take priority over carrying or reaching.
@@ -8885,6 +9008,19 @@ export class CrowdLife {
       }
     }
     if (retreat < .28 && !a.taken && !a.own && !a.cast && !a.sale) leaveSale(a, exit, 1 - smooth01(retreat / .28));
+    if (recoil) {
+      // When leaving sideways only the arm next to the shelf stays tucked.
+      const left = recoil * (1 - swing * smooth01(-sideOn)), right = recoil * (1 - swing * smooth01(sideOn));
+      P[LR] = mix(P[LR], -.55, left); P[LA] = mix(P[LA], .07 - .16 * Math.max(0, sideOn), left);
+      P[LE] = mix(P[LE], .72, left); P[LT] = mix(P[LT], .15, left);
+      // Fold the reaching hand beside the cheek before the body drops.
+      const high = exit.reach;
+      // Keep a raised elbow above the steel lip until it has moved back.
+      const lift = counter.truck ? smooth01((exit.arms[4] - 1.05) / .35) *
+        smooth01(retreat / .056) * (1 - smooth01((retreat - .045) / .12)) : 0;
+      P[RR] = mix(P[RR], mix(-.55, .42, high), right) + .54 * lift; P[RA] = mix(P[RA], .12 + .23 * Math.min(0, sideOn), right);
+      P[RE] = mix(P[RE], mix(.72, 2.48, high), right) - .08 * lift; P[RT] = mix(P[RT], .35, right);
+    }
     if (a.releasePalm && a.releasePalm[0] > a.time && !(a.cupWrist[4] & 2) &&
         !a.taken && !a.own && !a.cast) withdrawPalm(a);
     // arms (L = +X side, R = -X side)
@@ -8922,8 +9058,20 @@ export class CrowdLife {
       fTrans(tmp, 0, 0, -FARM, 0);
       fCopy(fr, side === 0 ? F_HANDL : F_HANDR, tmp, 0);
     }
+    if (a.ride && a.act === A_CARRY_KID && !a.panicStage && !a.dodge && !a.taken) {
+      // Detailed wrists use signed angles. The simple palms mirror them
+      // in the shader, including their bend in the plane of the fingers.
+      const w = a.cupWrist, p = this._palm.array, j = a.mi * 8, b = a.skinBody;
+      const { roll, bend } = a.ride;
+      p[j] = p[j + 4] = -roll; p[j + 1] = p[j + 5] = bend;
+      // The heavy build has longer palms. Fit the other cuffs with a
+      // few degrees of forearm roll, keeping the grip centre in place.
+      w[0] = roll + (b === 3 ? -.22 : b === 1 ? .11 : b === 0 ? -.055 : b === 5 ? .05 : 0);
+      w[1] = bend + (b === 3 ? -.11 : b === 0 || b === 1 ? .05 : 0);
+      w[2] = -w[0]; w[3] = -w[1]; w[4] = 3;
+    }
     // legs
-    const leg = G.leg;
+    const leg = host?.ride || down ? this._riderLegs(G.leg, host?.ride, down, stage) : G.leg;
     for (let side = 0; side < 2; side++) {
       const sg = side === 0 ? 1 : -1, q = side * 6, foot = side ? F_FOOTR : F_FOOTL;
       fCopy(tmp, 0, fr, F_PELV);

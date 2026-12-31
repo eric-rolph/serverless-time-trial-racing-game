@@ -252,7 +252,7 @@ function sleeves() {
   return points;
 }
 
-function sleeveClearance(points, a, tray) {
+function sleeveClearance(points, a, tray, distance = trayDistance) {
   const c = Math.cos(tray.ry), s = Math.sin(tray.ry), frames = [];
   frames[1] = a.fr.subarray(24, 36);
   // The rendered hand frame is at the wrist. Work back to the elbow,
@@ -278,7 +278,7 @@ function sleeveClearance(points, a, tray) {
       y += w / pt.sum * (m[10] + m[1] * dx + m[4] * h + m[7] * dz);
       v += w / pt.sum * (m[11] + m[2] * dx + m[5] * h + m[8] * dz);
     }
-    const gap = trayDistance(u * c - v * s, y, u * s + v * c);
+    const gap = distance(u * c - v * s, y, u * s + v * c);
     if (gap < min) { min = gap; body = pt.body; }
   }
   assert.ok(min > 0.003, `${body} sleeve clearance ${min} m`);
@@ -572,6 +572,32 @@ it.each([["aisle", 24], ["food_truck", 60], ["booth", 120]])(
     assert.equal(item.owner, -1);
     cl.dispose();
   });
+
+// Check the buyer as well as the server. The ordinary duck leans into
+// the counter just as the reaching arm crosses the edge on its way down.
+it.each(["booth", "food_truck"])("pulls the buyer clear of the %s ledge on an alarm", kind => {
+  const seed = 7;
+  const { cl, tick, dt, booth } = fixture(kind, seed, seed * 1.237, Math.sin(seed * 0.743) * 0.127);
+  cl.externalRescue = true;
+  assert.ok(cl.triggerVignette("vendor", new THREE.Vector3()));
+  const v = cl._vigs.find(v => v.active), sale = v.sale, { buyer } = sale;
+  for (let n = 0; n < 900 && (!v.phase || (v.t - sale.wait) * sale.pace < 2.15); n++) tick();
+  assert.ok(v.phase === 1 && sale.close === 1 && !sale.release);
+  const start = xyz(buyer);
+  const points = booth.truck && sleeves();
+  const edge = { x: booth.staff[0], y: booth.shelf[1], z: booth.staff[2], ry: booth.yaw };
+  const steel = (_, y, z) => Math.max(y, -y - .04, Math.abs(z - .40) - .19);
+  if (booth.truck) cl.notify("fire", { id: 3, pos: new THREE.Vector3(buyer.x, buyer.y, buyer.z), radius: 2 });
+  else cl._scare(buyer, buyer.x - 1, buyer.y, buyer.z, 1);
+  for (let n = 0; n < 54; n++) {
+    if (booth.truck) { cl._stepFires(dt); cl._keepBack(); }
+    tick();
+    checkShelf(buyer, booth);
+    if (points && n < 12) sleeveClearance(points, buyer, edge, steel);
+  }
+  assert.ok(!v.active && buyer.panicStage && norm(xyz(buyer), start) > .20);
+  cl.dispose();
+});
 
 it.each([0.75, 2.15])("keeps the tray supported when fire interrupts the galley order at %f seconds", t => {
   const { cl, tick, dt, booth } = fixture("food_truck", 7);
