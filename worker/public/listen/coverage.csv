@@ -35,7 +35,7 @@ v_announcer_last,Circuit announcer,Dialogue,Circuit,announcer,last,Circuit PA,On
 v_announcer_lights,Circuit announcer,Dialogue,Circuit,announcer,lights,Circuit PA,Lights out! Away they go!,field,launch,0,119725,v_announcer_1,246410,119725,259245
 v_chief_hold,Pit chief,Dialogue,Circuit,chief,hold,Pit box,Hold it! Hold it!,advice,lane,1443531,49602,v_chief_2,203275,87447,289197
 v_chief_nose,Pit chief,Dialogue,Circuit,chief,nose,Pit box,New nose. Quick!,advice,lane,1494669,53826,v_chief_2,292258,72037,289197
-v_chief_release,Pit chief,Dialogue,Circuit,chief,release,Pit box,"Go, go, go!",advice,lane,1652994,49677,v_chief_2,501843,73582,289197
+v_chief_release,Pit chief,Dialogue,Circuit,chief,release,Pit box,"Go, go, go!",advice,lane,1652994,47145,v_chief_2,501843,73582,289197
 v_chief_stop_mark,Pit chief,Dialogue,Circuit,chief,stop_mark,Pit box,Right on the marks!,advice,lane,1589667,61791,v_chief_1,393462,91245,275949
 v_chief_up,Pit chief,Dialogue,Circuit,chief,up,Pit box,Lift it!,advice,lane,1550031,38100,v_chief_1,486243,62817,275949
 v_fan_east_go,Fan at the hairpin,Dialogue,Circuit,fan_east,go,Grandstand,Come on! Come on!,field,support,0,97572,v_fan_east_1,80736,97572,256365
@@ -294,17 +294,17 @@ s_spindown_1,Turbo coast down,Shots,Power,spindown,engineDamage,Close mic,,event
 s_spindown_2,Turbo coast down,Shots,Power,spindown,engineDamage,Under load,,event,damage,535392,12960,s_spindown,34171,118356,235821
 s_spindown_3,Turbo coast down,Shots,Power,spindown,engineDamage,Fast response,,event,damage,549888,12960,s_spindown,154063,53536,235821
 s_spindown_4,Turbo coast down,Shots,Power,spindown,engineDamage,Track wall,,event,damage,564384,12960,s_spindown,209135,142058,235821
-v_control_blue,Race control,Dialogue,Radio,control,blue,Team radio,Blue flags. Let the leaders through.,radio,v_control_2,298872,112014,v_control_2,361817,116479,286893
-v_control_green,Race control,Dialogue,Radio,control,green,Team radio,Track clear. Green flags.,radio,v_control_2,203913,93423,v_control_2,264352,95929,286893
-v_control_red,Race control,Dialogue,Radio,control,red,Team radio,Session suspended. Red flags.,radio,v_control_2,412422,103470,v_control_2,479832,91455,286893
-v_control_vsc_end,Race control,Dialogue,Radio,control,vsc_end,Team radio,Virtual safety car ending.,radio,v_control_2,106998,95379,v_control_2,171951,90865,286893
-v_control_vsc_on,Race control,Dialogue,Radio,control,vsc_on,Team radio,Virtual safety car deployed.,radio,v_control_2,1536,103926,v_control_2,78348,92067,286893
+v_control_blue,Race control,Dialogue,Radio,control,blue,Team radio,Blue flags. Let the leaders through.,radio,v_control_2,295896,112014,v_control_2,361817,116479,286893
+v_control_green,Race control,Dialogue,Radio,control,green,Team radio,Track clear. Green flags.,radio,v_control_2,200937,93423,v_control_2,264352,95929,286893
+v_control_red,Race control,Dialogue,Radio,control,red,Team radio,Session suspended. Red flags.,radio,v_control_2,409446,103470,v_control_2,479832,91455,286893
+v_control_vsc_end,Race control,Dialogue,Radio,control,vsc_end,Team radio,Virtual safety car ending.,radio,v_control_2,104022,95379,v_control_2,171951,90865,286893
+v_control_vsc_on,Race control,Dialogue,Radio,control,vsc_on,Team radio,Virtual safety car deployed.,radio,v_control_2,1536,100950,v_control_2,78348,92067,286893
 v_engineer_cool_tyres,Race engineer,Dialogue,Radio,engineer,cool_tyres,Team radio,Take the heat out of the rears.,advice,rubber,1067514,96885,v_engineer_2,413356,130820,273645
 v_engineer_deploy_ready,Race engineer,Dialogue,Radio,engineer,deploy_ready,Team radio,You've got full boost.,radio,v_engineer_3,1536,95196,v_engineer_3,102705,88096,250029
 v_engineer_pit_exit,Race engineer,Dialogue,Radio,engineer,pit_exit,Team radio,Mind the white line on exit.,advice,lane,1080705,88755,v_engineer_4,89337,117623,268461
 v_engineer_radio_check,Race engineer,Dialogue,Radio,engineer,radio_check,Team radio,Radio check. How do you hear me?,radio,v_engineer_1,1536,68190,v_engineer_1,0,135961,285165
-v_engineer_sector_best,Race engineer,Dialogue,Radio,engineer,sector_best,Team radio,Purple sector. That's the pace.,advice,pace,975195,86388,v_engineer_1,464568,103085,285165
-v_engineer_wing_ok,Race engineer,Dialogue,Radio,engineer,wing_ok,Team radio,You can open the wing.,advice,pace,1063119,79491,v_engineer_3,192337,101326,250029
+v_engineer_sector_best,Race engineer,Dialogue,Radio,engineer,sector_best,Team radio,Purple sector. That's the pace.,advice,pace,931692,83226,v_engineer_1,464568,103085,285165
+v_engineer_wing_ok,Race engineer,Dialogue,Radio,engineer,wing_ok,Team radio,You can open the wing.,advice,pace,1016454,61758,v_engineer_3,192337,101326,250029
 v_immediate_hold_now,Pit strategist,Dialogue,Radio,immediate,eng_hold_now,Immediate warning,Hold it!,radio,v_immediate_1,1536,49587,v_immediate_1,61155,42030,265581
 v_immediate_lost_front_l,Pit strategist,Dialogue,Radio,immediate,eng_lost_front_l,Immediate warning,Left front's gone!,advice,alerts,1536,50736,v_immediate_3,126171,52518,269613
 v_immediate_lost_front_r,Pit strategist,Dialogue,Radio,immediate,eng_lost_front_r,Immediate warning,Right front's gone!,advice,alerts,53808,54252,v_immediate_3,180225,56631,269613
@@ -345,28 +345,28 @@ v_rapid_red,Close racing,Dialogue,Radio,rapid,rapid_red,Short call,Red flag.,rad
 v_rapid_right,Close racing,Dialogue,Radio,rapid,rapid_right,Short call,Car right.,radio,v_rapid,43515,30000,v_rapid,35079,30726,220077
 v_rapid_right2,Close racing,Dialogue,Radio,rapid,rapid_right2,Short call,Car right!,radio,v_rapid,341352,31533,v_rapid,301098,29026,220077
 v_rapid_yellow,Close racing,Dialogue,Radio,rapid,rapid_yellow,Short call,Yellow ahead.,radio,v_rapid,170376,43602,v_rapid,148819,38218,220077
-v_spotter_final_lap,Spotter,Dialogue,Radio,spotter,final_lap,Race alerts,Final lap. Bring it home.,advice,pace,1144146,89820,radio_urgent_4,262425,97808,181485
-v_stint_car_lock,Race engineer,Dialogue,Radio,stint,eng_car_lock,Race pace,The car ahead's locked up.,advice,pace,1536,80226,v_stint_1,0,95986,265581
-v_stint_car_lock_b,Race engineer,Dialogue,Radio,stint,eng_car_lock_b,Race pace,Lock up ahead. Give them room.,advice,pace,83298,85557,v_stint_1,97522,103389,265581
-v_stint_cover,Race engineer,Dialogue,Radio,stint,eng_cover,Race pace,They're close behind. Cover the inside.,advice,pace,170391,94344,v_stint_1,427491,100560,265581
-v_stint_cover_b,Race engineer,Dialogue,Radio,stint,eng_cover_b,Race pace,Pressure from behind. Make them go round you.,advice,pace,266271,116640,v_stint_2,0,125322,239661
-v_stint_cover_c,Race engineer,Dialogue,Radio,stint,eng_cover_c,Race pace,Car behind's right there. Watch the dive.,advice,pace,384447,106089,v_stint_2,126858,115392,239661
-v_stint_finish,Race engineer,Dialogue,Radio,stint,eng_finish,Race pace,That's the flag. Well done.,advice,finish,326532,84267,v_stint_6,426931,88952,259245
+v_spotter_final_lap,Spotter,Dialogue,Radio,spotter,final_lap,Race alerts,Final lap. Bring it home.,advice,pace,1079748,86532,radio_urgent_4,262425,97808,181485
+v_stint_car_lock,Race engineer,Dialogue,Radio,stint,eng_car_lock,Race pace,The car ahead's locked up.,advice,pace,1536,68856,v_stint_1,0,95986,265581
+v_stint_car_lock_b,Race engineer,Dialogue,Radio,stint,eng_car_lock_b,Race pace,Lock up ahead. Give them room.,advice,pace,71928,82425,v_stint_1,97522,103389,265581
+v_stint_cover,Race engineer,Dialogue,Radio,stint,eng_cover,Race pace,They're close behind. Cover the inside.,advice,pace,155889,90891,v_stint_1,427491,100560,265581
+v_stint_cover_b,Race engineer,Dialogue,Radio,stint,eng_cover_b,Race pace,Pressure from behind. Make them go round you.,advice,pace,248316,112371,v_stint_2,0,125322,239661
+v_stint_cover_c,Race engineer,Dialogue,Radio,stint,eng_cover_c,Race pace,Car behind's right there. Watch the dive.,advice,pace,362223,102207,v_stint_2,126858,115392,239661
+v_stint_finish,Race engineer,Dialogue,Radio,stint,eng_finish,Race pace,That's the flag. Well done.,advice,finish,320523,81183,v_stint_6,426931,88952,259245
 v_stint_first_quick,Race engineer,Dialogue,Radio,stint,eng_first_quick,Race pace,Purple in sector one.,radio,v_stint_5,1536,79548,v_stint_5,0,67569,237357
-v_stint_gap_wing,Race engineer,Dialogue,Radio,stint,eng_gap_wing,Race pace,You're in range for D R S.,advice,pace,492072,105267,v_stint_1,202447,108281,265581
-v_stint_gap_wing_b,Race engineer,Dialogue,Radio,stint,eng_gap_wing_b,Race pace,Close enough now. Watch for the wing.,advice,pace,598875,100275,v_stint_1,312264,113691,265581
-v_stint_last_safe,Race engineer,Dialogue,Radio,stint,eng_last_safe,Race pace,Last lap now. Bring it home.,advice,pace,700686,90480,v_stint_4,327440,101707,267885
+v_stint_gap_wing,Race engineer,Dialogue,Radio,stint,eng_gap_wing,Race pace,You're in range for D R S.,advice,pace,465966,101415,v_stint_1,202447,108281,265581
+v_stint_gap_wing_b,Race engineer,Dialogue,Radio,stint,eng_gap_wing_b,Race pace,Close enough now. Watch for the wing.,advice,pace,568917,96606,v_stint_1,312264,113691,265581
+v_stint_last_safe,Race engineer,Dialogue,Radio,stint,eng_last_safe,Race pace,Last lap now. Bring it home.,advice,pace,667059,87168,v_stint_4,327440,101707,267885
 v_stint_leader,Race engineer,Dialogue,Radio,stint,eng_leader,Race pace,You've got clean air. Look after the tyres.,radio,v_strategy,447105,115428,v_stint_2,243786,121113,239661
 v_stint_leader_b,Race engineer,Dialogue,Radio,stint,eng_leader_b,Race pace,We're clear out front. Keep it tidy.,radio,v_strategy,564069,95652,v_stint_2,366435,110397,239661
-v_stint_leader_c,Race engineer,Dialogue,Radio,stint,eng_leader_c,Race pace,Lovely gap. Just hit your marks.,advice,pace,792702,98226,v_stint_3,0,104742,252909
+v_stint_leader_c,Race engineer,Dialogue,Radio,stint,eng_leader_c,Race pace,Lovely gap. Just hit your marks.,advice,pace,755763,94632,v_stint_3,0,104742,252909
 v_stint_second_quick,Race engineer,Dialogue,Radio,stint,eng_second_quick,Race pace,Purple in sector two.,radio,v_stint_5,82620,85401,v_stint_5,69105,70347,237357
-v_stint_sector_b,Race engineer,Dialogue,Radio,stint,eng_sector_b,Race pace,Fastest through there. Lovely.,advice,pace,892464,81195,v_stint_5,213514,76423,237357
+v_stint_sector_b,Race engineer,Dialogue,Radio,stint,eng_sector_b,Race pace,Fastest through there. Lovely.,advice,pace,851931,78225,v_stint_5,213514,76423,237357
 v_stint_third_quick,Race engineer,Dialogue,Radio,stint,eng_third_quick,Race pace,Purple in sector three.,radio,v_stint_5,169557,82092,v_stint_5,140988,70990,237357
-v_stint_top_three,Race engineer,Dialogue,Radio,stint,eng_top_three,Race pace,We're on the podium! Brilliant drive.,advice,finish,218688,106308,v_stint_7,0,104638,178029
+v_stint_top_three,Race engineer,Dialogue,Radio,stint,eng_top_three,Race pace,We're on the podium! Brilliant drive.,advice,finish,216570,102417,v_stint_7,0,104638,178029
 v_stint_track_fast,Race engineer,Dialogue,Radio,stint,eng_track_fast,Race pace,That's a new track record!,radio,v_stint_5,253185,88386,v_stint_5,388700,83367,237357
 v_stint_track_fast_b,Race engineer,Dialogue,Radio,stint,eng_track_fast_b,Race pace,New record! Where did you find that?,radio,v_stint_6,1536,114561,v_stint_6,0,116221,259245
-v_stint_win_b,Race engineer,Dialogue,Radio,stint,eng_win_b,Race pace,We've won it! You absolute star!,advice,finish,1536,99120,v_stint_7,106174,103242,178029
-v_stint_win_c,Race engineer,Dialogue,Radio,stint,eng_win_c,Race pace,Yes! That's ours! What a drive!,advice,finish,102192,114960,v_stint_7,210952,141897,178029
+v_stint_win_b,Race engineer,Dialogue,Radio,stint,eng_win_b,Race pace,We've won it! You absolute star!,advice,finish,1536,98139,v_stint_7,106174,103242,178029
+v_stint_win_c,Race engineer,Dialogue,Radio,stint,eng_win_c,Race pace,Yes! That's ours! What a drive!,advice,finish,101211,113823,v_stint_7,210952,141897,178029
 v_stint_wire,Race engineer,Dialogue,Radio,stint,eng_wire,Race pace,You're in the tow. Stay with them.,radio,v_stint_4,1536,103728,v_stint_4,212227,113677,267885
 v_strategy_box_hard,Pit strategist,Dialogue,Radio,strategy,eng_box_hard,Pit strategy,Box this lap. We're going to hards.,radio,v_strategy,195867,100173,v_strategy_1,366622,111098,269037
 v_strategy_box_medium,Pit strategist,Dialogue,Radio,strategy,eng_box_medium,Pit strategy,Box this lap. Mediums going on.,radio,v_strategy,96825,97506,v_strategy_1,264826,100260,269037
@@ -452,8 +452,8 @@ v_tyre_engineer_flat_spot,Race engineer,Dialogue,Radio,tyre_engineer,eng_flat_sp
 v_tyre_engineer_fr_hot,Race engineer,Dialogue,Radio,tyre_engineer,eng_fr_hot,Measured tyre report,Right front's getting hot.,advice,rubber,516531,57690,v_tyre_engineer_3,192128,66698,259245
 v_tyre_engineer_front_hot,Race engineer,Dialogue,Radio,tyre_engineer,eng_front_hot,Measured tyre report,Fronts are hot. Unwind the steering.,radio,v_tyre_engineer_2,98796,97368,v_tyre_engineer_2,100898,96916,278829
 v_tyre_engineer_front_hot_b,Race engineer,Dialogue,Radio,tyre_engineer,eng_front_hot_b,Measured tyre report,Easy on the fronts through the long turns.,radio,v_tyre_engineer_2,197700,124797,v_tyre_engineer_2,199350,119165,278829
-v_tyre_engineer_front_lock,Race engineer,Dialogue,Radio,tyre_engineer,eng_front_lock,Measured tyre report,Front lock. Ease off the pedal a touch.,radio,v_tyre_engineer_3,1536,113823,v_tyre_engineer_3,396847,119051,259245
-v_tyre_engineer_front_lock_b,Race engineer,Dialogue,Radio,tyre_engineer,eng_front_lock_b,Measured tyre report,You're locking a front. Brake a little earlier.,radio,v_tyre_engineer_4,1536,109521,v_tyre_engineer_4,0,122831,251757
+v_tyre_engineer_front_lock,Race engineer,Dialogue,Radio,tyre_engineer,eng_front_lock,Measured tyre report,Front lock. Ease off the pedal a touch.,radio,v_tyre_engineer_3,1536,118908,v_tyre_engineer_3,396847,119051,259245
+v_tyre_engineer_front_lock_b,Race engineer,Dialogue,Radio,tyre_engineer,eng_front_lock_b,Measured tyre report,You're locking a front. Brake a little earlier.,radio,v_tyre_engineer_4,1536,113496,v_tyre_engineer_4,0,122831,251757
 v_tyre_engineer_rear_hot,Race engineer,Dialogue,Radio,tyre_engineer,eng_rear_hot,Measured tyre report,Rear temperatures are climbing. Feed the power in.,radio,v_tyre_engineer_2,324033,123534,v_tyre_engineer_2,320051,123367,278829
 v_tyre_engineer_rear_hot_b,Race engineer,Dialogue,Radio,tyre_engineer,eng_rear_hot_b,Measured tyre report,Easy on the throttle. Save the rears.,radio,v_tyre_engineer_2,449103,114654,v_tyre_engineer_2,444954,109865,278829
 v_tyre_engineer_rl_hot,Race engineer,Dialogue,Radio,tyre_engineer,eng_rl_hot,Measured tyre report,Left rear's getting hot.,advice,rubber,575757,62337,v_tyre_engineer_3,260362,65561,259245
