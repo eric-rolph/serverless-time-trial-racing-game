@@ -61,8 +61,8 @@ export class PitCrew {
   /** sideX: +1 when the garages are on the left of the cars. reel: heights and places the hoses hang from. */
   constructor(seed, sideX, spare = false) {
     this.side = sideX; this.spare = spare; this.turn = Math.round(seed * 3);
-    this.people = Array.from({ length: spare ? CREW + 4 : CREW }, (_, i) => new Body(seed + i * 1.37));
-    this.kinds = this.people.map((_, i) => ((i * 7 + seed * 3) % 5 < 2 ? CREW_B : CREW_A));
+    this.kinds = Array.from({ length: spare ? CREW + 4 : CREW }, (_, i) => ((i * 7 + seed * 3) % 5 < 2 ? CREW_B : CREW_A));
+    this.people = this.kinds.map((kind, i) => new Body(seed + i * 1.37, kind === CREW_B));
     this.rows = null; this.guns = null; this.jacks = null;
     // corners as the pit lane counts them: front left, front right, rear left, rear right
     this.corners = [0, 1, 2, 3].map((k) => ({ g: k % 2 ? -1 : 1, e: k < 2 ? 1 : -1, x: 0, y: REST, z: 0, p: 0, sx: 0, sz: 0, keep: 1,
@@ -73,7 +73,7 @@ export class PitCrew {
     this.driver = new Float64Array([0, 0.9, 0]);
     // the nose with its front wing: `on` it is changed in this stop, `w` how far that has come, `side` the jack stands at the side for it
     this.wing = { on: false, w: 0, dur: 5, side: false, way: 0, pivot: [0.6, -0.12, 2.1], torn: [false, false, false], half: [0.97, 0.97], old: { x: 0, y: 0, z: 0, yaw: 0 }, neu: { x: 0, y: 0, z: 0, yaw: 0 } };
-    this.room = new PitRoom(sideX); this.home = false; this.hot = false; this.parked = [0, 0]; // the garage they sit in between two stops, and how far the jacks are parked there
+    this.room = new PitRoom(sideX, this.kinds); this.home = false; this.hot = false; this.parked = [0, 0]; // the garage they sit in between two stops, and how far the jacks are parked there
     this.stand = [3.55, 4.3];                     // where the new one waits: in the garage, and ahead
   }
 

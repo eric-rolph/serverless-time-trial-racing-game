@@ -89,6 +89,7 @@ export class Gait {
     this.liftingBed = false;
     this.flight = null;
     this.openKnee = 0;
+    this.doorDrop = 0;
     this.sill = null;
     this.shuffle.fill(false);
     this.NEED.fill(0);
@@ -615,6 +616,27 @@ export class Gait {
     return best;
   }
 
+  // On a bank, the road at the door may be well below the cab.
+  // Shift weight down through the loaded hip before the planted
+  // knee reaches full extension. The foot on the step is still free.
+  doorSupport(f, o) {
+    const s = this.s;
+    let lower = 0;
+    for (let i = 0; i < 2; i++) {
+      const w = this.contacts[i * 5 + 4];
+      if (w <= 0) continue;
+      const side = i ? -HIP_X : HIP_X;
+      const x = f[o + 9] + side * f[o] - HIP_H * f[o + 3] - this.X[i];
+      const z = f[o + 11] + side * f[o + 2] - HIP_H * f[o + 5] - this.Z[i];
+      const y = f[o + 10] + side * f[o + 1] - HIP_H * f[o + 4] - this.Y[i];
+      const reach = Math.sqrt(Math.max(0, (LONGEST * s) ** 2 - x * x - z * z));
+      const gap = y - reach - (ANKLE + this.C[i] + .012) * s;
+      lower = Math.max(lower, smooth(0, .94, w) * gap);
+    }
+    this.doorDrop = Math.min(.19, lower / s);
+    f[o + 10] -= this.doorDrop * s;
+  }
+
   /**
    * Both legs from the pelvis as it is drawn (columns x, y, z and the place, at `o` in `f`) to the feet. For each side: turned out, spread,
    * hip, knee, foot against the shin, foot tilted. `P` with its indices: the angles of the pose, for those who sit or lie.
@@ -624,8 +646,30 @@ export class Gait {
     const was = this.was, keep = !this.cut && this.dt > 0 && this.dt < 0.25 && Math.hypot(f[o + 9] - was[12], f[o + 11] - was[13]) < 0.4 + 8 * this.dt; was.set(this.leg.subarray(0, 12)); was[12] = f[o + 9]; was[13] = f[o + 11]; this.cut = false;
     const out = this.leg, blend = out[12] = this.blend * this.blend * (3 - 2 * this.blend), s = this.s;
     for (let i = 0; i < 2; i++) {
-      const g = i ? -1 : 1, q = i * 6, ph = P[i ? HR : HL], pk = P[i ? KR : KL], pa = P[HA];
+      const g = i ? -1 : 1, q = i * 6;
+      let ph = P[i ? HR : HL], pk = P[i ? KR : KL], pa = P[HA];
       const b = this.held ? this.contacts[5 * i + 4] : blend;
+      if (this.held && this.doorDrop > 0 && b < 1) {
+        // Keep the free boot on its fitted path over the sill. The
+        // floor under the cab can be lower than the road on the far
+        // side. Reaching down with one leg bends the other.
+        const d = this.doorDrop / s;
+        const down = THIGH * Math.cos(ph) + SHANK * Math.cos(ph - pk);
+        const dx = Math.sin(pa) * down + g * d * f[o + 1];
+        const dy = Math.cos(pa) * down - d * f[o + 4];
+        const dz = THIGH * Math.sin(ph) + SHANK * Math.sin(ph - pk) + d * f[o + 7];
+        if (dy > .012) {
+          const sq = dx * dx + dy * dy + dz * dz;
+          const k = Math.acos(clamp((sq - THIGH * THIGH - SHANK * SHANK) / (2 * THIGH * SHANK), -.92, 1));
+          // At a folded, almost horizontal hip there is no unique
+          // sideways bend. Fade back to its authored value.
+          const room = smooth(.012, .055, dy);
+          const hip = Math.atan2(dz, Math.hypot(dx, dy)) + Math.atan2(SHANK * Math.sin(k), THIGH + SHANK * Math.cos(k));
+          pa = mix(pa, clamp(Math.atan2(dx, dy), -.4, .85), room);
+          pk = mix(pk, k, room);
+          ph = mix(ph, clamp(hip, -.75, 2.45), room);
+        }
+      }
       if (b <= 0) { out[31 + i] = 0; out[q] = 0; out[q + 1] = pa; out[q + 2] = ph; out[q + 3] = pk; out[q + 4] = 0; out[q + 5] = 0; continue; }
       const jx = f[o + 9] + f[o] * g * HIP_X - f[o + 3] * HIP_H, jy = f[o + 10] + f[o + 1] * g * HIP_X - f[o + 4] * HIP_H, jz = f[o + 11] + f[o + 2] * g * HIP_X - f[o + 5] * HIP_H;
       const w = this.W[i], sw = Math.sin(w), cw = Math.cos(w), lie = this.LIE[i];
