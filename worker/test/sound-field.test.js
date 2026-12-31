@@ -826,3 +826,42 @@ it("remembers a recent stationary blip but clears its influence on reset",()=>{
   f.clear(3);
   expect(f.heat).toBe(0);
 });
+
+it("shapes repeated stationary releases from the pressure before each tap",()=>{
+  const {a,f}=rig();
+  a.channels.gears={};
+  a._prevSpeed=0;
+  f.buffers.contact={};
+  let t=0;
+  const tick=(rpm,gas)=>{
+    a.revTarget=rpm;
+    f.motor(t+=1/60,gas,1,true,false,1);
+    f.finish(t);
+  };
+  const tap=()=>{
+    for(let k=0;k<12;k++) tick(900+100*k,.24);
+    const level=f.loops.get("rest").level._field;
+    tick(2050,0);
+    for(let k=0;k<6;k++) tick(1650,0);
+    return [level,f.blipTail];
+  };
+  const first=tap(), source=f.loops.get("rest").src;
+  for(let i=0;i<101;i++) tick(900,0);
+  const second=tap();
+  expect(first[0]).toBeGreaterThan(second[0]*1.25);
+  expect(second[1]).toBeGreaterThan(first[1]*2);
+  expect(f.loops.get("rest").src).toBe(source);
+  a._prevSpeed=20;
+  tick(5000,1);
+  expect(f.blipPeak+f.blipTail+f.heat).toBe(0);
+  a._prevSpeed=0;
+  tap();
+  f.clear(t);
+  expect(f.blipPeak+f.blipTail+f.blipHeat+f.heat).toBe(0);
+});
+
+it("never rings the mount when the pedal moves without a crank response",()=>{
+  const {f}=rig();
+  for(let i=0;i<30;i++) f.stationary(i<12 ? .24 : 0,900,1/60);
+  expect(f.blipTail+f.blipPeak).toBe(0);
+});

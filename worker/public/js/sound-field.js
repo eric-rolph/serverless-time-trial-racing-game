@@ -34,8 +34,9 @@ export class Field {
     this.loops = new Map();
     this.hits = new Set();
     this.cheerAt = this.crushAt = this.shock = this.charge = this.locked = this.wallSide = 0;
-    this.held = this.cutFlow = this.heat = this.distance = 0;
+    this.held = this.cutFlow = this.distance = 0;
     this.roadAt = null;
+    this.resetBlip();
   }
   warm(name) {
     const a = this.a, ctx = a.ctx;
@@ -69,8 +70,9 @@ export class Field {
     this.restoreCrash(t);
     this.cheerAt = this.crushAt = this.burst = this.liftAt = 0;
     this.prevGear = this.prevLoad = this.lastRPM = this.rejoin = this.beforeCut = null;
-    this.held = this.cutFlow = this.heat = this.distance = 0;
+    this.held = this.cutFlow = this.distance = 0;
     this.roadAt = null;
+    this.resetBlip();
   }
   start(name,t,rate,pan,dest,loop,offset) {
     const ctx = this.a.ctx, [bank,start,n] = cuts[name];
@@ -154,6 +156,29 @@ export class Field {
     const age = t + .54 - this.crushAt;
     const fall = unit((.54-age)/.43);
     return this.shock * unit(age/.027) * fall*(2-fall) * (.9 + .1*Math.cos(57*age));
+  }
+  resetBlip() {
+    this.heat = this.blipPeak = this.blipTail = this.blipHeat = 0;
+    this.tapOpen = false;
+  }
+  // A second application before the pipe cools has a softer initial
+  // bark but leaves more vibration in the case. Latch prior load at
+  // the start of the blip. Sampling a moving value throughout the
+  // decay made consecutive releases converge almost immediately.
+  stationary(load, rpm, dt) {
+    if (load > .05) {
+      if (!this.tapOpen) this.blipHeat = unit(this.heat*4);
+      this.blipPeak = Math.max(this.blipPeak, unit(load*3)*unit((rpm-900)/900));
+      this.blipTail = 0;
+    } else if (this.blipPeak) {
+      this.blipTail = this.blipPeak;
+      this.blipPeak = 0;
+    } else if (this.blipTail) {
+      this.blipTail *= Math.exp(-dt/(.055+.088*this.blipHeat));
+      if (this.blipTail < .001) this.blipTail = 0;
+    }
+    this.tapOpen = load > .05;
+    this.heat += (unit(load*4)-this.heat)*unit(dt*(this.tapOpen ? 3 : .36));
   }
   motor(t,load,rate,cabin,tv,balance,dt = 1/60) {
     const a = this.a, rpm = a.revTarget, awake = unit((rpm/rate-1650)/2100);
@@ -255,8 +280,10 @@ export class Field {
     if (idle) {
       // Repeated blips leave a warmer pipe. Keep a slowly decaying
       // load history, separate from the fast pressure release.
-      const warm = this.heat;
-      this.heat += (unit(load*4)-warm)*unit(dt*rate*(load>.05 ? 3 : .36));
+      if (a._prevSpeed<3) this.stationary(load,rpm/rate,dt*rate);
+      else this.resetBlip();
+      const bark = this.blipPeak*(1-.55*this.blipHeat);
+      const tail = this.blipTail;
       const still = unit((3100-rpm/rate)/1540);
       // Chassis microphone. This lighter rattle has a different
       // duration and follows the crank less closely than the pipe.
@@ -264,11 +291,13 @@ export class Field {
       // pipe settles. Keep the same source and crank clock through it.
       const settling = unit(coast*3)*unit(1-a._prevSpeed/8);
       const mount = still*unit(1-a._prevSpeed/8)*(1-.33*load+.82*settling);
-      if (mount) this.loop("mount","mount",t,1.7555*idle*mount,
+      if (mount) this.loop("mount","mount",t,(1.7555+4.6*tail+1.55*bark)*idle*mount,
         .71*rate+.29*rpm/900,.31,a.channels.gears,.073);
-      this.loop("rest","rest",t,idle*still*(5.37-3.68*unit(a._prevSpeed/12))*(1-.51*load-.42*settling),rpm/760,0,a.channels.exhaust,.04+.14*warm);
+      this.loop("rest","rest",t,idle*still*(5.37-3.68*unit(a._prevSpeed/12))*
+        (1-.51*load-.42*settling+1.62*bark+.92*tail),
+        rpm/760,0,a.channels.exhaust,bark>.03 ? .016 : .048);
     } else {
-      this.heat = 0;
+      this.resetBlip();
     }
     const rotating = cabin && a._prevSpeed > 3 ? awake*balance*load*(1-impact)*(a._misfireMul ?? 1) : 0;
     // Cutting ignition does not stop the crank. The lower firing order

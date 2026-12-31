@@ -1026,10 +1026,8 @@ export class EngineAudio {
     this.vehiclePan = typeof ctx.createStereoPanner === "function" ? ctx.createStereoPanner() : null;
     this.playback = gain(ctx, 1);
     this.radioDuck = gain(ctx, 1);
-    const vehiclePostEq = this.vehiclePan
-      ? vehicle.connect(this.distanceFilter).connect(this.cameraBodyEq).connect(this.cameraAirShelf).connect(this.vehiclePan)
-      : vehicle.connect(this.distanceFilter).connect(this.cameraBodyEq).connect(this.cameraAirShelf);
-    vehiclePostEq.connect(this.playback);
+    const vehiclePostEq = vehicle.connect(this.distanceFilter).connect(this.cameraBodyEq).connect(this.cameraAirShelf);
+    (this.vehiclePan ? vehiclePostEq.connect(this.vehiclePan) : vehiclePostEq).connect(this.playback);
     // Beside the track the road throws the sound back once more. Between the seats of the own car it does not matter.
     this.roadEcho = null;
     if (ctx.createDelay) {
@@ -5035,7 +5033,7 @@ export class EngineAudio {
     // return. Match the receding tail, keeping direct level and delay intact.
     if (this.echo && this._profile && hasTvGeom && this._light < 2) this.echo.pass(this._profile, state.pos, eye, extras?.camRight, 2.28, t);
     else if (this.echo && this._profile) {
-      const p = this._pose, vx = finite(state.linVel?.[0]), vz = finite(state.linVel?.[2]), level = tv || this._light > 1 || (idle && !allowRevOnGrid) ? 0 : cockpit ? 0.55 : tcam ? 0.8 : 1;
+      const p = this._pose, vx = finite(state.linVel?.[0]), vz = finite(state.linVel?.[2]), level = tv || this._light > 1 || (idle && !allowRevOnGrid) ? 0 : cockpit ? 1.04 : tcam ? 0.8 : 1;
       proxTop = Math.max(proxTop, 0.8 * this.echo.update(this._profile, state.pos, p.set ? p.fx : vx, p.set ? p.fz : vz, level, t));
       closed = this.echo.closed;
     }

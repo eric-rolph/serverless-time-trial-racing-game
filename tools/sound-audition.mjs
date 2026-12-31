@@ -97,6 +97,11 @@ try {
       if (Object.keys(a.detail.field.buffers).length !== 4 || !a.engine || !a.detail.controls.buffer || !a.detail.motion.buffer) throw Error("Missing bank or engine");
       clearInterval(a._timer);
       if (items[0].ratios) a.setGearRatios(items[0].ratios);
+      if (items[0].surroundings) {
+        const {track,colliders,roofs} = items[0].surroundings;
+        a.setSurroundings(track,colliders,{roofs});
+        if (!a.echo || !a._profile?.roof.some(Boolean)) throw Error("Missing acoustic profile");
+      }
       // Capture stereo branches before the vehicle mix. Channels 0 and 1
       // retain the ordinary listener mix, including compression and radio.
       const taps = balance && {engine:a.engineSlow,tyres:a.channels.tires,

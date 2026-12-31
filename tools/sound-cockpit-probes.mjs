@@ -44,3 +44,22 @@ for (const mode of ["pedals", "walls", "wake"]) {
   const probe = {mode, trace, dry:true, ratios:lap.ratios, redline:parked ? 7500 : lap.redline};
   await writeFile(join(out,mode+".trace.json"),JSON.stringify(probe));
 }
+
+// Send the same inputs past an open verge, a single concrete wall,
+// a covered section and an open exit. No camera or engine changes.
+const first = moving.state.pos[2];
+const center = Array.from({length:200},(_,i)=>[0,0,first-80+4*i]);
+const track = {center,tangent:center.map(()=>[0,0,1]),up:center.map(()=>[0,1,0]),
+  width:center.map(()=>10),S:center.length};
+const wall = (x,z,length) => ({pos:[x,1.5,first+z],half:[.3,1.5,length/2],kind:2,material:2,yaw:0});
+const colliders = [wall(7,225,270),wall(-9,375,240)];
+const roofs = Array.from({length:10},(_,i)=>({x:0,z:first+265+10*i}));
+const gallery = await load(join(out,"walls.trace.json"));
+gallery.mode = "gallery";
+gallery.surroundings = {track,colliders,roofs};
+for (const row of gallery.trace) {
+  const z = row.state.pos[2]-first;
+  const near = (a,b) => Math.max(0,Math.min(1,(z-a)/18,(b-z)/18));
+  row.wallProx = {left:near(90,360),right:near(255,495),overhead:near(260,360)};
+}
+await writeFile(join(out,"gallery.trace.json"),JSON.stringify(gallery));

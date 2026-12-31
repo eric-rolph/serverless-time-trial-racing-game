@@ -395,3 +395,17 @@ describe("Crank motion and ignition overlap",()=>{
     expect(close.takeup).toBe(0);
   });
 });
+
+it("changes bank balance at a held 12,000 rpm without adding or dropping a firing",()=>{
+  const engine=new EngineVoice(SR);
+  engine.open=1;
+  const readings=[];
+  for(let i=0;i<15;i++){
+    run(.04,()=>({rpm:12000,redline:13500,load:1,speed:60,gear:5}),{engine});
+    readings.push(engine.bankPressure);
+  }
+  expect(Math.max(...readings)-Math.min(...readings)).toBeGreaterThan(.05);
+  expect(Math.max(...readings.map(Math.abs))).toBeLessThan(1);
+  expect(Math.abs(engine.strokes-360)).toBeLessThanOrEqual(2);
+  expect(engine.lit).toBe(engine.strokes);
+});

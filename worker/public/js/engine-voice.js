@@ -79,6 +79,7 @@ export class EngineVoice {
     this.open = 0; this.rev = 900; this.boost = 0; this.heat = 0.4; this.wander = 0; this.wanderTo = 0; this.wanderIn = 0; this.blip = 0; this.dop = 1; this.spin = 0; this.lash = 0; this.lashPh = 0; this.brake = 0; this.speed = 0;
     this.recentLoad = 0;
     this.residual = 0;
+    this.bankPressure = 0;
     this.takeup = 0; this.catchGain = 1; this.cutRpm = 0; this.charge = 1; this.cutOn = false; this.cutIn = 0; this.unburnt = 0; this.pitPh = 0; this.shiftCut = 0; this.cutAge=0; this.lastUp = 0; this.lastBlip = 0; this.lastGear = -1; this.surge = 0; this.surgePh = 0; this.ventOpen=false; this.clunkEnv = 0;
     this.motor = 0; this.motorPh = 0; this.regen = 0; this.regenPh = 0; this.spinPh = 0; this.hp = [0, 0, 0, 0]; this.pre = 0;
     this.t15 = coef(0.015, rate); this.t30 = coef(0.030, rate); this.t4 = coef(0.004, rate); this.t100 = coef(0.1, rate); this.t400 = coef(0.4, rate); this.kHp = coef(1 / (TAU * 32), rate);
@@ -186,6 +187,10 @@ export class EngineVoice {
         if (position >= due) {
           const late = Math.min(1, (position-due)/step), luck = this.noise();
           this.strokes++;
+          // Unequal scavenging persists across neighbouring firings.
+          // Change the relative bank strength in slowly varying runs,
+          // never the angle, spark count or measured engine speed.
+          if (!k) this.bankPressure += .085*(luck-this.bankPressure);
           let s;
           if (dead) { s = 0.05; this.unburnt = Math.min(this.shiftCut > 0 ? (.98-.079*gear)*load : 2, this.unburnt + 0.35 * load); }
           else {
@@ -249,7 +254,8 @@ export class EngineVoice {
             s *= 1 - open*(1-this.charge);
           }
           if (!dead) this.cutRpm = 0;
-          s *= STRONG[k]; this.tap = Math.max(this.tap, luck * luck * 1.4 + 0.15);
+          const split = this.even ? 0 : this.bankPressure*(.56*open+.86*idle);
+          s *= STRONG[k]*(1+(k & 1 ? split : -split)); this.tap = Math.max(this.tap, luck * luck * 1.4 + 0.15);
           this.hit[k] += s * Math.pow(this.kd[k], late); this.hitFast[k] += s * Math.pow(this.ka, late);
           // The reaction at the mounts changes direction with the bank.
           // Keep the strength of the actual firing, including torque cuts.
@@ -328,7 +334,10 @@ export class EngineVoice {
       // the low order through the cut and let the rush return first.
       if (this.takeup > .001) this.takeup -= this.takeup*this.t100;
       else this.takeup = 0;
-      const draw = .51*breath + wB*((.22+.19*this.takeup)*flowIn + .8*settle) + admission * (.35*(a-b) + .38*rush);
+      // The high-load port gets noisy as the valve flow rises.
+      // Keep the lower snorkel frequency clear through the cut.
+      const held = open*high;
+      const draw = (.51-.13*held)*breath + wB*((.22+.19*this.takeup+.16*held)*flowIn + .8*settle) + admission * (.35*(a-b) + .38*rush);
       const box0 = this.box[0], box1 = this.box[1], z0 = box0.x[box0.i], z1 = box1.x[box1.i];
       let air = this.snorkel.step(breath + knockLoad + .25*pipeEnd) + this.trumpet.step((1-.34*this.takeup)*(draw + (.93-.44*rev)*push)) + .69*this.airRush.step(draw * (.5 + .8*open));
       box0.x[box0.i] = air - 0.45 * z1; box1.x[box1.i] = air + 0.45 * z0; if (++box0.i >= box0.x.length) box0.i = 0; if (++box1.i >= box1.x.length) box1.i = 0;
@@ -381,8 +390,8 @@ export class EngineVoice {
         // even between strokes with little or no charge.
         const contact = (.27+.73*open)*this.charge;
         const lift = sin(7*angle) + (.49+.36*contact)*sin(15*angle);
-        small += strain * (secondary * (.48 + .26*this.rock + .22*push + .12*driven)
-          + lift*(.17+.07*open+.06*back+.17*this.lash+.07*secondary+.09*driven)
+        small += strain * (secondary * (.48 + .26*this.rock + .22*push + .12*driven - .18*held)
+          + lift*(.17+.07*open+.06*back+.17*this.lash+.07*secondary+.09*driven-.065*held)
           + (.32+.36*this.lash)*hard + 1.68*contact*knock);
         // The first returning pressure pulse also travels through
         // the engine mounts, ahead of the filtered exhaust note.
