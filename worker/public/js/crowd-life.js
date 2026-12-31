@@ -441,7 +441,7 @@ function leaveSale(a, exit, keep) {
 function resetSpectator(a) {
   a.gestureMemory.fill(0);
   a.gestureWrist = a.lastGesture = a.previousAct = -1;
-  a.raised = a.fistRelease = 0;
+  a.raised = a.fistRelease = a.armLower = 0;
   a.applause = a.clapRelease = a.armTravel = 0;
   a.ramp = 1;
   a.takeoff = a.jumpSupport = a.pump = a.rebound = 0;
@@ -8980,6 +8980,14 @@ export class CrowdLife {
         Math.abs(tg[LE] - a.was[LE]), Math.abs(tg[RE] - a.was[RE]));
       a.armTravel = smooth01((distance - .55) / 1.8);
     }
+    // Carry a fan's raised arm into the first step, even mid-pump.
+    // A new task, a prop or an assigned partner takes over immediately.
+    const fist = a.previousAct === A_FIST;
+    const departing = (fist || a.armLower > 0) && ordinaryFan && freeArms && loose &&
+      a.moving && a.f_delay <= 0 && (act === A_IDLE || act === A_WALK) &&
+      a.role <= R_KID && a.vig < 0 && a.stand < 0 && a.pair < 0 && !a.camera && !a.zeroed && !G.flight && !G.sits;
+    const lower = departing ? Math.min(1, (fist ? 0 : a.armLower) + dt / .72) : 0;
+    a.armLower = lower < 1 ? lower : 0;
     a.previousAct = free ? act : -1;
     a.ramp = !free ? 1 : Math.min(1, (transfer ? 0 : a.ramp) + dt / (a.fast ? .25 : .38));
     if (free && close && a.ramp < .95 && act !== A_JUMP) {
@@ -9032,6 +9040,24 @@ export class CrowdLife {
           sp[c] = a.gestureMemory[c] / slope;
         }
         osc[c] *= amount;
+      }
+      if (departing && (c <= SY || c >= RR && c <= RE || c === RT)) {
+        if (fist) {
+          ps[c] = aim[c] = a.was[c];
+          sp[c] = a.gestureMemory[c];
+        }
+        // The shoulder turns with the chest. Let the last beat die out
+        // there first, then lower the elbow into the live walking swing.
+        if (c <= SY) osc[c] *= smooth01(lower * 3);
+        else {
+          const W = c === RR || c === RA ? 10.4 : 8.7, decay = Math.exp(-W * dt);
+          aim[c] += (tg[c] - aim[c]) * (1 - decay);
+          const d = ps[c] - aim[c], step = (sp[c] + W * d) * dt;
+          ps[c] = aim[c] + (d + step) * decay;
+          sp[c] = (sp[c] - W * step) * decay;
+          fin[c] = ps[c] + osc[c] * smooth01(lower);
+          continue;
+        }
       }
       // Muscles build up their force: the goal itself comes on softly, so that no movement begins with a kick
       if (j > 1 && a.eased) aim[c] += (tg[c] - aim[c]) * (1 - Math.exp(-1.15 * this._cw[j] * dt)); else aim[c] = tg[c];

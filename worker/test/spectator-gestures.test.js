@@ -116,6 +116,30 @@ describe.each([[24, 1], [60, 0], [120, 1]])("nearby reactions at %i Hz, role %i"
     expect(report.limits).toBe(0);
   });
 
+  it("lowers the raised fist into the first step without a shoulder snap", () => {
+    const { a, act, walk, report } = spectator(hz, role, 0, 5);
+    act(FIST, 1.35);
+    expect(a.fin[8]).toBeGreaterThan(1.8);
+    // Follow the hand relative to the chest so starting the route
+    // cannot hide a sudden reversal of the forearm.
+    const point = () => [0, 1, 2].map(k => (a.fr[69 + k] - a.fr[33 + k]) / a.scale);
+    let last = point();
+    act(FIST, 1 / hz);
+    let prior = point(), speed = 0, acceleration = 0;
+    walk();
+    act(IDLE, .65, () => {
+      const p = point();
+      speed = Math.max(speed, hz * Math.hypot(...p.map((v, j) => v - prior[j])));
+      acceleration = Math.max(acceleration, hz * hz * Math.hypot(...p.map((v, j) => v - 2 * prior[j] + last[j])));
+      last = prior; prior = p;
+    });
+    expect(speed).toBeLessThan(7);
+    expect(acceleration).toBeLessThan(110);
+    expect(a.z).toBeGreaterThan(.65);
+    expect(a.fin[8]).toBeLessThan(.6);
+    expect(report.limits).toBe(0);
+  });
+
   it("inherits the previous wrist motion on a change of gesture", () => {
     const { act, a, report } = spectator(hz, role);
     const point = k => a.fr.slice(k, k + 3);
