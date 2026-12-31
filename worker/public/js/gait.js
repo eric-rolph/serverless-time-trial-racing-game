@@ -88,7 +88,7 @@ export class Gait {
     this.fixedLift = false;
     this.leaningIn = false;
     this.liftingBed = false;
-    this.flight = null;
+    this.flight = null; this.sideStep = false;
     this.openKnee = 0;
     this.doorDrop = 0;
     this.sill = null;
@@ -166,7 +166,11 @@ export class Gait {
     this.advance = 0;
     if (!this.on) return;
     if (this.U[0] >= 0 || this.U[1] >= 0) { const i = this.U[0] >= 0 ? 0 : 1; this.ph = this.DUTY[i] - (i ? 0.5 : 0) + this.U[i] * (1 - this.DUTY[i]) + 2; return; }
-    const d = (this.X[0] - this.X[1]) * this.vx + (this.Z[0] - this.Z[1]) * this.vz, i = Math.abs(d) > 0.05 * this.v ? d < 0 ? 0 : 1 : this.w > 0.3 ? 0 : this.w < -0.3 ? 1 : some(this.seed, 12) < 0.5 ? 0 : 1;
+    // A lateral step opens with the outside shoe. The ordinary
+    // trailing-foot start would make the heels gather first.
+    const across = this.sideStep ? Math.cos(this.yaw) * this.vx - Math.sin(this.yaw) * this.vz : 0;
+    const d = (this.X[0] - this.X[1]) * this.vx + (this.Z[0] - this.Z[1]) * this.vz;
+    const i = Math.abs(across) > .75 * this.v ? (across > 0 ? 0 : 1) : Math.abs(d) > 0.05 * this.v ? d < 0 ? 0 : 1 : this.w > 0.3 ? 0 : this.w < -0.3 ? 1 : some(this.seed, 12) < 0.5 ? 0 : 1;
     this.ph = this.DUTY[i] - (i ? 0.5 : 0) + 2; this.DUE[i] = 1;
   }
 
