@@ -411,6 +411,8 @@ uniform vec4 uCircuitBounds;
 uniform float uNightLampStrength;
 uniform float uNightDarken;
 uniform float uLampAim;
+uniform vec4 uLampCast;
+float atmoBlockAway = 0.0; // metres from this place to what shades it in the near shadows, toward their light
 float atmoKeyShade = 1.0; // what the drawn shadows leave of the light that comes from the lamps' side
 uniform float uCloudCover;
 uniform float uCloudTime;
@@ -529,6 +531,7 @@ float atmoVogelShadow( sampler2D shadowMap, vec2 shadowMapSize, float shadowInte
   // Four samples may all miss the edge of a thin shadow: filter then as well, or it breaks up into dots
   float avgBlocker = blockerCnt < 0.5 ? sc.z : blockerSum / blockerCnt;
   float dz = max( 0.0, sc.z - avgBlocker );
+  atmoBlockAway = dz * 350.0; // the depth of the near shadows runs over 350 m
   // The sun is half a degree wide. A radius above 2 stands for a clouded sky: its shadows run out softly
   float penumbra = clamp( 0.80 + dz * ( 82.0 * shadowRadius + 2600.0 * max( shadowRadius - 2.0, 0.0 ) ), 0.80, 3.4 * shadowRadius );
   float sum = 0.0;
@@ -614,7 +617,8 @@ float atmoVogelShadowFar( sampler2D shadowMap, vec2 shadowMapSize, float shadowI
 \t\t\t\t\t\t}
 \t\t\t\t\t#endif
 \t\t\t\t\tfloat atmoDistFade = 1.0 - smoothstep( ${fade0}, ${fade1}, length( vViewPosition ) );
-\t\t\t\t\tatmoKeyShade = mix( 1.0, atmoCShadow, atmoDistFade );
+\t\t\t\t\t// the far shadows fall from the moon's side: under the lamps they would lie across the road until the near ones took over
+\t\t\t\t\tatmoKeyShade = mix( 1.0, mix( atmoCShadow, mix( atmoSNear, 1.0, atmoC0Blend ), uLampCast.w ), atmoDistFade );
 \t\t\t\t\tdirectLight.color *= mix( 1.0, atmoCShadow, atmoDistFade * ( 1.0 - 0.22 * uNightLampStrength ) ); // no lamp is alone
 \t\t\t\t}
 \t\t\t#endif`
@@ -718,10 +722,17 @@ if ( uNightLampStrength > 0.004 ) {
     // The lamps stand where they stand: the light of the strongest ones comes from their side, with the drawn
     // shadows, and what the others give comes along the row, from ahead and from behind
     vec4 atmoWay = atmoLampTexel( vAtmoWorldPos );
-    float atmoWayK = length( atmoWay.gba );
+    // Between two lamps that pull alike one of them still leads: the side the drawn shadows fall from
+    vec3 atmoWayW = vec3( atmoWay.g, atmoWay.a, atmoWay.b );
+    atmoWayW += uLampCast.xyz * ( uLampCast.w * max( 0.0, 0.6 - length( atmoWayW ) ) * step( 0.004, atmoWay.r ) );
+    float atmoWayK = length( atmoWayW );
     if ( atmoWayK > 0.02 ) {
-      vec3 atmoWayW = vec3( atmoWay.g, atmoWay.a, atmoWay.b ) / atmoWayK;
-      float atmoWayShare = min( 0.52, atmoWayK * 0.60 ) * uLampAim; // the road and everything pale throw a part of it back from all sides
+      atmoWayW /= atmoWayK;
+      float atmoWayShare = min( 0.52, atmoWayK * 0.75 ) * uLampAim; // the road and everything pale throw a part of it back from all sides
+      // A drawn shadow belongs to the lamps it was cast from. Where the light comes from another side it is not there:
+      // a tree behind the next mast does not lay a bar across the road that swings as the car goes by
+      // Nor does a lamp on its mast by the road throw the shadow of a wood that stands twenty metres behind it
+      atmoKeyShade = mix( 1.0, atmoKeyShade, smoothstep( 0.3, 0.72, dot( atmoWayW, uLampCast.xyz ) ) * ( 1.0 - smoothstep( 10.0, 18.0, atmoBlockAway ) ) );
       IncidentLight atmoLamp;
       atmoLamp.direction = normalize( ( viewMatrix * vec4( atmoWayW, 0.0 ) ).xyz );
       atmoLamp.color = atmoClIrr * ( atmoWayShare * atmoKeyShade / max( atmoWayW.y, 0.3 ) );
@@ -742,6 +753,9 @@ if ( uNightLampStrength > 0.004 ) {
     }
   }
   reflectedLight.directDiffuse += atmoClIrr * ( atmoClRest * atmoClUp ) * material.diffuseColor * RECIPROCAL_PI;
+  // A lit circuit glows into the air above it, and a little of that comes back to everything round it: the land behind
+  // the fences is dark, not a black hole
+  reflectedLight.indirectDiffuse += material.diffuseColor * ( 0.13 * uNightLampStrength * uNightDarken * ( 0.3 + 0.7 * clamp( dot( geometryNormal, atmoViewUp ) * 0.5 + 0.5, 0.0, 1.0 ) ) );
   #ifdef USE_CLEARCOAT
     // One light stands for many lamps here. Lacquer would show all of them as one spark that glows like a lamp of its own
     reflectedLight.directSpecular /= 1.0 + 0.8 * uNightLampStrength * reflectedLight.directSpecular;
@@ -1963,6 +1977,9 @@ export class Lighting {
     // Under the lamps the near shadows fall away from them, while the light itself keeps the moon's place for the land
     this._castDir = new THREE.Vector3(0, 1, 0);
     this._lampWay = new THREE.Vector3();
+    this._lampFlat = new THREE.Vector2();
+    this._lampFlatT = -1;
+    this._lampFlatAt = new THREE.Vector3();
     this._caster = { matrixWorld: new THREE.Matrix4(), target: { matrixWorld: new THREE.Matrix4() } };
     const place = this.sun.shadow.updateMatrices.bind(this.sun.shadow);
     this.sun.shadow.updateMatrices = (light) => place(WORLD_ATMO.uLampAim.value > 0 ? this._caster : light);
@@ -3009,7 +3026,17 @@ export class Lighting {
       const lit = lampWayAt(this._focus.x, this._focus.z, this._lampWay);
       lampAim = aim * Math.min(1, lit / 0.4);
       if (lampAim > 0) {
-        this._lampWay.y = Math.max(this._lampWay.y, 0.55); // a lamp far down the road would draw shadows without end
+        // The side follows the car over a third of a second, or over twelve metres at speed: a shadow swings from one
+        // lamp to the next and does not jump. A new place (a cut, a restart) takes its side at once
+        const flat = this._lampFlat, dt = t - this._lampFlatT, moved = this._lampFlatAt.distanceTo(this._focus);
+        const k = !(dt >= 0 && dt < 0.5) || moved > 20 ? 1 : 1 - Math.exp(-dt / 0.3 - moved / 12);
+        flat.x += (this._lampWay.x - flat.x) * k;
+        flat.y += (this._lampWay.z - flat.y) * k;
+        this._lampFlatT = t;
+        this._lampFlatAt.copy(this._focus);
+        // Between two lamps the last one keeps the shadow, and it never falls straight under the car
+        const far = Math.hypot(flat.x, flat.y), out = far > 1e-4 ? Math.max(far, 0.5) / far : 0;
+        this._lampWay.set(flat.x * out, Math.max(this._lampWay.y, 0.55), flat.y * out); // a lamp far down the road would draw shadows without end
         this._castDir.lerp(this._lampWay.normalize(), lampAim).normalize();
       }
     }

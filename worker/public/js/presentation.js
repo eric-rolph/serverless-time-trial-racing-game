@@ -1420,7 +1420,8 @@ float lampCast(vec4 s) {
     const drawn = cast && cast.w > 0 ? cast.w * (1 - THREE.MathUtils.smoothstep(Math.max(Math.abs(at.x - where.x), Math.abs(at.z - where.z)) / where.w, 0.6, 0.9)) : 0;
     for (let k = 0; k < 3; k++) {
       const far = Math.hypot(lamps[k].x, lamps[k].z) || 1, flat = Math.hypot(cast?.x ?? 0, cast?.z ?? 0) || 1;
-      const same = drawn * THREE.MathUtils.smoothstep(-(lamps[k].x * cast.x + lamps[k].z * cast.z) / (far * flat), 0.6, 0.95);
+      // Standing water mirrors more than it is lit, and a drawn shadow hardly shows on it: there this sheet holds all of them
+      const same = drawn * (1 - 0.85 * patchWetUniform.value) * THREE.MathUtils.smoothstep(-(lamps[k].x * cast.x + lamps[k].z * cast.z) / (far * flat), 0.6, 0.95);
 
       run.set(lamps[k].x, 0, lamps[k].z).applyQuaternion(turn);
       lampShadows.value[k].set(run.x, run.z, 0, (sharp.value ? 1 : 0.72) * lamps[k].w * (1 - same));

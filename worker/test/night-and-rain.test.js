@@ -85,6 +85,7 @@ describe("a floodlit night", () => {
       expect(cast.w).toBeGreaterThan(0.9);
       expect(cast.z).toBeLessThan(-0.2); // the masts stand at z = 0, the road at 14
       expect(cast.y).toBeGreaterThan(0.5);
+      expect(Math.hypot(cast.x, cast.z)).toBeGreaterThan(0.4); // never straight down: between two lamps a car keeps a shadow beside it
       if (last) most = Math.max(most, Math.acos(Math.min(1, last.dot(way.set(cast.x, cast.y, cast.z)))));
       last = (last ?? new THREE.Vector3()).set(cast.x, cast.y, cast.z);
       seen.push(cast.x);
