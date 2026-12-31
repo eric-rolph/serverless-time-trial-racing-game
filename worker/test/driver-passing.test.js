@@ -1,6 +1,6 @@
 import { expect, it } from "vitest";
 import { DriverScene } from "../public/js/driver-scene.js";
-import { BONES } from "../public/js/driver-figure.js";
+import { BONES, kit, readFigure, _test } from "../public/js/driver-figure.js";
 
 function standing(scene, slot, z = 0) {
   scene.begin(slot, {
@@ -10,6 +10,7 @@ function standing(scene, slot, z = 0) {
   const a = scene.actors[slot];
   a.it = null;
   a.m.anchor.to(0, 0);
+  a.m.tuck.to(0, 0);
   a.m.place(0, z, 0);
   Object.assign(a.st, { seated: false, out: true, clearOfCar: true, x: 0, z });
   return a;
@@ -154,4 +155,110 @@ it("starts the next incident with a neutral stance after an interrupted crossing
   expect(b).toMatchObject({ crossing: false, passing: 0, yielding: -1, tucking: false, loosening: false });
   expect(b.m.side.b).toBe(0);
   expect(b.m.twist.b).toBe(0);
+});
+
+// Compare the actual skinned boot to the same bank used by the gait.
+// The head of the toe bone alone misses the dip on the first swing tick.
+function soleProbe() {
+  const f = readFigure(), at = kit.V(), local = kit.V(), point = kit.V();
+  const boots = [0, 1].map(i => {
+    const foot = i ? BONES.footR : BONES.footL, toe = i ? BONES.toeR : BONES.toeL;
+    const list = [];
+    for (let v = 0; v < f.position.length / 3; ++v) {
+      const bone = f.skinIndex[v * 4];
+      if (bone === foot || bone === toe) list.push(v);
+    }
+    return list;
+  });
+  return function bottom(m, i) {
+    const b = m.body;
+    let d = Infinity;
+    for (const v of boots[i]) {
+      kit.set(point, 0, 0, 0);
+      for (let j = 0; j < 4; ++j) {
+        const w = f.skinWeight[v * 4 + j];
+        if (!w) continue;
+        const k = f.skinIndex[v * 4 + j], pivot = _test.REST[k];
+        for (let n = 0; n < 3; ++n) local[n] = (f.position[v * 3 + n] - pivot[n]) * b.size[k][n];
+        kit.turn(at, b.rot[k], local);
+        for (let n = 0; n < 3; ++n) point[n] += (b.pos[k][n] + at[n]) * w;
+      }
+      d = Math.min(d, point[1] - m.ground(point[0], point[2]));
+    }
+    return d;
+  };
+}
+
+it.each([24, 30, 60, 90, 120])("rolls over the ball of a full-size boot on banked roads at %i Hz", hz => {
+  const bottom = soleProbe();
+  for (const [x, z] of [[0, 0], [0.16, -0.15], [-0.06, 0.15]]) {
+    const scene = new DriverScene({ seed: 6 });
+    scene.ground = (u, v) => x * u + z * v;
+    const a = standing(scene, 0), m = a.m;
+    a.update(1 / hz);
+    for (let i = 0; i < 2; ++i) expect(Math.abs(bottom(m, i))).toBeLessThan(0.004);
+    a.crossing = true;
+    let low = Infinity, lift = 0, step = 0;
+    for (let j = 0; j < 4 * hz; ++j) {
+      a.vel[1] = j < 3 * hz ? 1.6 : 0;
+      a.update(1 / hz);
+      for (let i = 0; i < 2; ++i) {
+        const y = bottom(m, i);
+        low = Math.min(low, y);
+        lift = Math.max(lift, y);
+        if (m.gait[i].u === 0) step++;
+      }
+    }
+    expect(low).toBeGreaterThan(-0.010);
+    expect(lift).toBeGreaterThan(0.07);
+    expect(step).toBeGreaterThan(5);
+  }
+});
+
+it.each([24, 30, 60, 90, 120])("keeps a hand on the loose glove through the transfer at %i Hz", hz => {
+  const scene = new DriverScene({ seed: 6 }), a = standing(scene, 0), m = a.m;
+  a.it = a.gloves();
+  const delta = kit.V();
+  const revealed = [false, false];
+  let transfers = 0, previous = null, held = 0, covered = 0, speed = 0, gap = 0;
+  for (let frame = 0; frame < 4 * hz; ++frame) {
+    a.update(1 / hz);
+    const b = m.body, right = m.props.gloveR;
+    if (right.on) {
+      if (previous) {
+        if (previous.f !== right.f) transfers++;
+        speed = Math.max(speed, hz * kit.len(kit.sub(delta, previous.p, right.wp)));
+      }
+      previous = { f: right.f, p: [...right.wp] };
+    }
+    for (let i = 0; i < 2; ++i) {
+      const item = i ? right : m.props.gloveL;
+      if (!item.on) continue;
+      if (item.held <= 0.1) {
+        expect(m.bare[i]).toBe(0);
+        covered++;
+      }
+      if (m.bare[i] && !revealed[i]) {
+        revealed[i] = true;
+        const wrist = b.pos[i ? BONES.handR : BONES.handL];
+        expect(kit.len(kit.sub(delta, wrist, item.wp))).toBeLessThan(0.23);
+        expect(kit.len(kit.sub(delta, b.limbs[1 - i].palm, item.wp))).toBeLessThan(0.13);
+      }
+      if (item.held < 0.2) continue;
+      held++;
+      expect(m.bare[i]).toBe(1);
+      let d = Infinity;
+      for (const k of [BONES.index2L, BONES.index2R, BONES.finger2L, BONES.finger2R]) {
+        d = Math.min(d, kit.len(kit.sub(delta, item.wp, b.pos[k])));
+      }
+      gap = Math.max(gap, d);
+    }
+  }
+  expect(covered).toBeGreaterThanOrEqual(2);
+  expect(transfers).toBe(1);
+  expect(revealed).toEqual([true, true]);
+  expect(held).toBeGreaterThan(2 * hz);
+  expect(speed).toBeLessThan(2);
+  expect(gap).toBeLessThan(0.045);
+  expect(m.bare).toEqual([1, 1]);
 });

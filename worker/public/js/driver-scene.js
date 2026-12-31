@@ -189,6 +189,46 @@ const beside = (T, dt) => {
   }
 };
 
+function settleBoot(b, g, i, ground) {
+  // Match the uphill and downhill grade with the ankle. Leave
+  // the gait target and the knee solve alone.
+  const u = g.u;
+  const early = 1 - kit.reach(u / 0.25), late = kit.reach((u - 0.72) / 0.28);
+  if (early + late === 0) return;
+  const foot = i ? BONES.footR : BONES.footL, toe = i ? BONES.toeR : BONES.toeL;
+  const sx = Math.sin(g.yaw), sz = Math.cos(g.yaw);
+  // A planted boot keeps its slope until the foot moves.
+  if (g.x !== g.soleX || g.z !== g.soleZ || g.yaw !== g.soleYaw) {
+    g.soleX = g.x;
+    g.soleZ = g.z;
+    g.soleYaw = g.yaw;
+    const rise = ground(g.x + 0.18 * sx, g.z + 0.18 * sz) - ground(g.x - 0.06 * sx, g.z - 0.06 * sz);
+    g.grade = clamp(Math.atan(rise / 0.24), -0.24, 0.24);
+    const side = ground(g.x + 0.05 * sz, g.z - 0.05 * sx) - ground(g.x - 0.05 * sz, g.z + 0.05 * sx);
+    g.bank = clamp(Math.atan(side / 0.10), -0.19, 0.19);
+  }
+  const { bank } = g;
+  // As the heel rises uphill the ankle moves towards the ball.
+  // A smaller lever needs more flex to keep the toe on the slope.
+  const grade = Math.min(0.32, g.grade + Math.max(g.grade, 0) * clamp(g.pitch * 1.9, 0, 1.1));
+  const angle = Math.hypot(grade, bank);
+  if (angle > 0.001) {
+    axisQ(_q, (sx * bank - sz * grade) / angle, 0, (sz * bank + sx * grade) / angle, angle * (early + late));
+    const ankle = b.pos[foot], joint = b.pos[toe];
+    sub(_v, joint, ankle);
+    turn(_v, _q, _v);
+    addS(joint, ankle, _v, 1);
+    qmul(b.rot[foot], _q, b.rot[foot]);
+    qmul(b.rot[toe], _q, b.rot[toe]);
+  }
+  // Uncurl over the first quarter-stride. At the start of the
+  // swing the ball still bears weight and the toe cannot drop.
+  if (early > 0 && g.pitch > 0) {
+    axisQ(_q, 1, 0, 0, -0.6 * g.pitch * early);
+    qmul(b.rot[toe], b.rot[toe], _q);
+  }
+}
+
 /** One driver from the moment the car stands still. */
 class Actor {
   constructor(owner, slot) {
@@ -232,6 +272,7 @@ class Actor {
     this.team = resolveTeamLivery(info.team ?? this.model?.userData?.teamLivery ?? "") ?? TEAM_LIVERIES[0];
     if (!on) m.reset(this.seed % 997);
     m.ground = o.ground;
+    for (const g of m.gait) g.soleX = NaN;
     this._car();
     turn(_v, this.quat, set(_v, 0, 1, 0));
     this.upY = _v[1];
@@ -269,7 +310,7 @@ class Actor {
     this.yielding = -1;
     this.passing = 0;
     this.loosening = this.tucking = false;
-    this.stance = 0;
+    this.stance = this.exchange = 0;
     this.asked = this.crawling = this.way = false;
     this.asks = this.waitsFor = null;
     this.lastHabit = -1;
@@ -571,6 +612,10 @@ class Actor {
     if (this.crossing && m.hipsAuto && !m.limp) this.giveRoom(dt);
     if (this.loosening) this.drawBack();
     m.update(dt);
+    if (m.props.gloveR.hang || m.props.gloveL.hang) this.glovePose();
+    if (m.hipsAuto && this.st.clearOfCar) {
+      for (let i = 0; i < 2; ++i) if (m.feet[i].auto) settleBoot(m.body, m.gait[i], i, m.ground);
+    }
     this._touch();
     const st = this.st, b = m.body;
     st.x = b.pelvis[0];
@@ -598,15 +643,46 @@ class Actor {
     this.m.side.to(-side * 0.22, side ? 0.28 : 0.42);
     this.m.twist.to(-side * 0.37, side ? 0.31 : 0.46);
   }
+  // Follow the fingers as the cuff clears, then carry the loose glove.
+  glovePose() {
+    const m = this.m, b = m.body;
+    for (let i = 0; i < 2; ++i) {
+      const glove = i ? m.props.gloveR : m.props.gloveL;
+      if (!glove.hang || !glove.on) continue;
+      const hand = glove.f === AT.HAND_R ? 1 : 0;
+      if (glove.f !== AT.HAND_L && glove.f !== AT.HAND_R) continue;
+      // The loose shell still overlaps the worn cuff for the first
+      // few centimetres. Reveal the freed wrist during that overlap.
+      if (this.loosening) m.bare[i] = glove.held < 0.12 ? 0 : 1;
+      const index = b.pos[hand ? BONES.index2R : BONES.index2L];
+      const thumb = b.pos[hand ? BONES.thumb2R : BONES.thumb2L];
+      const middle = b.pos[hand ? BONES.finger2R : BONES.finger2L];
+      // Pin the tip to the actual hand. The palm requested by the
+      // script can differ from the wrist after the arm solve.
+      const grip = kit.reach((glove.held - 0.066) / 0.154);
+      // Roll the first glove between the two pinches while the
+      // newly freed hand closes over it. Its tip changes hands.
+      const slide = i && hand ? kit.reach((glove.held - this.exchange) / 0.18) : 1;
+      for (let j = 0; j < 3; ++j) {
+        const finger = mix(index[j], middle[j], i && hand ? 0.56 : 0.12);
+        const at = mix(finger, thumb[j], 0.20);
+        const from = slide === 1 ? at : mix(
+          mix(b.pos[BONES.index2L][j], b.pos[BONES.finger2L][j], 0.12), b.pos[BONES.thumb2L][j], 0.20
+        );
+        const p = mix(from, at, slide) - (j === 1 ? 0.005 : 0);
+        glove.wp[j] += (p - glove.wp[j]) * grip;
+      }
+    }
+  }
   // A passer may come close enough for an outstretched hand to
-  // brush his sleeve. Both hands follow the chest during this task.
+  // brush a sleeve. Both hands follow the chest during this task.
   drawBack() {
-    const m = this.m, other = this.o.close(this, this.tucking ? 1.45 : 1.23);
+    const m = this.m, other = this.o.close(this, this.tucking ? 1.37 : 1.11);
     const near = !!(other && other.st.clearOfCar && other.m.speed > 0.25 &&
       Math.cos(m.yaw) * (other.m.z - m.z) + Math.sin(m.yaw) * (other.m.x - m.x) > 0.18);
     if (near !== this.tucking) {
       this.tucking = near;
-      m.lean.to(near ? -0.21 : this.stance, near ? 0.31 : 0.54);
+      m.lean.to(near ? -0.17 : this.stance, near ? 0.25 : 0.48);
     }
   }
   // The route allows for two stationary bodies. A walking driver
@@ -616,7 +692,7 @@ class Actor {
     if (speed < 0.02) return;
     const hx = v[0] / speed, hz = v[1] / speed;
     // In addition to the two body radii leave a boot's width.
-    const room = 0.68, deceleration = 2.5;
+    const room = 0.70, deceleration = 2.5;
     const sx = Math.sin(m.yaw), sz = Math.cos(m.yaw);
     let cap = speed;
     for (const b of this.o.people()) {
@@ -1871,18 +1947,23 @@ class Actor {
     m.lookAt(AT.CHEST, 0, 0.0, 0.5, 4);
     for (const i of [1, 0]) {
       const s = i ? -1 : 1, j = 1 - i, pinch = (x, y, z, d, grip = "tips") => m.hand(j, AT.CHEST, [-s * x, y, z], [s * 0.85, -0.10, 0.25], [0, -1, -0.2], d, { grip });
-      m.hand(i, AT.CHEST, [s * 0.075, 0.015, 0.345], [-s * 0.86, 0.20, 0.47], [0, -0.3, -1], 0.46, { grip: "flat" });
-      pinch(0.095, 0.055, 0.375, 0.50);
+      m.hand(i, AT.CHEST, [s * 0.075, 0.015, 0.310], [-s * 0.86, 0.20, 0.47], [0, -0.3, -1], 0.46, { grip: "flat" });
+      pinch(0.057, 0.089, 0.349, 0.50);
       yield 0.52;
-      if (m.holdsGlove(i)) m.takeGlove(j, j); // the first one changes hands: in the end he holds both in the same
+      if (m.holdsGlove(i)) {
+        this.exchange = m.props.gloveR.held;
+        m.takeGlove(j, j);
+      }
       for (let k = 0; k < 2; k++) { // loosens it at the tips before it comes
-        pinch(0.122, 0.060, 0.385, 0.13);
+        pinch(0.076, 0.094, 0.359, 0.13);
         yield 0.13;
-        pinch(0.100, 0.055, 0.377, 0.12);
+        pinch(0.058, 0.091, 0.351, 0.12);
         yield 0.12;
       }
       m.pullGlove(i);
-      pinch(0.300, 0.075, 0.420, 0.40, "hold");
+      // Let the fingers close before the arm draws back.
+      pinch(0.300, 0.075, 0.396, 0.40, "hold");
+      m.hands[j].late = 0.17;
       yield 0.40;
     }
     this.loosening = false;
