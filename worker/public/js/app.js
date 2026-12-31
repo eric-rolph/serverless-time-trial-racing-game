@@ -339,7 +339,7 @@ const chaser = new ChaseDrone(track, (Date.now() & 0xffffff) | 1), _chaseRows = 
 let chaserOnAir = false;
 scene.add(chaser.mesh);
 function flyChaser(dt, inPits) {
-  if (cameraMode !== "tv" || photo.active) chaserOnAir = false; // seen from another seat it is outside, and heard
+  if (cameraMode !== "tv") chaserOnAir = false; // seen from another seat it is outside, and heard
   const live = started && !viewer && !raceReplayViewer && !online?.race && isLiveAiRace(), cars = aiRace.cars;
   _chaseRace.on = live && (aiRace.phase === "racing" || aiRace.phase === "cooldown");
   _chaseRace.calm = _chaseRace.on && aiRace.phase === "racing" && !aiRace.vsc?.active && !aiRace.sc?.on && !(rescue?.caution?.level > 0) && !carGivenUp && lighting.wetness < 0.55;
