@@ -9,6 +9,10 @@ const SIT = [ // heavy on both feet, or leaning on the knees, or one leg stretch
   { hip: 0.53, back: -0.02, lean: 0.52, left: [0.19, 0.34, 0.25, 0], right: [-0.19, 0.38, -0.25, 0] },
   { hip: 0.53, back: -0.05, lean: 0.02, tilt: 0.04, left: [0.12, 0.36, 0.10, 0], right: [-0.17, 0.52, -0.22, 0] },
 ];
+// Face away from the stool. Both boots stay in front of its base while the
+// operator leans forward, stands and takes the first step.
+const SEATED = { hip: 0.53, back: 0.06, lean: 0.14, left: [0.14, 0.48, 0.15, 0], right: [-0.14, 0.48, -0.15, 0] };
+const planted = f => f.t === 1 && Math.hypot(f.tx - f.x, f.tz - f.z) < 0.05;
 const UP = { hip: 0.878, back: -0.02, lean: 0.02, sx: 0.03, tilt: 0.03, left: [0.13, 0.10, 0.30, 0], right: [-0.14, 0.16, -0.22, 0] };
 const WALK = { hip: 0.872, back: 0, lean: 0.05, left: [0.09, 0, 0.05, 0], right: [-0.09, 0, -0.05, 0] };
 const RUN = { hip: 0.85, back: 0, lean: 0.24, left: [0.08, 0, 0.03, 0], right: [-0.08, 0, -0.03, 0] };
@@ -25,11 +29,12 @@ export const THICK = [0.335, 0.415];            // a front and a rear wheel in i
 const PLACE = { far: { rear: [1, 2, 0], front: [3, 4, 5] }, near: { rear: [6, 7, -1], front: [8, 9, 10] } };
 const DELAY = { far: { rear: [0, 0.10, 0.15], front: [0.35, 0.45, 0.55] }, near: { rear: [0.70, 0.85, 0.70], front: [1.0, 1.15, 1.1] } };
 const DOOR = [2.45, 1.95];
+const STEP_WIDTH = 0.17;                        // between the two boots through the operator's turn
 export const DOOR_AT = 2.15;                    // the front of the building, from the middle of the box
 
 export class PitRoom {
   /** side: +1 when the garages are on the left of the cars. */
-  constructor(side) {
+  constructor(side, kinds = []) {
     this.side = side; this.open = false;         // whether the building has the second garage
     this.base = 0;                               // height of its floor at the door above the box
     this.ways = []; this.p = new Float64Array(3);
@@ -41,7 +46,7 @@ export class PitRoom {
         if (job === 2) n.push([stack[0] + (near === "far" ? (k < 2 ? -0.20 : -0.37) : k < 2 ? 0.24 : 0.10), stack[1] + 0.64]); // to the wheels first, each from his side
         const pick = job === 2 ? n.length - 1 : -1; n.push([DOOR[0], DOOR[1] + (end === "front" ? 0.35 : -0.25)]);
         if (near === "far") n.push(end === "front" ? [0.2, 2.15 - 0.45 * job] : [0.2, 0.75 - 0.5 * job]); else if (end === "rear") n.push([1.62 - 0.1 * job, 0.1]);
-        this.ways.push(this._way(n, { stool: !!stool, yaw: !stool ? -side * 1.9 : stool[2] ? -side * Math.PI / 2 : 0, wait: DELAY[near][end][job], pick, load: job === 2 }));
+        this.ways.push(this._way(n, { thick: kinds[k * 3 + job] === 1, stool: !!stool, yaw: !stool ? -side * 1.9 : stool[2] ? -side * Math.PI / 2 : 0, wait: DELAY[near][end][job], pick, load: job === 2 }));
       }
     }
     this.ways[14] = this._way([[2.55, 3.05]], { yaw: -side * 1.75, wait: 0.5 });
@@ -87,7 +92,8 @@ export class PitRoom {
     if (w.there && w.load && w.down > 0) { w.back = true; w.down = Math.max(0, w.down - dt / 0.7); return false; } // first the wheel comes up from the ground
     let len = 0, stop = -1; const p = this.p, m = w.m; { let x = 0, z = 0; for (let k = 0; k < m; k++) { this._spot(w, k, px, pz); if (k) len += Math.hypot(p[0] - x, p[1] - z); if (k === w.pick) stop = len; x = p[0]; z = p[1]; } } w.len = len;
     w.there = false; if (w.s > len) w.s = len; w.t = home ? 0 : w.t + dt;
-    let to = home ? -1.35 : w.t < w.wait * (hurry ? 0.75 : 1.9) ? 0 : (hurry ? 3.7 : 1.7) * (w.load && w.held > 0 ? 0.88 : 1);
+    const delay = w.wait * (hurry ? 0.75 : 1.9);
+    let to = home ? -1.35 : w.t < delay ? 0 : (hurry ? 3.7 : 1.7) * (w.load && w.held > 0 ? 0.88 : 1);
     // Brake on the way into the kneel, and again on the way back to the stool.
     const gun = i < 12 && i % 3 === 0;
     if (gun && home) to = Math.max(to, -Math.max(0.22, Math.sqrt(5 * w.s)));
@@ -104,21 +110,38 @@ export class PitRoom {
 
     b.quick = 4.2; b.haste = w.s <= 0 ? 6 : w.load && w.held > 0 ? 8 : 11;
     if (w.s > 0) w.sit = 0;
-    if (w.s <= 0 && (home || w.t < w.wait)) { // on the stool, or beside the door
+    if (w.s <= 0 && (home || w.t < (gun ? delay : w.wait))) { // on the stool, or beside the door
       this._spot(w, 0, px, pz);
-      const face = w.yaw + (w.stool ? 0.10 * Math.sin(i * 5.1) : 0);
-      b.place(p[0], p[1], face, w.stool ? SIT[(i * 5 + (b.clock / 23 | 0)) % 3] : UP);
+      const face = w.yaw + (w.stool && !gun ? 0.10 * Math.sin(i * 5.1) : 0);
+      const seat = SIT[(i * 5 + (b.clock / 23 | 0)) % 3];
+      b.place(p[0], p[1], face, w.stool ? (gun ? SEATED : seat) : UP);
       // Keep both hands free for the turn. Set the feet before taking the seat.
-      if (w.stool && home && gun && !b.fresh && w.sit < 1) {
-        w.sit = Math.min(1, w.sit + dt / 0.82);
-        const stand = 1 - smooth((w.sit - 0.25) / 0.75);
-        b.hipTo[0] += Math.sin(face) * 0.27 * stand; b.hipTo[2] += Math.cos(face) * 0.27 * stand;
-        b.hipTo[1] += 0.32 * stand;
-        b.leanTo = b.leanTo * (1 - stand) + 0.17 * stand + 0.38 * Math.sin(Math.PI * stand);
+      if (w.stool && gun) {
+        if (home) {
+          // Finish the turn and both footfalls before taking weight off the boots.
+          if (w.sit > 0 || (planted(b.feet[0]) && planted(b.feet[1]))) w.sit = Math.min(1, w.sit + dt);
+        } else if (w.t > delay - 0.9) w.sit = Math.max(0, w.sit - dt / Math.max(0.48, Math.min(0.83, delay)));
+        const stand = 1 - smooth((w.sit - 0.24) / 0.76);
+        // The twelve-sided cushion tops out at 0.4975 m. The two suits
+        // have different thigh profiles. A lower floor tilts the thigh
+        // farther down across the front edge, especially at the first stool.
+        const floor = this.floor(p[0]) - this.base;
+        const lift = floor < 0.04 ? (w.thick ? 0.0105 : 0.0015) : 0;
+        b.seatHeight = (w.thick ? 0.717 : 0.701) - floor + 0.20 * (0.065 - floor) + lift;
+        const drop = Math.max(0, 0.065 - floor);
+        // At full rest support the folded suit under and just behind the pelvis.
+        // The pelvis and boots still travel towards the same standing marks.
+        b.seatBend = (w.thick ? 1.06 : 0.71) + 3.6 * drop;
+        b.seatDepth = 0.078 + 0.4 * drop + (w.thick && floor < 0.04 ? 0.012 : 0);
+        b.seatBack = w.thick ? 0.065 : 0.035;
+        b.hipTo[0] += Math.sin(face) * 0.31 * stand; b.hipTo[2] += Math.cos(face) * 0.31 * stand;
+        b.hipTo[1] = b.seatHeight + (0.855 - b.seatHeight) * stand;
+        b.leanTo = (0.15 + 0.11 * seat.lean) * (1 - stand) + 0.12 * stand + 0.43 * Math.sin(Math.PI * stand);
       }
+      if (gun) b.stepWidth = STEP_WIDTH;
       const n = (b.clock / 6.5 + i * 0.37) % 3, side = i % 2 ? 1 : -1, c = Math.cos(w.yaw), s = Math.sin(w.yaw), to0 = n < 1.6 ? 0.2 : n < 2.4 ? side * 1.4 : -0.6; // most watch the lane, now and then one speaks to his neighbour
       b.look[0] = p[0] + s * 3 + c * to0 * 2; b.look[1] = n < 1.6 ? 1.35 : 1.15; b.look[2] = p[1] + c * 3 - s * to0 * 2; if (w.stool && w.yaw === 0) { b.look[0] -= this.side * 3; }
-      if (w.stool && !(gun && w.sit < 0.55)) { b.rest(0, "knee"); b.rest(1, "knee"); } else { b.rest(0); b.rest(1); }
+      if (w.stool && !(gun && w.sit < 0.84)) { b.rest(0, "knee"); b.rest(1, "knee"); } else { b.rest(0); b.rest(1); }
       return true;
     }
     let x = 0, z = 0, dx = 0, dz = 1, left = w.s;
@@ -140,10 +163,11 @@ export class PitRoom {
       w.off = (w.off || 0) + (dodge - (w.off || 0)) * (1 - Math.exp(-7 * dt)); x += dz * w.off; z -= dx * w.off;
     }
     const fast = Math.abs(w.v) > 2.4, bends = stop >= 0 && Math.abs(w.s - stop) < 0.05 && w.held < 1; let yaw = Math.atan2(dx, dz);
-    if (gun && home) {
-      const turn = smooth(1 - w.s / 1.25);
+    if (gun && (home || w.stool)) {
+      // Arrive and depart in front of the stool, facing away from it.
+      const turn = smooth(1 - w.s / (home ? 1.75 : 1.25));
       yaw += Math.atan2(Math.sin(w.yaw - yaw), Math.cos(w.yaw - yaw)) * turn;
-      x += Math.sin(w.yaw) * 0.26 * turn; z += Math.cos(w.yaw) * 0.26 * turn;
+      x += Math.sin(w.yaw) * 0.37 * turn; z += Math.cos(w.yaw) * 0.37 * turn;
     }
     if (gun && !home) {
       const finalYaw = (i % 2 ? 1 : -1) * Math.PI / 2;
@@ -151,6 +175,8 @@ export class PitRoom {
     }
     if (bends) { const q = STACKS[i < 6 ? 0 : 1]; yaw = Math.atan2(this.side * q[0] - x, q[1] - z); }
     b.place(x, z, yaw, bends ? STOOP : w.load && w.held > 0 ? LOAD : fast ? RUN : WALK);
+    if (gun) b.stepWidth = STEP_WIDTH;
+    if (gun && home && w.stool && w.s < 0.85) b.seatHeight = (w.thick ? 0.704 : 0.685) + this.base - this.floor(x);
     b.look[0] = x + Math.sin(yaw) * 4; b.look[1] = bends ? 0.4 : 1.2; b.look[2] = z + Math.cos(yaw) * 4;
     if (w.load && (w.held > 0 || bends)) { /* the hands are on the wheel: see carry() */ } else if (fast) for (let k = 0; k < 2; k++) this._swing(b, k); else { b.rest(0); b.rest(1); }
     return true;
