@@ -92,8 +92,8 @@ function seatGap(figures, crew, i) {
   return lowest;
 }
 
-for (const side of [1, -1]) for (const seed of [0, 1, 2, 3, 4]) {
-  it(`supports every gun operator on the cushion before and after a call, garage ${side}, seed ${seed}`, () => {
+for (const side of [1, -1]) for (const seed of [0, 1, 2, 3, 4]) for (const hz of seed === 1 ? [30, 60, 120] : [30]) {
+  it(`supports every gun operator before and after a call, garage ${side}, seed ${seed}, ${hz} Hz`, () => {
     const figures = new PitFigures({ THREE }), crew = new PitCrew(seed, side, true);
     const car = { near: false, x: 0, z: -400, y: 0.3, yaw: 0, v: 0, lift: 0,
       corner: [0, 0, 0, 0], wheels: Array.from({ length: 4 }, () => [0, 0, 0]) };
@@ -102,16 +102,19 @@ for (const side of [1, -1]) for (const seed of [0, 1, 2, 3, 4]) {
       figures._kit = { contacts };
       expect(crew.dress(figures, { suit: [1, 1, 1], hat: [1, 1, 1], trim: [1, 1, 1] })).toBe(true);
       crew.room.open = true;
-      for (let j = 0; j <= 26 * 30; j++) {
-        car.home = j < 15 || j >= 14 * 30;
+      for (let j = 0; j <= 26 * hz; j++) {
+        car.home = j < hz / 2 || j >= 14 * hz;
         car.hurry = !car.home;
-        crew.update(1 / 30, car);
-        if (j && j !== 26 * 30) continue;
+        crew.update(1 / hz, car);
+        // The first step at an immediate call can still bear weight on the seat.
+        const rising = j === hz / 2;
+        if (j && !rising && j !== 26 * hz) continue;
         crew.draw(figures);
         for (const i of [0, 3, 6, 9]) {
           const gap = seatGap(figures, crew, i);
+          expect(gap).toBeGreaterThanOrEqual(0);
+          if (rising) continue;
           expect(crew.room.ways[i].sit).toBe(1);
-          expect(gap).toBeGreaterThanOrEqual(-0.0001);
           expect(gap).toBeLessThan(0.005);
         }
       }

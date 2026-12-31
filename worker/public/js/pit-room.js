@@ -126,7 +126,7 @@ export class PitRoom {
         // have different thigh profiles. A lower floor tilts the thigh
         // farther down across the front edge, especially at the first stool.
         const floor = this.floor(p[0]) - this.base;
-        b.seatHeight = (w.thick ? 0.704 : 0.685) - floor + 0.30 * (0.065 - floor) + (w.thick && floor < 0.04 ? 0.008 : 0);
+        b.seatHeight = (w.thick ? 0.705 : 0.686) - floor + 0.30 * (0.065 - floor) + (w.thick && floor < 0.04 ? 0.008 : 0);
         b.hipTo[0] += Math.sin(face) * 0.31 * stand; b.hipTo[2] += Math.cos(face) * 0.31 * stand;
         b.hipTo[1] = b.seatHeight + (0.855 - b.seatHeight) * stand;
         b.leanTo = (0.15 + 0.11 * seat.lean) * (1 - stand) + 0.12 * stand + 0.43 * Math.sin(Math.PI * stand);

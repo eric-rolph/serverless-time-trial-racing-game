@@ -67,14 +67,14 @@ export class Body {
     this.feet = [0, 1].map(() => ({ x: 0, z: 0, yaw: 0, heel: 0, y: 0, tx: 0, tz: 0, tyaw: 0, theel: 0, fx: 0, fz: 0, vx: 0, vz: 0, fyaw: 0, t: 1, walking: false, width: 0, dur: 0.3, high: 0.08 }));
     this.hands = [0, 1].map(() => ({ key: "", t: 1, dur: 0.2, now: new Float64Array(9), from: new Float64Array(9), to: new Float64Array(9), roll: 0, curl: new Float64Array(3), curlFrom: new Float64Array(3), curlTo: GRIP.LOOSE, miss: 0, free: true }));
     this.look = new Float64Array([0, 1.4, 4]); this.hy = 0; this.hp = 0;
-    this.stepWidth = 0; this.seatHeight = 0; this.floor = 0; this.stride = 0.75; this.slid = 0; this.fresh = true; this.swing = 0;
+    this.stepWidth = 0; this.seatHeight = 0; this.lastSeat = 0; this.floor = 0; this.stride = 0.75; this.slid = 0; this.fresh = true; this.swing = 0;
   }
 
   /** Where the body belongs: a point on the ground, the way it faces, and a stance in its own frame (+z ahead, +x left). */
   place(x, z, yaw, stance) {
     const c = Math.cos(yaw), s = Math.sin(yaw);
     this.hipTo[0] = x + c * (stance.sx || 0) + s * stance.back; this.hipTo[1] = stance.hip; this.hipTo[2] = z - s * (stance.sx || 0) + c * stance.back;
-    this.stepWidth = 0; this.seatHeight = 0;
+    this.lastSeat = this.seatHeight; this.stepWidth = 0; this.seatHeight = 0;
     this.yawTo = yaw + (stance.turn || 0); this.leanTo = stance.lean; this.sideTo = stance.tilt || 0; this.twistTo = stance.twist || 0;
     for (let k = 0; k < 2; k++) {
       const p = k ? stance.right : stance.left, f = this.feet[k];
@@ -302,10 +302,12 @@ export class Body {
         this._trunk(this.hip[0] + give[0], this.hip[1] + give[1], this.hip[2] + give[2], this.lean + give[3], this.twist + give[4], side, breath, sway);
       }
     }
-    // Stop the seated spring at the cushion, including on a fast recall.
-    if (this.seatHeight && this.hip[1] + give[1] < this.seatHeight) {
-      give[1] = this.seatHeight - this.hip[1];
-      this._trunk(this.hip[0] + give[0], this.seatHeight, this.hip[2] + give[2], this.lean + give[3], this.twist + give[4], side, breath, sway);
+    // Carry support through the first step. On a call without warning,
+    // the hands can still pull the hips down on that first walking tick.
+    const cushion = this.seatHeight || this.lastSeat;
+    if (cushion && this.hip[1] + give[1] < cushion) {
+      give[1] = cushion - this.hip[1];
+      this._trunk(this.hip[0] + give[0], cushion, this.hip[2] + give[2], this.lean + give[3], this.twist + give[4], side, breath, sway);
     }
     for (let k = 0; k < 3; k++) this.at[k] = this.hip[k] + give[k];
     this._legs(step);
