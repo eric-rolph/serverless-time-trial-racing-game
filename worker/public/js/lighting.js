@@ -790,8 +790,9 @@ if ( uNightLampStrength > 0.004 ) {
   // dark road they would draw the eye off it: the lamps are aimed so that they do not. They are known by their colour,
   // between the grey of stone and the full red or yellow of paint
   float atmoClTop = max( material.diffuseColor.r, 1e-3 ), atmoClTone = ( atmoClTop - material.diffuseColor.b ) / atmoClTop;
-  float atmoClSand = smoothstep( 0.12, 0.26, atmoClTone ) * ( 1.0 - smoothstep( 0.62, 0.80, atmoClTone ) ) * smoothstep( 0.10, 0.24, atmoClTop );
-  atmoClIrr *= 1.0 - uNightDarken * max( 0.16 * smoothstep( 0.35, 0.75, dot( material.diffuseColor, vec3( 0.333 ) ) ), 0.42 * atmoClSand );
+  float atmoClSand = smoothstep( 0.12, 0.26, atmoClTone ) * ( 1.0 - smoothstep( 0.62, 0.80, atmoClTone ) ) * smoothstep( 0.10, 0.24, atmoClTop )
+    * smoothstep( 0.0, 0.08, ( atmoClTop - material.diffuseColor.g ) / atmoClTop ); // grass is greener than red
+  atmoClIrr *= 1.0 - uNightDarken * max( 0.16 * smoothstep( 0.35, 0.75, dot( material.diffuseColor, vec3( 0.333 ) ) ), 0.28 * atmoClSand );
 
   vec3 atmoViewUp = normalize( ( viewMatrix * vec4( 0.0, 1.0, 0.0, 0.0 ) ).xyz );
   float atmoClUp = mix( 0.40, 0.18, uNightDarken ) + mix( 0.60, 0.82, uNightDarken ) * clamp( dot( geometryNormal, atmoViewUp ) * 0.5 + 0.5, 0.0, 1.0 ); // a dark road throws little back up
