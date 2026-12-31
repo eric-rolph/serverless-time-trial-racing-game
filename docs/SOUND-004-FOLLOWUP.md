@@ -723,3 +723,92 @@ The R32 judge preferred it on all five scenes against PR 230, 7.18/6.50 against 
 The most exposed retriggered bark was on the release. The repeated rise and recovery still felt similar on the new full drive between 7 and 10.9 s. The reviewer found the remaining road rush believable but wanted a longer audible fall of the engine into it. The stronger intake and separated pressure paths can be measured. Their benefit on this specific drive was too small for multiple listeners to identify reliably. These judgments leave both 10/10 targets open.
 
 The next useful comparison needs a modern V6 hybrid recorded from the driver's position, with synchronized rpm, throttle, gear and speed, including partial lifts at different loads. None of the available onboard examples supply those conditions together. The four shifts in this run all start near 6,950 rpm at full pedal, on the same surface. Artificially changing the pitch or timing for this passage would compromise what it tells a driver. A driver listening test in the game and an instrumented comparison on varied laps remain outstanding.
+
+## 2026-12-30 · Matching the engine to hybrid onboards
+
+Codex 004 on `codex/sound-004`. R32 was the starting mix (`6c2ab2bc`). The selected mix is R40 (`a6c362db`), with repeatable analysis and playback in `815b1a72`. Local implementation only. No changes to car, physics, weather inputs, controls, camera visuals, the 003 radio preparation path or live service.
+
+### Reference laps
+
+I matched three entries in [Govinda Madhava's v1 onboard collection](https://www.kaggle.com/datasets/govindamadhava/formula1-f1-pure-engine-audio-dataset-2012-2024) to the fastest qualifying laps for the relevant drivers in the [OpenF1 laps and car data](https://openf1.org/docs/#car-data). The labels and timing are consistent with the published results below. The sources came separately. The clocks and microphones are unverified. The uploader marks the dataset CC BY-NC 4.0. It credits third-party material in aggregate, with no verified chain of redistribution rights. See the hashes and comparison windows in [SOUND-SOURCES.md](SOUND-SOURCES.md). Only listening, measurement and private evaluation. No source audio in the game, repository or listening pack. No wave extraction, training or synthesis from the files. A private eight-second OpenAI Sound study gave a useful comparison for the growl as torque returned. Its acceleration started too low and its cut timing differed from reality, so only the measured laps informed timing.
+
+| 2024 qualifying | Session / driver / lap | Time (s) | High-load samples | First 60% / final 40% fit (s) | Whole-lap offset (s) | 10 s replay starts at lap second |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| [Norris · Spain](https://www.formula1.com/en/results/2024/races/1238/spain/qualifying) | 9535 / 4 / 11 | 71.383 | 188 | 5.68 / 5.57 | 5.65 | 30.15 |
+| [Leclerc · Monaco](https://www.formula1.com/en/results/2024/races/1236/monaco/qualifying) | 9519 / 16 / 25 | 70.270 | 124 | 5.54 / 5.49 | 5.53 | 32.47 |
+| [Verstappen · Austria](https://www.formula1.com/en/results/2024/races/1239/austria/qualifying) | 9541 / 1 / 17 | 64.314 | 168 | 5.51 / 5.49 | 5.50 | 47.20 |
+
+Add the offset to elapsed lap time to get WAV time. The alignment sums peaks near 3 and 6 times crank speed, plus half weights at 1.5 and 9, against a local spectral background. The analysis uses 80 ms windows on a 10 ms grid and high-pedal samples above 6,600 rpm. The early and late fits differ by 20–110 ms. This checks consistency within one recording. It gives no confidence interval. OpenF1 samples are typically about 0.24 s apart here. No measured ignition duration, exact engagement time, torque or continuously sampled brake pressure can be inferred.
+
+The replay interpolates pedals, speed and RPM at 60 Hz. A bracketed upshift gets a nominal 60 ms crank drop with measured speed on either side and an estimated gear ratio. The brake signal interpolates a binary flag. The 13,500 rpm ceiling is a diagnostic setting only. Static tyre state, dry tarmac, straight travel, and no lateral slip isolate the engine. The replays cannot establish circuit acoustics, crowd distance or the sound of real suspension travel. The practice car still runs on its own 7,500 rpm scale. The 12,000 rpm clip is scripted.
+
+### Reproduction
+
+Use an external working directory. Keep all third-party files private. With locally supplied 44.1 kHz stereo PCM16 and the OpenF1 `laps` and `car_data` JSON responses for a single session and driver, run the following from the checkout. Use the shared PC queue for renders. The existing cockpit audition supplies the dry template. Use the example filenames and the start time from the table, changing the circuit as needed. The replay needs no audio file.
+
+```text
+python tools/sound-lap-sync.py PATH/spain.wav PATH/spain.laps.json PATH/spain.car_data.json
+node tools/sound-audition.mjs PATH/cab --cockpit
+python tools/sound-lap-replay.py PATH/spain.laps.json PATH/spain.car_data.json PATH/cab/launch-trace.json 30.15 PATH/spain.trace.json
+node tools/sound-audition.mjs PATH/renders --laps PATH
+```
+
+The sync tool needs NumPy and SciPy. The replay generator uses NumPy. The renderer only reads files named like `spain.trace.json`. The tool reproduced all three offsets. Rebuilding the 600-frame inputs from lap-relative time changed the interpolated RPM by at most 0.000000000211 rpm through rounding. Against the original evaluation renders the stereo PCM correlations were 0.99971 Spain, 0.99999999 or better Monaco and Austria. These are reproducibility measures for the game clips. They do not compare the game to the real audio.
+
+### What changed
+
+- R33 `3c30db6a` added a crank-synchronous second order from the reciprocating assembly. The pitch keeps winding down when the intake quietens.
+- R34 `1223729a` kept the cam and valve sound moving during the cut. The measured live ignition cut no longer triggers a second recorded cut on engagement. The mechanical dog contact, paddle and backup path remain. A guard for the missing worklet was added after the R34 listening trial. Subsequent trials include it.
+- R35 `cc6462f7` tied charge and the strength of the first re-lit strokes to the fraction of shaft energy lost. Pressure returns faster on a close ratio. This trial exceeded the compressed entry target by seven bytes.
+- R36 `26d56df7` kept the driven crank audible as plenum pressure decays. Unifying duplicated initialization and listener pose storage recovered entry space. The trial audio preceded that cleanup. The separate free-rolling limit and cockpit shelf still needed correction.
+- R37 `213a203a` separated the rushing air, the lower mechanical bed and the returning pressure pulse. Airspeed continues to change above 200 km/h, with a common stereo clock and directional wake. An aborted change now vents residual fuel instead of saving the pop for a later pedal input.
+- R38 `e33fe08b` gated driven torque on actual engine braking, restored the existing cockpit high shelf and kept the original idle, free-roll and camera limits. No new fixed sample, music cue or bank. An extended test had checked for node disposal after only 120 ms inside a 160 ms grace period. The original case is intact. The new test verifies a zero gain target first and disposal separately.
+- R39 `51f8ad67` kept the recorded exhaust bang for the fallback path. The primary engine already produces residual combustion. The vent's amplitude and pitch follow the drop in pressure, with a softer compressor onset and a shorter rasp through the cut.
+- R40 `a6c362db` let the brighter impacts retreat as the throttle closed while the crank kept turning. Rolling air gained definition in both ears. A shared reset timestamp and envelope helper kept the entry under the size limit. The R40 audition preceded this code cleanup. Rerender correlations for both practice and the scripted high-rev test exceeded 0.99999999.
+
+### Bench evidence
+
+The simulated practice engagements occur at 7.183, 7.967, 8.917 and 10.267 s. The pedal closes at 10.600 s. Measure the dips using `tools/sound-cut-meter.py`. The quietest 20 ms segment near each engagement is compared with its local baseline. These are differences in the final stereo mix.
+
+| Practice mix | 1 → 2 dip (dB) | 2 → 3 | 3 → 4 | 4 → 5 | Engine minus road on coast (dB) | Tracked orders vs adjacent frequencies (dB) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| PR 230 | 8.06 | 4.69 | 4.38 | 6.37 | 0.50 | −0.45 |
+| R32 | 3.97 | 3.82 | 3.76 | 3.41 | 0.67 | −1.85 |
+| R38 | 4.12 | 3.27 | 2.51 | 2.69 | 2.32 | +3.71 |
+| R39 | 4.09 | 3.25 | 2.48 | 2.73 | 2.32 | +3.71 |
+| R40 | 3.69 | 3.48 | 2.68 | 2.38 | 1.23 | +3.57 |
+
+Coast measurements use 11.10–11.90 s. Branch levels are averages of 50 ms stereo dB windows upstream of the master. In the final mix, compare the summed power within 17 Hz of orders 2, 3.5 and 7.5 against the average power in identical windows shifted by ±0.25 order. Take the median dB ratio across 100 ms Hann windows every 10 ms. These bands target the mechanical layer added here. They cannot certify overall fidelity. The R40 tracked bands remained 5.12 dB above adjacent bands just after the lift, at 10.70–10.90 s.
+
+Across the three telemetry replays, the second order on lift reached −7.2, −7.8 and −8.5 dB relative to total power versus −7.3, −7.6 and −11.8 dB on the references. The game still shows less variation between cars. In particular it carries more of that order in Austria. The game's 4–12 kHz band on lift is 6.5–12.8 dB below those recordings. Microphone and compression differences are large. For instance, the Monaco recording is nearly mono. These microphones capture a different perspective from the driver’s ears. The upper-band discrepancy grew after reducing lift chatter, with a 2.75 dB reduction in the 7.5 order on the practice coast relative to R39.
+
+### Independent listening
+
+Eight separate blind AI critics evaluated 15 randomized pairs per round. Each heard the candidate against the PR 230 release on idle, launch, loaded shifts, lift and scripted high revs, plus one complete practice drive. They also heard the pull, lift and full drive against the prior revision, and three OpenF1 replays paired both with the prior revision and with private onboards. The release comparison is a fixed local PR 230 baseline. The published service advanced in parallel, including 003's radio initialization. These are offline mixes. A/B loudness matching was applied before playback, with a common peak limit for each pair. Some listeners used 24 kHz playback, others used short sections of the 48 kHz signals. Small differences can be lost. Scores for an identical control moved substantially between listeners.
+
+Scores below are realism / sense of place out of ten. The first two columns average the five short release trials. The full drive is separate to avoid double-counting it. The last column combines the six previous-revision trials, comparing the mean of the two scores per pair.
+
+| Round | Candidate | PR 230 | Hybrid replay | Actual onboards | Prior revision wins / ties / losses for candidate |
+| --- | --- | --- | --- | --- | --- |
+| 33 | 6.70 / 5.90 | 5.00 / 4.50 | 6.50 / 6.00 | 3.00 / 2.50 | 3 / 3 / 0 |
+| 34 | 8.40 / 7.40 | 5.60 / 4.60 | 8.33 / 8.00 | 3.67 / 2.67 | 0 / 6 / 0 |
+| 35 | 7.80 / 7.30 | 4.70 / 3.70 | 7.67 / 7.67 | 3.50 / 2.67 | 0 / 6 / 0 |
+| 36 | 7.60 / 7.00 | 5.00 / 4.20 | 7.33 / 7.17 | 3.83 / 3.50 | 0 / 6 / 0 |
+| 37 | 6.62 / 5.66 | 4.86 / 3.90 | 6.07 / 5.53 | 4.60 / 4.53 | 0 / 6 / 0 |
+| 38 | 7.46 / 6.74 | 6.10 / 5.14 | 7.17 / 6.77 | 3.93 / 2.77 | 0 / 6 / 0 |
+| 39 | 7.14 / 6.06 | 4.54 / 3.34 | 6.87 / 5.97 | 4.40 / 3.60 | 0 / 6 / 0 |
+| 40 | 7.22 / 6.56 | 5.22 / 4.78 | 6.73 / 6.07 | 3.17 / 2.83 | 0 / 3 / 3 |
+
+R40 scored 7.6 / 7.0 on shifts, 7.3 / 6.9 on lift, 7.8 / 7.2 on the full drive and 6.6 / 5.4 on idle in the release comparisons. The same listener gave R39 0.2 more points for place on the full drive, the lift and the Austria clip. They liked the granular roll left after lift. R40 tied the remaining three direct comparisons. R40 keeps the lower mechanical order and reduces the repetitive upper clatter. Its quietest and loudest cuts also differ by 1.31 dB, versus 0.56 dB at R32.
+
+Two further fresh critics compared nine excerpts each against the same starting version R32, including shorter braking windows. One preferred R38 twice, tied three pairs and favored R32 four times. They found R38's bright rattle too persistent on the telemetry lifts. After adjusting that layer, the other preferred R40 in eight pairs, tying idle. R40 averaged 7.56 / 6.89 against 6.67 / 5.67 for R32. Both the loaded shift and the practice lift scored 8 / 7 in that review. This is a change of listener as well as a change of mix. The two extra reviews cannot establish a direct R38-to-R40 improvement. All 138 pairs, including ties and losses, are retained in the listening pack. Maximum measured gap after PCM16 matching was below 0.00003 LU.
+
+Actual racing recordings got low marks for realism and place. For example the R40 listener gave the real Monaco excerpt 2.6 / 2.1. A broadcast microphone, wind filtering and recording compression have different cues from a driver's listening position. Treat these scores as preferences. No 10/10 result, driver sign-off or calibrated authenticity claim.
+
+### Verification and open findings
+
+- 598/598 checks passed in 21 suites before and after the reset cleanup. All nine hybrid clips decoded and switched in Chrome, including all 16 markers and the narrow viewport. The 19 scenes, seven credited recording pairs, twelve practice A/B pairs, two synchronized practice players and the grip player passed browser checks. Forty of forty radio cues were present (minimum correlation 0.596), 32/32 corner tests shifted toward the loaded side, 16/16 front cases were brighter than the matched rear. Physical recognition remains unverified.
+- Menu, countdown, time trial result, restart, race win, return and music-disabled states passed the browser sequence. The score checks exercised 17 states and 16 recorded transitions at both 44.1 and 48 kHz. These tests invoke audio state changes. Full live race and time-trial finishes remain unverified.
+- The optional banks were unchanged. Production entry on the audio branch measured 6,187,080 bytes raw and 2,401,953 gzip against the PR 230 baseline of 6,191,659 and 2,401,955. R40 before initialization cleanup exceeded the gzip baseline by 11 bytes. The final margin is two bytes in this build. Recheck after integration. Cold load time is unverified.
+- Last recorded sound timing was 0.110 ms median / 0.415 ms p99 against 0.100 / 0.300. It predates this mix. The user closed speed measurements. No new performance certification.
+- The stationary taps, sustained airflow and sense of surrounding structures remain weaker than the moving mechanical cues. The straight dry bench does not exercise scenery-dependent acoustics. Next, use varied physical laps with measured corner loads, surface changes and wall distances. Capture synchronized driver-ear and outside audio from the same car under partial and full lifts. Verify physical headset and speaker playback with a driver. Keep live session finishes, input-to-sound latency and endurance open.
