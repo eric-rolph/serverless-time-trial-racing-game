@@ -1,6 +1,6 @@
 // Personal and leaderboard references share the same 400 Hz input format.
 // Replay in a separate WASM instance, never in the player's live simulation.
-import { readLogSetup, setupBytes } from "./car-setup.js";
+import { flagsValid, isSetup3, readLogSetup, setupBytes } from "./car-setup.js";
 import { lapStore, packLog } from "./lap-store.js";
 import { GhostPath, ReplayTape } from "./replay.js";
 import { traceInWorker } from "./replay-job.js";
@@ -11,7 +11,6 @@ import { buildWorldColliders } from "./world-colliders.js";
 export const WEEKLY_TICKS = 180 * TICK_RATE;
 export const PRACTICE_TICKS = 300 * TICK_RATE;
 const RECORD_BYTES = 8;
-const FLAG_MASK = 0x1f; // the buttons the kernel knows, worker/src/protocol.ts
 const TRACK_LIMITS = 0x10;
 // v2 reference graphs encoded every gear as unavailable. Rebuild these
 // from the retained commands once, without replacing the saved lap.
@@ -21,6 +20,8 @@ async function trace(track, wet, ticks, lapTicks, limit, finalHash, review, worl
   if (!Number.isInteger(lapTicks) || lapTicks < 1 || lapTicks > limit ||
       ticks.byteLength !== RECORD_BYTES * lapTicks) throw new Error("Invalid lap length");
 
+  // Only a version 3 log has a setup with the fields of the wheel, and only it may carry live controls
+  const version = isSetup3(setup) ? 3 : 2;
   const sim = await Sim.instantiate(review?.module);
   sim.loadTrack(track, wet);
   if (setup) sim.setSetup(setup);
@@ -38,7 +39,7 @@ async function trace(track, wet, ticks, lapTicks, limit, finalHash, review, worl
   for (let i = 0; i < lapTicks; i++) {
     const o = RECORD_BYTES * i;
     const flags = ticks.getUint16(o + 6, true);
-    if (flags & ~FLAG_MASK) throw new Error("Invalid replay controls");
+    if (!flagsValid(flags, version)) throw new Error("Invalid replay controls");
     const status = sim.step(ticks.getInt16(o, true), ticks.getUint16(o + 2, true),
       ticks.getUint16(o + 4, true), flags);
     if (status & (STATUS.ERROR | STATUS.LAP_INVALID)) throw new Error("Invalid replay lap");

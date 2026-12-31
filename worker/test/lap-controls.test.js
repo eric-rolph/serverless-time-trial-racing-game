@@ -3,7 +3,7 @@
 // the driver changed settings from the wheel.
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
-import { CONTROL, STOCK3, controlFlag, flagsValid, readSetup3, validSetup3, writeSetup3 } from "../public/js/car-setup.js";
+import { CONTROL, STOCK3, controlFlag, flagsValid, readSetup3, setupUsesControls, validSetup3, writeSetup3 } from "../public/js/car-setup.js";
 import { guideLap } from "../public/js/guide-lap.js";
 import { buildLapLog } from "../public/js/lap.js";
 import { PaceBook } from "../public/js/pace.js";
@@ -77,6 +77,13 @@ describe("LAPLOG 3", () => {
 });
 
 describe("live controls in the kernel and the referee", () => {
+  it("counts the driver's settings as controls, and not wing, balance, gearing or tyre pressures", () => {
+    for (const key of ["wing", "bias", "gearing", "pressureFront", "pressureRear"]) expect(setupUsesControls({ ...STOCK3, [key]: 1 })).toBe(false);
+    for (const key of ["migration", "diffEntry", "diffMid", "diffExit", "recovery", "deploy"]) expect(setupUsesControls({ ...STOCK3, [key]: 1 })).toBe(true);
+    // Pressures belong to the tyre's feature: a lap with them stands on a circuit without live controls.
+    expect(parseLapLog(tiny({ ...STOCK3, pressureFront: 1 }))).toMatchObject({ version: 3, usesControls: false });
+  });
+
   it("steps a control once per command and reports where it stands", async () => {
     const sim = await Sim.instantiate(module);
     sim.loadTrack(withControls);
@@ -120,6 +127,11 @@ describe("live controls in the kernel and the referee", () => {
     const worked = buildLapLog(withControls, ticks, sim.stateHash(), sim.lapTimeTicks(), setup);
     const parsed = parseLapLog(worked);
     expect(replayLap(module, withControls, parsed, worked)).toMatchObject({ ok: true, lapTicks: guided.claimedLapTicks });
+
+    // It can be kept as a ghost and looked at again.
+    const buffer = withControls.buffer.slice(withControls.byteOffset, withControls.byteOffset + withControls.byteLength);
+    const ghost = await new PaceBook("", buffer).replay(worked, fnv1a64(withControls), { module, background: true, tape: false });
+    expect(ghost).toMatchObject({ lapTicks: guided.claimedLapTicks, finalHash: parsed.finalStateHash });
 
     // One setup byte changed after the fact: not the lap that was driven.
     const forged = worked.slice();

@@ -2925,7 +2925,7 @@ void vehicle_update( b3WorldId world, Vehicle* v, const Road* road, float steer,
 					// is plain asphalt inside the limit, as on version 2.
 					if ( v->in_pit_lane )
 					{
-						surface_plain( &c->surface );
+						surface_pit( chassis_speed, v->wetness, &c->surface );
 					}
 					else
 					{

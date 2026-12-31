@@ -591,7 +591,21 @@ static void test_contact( void )
 	}
 	surface_plain( &c );
 	CHECK( c.mu == 1.0f && c.softness == 1.0f && c.limit < 0.0f && surface_drag( &c, 0, 5000.0f, 50.0f, 0.0f, 0.0f ) == 0.0f,
-		   "the pit lane: plain asphalt inside the limit, no drag from the ground" );
+		   "plain asphalt: inside the limit, no drag from the ground" );
+	{
+		// The pit lane: dry it is plain asphalt to the last bit, wet it loses
+		// what open asphalt beside the driven line loses.
+		SurfaceContact pit;
+		surface_plain( &c );
+		surface_pit( 22.0f, 0.0f, &pit );
+		CHECK( memcmp( &pit, &c, sizeof( c ) ) == 0, "a dry pit lane is plain asphalt" );
+		surface_pit( 22.0f, 1.0f, &pit );
+		float wet = pit.mu;
+		CHECK( fabsf( wet - ( 1.0f - 0.15f - 0.12f * 0.16f ) ) < 1e-5f && pit.water > 0.16f && pit.limit < 0.0f,
+			   "a wet pit lane holds 0.83 at 80 km/h and stays inside the limit" );
+		surface_pit( 22.0f, 0.5f, &pit );
+		CHECK( pit.mu > wet && pit.mu < 1.0f, "a damp pit lane lies between" );
+	}
 	surface_free( &road );
 #undef AT
 }
