@@ -4036,11 +4036,11 @@ export class AIRaceManager {
         const dec = (isPlayer ? 0.55 : 0.72) * brakeAccel(oV, this.wet) * (1.06 - 0.22 * env.caution);
         // Closer than that already: hold the gap, behind the player open it again
         const vSafe = ds > room ? Math.sqrt(oV * oV + 2 * dec * (ds - room)) : isPlayer ? Math.max(0, oV - (room - ds) * 1.4) : oV;
-        // Behind something that will not move: creep round it. At a speed of nothing no wheel steers, and he
+        // Almost stopped behind something that will not move: creep round it. At a speed of nothing no wheel steers, and he
         // would stand there for the rest of the race
-        const creep = !stands ? 0 : absDLat > 1.6 ? 2.5 : clamp(0.8 * (ds - 5.4), 0, 3.5);
+        const creep = !stands || c.v > 4 ? 0 : absDLat > 1.6 ? 2.5 : clamp(0.8 * (ds - 5.4), 0, 3.5);
         obs.speedCap = Math.min(obs.speedCap, Math.max(creep, inLane ? vSafe : vSafe + 1.4));
-        if (absDLat < (stands ? 1.6 : 2.05)) {
+        if (absDLat < (stands && c.v <= 4 ? 1.6 : 2.05)) {
           const close = 5.2, lift = 1.5;
           if (ds < close) obs.speedCap = Math.min(obs.speedCap, Math.max(0, oV - lift));
           else if (this.wet && ds < close + 0.5 * lift * CONTROL_SEC && oi >= 0 && !stuck &&
