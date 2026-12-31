@@ -462,7 +462,7 @@ vec3 atmoLamps(vec3 wp) {
   // Under the race lamps their white is all the eye and the camera see: the other colours show where those are aimed away
   vec4 lamps = atmoLampTexel(wp);
   float race = lamps.r * 8.0;
-  vec3 white = mix(vec3(0.985, 0.985, 0.975), vec3(${STAND_GLOW.map((v) => v.toFixed(2)).join(", ")}), smoothstep(-0.05, -0.6, lamps.a));
+  vec3 white = mix(vec3(0.985, 0.985, 0.975), vec3(${STAND_GLOW.map((v) => v.toFixed(2)).join(", ")}), 1.0 - smoothstep(-0.6, -0.05, lamps.a));
   return (white * (race * (1.0 + ${LAMP_NIGHT.toFixed(2)} * uNightDarken)) + glow * (1.0 - smoothstep(0.4, 2.4, race))) * (uNightLampStrength * ${clampScale(circuitLightScale)});
 }
 ` : ""}float atmoCloudVis(vec3 wp, float strength) {
@@ -2532,7 +2532,7 @@ export class Lighting {
           float thin = max(.006, 1.4 * fwidth(vUV.x));
           float star = ray(turned, thin) + ray(turned.yx, thin) + .35 * (ray(cross, thin) + ray(cross.yx, thin));
           star *= .3 * vShine.w * (1. - .75 * moist) * (1. - smoothstep(.55, 1., length(vUV)));
-          star *= 1. - (1. - 1. / vShine.z) * smoothstep(-.08, -.45, vUV.y);
+          star *= 1. - (1. - 1. / vShine.z) * (1. - smoothstep(-.45, -.08, vUV.y));
           gl_FragColor = vec4(vLamp * strength * (air + core + star),1.);
           #include <tonemapping_fragment>
           #include <colorspace_fragment>
