@@ -7893,6 +7893,14 @@ export class CrowdLife {
     if (a.stand < 0) a.y = this._floor(a, a.x, a.z);
   }
 
+  // A racing car is the background of a selfie. Give the spectator
+  // time to lower the phone and check the result before looking up.
+  // Explicit incident targets and reactions always take precedence.
+  _checkingPhone(a) {
+    return a.gazeCar && !a.react && a.propR >= 0 &&
+      (a.act === A_SELFIE || a.act === A_PHONE_LOW && a.actT < 1.2) && this._vigs[a.vig]?.type === V_PHONES;
+  }
+
   _face(a, dt) {
     if (a.aside && a.panicStage && a.panicStage <= 5 && a.startle < .14 && !a.moving) {
       a.yaw = wrapPi(a.yaw + wrapPi(a.asideYaw - a.yaw) * (1 - Math.exp(-16 * dt)));
@@ -7900,7 +7908,7 @@ export class CrowdLife {
     }
     let want = a.yaw;
     const shooting = a.camera && !a.moving && !a.panicStage && !a.dodge && !a.taken && a.vig >= 0;
-    const watching = a.gazeT > 0 && a.gazeWait <= 0 && !a.moving && !a.dodge && !a.panicStage;
+    const watching = a.gazeT > 0 && a.gazeWait <= 0 && !a.moving && !a.dodge && !a.panicStage && !this._checkingPhone(a);
     if (shooting) want = this._vigs[a.vig].yaw;
     else if (watching && !a.gazeCar && !a.own && a.act !== A_SIT && a.react !== A_TURN_AWAY && !isRescueRole(a.role)) {
       const rel = wrapPi(Math.atan2(a.gazeX - a.x, a.gazeZ - a.z) - a.yaw);
@@ -8086,6 +8094,8 @@ export class CrowdLife {
     const jump = standing && act === A_JUMP;
     const thrust = jump || a.hop >= 0 ? celebrate(a, dt, jump) : 0;
     if (jump && a.hop < 0) act = A_CHEER;
+    const phone = (act === A_PHONE || act === A_SELFIE || act === A_PHONE_LOW) && a.propR >= 0 &&
+      !a.panicStage && !a.dodge && !a.taken && this._vigs[a.vig]?.type === V_PHONES;
     const folded = standing && act === A_IDLE && s < .25 && !this._vigs[a.vig]?.response;
     if (folded) act = A_ARMS_CROSSED;
     const gesture = standing && (act === A_IDLE || act === A_CLAP || act === A_WAVE ||
@@ -8165,10 +8175,14 @@ export class CrowdLife {
         break;
       case A_PHONE_LOW:
         tg[RR] = 0.55; tg[RE] = 1.45; tg[RT] = 0.4; tg[HP] = 0.55; tg[LR] = 0.3; tg[LE] = 1.2; tg[LT] = 0.4;
+        if (phone) { tg[HY] = -.23; tg[HP] = .79; }
         osc[RT] = 0.04 * Math.sin(t * 6);
         break;
       case A_SELFIE:
-        tg[RR] = 2.25; tg[RA] = 0.35; tg[RE] = 0.25; tg[HP] = -0.28; tg[HY] = 0.25; tg[LR] = 0.4; tg[LA] = 0.4; tg[LE] = 0.9;
+        // Reach above eye height with a soft elbow. The camera is on
+        // the actor's right (-X), so the head must turn to the right too.
+        tg[RR] = 2.11; tg[RA] = .04; tg[RE] = .32; tg[RT] = .48;
+        tg[HP] = -.265; tg[HY] = -.34; tg[LR] = .4; tg[LA] = .4; tg[LE] = .9;
         osc[SR] = 0.05 * Math.sin(t * 1.3);
         break;
       case A_PHOTO:
@@ -8849,7 +8863,8 @@ export class CrowdLife {
     }
     const crew = isCrew(a.role);
     const assigned = crew && a.cast && a.lookMode === L_POINT && !a.dodge && !a.panicStage;
-    const gaze = a.gazeT > 0 && !(a.gazeWait > 0) && !a.panicStage && !a.dodge && !assigned && !a.sale?.ready;
+    const gaze = a.gazeT > 0 && !(a.gazeWait > 0) && !a.panicStage && !a.dodge && !assigned && !a.sale?.ready &&
+      !this._checkingPhone(a);
     const hasLook = act !== A_TURN_AWAY && act !== A_HUDDLE && act !== A_LIE && act !== A_LEAP
       && ((gaze && this._gazeAt(a, this._v3)) || this._lookTarget(a, this._v3) || (a.lookMode === L_NONE && (act === A_IDLE || folded) && !a.cast && this._idleCarLook(a)));
     // The angular lead below vanishes when the head settles. Give the eye
@@ -8885,7 +8900,7 @@ export class CrowdLife {
         const span = 2.3 + 2.1 * (s * 3.7 % 1), q = Math.sin(Math.floor(t / span + s * 7) * 127.1 + s * 311.7) * 43758.5453, h = q - Math.floor(q);
         if (h > 0.45) { tg[HY] = clamp(tg[HY] + (h - 0.725) * 2.2, -1.15, 1.15); tg[HP] += ((h * 57 % 1) - 0.6) * 0.22; if (!own) tg[SY] += (h - 0.725) * 0.35; }
       }
-    } else if (!own && act !== A_LIE) {
+    } else if (!own && act !== A_LIE && !phone) {
       osc[HY] += 0.18 * Math.sin(t * 0.23 + s * 11) + 0.08 * Math.sin(t * 0.61 + s * 3);
       osc[HP] += 0.05 * Math.sin(t * 0.47 + s * 5);
     }
@@ -8895,6 +8910,16 @@ export class CrowdLife {
       // The guard changes from leaning to standing during the turn.
       // Carry the last shoulder and head sway through the pose springs.
       for (let c = SY; c <= HY; c++) { tg[c] += osc[c]; osc[c] = 0; }
+    }
+    if (phone) {
+      // Ease the sway and the small adjustments of the wrist with the
+      // arm so neither appears or disappears in the first frame.
+      for (let c = SB; c <= RE; c++) {
+        tg[c] += osc[c];
+        osc[c] = 0;
+      }
+      tg[RT] += osc[RT];
+      osc[RT] = 0;
     }
     if (camera) {
       // Scanning resumes as the lens comes down. An oscillator added
@@ -8982,7 +9007,18 @@ export class CrowdLife {
       const lead = clamp(G.w, -3, 3) * (a.routeD > 0 && a.moving && !hasLook ? .30 : 1);
       tg[SY] += 0.11 * lead;
       // Stabilise the head as the shoulders turn under it.
-      tg[HY] += (a.tracking ? -0.11 : hasLook ? 0.05 : 0.17) * lead;
+      if (phone && hasLook && act === A_PHONE) tg[HY] -= .11 * lead;
+      else if (!phone || hasLook) tg[HY] += (a.tracking ? -0.11 : hasLook ? 0.05 : 0.17) * lead;
+    }
+
+    if (phone && act === A_PHONE && hasLook && a.lookMode === L_CAR) {
+      // Bring the screen across with the pan. The right elbow opens
+      // out to the right and folds in across the chest to the left.
+      // These angles fit the 28 and 29 cm links with a bent elbow.
+      const pan = clamp(tg[HY], -.65, .47);
+      tg[RA] = -.036 - .59 * pan;
+      tg[RT] = .65 + pan * (.75 - .46 * pan);
+      tg[RR] += .05 + .32 * pan + clamp(.1 - tg[HP], -.15, .15);
     }
 
     if (a.sale?.ready) {
@@ -9012,7 +9048,7 @@ export class CrowdLife {
     a.feetLow += (a.feetWant - a.feetLow) * k;
     // Hands that rest on something, and limbs somebody else has laid out, come to it straight
     const loose = !a.exact && !a.brace && !a.taken && !a.set && rate < 100 && dt < 0.12;
-    const chain = gesture ? CHAIN_SPECTATOR : !isCrew(a.role) ? CHAIN : a.own || a.time - a.worked < 1.5 ? CHAIN_WORK : CHAIN_CREW;
+    const chain = gesture || phone ? CHAIN_SPECTATOR : !isCrew(a.role) ? CHAIN : a.own || a.time - a.worked < 1.5 ? CHAIN_WORK : CHAIN_CREW;
     // The new gesture can begin anywhere on its cycle. Inherit the
     // outgoing motion, then bring in the pulse of the new gesture.
     // A prop grip, a rescue cue or a hazard owns its original timing.
@@ -9151,7 +9187,7 @@ export class CrowdLife {
         // Reserve the full fingers of the detailed rig under the pane.
         // The clapping arms already have a compact contact pose.
         const hand = free && close ? .105 * (1 - Math.max(meeting, a.gestureWrist)) : 0;
-        this._foldIn(a, fin, (back + .1) / a.scale - hand, -sn * st.fx - cs * st.fz, sn * st.fz - cs * st.fx, dt, free && close && a.hop >= 0 && a.spring > 0);
+        this._foldIn(a, fin, (back + .1) / a.scale - hand, -sn * st.fx - cs * st.fz, sn * st.fz - cs * st.fx, dt, free && close && a.hop >= 0 && a.spring > 0, phone);
       }
     }
     if (gap > 0) closeClap(fin, gap, meeting);
@@ -9340,7 +9376,7 @@ export class CrowdLife {
   }
 
   /** Right behind the glass of the front rail: elbows back and no deep bow, so nothing reaches through the pane. */
-  _foldIn(a, fin, room, square, side, dt, lifted = false) {
+  _foldIn(a, fin, room, square, side, dt, lifted = false, phone = false) {
     const near = smooth01((.68 - room) / .18), tuck = smooth01((Math.abs(side) - .48) * 2.4) * near;
     if (tuck) {
       // In a turn the outside shoulder can still lead into the rail
@@ -9353,7 +9389,10 @@ export class CrowdLife {
     if (square < .06) return;
     const lean = Math.asin(clamp(((room - .02) / square - .11) / NECK, 0, 1));
     if (fin[SB] > lean) fin[SB] = lean;
-    fin[SY] *= 1 - .65 * smooth01(square * 4);
+    // A selfie makes a full half-turn beside the pane. Ease the
+    // shoulder constraint in from zero at its side-on cutoff.
+    const start = phone ? .06 : 0;
+    fin[SY] *= 1 - .65 * smooth01((square - start) * 4);
     const out = SH_Y * Math.sin(fin[SB]) * square, hand = FARM + .055;
     // With an open waving hand the fingers lead the wrist across the
     // top edge. Start folding sooner while the elbow is still rising.
@@ -9368,7 +9407,7 @@ export class CrowdLife {
       if (margin >= UARM + hand || raise <= -.9 || forearm >= Math.PI || raise >= 2.15) continue;
       // Flex on the inside, then open up over the rail. Solve the horizontal
       // reach of both links directly so a lowering hand retraces the arc.
-      const arc = smooth01((raise + .08) / 1.6) * near * smooth01((UARM + hand - margin) / .18);
+      const arc = smooth01((raise + .08) / 1.6) * near * smooth01((UARM + hand - margin) / (phone ? .36 : .18));
       const bend = mix(forearm, Math.PI, arc);
       let upper = Math.min(raise, Math.asin(clamp((margin - hand * Math.sin(bend)) / UARM, -.65, 1)));
       const elbow = Math.min(2.35, bend - upper);

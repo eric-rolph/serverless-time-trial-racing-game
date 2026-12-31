@@ -1,0 +1,124 @@
+import { describe, expect, it } from "vitest";
+import * as THREE from "../public/vendor/three.module.js";
+import { CrowdLife, CROWD_LIFE_LIMITS } from "../public/js/crowd-life.js";
+
+const { PHONE, PHONE_LOW } = CROWD_LIFE_LIMITS.acts;
+const SELFIE = 6; // Internal to this vignette.
+
+function phones(hz, speed, rail = false) {
+  const layout = { sampleGroundHeight: () => 0, worldColliders: [] };
+  const userData = { layout, sampleGroundHeight: layout.sampleGroundHeight };
+  if (rail) userData.crowdStands = [{ base: [0, -.49, .36], right: [1, 0, 0], fwdOut: [0, 0, -1],
+    L: 28, tiers: 4, stepD: 1.06, stepH: .49, emptySeats: [{ frontX: 0, frontHalf: 3.5 }] }];
+  else userData.raceDaySites = { fanZones: [{ pos: [0, 0, 0], right: [1, 0, 0], fwdOut: [0, 0, -1] }] };
+  const cl = new CrowdLife({ scene: new THREE.Scene(), ambience: { userData }, layout, THREE, effects: {}, seed: rail ? 921 : 137 });
+  cl.externalRescue = true;
+  cl._dirTimer = cl._pitCd = 1e8;
+  cl._figWait = 1e6;
+  const ctx = { carPos: new THREE.Vector3(), carSpeed: Math.abs(speed), camPos: new THREE.Vector3(0, 3, -6), camFwd: new THREE.Vector3(0, 0, 1) };
+  expect(cl.triggerVignette("phones", { x: 0, y: 0, z: 0 })).toBe(true);
+  const v = cl._vigs.find(v => v.active);
+  if (rail) v.f[1] = 0; // Ensure the person against the glass takes a selfie.
+  else expect(v.f[1]).toBe(1);
+  function step(i) {
+    ctx.carPos.set(v.x + speed * (i / hz - 4.5), 0, v.z + 16);
+    cl.update(1 / hz, ctx);
+  }
+  return { cl, ctx, step, film: cl._actors[v.a[0]], selfie: cl._actors[v.a[v.f[1]]] };
+}
+
+// Read the drawn handset and the nominal eye centre in the final head
+// frame. Negative Z is the blue screen and positive Z faces the scene.
+function sample(cl, a) {
+  const prop = cl._props[a.propR], f = a.fr;
+  const m = new THREE.Matrix4().fromArray(cl._propArr[prop.kind], prop.idx * 16);
+  const p = new THREE.Vector3().setFromMatrixPosition(m);
+  const axis = i => f[i + 9] + .20 * f[i + 3] + .095 * f[i + 6];
+  const eye = new THREE.Vector3(axis(36), axis(37), axis(38));
+  const face = new THREE.Vector3().fromArray(f, 42).normalize();
+  const aim = new THREE.Vector3(0, 0, 1).transformDirection(m);
+  const sight = p.clone().sub(eye);
+  return { p, aim, m, face, sight, miss: Math.max(sight.angleTo(aim), sight.angleTo(face)) };
+}
+
+describe("Spectators taking photos and filming a pass", () => {
+  it.each([[24, 35], [60, 35], [120, -48]])("frames both shots and lowers them at %i Hz", (hz, speed) => {
+    const { cl, ctx, step, film, selfie } = phones(hz, speed);
+    let last, yaw, turns = 0, travel = 0, framing = 0, screen = 0, aim = 0;
+    let held = 0, filming = 0, visible = 0, lowered = 0;
+    for (let i = 0; i < 9 * hz; i++) {
+      const t = i / hz;
+      step(i);
+      const s = sample(cl, selfie);
+      if (t > 1) {
+        turns = Math.max(turns, Math.abs(Math.atan2(Math.sin(selfie.yaw - yaw), Math.cos(selfie.yaw - yaw))) * hz);
+        travel = Math.max(travel, last.distanceTo(s.p) * hz / selfie.scale);
+      }
+      if (selfie.act === SELFIE && selfie.actT > .6) {
+        held++;
+        framing = Math.max(framing, s.miss);
+        if (s.sight.y > 0 && selfie.gazeCar && selfie.gazeT > 0) visible++;
+      }
+      if ((film.react || film.act) === PHONE && t > 3.85 && t < 4.8) {
+        const shot = sample(cl, film);
+        const target = ctx.carPos.clone().sub(shot.p);
+        target.y += .6;
+        filming++;
+        screen = Math.max(screen, shot.miss);
+        aim = Math.max(aim, shot.aim.angleTo(target));
+      }
+      if (t > 8.5 && selfie.act === PHONE_LOW && s.sight.y < -.2 * selfie.scale && s.miss < .30) lowered++;
+      last = s.p;
+      yaw = selfie.yaw;
+    }
+    cl.dispose();
+    expect(held).toBeGreaterThan(hz);
+    expect(visible).toBeGreaterThan(hz / 2);
+    expect(filming).toBeGreaterThan(.6 * hz);
+    expect(framing).toBeLessThan(.20);
+    expect(screen).toBeLessThan(.24);
+    expect(aim).toBeLessThan(.31);
+    expect(turns).toBeLessThan(3.1);
+    expect(travel).toBeLessThan(4.1);
+    expect(lowered).toBeGreaterThan(.4 * hz);
+  });
+
+  it("turns beside the front pane without snapping the phone through it", () => {
+    const { cl, step, selfie } = phones(120, -48, true);
+    const prop = cl._props[selfie.propR], points = cl._propMesh[prop.kind].geometry.attributes.position;
+    const corner = new THREE.Vector3();
+    let last, peak = 0, clearance = Infinity, held = 0;
+    for (let i = 0; i < 9 * 120; i++) {
+      step(i);
+      const { p, m } = sample(cl, selfie);
+      if (selfie.act === SELFIE) held++;
+      if (i > 120) peak = Math.max(peak, 120 * last.distanceTo(p) / selfie.scale);
+      for (let j = 0; j < points.count; j++) {
+        corner.fromBufferAttribute(points, j).applyMatrix4(m);
+        if (corner.y - selfie.y < 1.07) clearance = Math.min(clearance, .5 - corner.z);
+      }
+      last = p;
+    }
+    expect(selfie.stand).toBe(0);
+    cl.dispose();
+    expect(held).toBeGreaterThan(120);
+    expect(peak).toBeLessThan(4.1);
+    expect(clearance).toBeGreaterThan(0);
+    expect(clearance).toBeLessThan(.5);
+  });
+
+  it("still turns away from the screen for a scheduled incident", () => {
+    const { cl, step, selfie: a } = phones(60, 35);
+    for (let i = 0; i < 300; i++) step(i);
+    expect(a.act).toBe(SELFIE);
+    const angle = a.yaw + .92;
+    a.gazeCar = null; a.gazeT = 1; a.gazeWait = 0;
+    a.gazeX = a.x + 16 * Math.sin(angle);
+    a.gazeY = 1.5;
+    a.gazeZ = a.z + 16 * Math.cos(angle);
+    for (let i = 300; i < 336; i++) step(i);
+    const { face } = sample(cl, a);
+    cl.dispose();
+    expect(face.angleTo(new THREE.Vector3(Math.sin(angle), 0, Math.cos(angle)))).toBeLessThan(.2);
+  });
+});
