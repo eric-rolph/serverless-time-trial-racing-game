@@ -267,7 +267,10 @@ export class PitCrew {
       // than half a metre from the rear jack's waiting position.
       const runningLong = pacing && car.z > -.45 && car.v >= 3;
       const shifted = brakingInBox && car.v < 8 && Math.abs(predicted - (this.bz - REAR[1])) > .5;
-      if (staging && (runningLong || shifted)) prep.rush = true;
+      // A first partial braking tick can predict an overshoot.
+      // Confirm it on the next sample before abandoning a short step.
+      if (staging && (runningLong || (shifted && prep.shifted))) prep.rush = true;
+      prep.shifted = shifted;
       const tail = staging && car.near && (brakingInBox || car.v < 1.35) && car.v < 4.2 &&
         car.z - this.bz > (car.v < 1.35 ? 2.02 : 1.58);
       // Walk half a second ahead of a crawling car. Once the driver
@@ -564,6 +567,11 @@ export class PitCrew {
 
   /** Behind the handle, with it in front of the thighs. */
   _man(b, f, dx, dz, press, haste, far = 0.37, aside = 0) {
+    // Leave enough space between glove and shoulder to bend the
+    // elbow as the handle drops. Ease back in once it is down.
+    if (this.reentry && this.mode === "serve") {
+      far += .075 * smooth(this.serve / .16) * (1 - smooth((this.serve - .33) / .21));
+    }
     put(f, 0, 0.985, -0.686, _g); b.haste = haste; b.place(_g[0] - dx * far + dz * aside, _g[2] - dz * far - dx * aside, Math.atan2(dx, dz) - aside * 1.25, press > 0.7 ? PRESS : PUSH);
     this._tool(b, 0, f, "jack", 0.155, 0.985 + 0.022, -0.686, 0, -1, 0.1, 0, -0.1, 1); this._tool(b, 1, f, "jack", -0.155, 0.985 + 0.022, -0.686, 0, -1, 0.1, 0, -0.1, 1);
   }

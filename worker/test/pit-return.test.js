@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import { gunzipSync } from "node:zlib";
 import { PitStops } from "../public/js/pit-stops.js";
 import { PitCrew } from "../public/js/pit-crew.js";
-import { JACK, standingFrames, unfold } from "../public/js/pit-figures.js";
+import { BONE, JACK, standingFrames, unfold } from "../public/js/pit-figures.js";
 
 // Evaluate the weighted shoe vertices in world space. A requested foot
 // position can be on the ground even when the leg cannot reach it.
@@ -76,6 +76,20 @@ function departed(side, hz, firstWing) {
   return { crew, car, dt, service };
 }
 
+// Compare the solved palm centre to the steel tube. The IK reach
+// diagnostic alone cannot detect a wrist that got too close to the shoulder.
+function barGrip(crew, i, k) {
+  const s = k ? -1 : 1, j = crew.jack[i], f = crew.people[12 + i].f;
+  const w = 12 * (BONE.ARM + k * BONE.SIDE + 4);
+  let squared = 0;
+  for (let a = 0; a < 3; a++) {
+    const grip = j[9 + a] + .155 * s * j[a] + 1.007 * j[3 + a] - .686 * j[6 + a];
+    const palm = f[w + 9 + a] - .078 * f[w + 3 + a] - .030 * s * f[w + a];
+    squared += (palm - grip) ** 2;
+  }
+  return Math.sqrt(squared);
+}
+
 function secondVisit(side, hz, firstWing, nextWing, speedIn = 22.2, checkStride = false) {
   const { crew, car, dt, service } = departed(side, hz, firstWing);
   const front = crew.people[12], rear = crew.people[13];
@@ -88,6 +102,7 @@ function secondVisit(side, hz, firstWing, nextWing, speedIn = 22.2, checkStride 
     rearSpeed = Math.max(rearSpeed, dist(p[3], last[3]) * hz);
     speed = Math.max(speed, dist(p[2], last[2]) * hz, dist(p[3], last[3]) * hz);
     for (const b of [front, rear]) for (const hand of b.hands) grip = Math.max(grip, hand.miss);
+    for (let i = 0; i < 2; i++) grip = Math.max(grip, barGrip(crew, i, 0), barGrip(crew, i, 1));
     if (crew.wing.on && crew.wing.w > 0.05 && crew.wing.w < 0.95 && car.serving) changes++;
     if (car.coming && crew.people[14].hands[side > 0 ? 0 : 1].key !== "halt") hidden++;
     if (!car.serving && crew.corners.some(q => q.fire)) early++;
@@ -188,7 +203,7 @@ function approach(side, hz, firstWing, wing, speed, stop, offset = 0, entry = 25
       const b = crew.people[12 + i], f = handle(crew.jack[i]);
       fast = Math.max(fast, dist(last[i], f) * hz);
       last[i] = f;
-      missed = Math.max(missed, b.hands[0].miss, b.hands[1].miss);
+      missed = Math.max(missed, b.hands[0].miss, b.hands[1].miss, barGrip(crew, i, 0), barGrip(crew, i, 1));
       if (!car.serving && car.z > -6 && car.z < 9) {
         hits += tyreHits(jackPoints, [...crew.jack[i], ...crew.pads[i]], car);
       }
