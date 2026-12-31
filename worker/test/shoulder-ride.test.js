@@ -9,6 +9,7 @@ function family(seed) {
   const cl = new CrowdLife({ scene: new THREE.Scene(), ambience: { userData }, layout, THREE, seed, effects: {} });
   cl.externalRescue = true;
   cl._dirTimer = cl._pitCd = cl._figWait = 1e6;
+  const pool = new Set(cl._actors.flatMap(a => Object.values(a).filter(x => x && typeof x === "object")));
   expect(cl.triggerVignette("shoulders", new THREE.Vector3())).toBe(true);
   const kid = cl._actors.find(a => a.active && a.attachTo >= 0);
   const parent = cl._actors[kid.attachTo];
@@ -18,7 +19,7 @@ function family(seed) {
     ctx.carPos.x = parent.x + (frame / hz - 4) * ctx.carSpeed;
     cl.update(1 / hz, ctx);
   }
-  return { cl, parent, kid, step };
+  return { cl, parent, kid, step, pool };
 }
 
 const origin = (a, frame) => new THREE.Vector3().fromArray(a.fr, frame + 9);
@@ -115,6 +116,21 @@ describe("Shoulder rides at the circuit", () => {
     expect(kid.lift).toBe(0);
     expect(hip.y).toBeLessThan(.7);
     expect(Math.hypot(kid.x - parent.x, kid.z - parent.z)).toBeLessThan(1.5);
+    cl.dispose();
+  });
+
+  it("uses the same pooled records at the seat, on the way down and after landing", () => {
+    const { cl, parent, kid, step, pool } = family(137);
+    for (let frame = 0; frame < 120; frame++) step(frame, 60);
+    expect(parent.ride).toBeTruthy();
+    expect(pool.has(parent.ride)).toBe(true);
+    cl.notify("crash", { pos: new THREE.Vector3(parent.x + 6, parent.y, parent.z), severity: .9, nearStand: true });
+    step(120, 60);
+    expect(kid.setDown).toBeTruthy();
+    expect(pool.has(kid.setDown)).toBe(true);
+    expect(parent.ride).toBeNull();
+    for (let frame = 121; frame < 156; frame++) step(frame, 60);
+    expect(kid.setDown).toBeNull();
     cl.dispose();
   });
 });
