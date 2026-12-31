@@ -598,7 +598,7 @@ class Actor {
     // A slot can carry a rider or be lowered, never both. The child keeps
     // its own landing record even if the parent's slot has been reassigned.
     this.ridePose = i < MAX_CROWD ? { x: 0, y: 0, z: 0, pitch: 0, roll: 0, lift: 0, bx: 0, bz: 0,
-      back: 0, raise: 0, spread: 0, twist: 0, bend: 0 } : null;
+      back: 0, raise: 0, spread: 0, twist: 0, bend: 0, release: -1 } : null;
     this.stand = -1;
     this.anchor = null;
     this.lift = 0; // height above the ground while dropping off someone's shoulders
@@ -3606,6 +3606,7 @@ export class CrowdLife {
     a.routeD = a.turnAhead = a.vergeTurn = 0;
     a.leaving = false; a.leaveT = 0; a.leaveWait = 0; a.exiting = false;
     a.attachTo = -1; a.ride = null; a.setDown = null;
+    if (a.ridePose) a.ridePose.release = -1;
     a.stand = v ? v.stand : -1; // anyone cast into a stand scene stands on its tiers
     a.railSlot = -1; a.railWait = 0;
     a.inPit = !!v && (v.type === V_PIT || v.type === V_PIT_CHEER || v.type === V_PIT_HIGHFIVE);
@@ -4613,6 +4614,11 @@ export class CrowdLife {
       down.x = f[F_PELV + 9]; down.y = f[F_PELV + 10]; down.z = f[F_PELV + 11];
       down.pitch = h.fin[SB]; down.roll = h.fin[SR]; down.lift = a.lift;
       down.bx = Math.sin(h.yaw); down.bz = Math.cos(h.yaw);
+      // Carry the same clock through the release, even when these slots
+      // are drawn in reverse order or one skips a distant frame.
+      down.release = a.time;
+      h.ride.release = h.time;
+      h.ride.lift = down.lift;
     }
     a.x = h.x + Math.cos(h.yaw) * 0.45;
     a.z = h.z - Math.sin(h.yaw) * 0.45;
@@ -5454,21 +5460,69 @@ export class CrowdLife {
     k[LR] = k[RR] = .39; k[LA] = k[RA] = .36; k[LE] = k[RE] = .66; k[LT] = k[RT] = .07;
   }
 
+  _guideRider(a, tg, u) {
+    // Set targets before the joint springs and speed limits. Release
+    // the far shin first. Sweep the near forearm under the other leg,
+    // then fold it clear of the child's head on the way into cover.
+    const settle = smooth01((u - .77) / .31);
+    if (a.role === R_PARENT) {
+      const fold = smooth01((u + .10) / .36);
+      tg[HL] *= fold; tg[HR] *= fold; tg[KL] *= fold; tg[KR] *= fold;
+      tg[SY] = mix(.24, tg[SY], settle);
+      tg[SB] = mix(.23, tg[SB], settle);
+      tg[SR] = mix(.04, tg[SR], settle);
+      tg[HY] = mix(.52, tg[HY], settle);
+      tg[HP] = mix(.44, tg[HP], settle);
+      const guide = smooth01((u - .06) / .29), clear = smooth01((u - .39) / .29);
+      tg[LR] = mix(mix(-.70, 1.98, guide), tg[LR], settle);
+      tg[LA] = mix(.33 - .18 * guide - .20 * clear, tg[LA], settle);
+      tg[LT] = mix(-1.26 + .36 * guide - .28 * clear, tg[LT], settle);
+      tg[LE] = mix(2.54 + .06 * guide, tg[LE], settle);
+      const free = smooth01((u - .08) / .23);
+      tg[RR] = mix(-.9, tg[RR], free);
+      tg[RA] = mix(-.02, tg[RA], free);
+      tg[RT] = mix(-1.33, tg[RT], free);
+      tg[RE] = mix(1.54, tg[RE], free);
+    } else {
+      // Stop the cheer. Draw the elbows in after the shoulders clear,
+      // guard the temples and bring the knees under the hips to land.
+      const land = smooth01((u - .47) / .35), turn = smooth01((u - .25) / .25);
+      tg[HL] = tg[HR] = mix(.53, tg[HL], land);
+      tg[KL] = tg[KR] = mix(.98, tg[KL], land);
+      tg[SY] = mix(.28 + .12 * turn, tg[SY], settle);
+      tg[SB] = mix(.36 + .10 * turn, tg[SB], settle);
+      tg[HY] = mix(-.47, tg[HY], settle);
+      tg[HP] = mix(.41, tg[HP], settle);
+      tg[RR] = mix(1.79, tg[RR], settle);
+      tg[RA] = mix(.67, .24, smooth01((u - .12) / .18)) + (tg[RA] - .24) * settle;
+      tg[RE] = mix(1.83, tg[RE], settle);
+      tg[RT] = mix(.11, tg[RT], settle);
+      tg[LA] = mix(.40, tg[LA], settle);
+      tg[LT] = mix(.25, tg[LT], settle);
+    }
+  }
+
   _riderLegs(gait, down, stage) {
     // A seated rider spreads the thighs across the shoulders. Rolling
     // the whole leg out as in a wide stance would kick both shins away.
-    // During release bring the knees up, clear the shoulders, then fold
-    // the legs back under the hips. Preserve the gait's landing solution.
     const leg = this._seatedLeg;
     leg.set(gait);
-    const across = down ? 1 - smooth01((stage - .20) / .56) : 1;
-    const tuck = down ? .21 * smooth01(stage / .10) * (1 - smooth01((stage - .11) / .26)) : 0;
-    const wide = down ? .42 * smooth01((stage - .035) / .145) * (1 - smooth01((stage - .27) / .23)) : 0;
+    if (!down) {
+      leg[0] += leg[1]; leg[6] -= leg[7];
+      leg[1] = leg[7] = 0;
+      return leg;
+    }
+    // Take the inside knee behind the carrier before turning it down.
+    // The outside leg has less distance to travel. Let the planted gait
+    // take both ankles back independently before touchdown.
+    const fold = smooth01((stage - .18) / .22);
+    const spread = .42 * smooth01((stage - .05) / .135) * (1 - smooth01((stage - .16) / .375));
     for (let q = 0; q <= 6; q += 6) {
-      leg[q] += (q ? -1 : 1) * (across * leg[q + 1] + wide);
-      leg[q + 1] *= 1 - across;
-      leg[q + 2] += tuck;
-      leg[q + 3] -= .6 * tuck;
+      const air = 1 - smooth01((stage - (q ? .44 : .365)) / (q ? .32 : .26));
+      leg[q] = mix(leg[q], q ? -.55 - spread - .95 * fold : .55 + 1.09 * spread - .03 * fold, air);
+      leg[q + 1] *= 1 - air;
+      leg[q + 2] = mix(leg[q + 2], 1.79 + (q ? .48 : .30) * spread - (q ? 1.28 : .32) * fold, air);
+      leg[q + 3] = mix(leg[q + 3], 1.35 - (q ? .42 : .52) * spread + (q ? -.25 : .32) * fold, air);
     }
     return leg;
   }
@@ -5480,11 +5534,10 @@ export class CrowdLife {
     const f = a.fr, down = a.setDown, end = this._tmp;
     fCopy(end, 0, f, F_ROOT);
     fTrans(end, 0, over, pelvisH, 0);
-    const high = down.y + .07 * smooth01(stage / .20);
-    const out = smooth01((stage - .13) / .52), land = smooth01((stage - .08) / .92);
-    const back = .478 * smooth01((stage - .045) / .33) * (1 - smooth01((stage - .38) / .56));
+    const out = smooth01((stage - .19) / .46), land = smooth01((stage - .05) / .95);
+    const back = .125 * smooth01((stage - .09) / .21) * (1 - smooth01((stage - .34) / .38));
     f[F_ROOT + 9] += (1 - out) * (down.x - end[9]) - down.bx * back;
-    f[F_ROOT + 10] += (1 - land) * (high - end[10]) - land * a.lift;
+    f[F_ROOT + 10] += (1 - land) * (down.y - end[10]) - land * a.lift;
     f[F_ROOT + 11] += (1 - out) * (down.z - end[11]) - down.bz * back;
     if (!a.lift) a.setDown = null;
   }
@@ -8149,6 +8202,15 @@ export class CrowdLife {
       }
     }
     else if (a.react && this._canReact(a)) act = a.react;
+    // The rider feels the carrier move before the usual startle delay
+    // has expired. Keep the alarm and escape clocks in charge of travel.
+    let lowering = 2;
+    if ((a.panicStage === 1 || a.panicStage === 5) && !a.taken && !a.own && !a.dodge && !a.moving &&
+        a.ridePose?.release >= 0) {
+      lowering = (a.time - a.ridePose.release - .5 * dt) * 4.5 / a.ridePose.lift;
+      if (lowering < 1) act = A_DUCK;
+      else a.ridePose.release = -1;
+    }
     if (a.f_ground && act === A_NAP) act = A_GROUND_SIT;
     a.speaking = act === A_TALK;
     a.sip = a.toss = 0;
@@ -9146,6 +9208,10 @@ export class CrowdLife {
       for (let c = SB; c <= HP; c++) { tg[c] += osc[c]; osc[c] = 0; }
     }
 
+    if (lowering < 1 && act === A_DUCK) {
+      rate = 20;
+      this._guideRider(a, tg, lowering);
+    }
     // Ease base pose toward targets, then add oscillators
     // (springs without overshoot: a movement begins as softly as it ends)
     const k = 1 - Math.exp(-rate * dt), w = 2 * rate, e = Math.exp(-w * dt);

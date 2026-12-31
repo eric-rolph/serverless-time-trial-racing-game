@@ -119,6 +119,44 @@ describe("Shoulder rides at the circuit", () => {
     cl.dispose();
   });
 
+  // During an alarm the pair should fold together. Check the wrist against
+  // the moving shin and the forearm against the rider's actual head frame.
+  it.each([[137, 60, 4], [208, 120, 2], [185, 30, 6], [899, 24, 4]])(
+    "guides the rider down and shields the face, seed %i at %i Hz", (seed, hz, at) => {
+      const { cl, parent, kid, step } = family(seed);
+      for (let frame = 0; frame < at * hz; frame++) step(frame, hz);
+      const start = origin(parent, 12).y;
+      cl.notify("crash", { pos: new THREE.Vector3(parent.x + 6, parent.y, parent.z), severity: .9, nearStand: true });
+      const lift = kid.lift, line = new THREE.Line3(), nearest = new THREE.Vector3();
+      let reach = 0, cover = Infinity, crouch = 0, room = Infinity, back = 0;
+      for (let i = 0; i < hz * .42; i++) {
+        step(at * hz + i, hz);
+        const u = 1 - kid.lift / lift;
+        const hip = origin(kid, 12), wrist = origin(parent, 48);
+        const face = origin(kid, 36).addScaledVector(new THREE.Vector3().fromArray(kid.fr, 39), .17);
+        const elbow = new THREE.Vector3().setFromMatrixPosition(bone(cl, 5, 2 * parent.mi));
+        line.set(elbow, wrist).closestPointToPoint(face, true, nearest);
+        const gap = nearest.distanceTo(face) - .135 * kid.scale - .038 * parent.scale;
+        room = Math.min(room, gap);
+        back = Math.max(back, (parent.x - hip.x) * Math.sin(parent.yaw) + (parent.z - hip.z) * Math.cos(parent.yaw));
+        if (u > .24 && u < .52) {
+          const knee = new THREE.Vector3().setFromMatrixPosition(bone(cl, 7, 2 * kid.mi));
+          line.set(knee, origin(kid, 72)).closestPointToPoint(wrist, true, nearest);
+          reach = Math.max(reach, nearest.distanceTo(wrist));
+        }
+        if (u > .41 && u < .59) {
+          crouch = Math.max(crouch, start - origin(parent, 12).y);
+          cover = Math.min(cover, face.distanceTo(origin(kid, 60)));
+        }
+      }
+      expect(back).toBeLessThan(.28);
+      expect(reach).toBeLessThan(.15);
+      expect(crouch).toBeGreaterThan(.32);
+      expect(cover).toBeLessThan(.17);
+      expect(room).toBeGreaterThan(0);
+      cl.dispose();
+    });
+
   it("uses the same pooled records at the seat, on the way down and after landing", () => {
     const { cl, parent, kid, step, pool } = family(137);
     for (let frame = 0; frame < 120; frame++) step(frame, 60);
