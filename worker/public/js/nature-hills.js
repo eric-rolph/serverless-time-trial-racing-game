@@ -272,7 +272,7 @@ vec3 landLights(vec4 land, float level, float many) {
   vec3 rnd = fract(sin(vec3(dot(cell, vec2(127.1, 311.7)), dot(cell, vec2(269.5, 183.3)), dot(cell, vec2(419.2, 371.9)))) * 43758.5453);
   // villages: where a slow pattern runs high, and only on ground a house can stand on
   float town = smoothstep(0.60, 0.80, texture2D(uGrain, vec2(land.x * 5.0, log(out_) * 0.8)).r);
-  float lit = step(1.0 - many * (0.012 + 0.30 * town * town), rnd.z) * smoothstep(0.90, 0.97, level) * smoothstep(500.0, 800.0, land.z);
+  float lit = step(1.0 - many * (0.005 + 0.34 * town * town), rnd.z) * smoothstep(0.90, 0.97, level) * smoothstep(500.0, 800.0, land.z);
   vec2 off = in_ - 0.25 - 0.5 * rnd.xy;
   // round in the picture, not on the ground: seen flat, a round patch of ground is a dash
   vec2 dot_ = max(vec2(0.07), 0.75 * wide);
@@ -321,7 +321,10 @@ head: `${SKYLINE}uniform sampler2D uLandColor;\nuniform sampler2D uCanopy;\nunif
       ${(gis.wall && ROCK[gis.site] || "").replace(gis.canopy ? ", bump;" : "#", gis.canopy ? ";" : "#")}
       landN = normalize(landN * uLandTurn);
       diffuseColor.rgb = tone * (1.0 - 0.28 * uWetness);
-      landLamps = landLights(vLand, landN.y, ${LAND_LIGHTS[gis.site] ?? 1});`,
+      landLamps = landLights(vLand, landN.y, ${LAND_LIGHTS[gis.site] ?? 1});
+      // No night is black: the circuit's own glow and the sky's lie on the land, most on level ground and near by.
+      // Without it the far lamps hang in nothing
+      landLamps += diffuseColor.rgb * (smoothstep(0.3, 0.75, uNightDarken) * (0.03 + 0.05 * exp(-vLand.z / 600.0)) * (0.25 + 0.75 * landN.y * landN.y));`,
   });
   const mesh = new THREE.Mesh(geo, mat), S = head.sector, arcs = S.length - 1;
   mesh.name = `Land (${gis.site})`;
