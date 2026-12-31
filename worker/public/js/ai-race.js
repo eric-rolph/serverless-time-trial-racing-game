@@ -17,6 +17,7 @@ import {
   tyreCondition, tyreLoad,
 } from "./rival-pace.js";
 import { CAR as SPEC } from "./car-data.js";
+import { raceLifeFactor } from "./tyre-life.js";
 import { PART_FLAG } from "./sim.js";
 import { CAR_HALF_W, CAR_HALF_L, driveRival, rivalGear, carContact, strikeRival, barrierIndex } from "./rival-dynamics.js";
 import { RaceStory } from "./race-story.js";
@@ -1091,7 +1092,7 @@ export class AIRaceManager {
   }
 
   /** Prepare an AI grid (uses Cloudflare Workers AI response or fallback) and compute standing grid poses. */
-  setupRace(gridResponse, settings = {}, { wet = false, qualifyingLapMs = null, playerTeamId = DEFAULT_TEAM_ID, playerBestMs = null, referenceMs = null } = {}) {
+  setupRace(gridResponse, settings = {}, { wet = false, qualifyingLapMs = null, playerTeamId = DEFAULT_TEAM_ID, playerBestMs = null, referenceMs = null, tyreLife = false } = {}) {
     this.settings = { ...DEFAULT_RACE_SETTINGS, ...settings };
     this.wet = !!wet;
     this.totalLaps = Math.max(1, Math.min(20, Number(this.settings.laps) || 3));
@@ -1139,7 +1140,9 @@ export class AIRaceManager {
 
     // With only a few laps to go nobody stops and everybody is on the same tyre
     const DRY_COMPOUNDS = this.totalLaps >= 5 ? ["S", "M", "S", "M", "H", "S", "M"] : ["S"];
-    this.tyreWearRate = raceWearRate(this.geom, this.totalLaps);
+    // On a circuit whose tyres have a life the race matches it to its distance (tyre-life.js); "real" is the other choice.
+    this.tyreWearRate = tyreLife ? raceLifeFactor(this.totalLaps * this.geom.totalLen, this.settings.tyreWear === "real")
+      : raceWearRate(this.geom, this.totalLaps);
     this._playerWears = false;
     this.sessionSectorBestsMs.fill(Infinity);
     this.playerSectorStates.fill(0);
