@@ -124,10 +124,11 @@ export class CraneCrew {
       case T_STRAP: {
         if (c.arg === 2 || !c.arg && G.fetchT < CARRY_TIME) { if (j > 3) return 0; let s = G.away(v); if (!c.arg) { v.toWorld(rd._v0, s * (v.spec.W / 2 + 0.4), 0, v.spec.crane.locker.z); if (S.beyond(sc.index, rd._v0.x, rd._v0.z) < 0.75) s = -s; } if (sc.flip && !c.arg) s = -s; if (j & 1) s = -s; // not where the wreck leaves no room to walk
           c.lockerSide = s; rd._near = true; rd._ct = 0.26; return beside(s, v.spec.crane.locker.z - 0.02 + (j > 1 ? 0.12 : 0), 0.52, 0, 1.1); }
-        if (j > 7) return 0;
+        if (j > 31) return 0;
         if (!G.sideOk) { S.toCar(sc.index, v.x, sc.gy + 1, v.z, T0); G.side = T0[0] > 0 ? 1 : -1; G.sideOk = true; G.look(); } // the one with the strap on the side of the truck
         const me = (c.arg ? -1 : 1) * G.side; rd._near = true; rd._ct = 0.19;
-        S.toWorld(sc.index, me * (1.12 + (j >> 1) * 0.04), 0.5, -0.76 + (j & 1 ? 0.08 : 0), T0); if (G.three && c.arg) S.toWorld(sc.index, me * (1.26 + (j >> 1) * 0.05), 0, 0.98 + (j & 1 ? -0.1 : 0), T0); // the front suspension from beside the wheel
+        S.toWorld(sc.index, me * (1.12 + (j >> 2 & 3) * 0.05), j < 16 ? 0.5 : 0, -0.76 + ALONGSIDE[j & 3], T0); // on a car that stands crooked there is more room now at its hips, now at its feet
+        if (G.three && c.arg) S.toWorld(sc.index, me * (1.26 + (j >> 1) * 0.05), 0, 0.98 + (j & 1 ? -0.1 : 0), T0); // the front suspension from beside the wheel
         rd._cx = T0[0]; rd._cz = T0[2]; rd._cw = sc.yaw - me * Math.PI / 2; return 1;
       }
       case T_GUIDE: {
@@ -207,7 +208,7 @@ export class CraneCrew {
   /** On a guide rope. True when he has moved himself. */
   _guide(c, sc, v, dt) {
     const rd = this.rd, G = sc.rig, k = c.arg, g = G.guides[k]; g.who = c.id;
-    c.kind = g.state < 2 ? "kneel" : "reach"; /* so much room the others leave him: his arms are out in front */
+    c.kind = g.state < 2 ? "kneel" : sc.lift > L_HOOK ? "reach" : "stand"; /* so much room the others leave him: his arms are out in front */
     if (g.state < 2) { rd._look(c, 0); if (G.tie(c, k, dt)) { c.task = -1; c.think = 0; } return true; }
     G.anchor(k, T0); rd._look(c, 1, T0[0], T0[1] + 0.3, T0[2]);
     if (g.state === 3) { rd._step(c, 0, 0, c.yaw, dt, true); c.x = c.px; c.z = c.pz; G.gather(c, k, dt); return true; }
@@ -298,5 +299,5 @@ export class CraneCrew {
     }
   }
 }
-const SIDEWAYS = [0, 0.12, -0.12, 0.22, -0.25, 0.4], LOW = [0, 1], HIGH = [2, 3], YELLOW = [0.62, 0.42, 0.02], BLACK = [0.02, 0.02, 0.022];
+const ALONGSIDE = [0, 0.09, 0.18, 0.28], SIDEWAYS = [0, 0.12, -0.12, 0.22, -0.25, 0.4], LOW = [0, 1], HIGH = [2, 3], YELLOW = [0.62, 0.42, 0.02], BLACK = [0.02, 0.02, 0.022];
 void armTo; void T_HOME;

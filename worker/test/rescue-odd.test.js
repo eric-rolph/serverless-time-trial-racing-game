@@ -56,6 +56,10 @@ describe("a lift that does not go by the book", () => {
     expect(gone).toBe(true); ends(r); r.rd.dispose();
   }, 120000);
 
+  it("a car that stands crooked is lifted as well: there is a place at the hoop on it", async () => {
+    for (const [name, n, pose] of [["gp", 30, "nose up"], ["week-902651", 54, "nose up"], ["club", 41, "upside down"]]) { let up = false; const r = await scene(name, n, { ...crashKind(n), pose, two: false }, (rd) => { up ||= rd.scenes[0].loaded === 2; }); expect(up, `${name} ${n}`).toBe(true); ends(r); r.rd.dispose(); }
+  }, 180000);
+
   it("the picture stands still for a while in the middle of it: nothing flies off", async () => {
     let was = null, jump = 0, held = false; const r = await scene("gp", 7, {}, (rd, t, dt) => {
       const sc = rd.scenes[0]; if (sc.loaded !== 1) return; const p = sc.rig.load.p;
