@@ -239,3 +239,10 @@ with its rim, growth with speed and a compound table. The code is
 [DRIVING-NEXT](DRIVING-NEXT.md) §8, the test is `physics/tests/test_tyre2.c`
 and laps are looked at with `tools/tyre-stint.mjs`. Everything in sections 1
 to 6 describes the tyre of track versions 1 and 2, which did not change.
+
+On a track that also carries feature bit 6 that tyre has a life
+(`physics/src/tyre2_life.c`, [DRIVING-NEXT](DRIVING-NEXT.md) §8 item 17, test
+`physics/tests/test_tyre2_life.c`): wear, graining and blistering by tread
+zone at published rates, flat spots by the sliding power at one spot, a
+carcass that fails, and one factor of tyre life for the session. The wear and
+the flat spot of section 6 here (`sWearStep`) do not run there.

@@ -6,6 +6,10 @@ sliding wear and flat spots. A saturated flat costs three percentage points
 of compound grip and reduces the contact radius once per turn. A low wear
 percentage can therefore hide a significant mechanical change.
 
+This describes the tyre of track versions 1 and 2. On a version 3 track with
+feature bit 6 a lock-up is counted by sliding power at one spot and is no longer
+scaled by the race length ([DRIVING-NEXT](DRIVING-NEXT.md) §8 item 17).
+
 ## Reproduce
 
 From the repo root run `node tools/tyre-history.mjs NEW.json` through the

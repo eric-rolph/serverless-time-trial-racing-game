@@ -26,11 +26,18 @@ typedef struct Material
 {
 	float grip, wet, rolling, roll_v, dig, dig_v, drive, soft, heat;
 	uint32_t flags;
+	float abrasion;
 } Material;
+
+// Wear follows the texture: in the tyre lab the same sliding wore 0.35, 1.0
+// and 1.8 times as much rubber off at texture 0.05, 0.25 and 0.45 (row B16 at
+// 8 degrees) [lab], a slope of 3.6. Ground without a texture wears as
+// bedded-in asphalt does.
+#define SURFACE_ABRASION( texture ) ( ( texture ) > 0.0f ? 1.0f + 3.6f * ( ( texture ) - 0.25f ) : 1.0f )
 
 #define MAT( ident, name, texture, law, grip, wet, rolling, roll_v, dig, dig_v, drive, soft, heat, flags, pic, pic_s,   \
 			 snd, snd_s )                                                                                              \
-	{ grip, wet, rolling, roll_v, dig, dig_v, drive, soft, heat, flags },
+	{ grip, wet, rolling, roll_v, dig, dig_v, drive, soft, heat, flags, SURFACE_ABRASION( texture ) },
 static const Material kMaterial[SURFACE_MATERIAL_COUNT] = {
 #include "materials.inc"
 };
@@ -277,6 +284,7 @@ static void sAdd( SurfaceContact* out, uint32_t material, float w )
 	out->drive += w * m->drive;
 	out->softness += w * m->soft;
 	out->heat += w * m->heat;
+	out->abrasion += w * m->abrasion;
 	out->hard += ( m->flags & MAT_HARD ) != 0u ? w : 0.0f;
 	out->firm += ( m->flags & MAT_LOOSE ) == 0u ? w : 0.0f;
 	out->line += ( m->flags & MAT_LINE ) != 0u ? w : 0.0f;

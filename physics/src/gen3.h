@@ -148,6 +148,7 @@ typedef struct SurfaceContact
 	float drive;	   // share of the tyre's driving force that moves the car, above crawling speed
 	float softness;	   // scale of the tyre spring, 1 on hard ground
 	float heat;		   // times the sliding power that heats the tread
+	float abrasion;	   // times the rubber the same sliding wears off: the texture of the surface
 	float hard;		   // share of the tread on ground that carries a water film
 	float firm;		   // share on ground that holds together: the rubber's friction sets the grip there
 	float line;		   // share on ground where rubber and marbles count
@@ -229,6 +230,39 @@ void tyre2_new_set( Vehicle* v );
 // temperature of the session (deg C).
 void tyre2_tick( Vehicle* v, int wheel, int in_contact, float load, float slide_w, float flex_w, float speed,
 				 float gamma, float water, float air_c, float road_c );
+
+// The compound that is fitted, for tyre2_life.c: tread life against C3, how
+// readily it grains, the turning point of the wear by heat (the middle of
+// its window, deg C) and the blister limit of its table (deg C).
+void tyre2_compound_life( const Vehicle* v, float* life, float* graining, float* turn, float* blister_from );
+
+// ---------------------------------------------------------------------------
+// tyre2_life.c — wear by zone, graining, blistering, flat spots, the carcass
+// (package 7), behind SIM_FEATURE_TYRELIFE
+// ---------------------------------------------------------------------------
+
+int tyre2_life_on( const Vehicle* v );
+// What sim_set_wear makes of a rate on such a track: 0, or up to 8.
+float tyre2_life_factor( const Vehicle* v, float rate );
+// A new set: nothing worn, nothing held.
+void tyre2_life_new_set( Vehicle* v );
+void tyre2_life_rejoin( Vehicle* v, const Vehicle* before );
+uint64_t tyre2_life_hash( uint64_t h, const Vehicle* v );
+// Once per tick and wheel, before tyre2_tick. `slide_w`: mean sliding power
+// of the sub-steps (W), as it is, without the heat of the material;
+// `abrasion` of the ground under the tyre (1 = bedded-in asphalt); `locked`:
+// the wheel slides without turning; `speed` of the car (m/s).
+void tyre2_life_tick( Vehicle* v, int wheel, int in_contact, float slide_w, float abrasion, int locked, float speed );
+// For tyre2.c, per zone: the share of the grip that graining and blistering
+// hold back, the grip the tread that is left gives, and the share of its
+// heat capacity a worn zone keeps. All exactly "nothing lost" on a new tyre.
+float tyre2_life_held( const Vehicle* v, int wheel, int zone );
+float tyre2_life_tread( const Vehicle* v, int wheel, int zone );
+float tyre2_life_thin( const Vehicle* v, int wheel, int zone );
+// What a damaged carcass leaves of the grip, and adds to the rolling loss.
+void tyre2_life_carcass( const Vehicle* v, int wheel, float* grip, float* rolling );
+// sim_tire_life.
+float tyre2_life_out( const Vehicle* v, int wheel, uint32_t which );
 
 // ---------------------------------------------------------------------------
 // roadstate.c — rubber, loose, fine (package 6), water (package 8)
