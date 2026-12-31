@@ -456,12 +456,20 @@ void nearVertex(out vec3 oPos, out vec3 oNrm) {
           // Coarse knuckles need a little more bend at contact.
           vec4 palm;
           if (body == ${BODY.man}) palm = vec4(0.300, -0.060, -0.00595 - 0.0170 * girth, 0.094 + 0.009 * girth);
-          else if (body == ${BODY.woman}) palm = vec4(0.375, 0.065, 0.00687 - 0.0168 * girth - 0.006 * girth * girth, 0.091);
+          else if (body == ${BODY.woman}) palm = vec4(0.375, 0.065, 0.00707 - 0.0168 * girth - 0.006 * girth * girth, 0.091);
           else if (body == ${BODY.child}) palm = vec4(0.300, 0.015, 0.00318 - 0.0172 * girth, 0.155 + 0.032 * girth);
           else if (body == ${BODY.heavy}) palm = vec4(0.375, -0.035, 0.00325 - 0.0166 * girth, 0.087 + 0.012 * girth);
           else if (body == ${BODY.elder}) palm = vec4(0.150, -0.060, -0.00127 - 0.0160 * girth, 0.138 + 0.025 * girth);
           else if (body == ${BODY.jacket}) palm = vec4(0.300, -0.035, 0.00632 - 0.0145 * girth, 0.183 + 0.042 * girth);
           else palm = vec4(0.225, -0.185, 0.00855 - 0.0090 * girth, 0.094 + 0.033 * girth);
+          // A tucked elbow changes the plane the palm rotates in.
+          // Keep the pad facing the other hand as it rolls in, and
+          // allow for the 5 mm between the two rigs' wrist pivots.
+          // The open-floor wrist pitch is 0.284 plus the 0.474 rig offset.
+          float tilt = clamp((k == 4 ? 1.0 : -1.0) * (nWrist.y - 8.0) - 0.758, -0.24, 0.18);
+          palm.z -= tilt * (0.00447 - 0.00115 * tilt + (body == ${BODY.heavy} ? 0.021 * min(0.0, girth) : 0.0));
+          palm.y += (0.53 + 0.27 * tilt) * palm.x * palm.x * tilt;
+          palm.x *= 1.0 + tilt * (0.61 + tilt * (0.91 + 0.84 * tilt));
           fit = mix(fit, palm.z, clap);
           if (nEx.z == 1.0) palm.y -= palm.w;
           settle = palm.xy * (k == 4 ? clap : -clap);

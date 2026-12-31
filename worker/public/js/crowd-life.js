@@ -492,6 +492,8 @@ function prepareClap(a, p, weight) {
   const meet = weight * (1 - smooth01((release - .17) / .48));
   const level = (p[RR] - p[LR]) * .5 * meet;
   const flex = (p[RE] - p[LE]) * .5 * meet;
+  const spread = (p[RR + 1] - p[LR + 1]) * .5 * meet;
+  p[RR + 1] -= spread; p[LR + 1] += spread;
   p[RE] -= flex; p[LE] += flex;
   p[RR] -= level; p[LR] += level;
   return sep;
@@ -509,7 +511,7 @@ function closeClap(p, sep, weight) {
     // While a raised arm is still folding, the target can lie beyond
     // its reach. Approach the outer limit without hitting a hard stop.
     const u = (span - sep) / reach;
-    const x = u > .60 ? .85 - .0625 / (u - .35) : Math.max(u, -.22);
+    const x = u > .68 ? .85 - .0289 / (u - .51) : Math.max(u, -.22);
     p[j] = mix(p[j], Math.asin(x), weight * smooth01((reach - .06) / .12));
   }
 }
