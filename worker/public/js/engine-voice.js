@@ -337,9 +337,13 @@ export class EngineVoice {
       // The high-load port gets noisy as the valve flow rises.
       // Keep the lower snorkel frequency clear through the cut.
       const held = open*high;
-      const draw = (.51-.22*held)*breath + wB*((.22+.19*this.takeup+.12*held)*flowIn + .8*settle) + admission * (.35*(a-b) + .38*rush);
+      // The long intake resonates at half the firing frequency.
+      // Lose some coherence there as the ports approach peak flow.
+      // Neither the low-speed pulse nor closed-throttle pumping changes.
+      const column = breath*(1-.66*held);
+      const draw = (.51-.16*held)*column + wB*((.22+.19*this.takeup+.12*held)*flowIn + .8*settle) + admission * ((.35-.23*held)*(a-b) + .47*rush);
       const box0 = this.box[0], box1 = this.box[1], z0 = box0.x[box0.i], z1 = box1.x[box1.i];
-      let air = this.snorkel.step(breath + knockLoad + .25*pipeEnd) + this.trumpet.step((1-.34*this.takeup)*(draw + (.93-.44*rev)*push)) + .69*this.airRush.step(draw * (.5 + .8*open));
+      let air = this.snorkel.step(column + knockLoad + .25*pipeEnd) + this.trumpet.step((1-.34*this.takeup)*(draw + (.93-.44*rev)*push)) + .69*this.airRush.step(draw * (.5 + .8*open));
       box0.x[box0.i] = air - 0.45 * z1; box1.x[box1.i] = air + 0.45 * z0; if (++box0.i >= box0.x.length) box0.i = 0; if (++box1.i >= box1.x.length) box1.i = 0;
       air = tanh((air + .32 * (z0 + z1)) * .54); this.hp[1] += this.kHp * 3 * (air - this.hp[1]); air -= this.hp[1]; this.hp[3] += this.kHp * 3 * (air - this.hp[3]);
       inlet[i] = (air - this.hp[3]) * 1.28;

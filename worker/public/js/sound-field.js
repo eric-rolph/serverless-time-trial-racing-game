@@ -178,7 +178,7 @@ export class Field {
       this.blipTail = this.blipPeak;
       this.blipPeak = 0;
     } else if (this.blipTail) {
-      this.blipTail *= Math.exp(-dt/(.052+.164*this.blipHeat));
+      this.blipTail *= Math.exp(-dt/(.052+.145*this.blipHeat));
       if (this.blipTail < .001) this.blipTail = 0;
     }
     this.tapOpen = load > .05;
@@ -295,10 +295,10 @@ export class Field {
       // pipe settles. Keep the same source and crank clock through it.
       const settling = unit(coast*3)*unit(1-a._prevSpeed/8);
       const mount = still*unit(1-a._prevSpeed/8)*(1-.33*load+.82*settling);
-      if (mount) this.loop("mount","mount",t,(1.7555+(5+18*this.blipHeat)*tail+2.6*bark)*idle*mount,
+      if (mount) this.loop("mount","mount",t,(1.7555+(5+9*this.blipHeat)*tail+2.6*bark)*idle*mount,
         .71*rate+.29*rpm/900,.31,a.channels.gears,.073);
       this.loop("rest","rest",t,idle*still*(5.37-3.68*unit(a._prevSpeed/12))*
-        (1-.51*load-.42*settling+4.8*bark+(.67+2.9*this.blipHeat)*tail),
+        (1-.51*load-.42*settling+4.8*bark+(.64+1.18*this.blipHeat)*tail),
         rpm/760,0,a.channels.exhaust,bark>.03 ? .016 : .048);
     } else {
       this.resetBlip();
@@ -307,7 +307,7 @@ export class Field {
     // Cutting ignition does not stop the crank. The lower firing order
     // also comes through the crankcase while the pipe goes quiet.
     const carried = rotating*(a._cutting ? .36*(1-.44*this.cutFlow) : .43*gap*(1-.74*held));
-    this.loop("power","power",t,idle+carried+flow*(tv ? 1.29+1.34*away : cabin ? 1.81-.27*loaded-.49*hard+pumping*(.51+1.17*(1-coast)**2*(1-level)) : 1.14)*(1-.47*level)*(1-(.83-.74*held)*shift),
+    this.loop("power","power",t,idle+carried+flow*(tv ? 1.29+1.34*away : cabin ? 1.81-.27*loaded-.08*hard+pumping*(.51+1.17*(1-coast)**2*(1-level)) : 1.14)*(1-.47*level)*(1-(.83-.74*held)*shift),
       rpm/6000,0,a.channels.exhaust);
     // Structure-borne strain persists while the shafts spin. The
     // donor's pitched lines were removed before the loop was cut.
@@ -374,10 +374,14 @@ export class Field {
       const pressure = unit(x.load/1900)*unit(x.speed/7)*(1+unit(1-rate)*2);
       // Keep a rolling floor underneath a slide or rear wheelspin.
       const asphalt = x.material === "freshAsphalt";
-      const rolling = asphalt ? (1.42+2.65*v+.31*unit(x.slip-.7)) *
-        (c<2 ? this.texture(c,t,x.speed,rate) : 1) : 1;
+      // Coarser stretches change the spacing of the tread impacts.
+      // This recording has a strong low line. Small, smooth changes in
+      // contact spacing stop both front tyres holding adjacent notes.
+      const patch = asphalt && c<2 ? this.texture(c,t,x.speed,rate) : 1;
+      const rolling = asphalt ? (1.42+1.65*v+.31*unit(x.slip-.7)) *
+        patch : 1;
       this.loop(c,road[0],t,pressure * mix * road[1] * (.5+v) * rolling,
-        (.48+.94*v)*rate*road[2]*(1+c*.021),side,a.channels.road);
+        (.48+.94*v)*rate*road[2]*(1+c*.021+.135*(patch-1)),side,a.channels.road);
     }
     if (c>=2 && x.load && x.material==="gravel") this.loop(8+c,"chips",t,.3*mix*unit(x.speed/9),
       (.82+.48*v)*rate,-side*.72,a.channels.road);
