@@ -113,8 +113,8 @@ function expectQuiet(r) {
  * Most triangles of a whole vehicle seen from close by: a sixth more than before they got their kit, light bars with single diodes and names (the brief of
  * 31 December allows up to twice as many near by). From afar the small things are left out, and then nobody may cost more than he did before.
  */
-const TRIANGLES = { firePickup: 17800, medicalCar: 14400, ambulance: 16200, rescueTruck: 18600, craneFlatbed: 19800, telehandler: 8755, courseCar: 12600 };
-const AFAR = { firePickup: 15334, medicalCar: 12409, ambulance: 14688, rescueTruck: 17468, craneFlatbed: 15950, telehandler: 8755, courseCar: 10921 };
+const TRIANGLES = { firePickup: 17800, medicalCar: 14400, ambulance: 16200, rescueTruck: 18600, craneFlatbed: 19800, telehandler: 8755, courseCar: 12600, marshalBuggy: 9000 };
+const AFAR = { firePickup: 15334, medicalCar: 12409, ambulance: 14688, rescueTruck: 17468, craneFlatbed: 15950, telehandler: 8755, courseCar: 10921, marshalBuggy: 8000 };
 describe("vehicles", () => {
   it("leaves the ambulance doorway clear when the rear doors swing open", () => {
     const g = vehicleGeometry("ambulance", { skinned: true });

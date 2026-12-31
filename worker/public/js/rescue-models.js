@@ -1,5 +1,5 @@
 /**
- * rescue-models.js — the trackside service fleet: seven vehicles of our own design, the hand tools their
+ * rescue-models.js — the trackside service fleet: eight vehicles of our own design, the hand tools their
  * crews use, and the one shader they share.
  *
  * Every vehicle is one mesh and one draw call. Paint, glass, rubber and lamps live in vertex attributes;
@@ -8,12 +8,13 @@
  *
  * For parked scenery (race-day-world.js):
  *   createParkedVehicle("fire_pickup" | "medical_car" | "ambulance" | "course_car" | "rescue_truck"
- *     | "crane_flatbed" | "telehandler", { applyWorldAtmosphere, lights: 0..1 }) -> THREE.Mesh
+ *     | "crane_flatbed" | "telehandler" | "marshal_buggy", { applyWorldAtmosphere, lights: 0..1 }) -> THREE.Mesh
  *   vehicleSpec(kind) -> { L, W, H, wheelbase, mass, ... }
  */
 import * as THREE from "../vendor/three.module.js";
 import { AMBER, C, CODE, Kit, SHUTTER_TOP, beacon } from "./fleet-kit.js";
 import { courseCar, firePickup, medicalCar } from "./fleet-build.js";
+import { marshalBuggy } from "./fleet-buggy.js";
 import { ambulance, craneFlatbed, rescueTruck, telehandler } from "./fleet-trucks.js";
 import { chooseLook } from "./fleet-look.js";
 import { BEACON_CYCLE, LAMP_TIME, createVehicleMaterial, setFleetDust } from "./fleet-surface.js";
@@ -34,6 +35,7 @@ const SPECS = {
   craneFlatbed: { L: 8.60, W: 2.40, H: 2.95, wheelbase: 4.60, track: 1.95, wheelR: 0.40, axF: 3.05, axR: -1.55, mass: 9000, vmax: 20, accel: 1.5, brake: 4, ayMax: 3.2, spring: 1.05, build: craneFlatbed, bones: 24, roll: 1.1, crane: CRANE },
   telehandler: { L: 4.90, W: 1.86, H: 2.02, wheelbase: 2.39, track: 1.53, wheelR: 0.485, axF: 1.22, axR: -1.17, mass: 5400, vmax: 8, accel: 1.4, brake: 3, ayMax: 2.5, spring: 1.6, build: telehandler, bones: 13, roll: 0.5, boom: BOOM, tools: [12] },
   courseCar: { L: 4.88, W: 1.90, H: 1.58, wheelbase: 2.85, track: 1.61, wheelR: 0.345, axF: 1.46, axR: -1.39, mass: 1850, vmax: 45, accel: 6, brake: 9, ayMax: 9, spring: 2.0, build: courseCar, bones: 9, roll: 0.55 },
+  marshalBuggy: { L: 3.02, W: 1.50, H: 2.00, wheelbase: 2.02, track: 1.24, wheelR: 0.32, axF: 0.98, axR: -1.04, mass: 720, vmax: 14, accel: 2.5, brake: 5, ayMax: 4, spring: 1.8, build: marshalBuggy, bones: 9, roll: 0.8 },
 };
 /**
  * How people sit and get in: the left side of every vehicle, the right side is the mirror image. The cabs are built round these numbers and
@@ -59,7 +61,7 @@ const ENTRY = {
 for (const k of Object.keys(ENTRY)) SPECS[k].entry = ENTRY[k];
 const TAGS = {
   fire_pickup: "firePickup", medical_car: "medicalCar", ambulance: "ambulance", rescue_truck: "rescueTruck",
-  crane_flatbed: "craneFlatbed", telehandler: "telehandler", course_car: "courseCar",
+  crane_flatbed: "craneFlatbed", telehandler: "telehandler", course_car: "courseCar", marshal_buggy: "marshalBuggy",
 };
 export const VEHICLE_KINDS = Object.freeze(Object.keys(SPECS));
 export const VEHICLE_TAGS = Object.freeze({ ...TAGS });

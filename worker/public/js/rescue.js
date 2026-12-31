@@ -36,6 +36,7 @@ import { LiftGear } from "./lift-gear.js";
 import { LINE, SLOT } from "./lift-load.js";
 import { DONE as STRAP_ON, HOOK_UP, LiftRig } from "./rescue-rig.js";
 import { CraneCrew, T_GETW, T_GUIDE, T_LASH, T_SETW, T_SIGNAL, T_UNHOOK } from "./crane-crew.js";
+import { PostBuggies, buggyPlaces } from "./fleet-posts.js";
 import { NGLOW, RescueLights } from "./rescue-lights.js";
 import { WreckRest } from "./wreck-rest.js";
 import { Approach, T_CHECK, T_CLEAR, T_WEDGE } from "./rescue-approach.js";
@@ -326,9 +327,10 @@ class Vehicle {
     this.mat = createVehicleMaterial(dir.applyWorldAtmosphere);
     this.lamps = this.mat.userData.uLamps.value;
     this.beacon = this.mat.userData.uBeacon.value;
-    this.beacon.z = (index * 0.37) % 1;
+    this.beacon.z = (index * 0.37) % 1; this.turned = ((index * 0.61) % 1 - 0.5) * 0.5; // nobody leaves a vehicle with its wheels dead straight
     this.pose = this.mat.userData.uPose.value;
-    const mesh = this.mesh = new T.SkinnedMesh(vehicleGeometry(kind, { skinned: true }), this.mat);
+    this.full = vehicleGeometry(kind, { skinned: true }); this.less = this.full.userData.less ?? this.full; // what is drawn from close by and from afar
+    const mesh = this.mesh = new T.SkinnedMesh(this.full, this.mat);
     mesh.name = "Rescue " + kind;
     mesh.matrixAutoUpdate = mesh.matrixWorldAutoUpdate = false;
     mesh.castShadow = mesh.receiveShadow = true;
@@ -359,7 +361,7 @@ class Vehicle {
     this.rx = this.rz = 0; this.foreN = 0; this.easy = 1e3;
     this.pitch = this.roll = this.heave = 0; this.vp = this.vr = this.vh = 0;
     this.doors.fill(0); this.doorT.fill(0); this.wheelY.fill(0);
-    this.ride = this.guest = 0; this.fade = 0; this.dustT = 0; this.siren = 0; this.rpm = 0; this.crewOut = 0; this.wait = 0; this.look = 0; this.waited = 0; this.fading = false; this.slot = -1;
+    this.ride = this.guest = 0; this.burden = this.load = this.lean = 0; this.aboard = true; this.fade = 0; this.dustT = 0; this.siren = 0; this.rpm = 0; this.crewOut = 0; this.wait = 0; this.look = 0; this.waited = 0; this.fading = false; this.slot = -1;
     this.staged = this.tail = this.patient = this.solemn = this.calm = false; // played by rescue-medical.js: back doors, somebody on board, no hurry any more
     const c = this.crane; c.yaw = c.main = c.jib = c.ext = c.legs = c.hookYaw = c.swX = c.swZ = c.swU = c.swW = 0; c.lastX = NaN; c.loaded = false; c.latch = 0; c.levers.fill(0); c.lids.fill(0);
     this.inset = 0; this.lock = false; this.stuck = 0; this.hitS = this.stopS = Infinity; this.known = 0; this.roundT = 0; this.barred = 0;
@@ -557,7 +559,7 @@ class Vehicle {
       P.at(this.s + S.axF + 0.9, this.side * this.latAt(this.s + 0.9));
       const ax = P.x - this.x - Math.sin(this.yaw) * S.axF, az = P.z - this.z - Math.cos(this.yaw) * S.axF;
       const st = ds > 1e-4 || this.v > 0.05 ? clamp(wrapPi(Math.atan2(ax, az) - this.yaw), -0.6, 0.6) : this.steer;
-      this.steer += (st - this.steer) * Math.min(1, dt * 6);
+      this.steer += (st + (this.state === V_IN && left < 1.6 ? this.turned * (1 - left / 1.6) : 0) - this.steer) * Math.min(1, dt * 6);
       this.gone += ds;
       if (ds > 0) this._ground();
       if (this.state === V_IN && left < 0.06) {
@@ -569,8 +571,12 @@ class Vehicle {
     // springs: nose down under braking, body leaning out of the corner
     const w = S.spring * Math.PI * 2, n = Math.max(1, Math.ceil(dt / 0.012)), h = dt / n;
     const rough = Math.min(1, this.v / 9) * (this.offRoad ? 1 : 0.25);
-    const tp = -this.a * 0.0115 * S.roll + rough * 0.0045 * Math.sin(this.s * 1.7), tr = this.v * this.yawRate * 0.012 * S.roll + rough * 0.006 * Math.sin(this.s * 1.13 + 1);
-    const th = rough * 0.010 * Math.sin(this.s * 2.3 + 2);
+    // a car on the deck presses the tail down, the boom with a load leans the truck its way; two people who get out let the springs up
+    this.load += (this.burden - this.load) * Math.min(1, dt * 1.6);
+    const C = this.crane; this.lean = S.crane && C.legs > 0 ? clamp(((C.tipX - this.x) * Math.cos(this.yaw) - (C.tipZ - this.z) * Math.sin(this.yaw)) / 6, -1, 1) * (C.loaded ? 0.012 : 0.004) : 0;
+    if (!this.crewOut !== this.aboard) { this.aboard = !this.crewOut; const m = (this.aboard ? -1 : 1) * 160 / S.mass; this.vh += m; this.vr -= m * 0.5; }
+    const tp = -this.a * 0.0115 * S.roll - 0.007 * this.load + rough * 0.0045 * Math.sin(this.s * 1.7), tr = this.v * this.yawRate * 0.012 * S.roll - this.lean + rough * 0.006 * Math.sin(this.s * 1.13 + 1);
+    const th = rough * 0.010 * Math.sin(this.s * 2.3 + 2) - 0.022 * this.load;
     for (let k = 0; k < n; k++) {
       this.vp += (w * w * (tp - this.pitch) - 0.8 * w * this.vp) * h; this.pitch += this.vp * h;
       this.vr += (w * w * (tr - this.roll) - 0.8 * w * this.vr) * h; this.roll += this.vr * h;
@@ -986,6 +992,11 @@ export class RescueDirector {
       this.plan.locate(p[0], p[2]);
       this.posts.push({ x: p[0], z: p[2], s: this.plan.s, lat: this.plan.lat });
     }
+    if (this.layout.marshalSites?.length && !this.posted) { // the marshals came in something
+      const P = this.plan, drawn = P.drawn ??= new DrawnSolids(this.ambience), at = buggyPlaces(this.layout.marshalSites, this.ground, (x, z, m) => { drawn.near(x, z); return P.hit(x, z, m); }), S = vehicleSpec("marshalBuggy");
+      for (const p of at) drawn._add(p.x, p.z, Math.cos(p.yaw), Math.sin(p.yaw), S.W / 2, S.L / 2);
+      this.posted = new PostBuggies(this.root, at, { applyWorldAtmosphere: this.applyWorldAtmosphere });
+    }
     this._stats.planMs = (globalThis.performance?.now?.() ?? 0) - t0;
   }
 
@@ -1030,7 +1041,7 @@ void main() {
   /** Make every mesh drawable for shader warm-up, then put things back. */
   setPrewarm(on, pos = null) {
     const x = pos && Number.isFinite(pos.x) ? pos.x : 0, y = pos && Number.isFinite(pos.y) ? pos.y : 0, z = pos && Number.isFinite(pos.z) ? pos.z : 0;
-    this._warm = !!on;
+    this._warm = !!on; if (on) this.posted?.show();
     this.medical?.setPrewarm(on, pos);
     if (this._ownDrivers) { if (on) this._dress(); this.drivers.setPrewarm?.(on, pos); }
     for (const v of this.vehicles) {
@@ -1675,6 +1686,7 @@ void main() {
     if (dt <= 0) return;
     this._dt = dt;
     this._read(ctx);
+    if (this.hasCam) this.posted?.update(this.camPos, Math.tan(this.camHalf) * 0.85, this.active);
     this.things.update(dt);
     if (!this.active) this._startQueued();
     if (!this.active) { this.drivers?.update(dt, ctx, this.space); this._idle(); return; } // the drivers watch for the blow
@@ -3789,7 +3801,7 @@ void main() {
   _stepLift(sc, dt) {
     const v = sc.vehicles[VEH_FLATBED], G = sc.rig, K = this.crane;
     if (!v || v.state === V_IDLE) return;
-    if (sc.loaded === 2) { if (v.state === V_PARKED) sc.landedT += dt; this._onDeck(sc, v); }
+    if (sc.loaded === 2) { v.burden = 1; if (v.state === V_PARKED) sc.landedT += dt; this._onDeck(sc, v); }
     if (v.state === V_PARKED && sc.lift === L_NONE && G.fetchT > 0) { v.crane.lids[G.lidSide > 0 ? 0 : 1] = G.lid; v._skin(); G.step(v, dt); } // he has the strap already
     if (v.state !== V_PARKED || sc.lift === L_DONE || !sc.canLift) return;
     if (sc.lift === L_NONE) {
@@ -4013,7 +4025,7 @@ void main() {
       e[3] = e[7] = e[11] = 0; e[15] = 1;
       e[12] = r[12] + r[4] * 0.025; e[13] = r[13] + r[5] * 0.025; e[14] = r[14] + r[6] * 0.025;
       bm.setMatrixAt(nb, m); tone[nb * 3] = 0.50 * (1 - v.fade); tone[nb * 3 + 1] = 0; tone[nb * 3 + 2] = 0; nb++;
-      if (this.hasCam) L.add(v, this.ground);
+      if (this.hasCam) { L.add(v, this.ground); const d = Math.hypot(this.camPos.x - v.x, this.camPos.y - v.y, this.camPos.z - v.z) * Math.tan(this.camHalf) * 0.85, near = v.mesh.geometry === v.full; if (near ? d > 44 : d < 38) v.mesh.geometry = near ? v.less : v.full; } // through a long lens it is close
     }
     for (const p of this._powder) {
       if (!p.on) continue;
@@ -4073,10 +4085,10 @@ void main() {
     if (this._ownDrivers) this.drivers.dispose?.();
     if (this.cast && "externalRescue" in this.cast) this.cast.externalRescue = false;
     this.root.parent?.remove(this.root);
-    for (const v of this.vehicles) { v.mesh.geometry.dispose(); v.mesh.skeleton.dispose(); v.mat.dispose(); }
+    for (const v of this.vehicles) { v.less.dispose(); v.full.dispose(); v.mesh.skeleton.dispose(); v.mat.dispose(); }
     this.gear.dispose();
     for (const m of [this.blobs, this.approach.mesh]) { m.geometry.dispose(); m.material.dispose(); m.dispose(); }
-    this.lights.dispose();
+    this.posted?.dispose(); this.lights.dispose();
   }
 }
 

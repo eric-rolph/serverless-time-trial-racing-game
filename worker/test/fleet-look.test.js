@@ -44,7 +44,7 @@ describe("whose vehicles they are", () => {
   });
 
   it("the name of the circuit fits on every vehicle, long or short, and a number can be read from the helicopter", () => {
-    const side = (x) => Math.abs(x) > 0.7; setFleetLook("eifel", ""); const bare = Object.fromEntries(VEHICLE_KINDS.map((k) => [k, letters(k, side)]));
+    const side = (x) => Math.abs(x) > 0.62; setFleetLook("eifel", ""); const bare = Object.fromEntries(VEHICLE_KINDS.map((k) => [k, letters(k, side)]));
     for (const name of ["AS", "THE VERY LONG RACEWAY PARK"]) {
       setFleetLook("eifel", name);
       for (const kind of VEHICLE_KINDS) {
