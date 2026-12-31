@@ -116,6 +116,6 @@ export function onTheWay(S, k, later) {
   const road = v.side > 0 ? -1 : 1;
   S.every((t, dt) => { S.atVehicle(ahead(v, dt)); ridesIn(S, v, dt); });
   S.do(1.2, () => { m.lookAt(AT.OTHER, -d * 0.5, 1.15, -0.5, 3); }); S.do(3.4, () => { m.nod(2, 0.10, 1.1); }); S.do(5.2, () => { m.lookFree(3); });
-  return { d: 8.6, tells: 2, rides: v, then: () => {}, follow: 5, see: [S.put(road * 0.5, 1.2, -0.75)], swing: 0.01, cams: [
+  return { d: 8.6, tells: 2, rides: v, through: v, then: () => {}, follow: 5, see: [S.put(road * 0.5, 1.2, -0.75)], swing: 0.01, cams: [
     { from: [road * 4.3, 1.55, 2.9], to: [road * 3.6, 1.5, 0.4], at: [road * 0.35, 1.12, -0.55], fov: 33 } ] };
 }

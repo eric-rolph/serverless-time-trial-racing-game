@@ -36,7 +36,7 @@ export class LiftRig {
     this.reset();
   }
   reset() {
-    this.t = 0; this.from = 1.06; this.state = 0;       // 0 in the locker, 1 over a shoulder, 2 in their hands, 3 on the hook, 4 off the hook and on its way out through the hoop, 5 put away
+    this.t = 0; this.from = 1.06; this.close = false; this.state = 0;       // 0 in the locker, 1 over a shoulder, 2 in their hands, 3 on the hook, 4 off the hook and on its way out through the hoop, 5 put away
     this.side = 1; this.single = false; this.latch = 0; this.pull = 0.2; this.miss = this.gap = 0; this.fetchT = 0; this.sat = 0; this.wait = 0; this.live = false; this.off = 0; this.ratchet = 0; this.levers.fill(0); this.lid = this.lidT = 0; this.landT = 0; this.lidSide = 1; this.sideOk = false; this.three = false; this.hookFree = false; this.ran = false; this.offSide = 1; this.coil = 0; this.stowT = 0; this.a.whole = this.b.whole = this.c.whole = true; this.gap0 = this.gap1 = this.miss0 = this.miss1 = 0; this.seen0 = this.seen1 = -9;
     for (const g of this.guides) { g.state = 0; g.who = -1; g.t = 0; g.gather = 0; g.seen = -9; }
     for (const k in this.cmd) this.cmd[k] = this.was[k] = 0; this.load.live = false;
@@ -85,7 +85,7 @@ export class LiftRig {
     this.rd.cast.castPose?.(c.h, c.P, blend); return best;
   }
   _bend(c, l, r, w, lean, bend, crouch, twist) {
-    const P = c.P, s = Math.sin(c.yaw), k = Math.cos(c.yaw), sc = c.scale, fore = this.from > 1.2 ? 0.15 : 0.26; let miss = 0;
+    const P = c.P, s = Math.sin(c.yaw), k = Math.cos(c.yaw), sc = c.scale, fore = this.from > 1.2 || this.close ? 0.15 : 0.26; let miss = 0;
     P.fill(0); P[0] = mix(lean * 0.4, bend, w); P[3] = -0.12 * bend; P[11] = P[13] = 0.06 + crouch * w; P[12] = P[14] = 1.9 * P[11]; P[5] = P[8] = 0.10; P[7] = P[10] = 0.35;
     for (let i = 0; i < 2; i++) {
       const t = i ? r : l, q = i ? -1 : 1; if (!t) continue;

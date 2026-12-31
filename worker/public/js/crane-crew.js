@@ -187,7 +187,7 @@ export class CraneCrew {
       }
       case T_SETW: {
         const t = c.t, s = sc.wedgeSide, q = sc.backward ? -1 : 1, z = DECK_Z + q * HUB, w = ramp(0.1, 0.8, t) * (1 - ramp(1.3, 1.8, t)); for (let i = 0; i < 2; i++) { v.toWorld(rd._v0, s * mix(1.34, TRACK + 0.20, ramp(0.7, 1.05, t) * (1 - ramp(1.25, 1.5, t))), DECK_Y + 0.22, z + (i ? -1 : 1) * 0.47); const o = i ? T1P : T0; o[0] = rd._v0.x; o[1] = rd._v0.y; o[2] = rd._v0.z; }
-        G.from = 1.32; G.reach(c, s > 0 ? T0 : T1P, s > 0 ? T1P : T0, Math.max(0.02, w), 0.1, 0.55); G.from = 1.06; c.act = "WEDGE"; c.hold = -1;
+        G.from = mix(1.32, 1.0, ramp(1.35, SETW, t)); G.close = true; G.reach(c, s > 0 ? T0 : T1P, s > 0 ? T1P : T0, Math.max(0.02, w), 0.1, 0.55); G.from = 1.06; G.close = false; c.act = "WEDGE"; c.hold = -1;
         if (t > 1.1 && !sc.deckWedges) { sc.deckWedges = true; sc.wedgeBy = -1; for (let i = 0; i < 2; i++) { const e = sc.wedges[i]; e.on = 1; e.way = i ? -1 : 1; e.x = s * q * TRACK; e.z = HUB + e.way * 0.37; } c.setT = 1; }
         if (t >= SETW) { rd.cast.castPose?.(c.h, null); c.task = -1; c.think = 0; } return true;
       }
@@ -225,7 +225,7 @@ export class CraneCrew {
     const up = ramp(0.55, 1.15, t) * (1 - ramp(1.6, 2.2, t)), work = ramp(2.3, 2.6, t) * (1 - ramp(4.5, 4.7, t)), swing = 0.5 - 0.5 * Math.cos(Math.max(0, t - 2.4) * 2 * Math.PI / 0.72); l.crank = swing * work;
     const left = s; // where his left hand is along the truck
     at(mix(1.31, 1.20, up), mix(1.27, 1.73, up), left * 0.10, T0); at(mix(1.36, 1.20, up) + 0.11 * l.crank, mix(1.31, 1.73, up) + 0.17 * l.crank, -left * mix(0.10, 0.03, work), T1P);
-    G.from = 1.32; G.reach(c, T0, T1P, ramp(0, 0.45, t) * (1 - ramp(LASH - 0.5, LASH, t)) + 0.01, 0.06 + 0.10 * work, 0.6, 0.04 + 0.10 * work); G.from = 1.06; G._fingers(c, "GRIP"); c.act = "LASH"; c.hold = -1; rd._look(c, 1, T1P[0], T1P[1], T1P[2]);
+    G.from = mix(1.32, 1.0, ramp(LASH - 0.7, LASH, t)); G.close = true; /* down along himself, not through the edge of the deck */ G.reach(c, T0, T1P, ramp(0, 0.45, t) * (1 - ramp(LASH - 0.5, LASH, t)) + 0.01, 0.06 + 0.10 * work, 0.6, 0.04 + 0.10 * work); G.from = 1.06; G.close = false; G._fingers(c, "GRIP"); c.act = "LASH"; c.hold = -1; rd._look(c, 1, T1P[0], T1P[1], T1P[2]);
     if (t >= LASH) { l.s = 2; l.who = -1; l.crank = 0; G._fingers(c, ""); rd.cast.castPose?.(c.h, null); c.task = -1; c.think = 0; }
     return true;
   }
