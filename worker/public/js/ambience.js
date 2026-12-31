@@ -4835,7 +4835,8 @@ export function* buildScenery(track, hash = null, heroAssets = null, { prepare, 
       // head of many small lamps on a frame that looks down at the road
       const plinthG = new THREE.CylinderGeometry(0.62, 0.80, 1.8, 8);
       plinthG.translate(0, 0.2, 0); // dips 0.7m below groundY/hitY for clean slope embed
-      const poleG = new THREE.CylinderGeometry(0.20, 0.46, MAST_H - 0.6, 8);
+      // In a street they stand among the slim pylons of the truss, and are as slim as a mast of their height can be
+      const poleG = new THREE.CylinderGeometry(layout.city ? 0.12 : 0.20, layout.city ? 0.24 : 0.46, MAST_H - 0.6, 8);
       poleG.translate(0, 0.6 + (MAST_H - 0.6) / 2, 0);
       const galleryG = new THREE.CylinderGeometry(0.95, 0.95, 0.10, 10);
       galleryG.translate(0, MAST_H - 2.2, 0);

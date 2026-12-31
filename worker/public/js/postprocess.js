@@ -1979,7 +1979,8 @@ void main() {
     const vec3 gradeLw = vec3(0.2126, 0.7152, 0.0722);
     float gLum = dot(col, gradeLw);
     float shMask = 1.0 - smoothstep(0.05, 0.45, gLum);
-    col = max(col + uGradeLift * (shMask * (0.28 + 0.72 * smoothstep(0.0, 0.08, gLum))), vec3(0.0));
+    // A night is graded deep. What glows faintly in it gets fainter and does not end: cut off, the halo of a lamp is a disc
+    col = max(col + uGradeLift * (shMask * (0.28 + 0.72 * smoothstep(0.0, 0.08, gLum))), col * (0.4 * smoothstep(0.015, 0.03, -uGradeLift.g)));
     col *= mix(vec3(1.0), uGradeGain, 0.08 + 0.92 * smoothstep(0.02, 0.5, gLum));
     float postLum = dot(col, gradeLw);
     // Blue and purple fade in the shade, as they do for the eye; paint keeps its colour
@@ -2613,7 +2614,7 @@ export class PostProcessPipeline {
         uCockpit: { value: 0.0 },
         uLocalShade: { value: 0.0 },
         uNightMeter: { value: 0.0 },
-        uNightKey: { value: new THREE.Vector2(0.95, 0.3) },
+        uNightKey: { value: new THREE.Vector2(0.80, 0.3) },
       },
       vertexShader: FULLSCREEN_VERT,
       fragmentShader: AUTO_EXPOSURE_FRAG,

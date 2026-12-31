@@ -16,7 +16,7 @@ import { edgeGeometry, edgeMaterial, EDGE_FACES, gridBoxTexture, marksGeometry, 
 import { STONE_GLSL, stoneTexture } from "./trackside-road.js";
 import { tracksideTexture } from "./trackside-tex.js";
 import { BOOK, BOOK_GLSL, roadBook, roadSurfaces, surfaceLook, wornLine } from "./surface-looks.js";
-import { applyWorldAtmosphere, WORLD_ATMO } from "./lighting.js";
+import { applyWorldAtmosphere, LAMP_ROW_GLSL, WORLD_ATMO } from "./lighting.js";
 import { nameTurns } from "./corner-names.js";
 import { onlineGridSlot } from "./online-grid-layout.js";
 import { KERB_KAPPA, makeKerbSampler, roadH } from "./kerb-profile.js";
@@ -218,6 +218,7 @@ ${trackApron ? "varying float vTurfMow;\nvarying float vTurfEdge;" : ""}
     `);
 
     applyWorldAtmosphere?.(shader, {
+      lampPoints: false,
       cloudShadows: true,
       dualCascade: true,
       aerialPerspective: true,
@@ -1307,6 +1308,7 @@ uniform float uMirrorStrength;
 uniform vec3 uWetSky;
 uniform vec4 uLampGlint[6];
 uniform vec4 uLampGlintLook[6];
+${LAMP_ROW_GLSL}
 uniform vec3 uCarWakePos;
 uniform vec3 uCarWakeFwd;
 uniform float uCarWakeSpeed;
@@ -1644,17 +1646,19 @@ vec3 apexMesoViewTilt = vec3( 0.0 );
     vec2 w1 = apexWp * 0.88;
     vec2 w2 = APEX_ROT_A * apexWp * 1.52;
     vec2 w3 = APEX_ROT_B * apexWp * 2.26;
+    // On water these waves mirror as bars: there their crests wander, or a long lens lines them up
+    vec2 apexWarp = ( apexMed.rb - 0.5 ) * ( 9.0 * apexEffWet );
     vec2 gMeso = vec2(
-      cos( w1.x + w1.y * 0.35 + apexMacro.r * 2.4 ) * 0.012
-      + cos( w2.x * 1.1 - w2.y * 0.6 + apexMed.g * 1.8 ) * 0.0095
+      cos( w1.x + w1.y * 0.35 + apexMacro.r * 2.4 + apexWarp.x ) * 0.012
+      + cos( w2.x * 1.1 - w2.y * 0.6 + apexMed.g * 1.8 + apexWarp.y ) * 0.0095
       + cos( w3.x + apexFine.r * 1.5 ) * 0.0055,
-      sin( w1.y - w1.x * 0.42 + apexMacro.g * 2.4 ) * 0.012
-      + sin( w2.y * 0.9 + w2.x * 0.7 + apexMed.b * 1.8 ) * 0.0095
+      sin( w1.y - w1.x * 0.42 + apexMacro.g * 2.4 - apexWarp.y ) * 0.012
+      + sin( w2.y * 0.9 + w2.x * 0.7 + apexMed.b * 1.8 - apexWarp.x ) * 0.0095
       + sin( w3.y + apexFine.g * 1.5 ) * 0.0055
     );
     // Analytic meso-undulation slope modulation reusing fetched macro/med taps (zero extra texture fetches)
     gMeso += vec2( ( apexMed.r - 0.5 ) * 0.026 + ( apexMacro.b - 0.5 ) * 0.018, ( apexMed.b - 0.5 ) * 0.026 - ( apexMacro.a - 0.5 ) * 0.018 );
-    vec3 mesoWorldTilt = vec3( -gMeso.x, 0.0, -gMeso.y ) * ( apexMesoFade * ( 1.0 - apexPuddle * 0.88 ) );
+    vec3 mesoWorldTilt = vec3( -gMeso.x, 0.0, -gMeso.y ) * ( apexMesoFade * ( 1.0 - apexPuddle * 0.88 ) * ( 1.0 - 0.45 * apexEffWet ) );
     apexMesoViewTilt = ( viewMatrix * vec4( mesoWorldTilt, 0.0 ) ).xyz;
     normal = normalize( normal + apexMesoViewTilt );
   }
@@ -1672,9 +1676,10 @@ vec3 apexMesoViewTilt = vec3( 0.0 );
     float wbFreq = 6.2831853 * wbCycles / uTrackLength;
     float wbAA = 1.0 - smoothstep( 0.06, 0.28, fwidth( apexArcS * wbFreq * 0.15915494 ) );
     float wbLatMask = 1.0 - smoothstep( 0.65, 0.98, apexLatEdge );
-    float wbPhase = fract( wbCycles * ( apexArcS / uTrackLength ) ) * 6.2831853 + 0.31;
+    float wbPhase = fract( wbCycles * ( apexArcS / uTrackLength ) ) * 6.2831853 + 0.31 + ( apexMed.r - 0.5 ) * 5.0;
     float wbWaveSlope = cos( wbPhase ) + 0.3478 * cos( 2.0 * wbPhase + 0.5 );
-    float wbSlope = wbWaveSlope * apexWashboard * wbLatMask * wbAA * apexNear * ( 1.0 - apexPuddle * 0.88 );
+    // no two waves are alike, and water lies level in them: seen flat along a wet road they would be a row of ruled bars
+    float wbSlope = wbWaveSlope * apexWashboard * wbLatMask * wbAA * apexNear * ( 1.0 - apexPuddle * 0.88 ) * ( 0.35 + 1.3 * apexMed.g ) * ( 1.0 - 0.85 * apexEffWet );
     normal = normalize( normal - tbn[ 0 ] * ( wbSlope * 0.082 ) );
   }
   if ( apexMarbleDark > 0.06 && apexAggFade > 0.02 ) {
@@ -1897,7 +1902,8 @@ if (apexEffWet > .01) {
   #endif
   // Energy-preserving vivid wet mirror reflection (un-crushed HDR so brake lights, kerbs & floodlights gleam!)
   // with matched skyFallback exposure to eliminate crest transition seams.
-  vec3 skyEnvSpec = rawSkySpec / (vec3(1.0) + rawSkySpec * 0.18);
+  // By night the reflection map holds a ring of lamps that is not there: a puddle shows what stands behind it, or the dark
+  vec3 skyEnvSpec = rawSkySpec / (vec3(1.0) + rawSkySpec * 0.18) * (1.0 - 0.75 * apexPuddle * uNightDarken * min(1.0, uNightLampStrength));
   vec3 skyFallback = baseDiff * (0.42 - 0.20 * apexPuddle) + min(skyEnvSpec, vec3(3.2)) * (0.84 + 0.10 * apexPuddle);
   skyFallback = mix(skyFallback, around * mix(0.58, 0.78, apexPuddle), useAround);
   vec3 planarMirror = (planarCol / (vec3(1.0) + planarCol * 0.16)) * mix(0.60, 0.82, apexPuddle);
@@ -1906,7 +1912,7 @@ if (apexEffWet > .01) {
   float hidden = mix(0.54, 1.0, max(smoothstep(0.0, 0.20, ndv), apexPuddle));
   vec3 envChoice = mix(skyFallback, min(planarMirror, vec3(3.2)), planarCov) * hidden;
   // Preserve local headlights / stadium floodlights / taillights directSpecular across wet puddles
-  vec3 localLampSpec = reflectedLight.directSpecular / (vec3(1.0) + reflectedLight.directSpecular * 0.30);
+  vec3 localLampSpec = reflectedLight.directSpecular / (vec3(1.0) + reflectedLight.directSpecular * 0.30) * (1.0 - 0.7 * apexPuddle * uNightDarken * min(1.0, uNightLampStrength));
   vec3 wetLampPreserve = min(localLampSpec * (1.0 + 0.85 * apexPuddle * apexEffWet) * reflWeight * 0.85, vec3(2.8));
   outgoingLight *= mix(1.0, mix(0.70, 0.76, filmThick), apexEffWet * (1.0 - apexPuddle));
   // Where the mirror knows what stands there, the open sky must not shine through it a second time
@@ -1938,6 +1944,34 @@ if (uLampGlint[0].w > 0.003) {
   glSum *= mix(mix(0.25, 1.0, smoothstep(0.0, 0.22, apexViewNdv)), 1.0, apexWetFilm);
   outgoingLight += mix(vec3(1.0, 0.965, 0.90), vec3(1.0), apexWetFilm) * (glSum
  * (0.45 + 0.55 * apexFine.a) * mix(0.6 * (0.5 + 0.5 * glLine), 9.0 * mix(0.5, 1.0, apexPuddle), apexWetFilm));
+}
+// The small lamps of a truss hang four metres apart, and on a wet road each of them is a bright upright column of its own
+// with a dark gap to the next: narrow, far longer than a mirror would show it, thinned out by the stones of the road.
+if (apexWetFilm > 0.02 && uNightLampStrength > 0.01) {
+  vec2 rowTo = vWorldPos.xz - cameraPosition.xz;
+  float rowEye = max(length(rowTo), 0.5);
+  rowTo /= rowEye;
+  float rowPx = length(vec2(length(dFdx(rowTo)), length(dFdy(rowTo)))); // before the row is looked up: that jumps from lamp to lamp
+  // The uneven film leads the look a little to one side and the other, never by as much as the way to the next lamp
+  float rowLean = (apexFine.b - 0.5) * 0.010 + (apexMed.r - 0.5) * 0.006 + (apexMicroA.a - 0.5) * 0.004 + dot(apexRippleSlope, vec2(-rowTo.y, rowTo.x)) * 0.35;
+  rowLean *= min(1.0, 2.5 * max(cameraPosition.y - vWorldPos.y, 0.0) / rowEye); // seen flat, the film leads it only up and down
+  vec2 rowBeside;
+  vec4 rowLamp = lampOfRow(cameraPosition.xz, normalize(rowTo + vec2(-rowTo.y, rowTo.x) * rowLean), rowBeside);
+  if (rowLamp.w > 0.004) {
+    vec3 rowL = rowLamp.xyz - vWorldPos, rowV = normalize(cameraPosition - vWorldPos);
+    float rowFar = length(rowL), rowOut = dot(rowL.xz, rowTo); // a lamp this side of the place does not lie in it
+    rowL /= rowFar;
+    vec3 rowH = normalize(rowL + rowV);
+    float rowTilt = sqrt(max(1.0 - rowH.y * rowH.y, 0.0)) / mix(0.115, 0.045, apexPuddle);
+    float rowLong = 1.0 / (1.0 + rowTilt * rowTilt);
+    float rowReach = 1.0 / (1.0 + rowFar * rowFar / 3000.0); // the light of a lamp far down the row is spread over more road
+    float rowWide = clamp(0.0035 + 0.020 * rowV.y, 0.16 * rowBeside.y, 0.28 * rowBeside.y), rowAt = rowBeside.x / max(rowWide, 1e-5);
+    // where the lamps stand closer than the picture can show, their light is one band, and it runs out where the row bends away
+    float rowLine = mix(0.42, exp(-rowAt * rowAt), smoothstep(1.2, 3.0, rowBeside.y / max(rowPx, 1e-6))) * smoothstep(0.0015, 0.009, rowBeside.y);
+    float rowMirror = 0.045 + 0.955 * pow(1.0 - max(dot(rowV, rowH), 0.0), 5.0);
+    outgoingLight += vec3(0.95, 0.975, 1.0) * (rowLamp.w * rowLine * rowLong * rowLong * rowMirror * rowReach * apexWetFilm * smoothstep(0.0, 3.0, rowOut)
+      * (0.25 + 1.0 * apexFine.a + 0.5 * apexMicroA.b) * mix(5.4, 9.0, apexPuddle));
+  }
 }
 // Fast analytic red rear-rain-light broken puddle glint (wet) + subtle localized
 // dry-night crimson taillight grazing asphalt sheen directly 0.4..3.2 m behind diffuser (0 extra lights)
@@ -2808,6 +2842,7 @@ export function* buildTrackSections(track) {
     uWetSky: WORLD_ATMO.uSkyHorizonColor,
     uLampGlint: WORLD_ATMO.uLampGlint,
     uLampGlintLook: WORLD_ATMO.uLampGlintLook,
+    uLampRow: WORLD_ATMO.uLampRow,
   };
   const mirror = { value: null }, mirrorVP = { value: new THREE.Matrix4() };
   const mirrorPlane = { value: new THREE.Vector4(0, 1, 0, 0) }, strength = { value: 0 };
@@ -2874,6 +2909,7 @@ export function* buildTrackSections(track) {
       cloudStrength: 0.68,
       farFadeStart: 155.0,
       farFadeEnd: 220.0,
+      lampPoints: false, // water shows them as streaks, below
     });
     // The atmosphere also supplies uWetness. Keep the road's own rain
     // and dampness controls consistent across asphalt and painted sections.
@@ -3098,6 +3134,7 @@ varying float vMarkFraction;`,
           diffuseColor.a = mix(diffuseColor.a, (0.70 * mSoft + 0.30 * diffuseColor.a) * (1.0 - smoothstep(0.30, 0.95, mAcross)), mRubber);
         #endif`).replace("#include <opaque_fragment>", "outgoingLight -= totalSpecular * (0.85 * mRubber * (1.0 - clamp(uWetness, 0.0, 1.0)));\n#include <opaque_fragment>");
         applyWorldAtmosphere?.(shader, {
+          lampPoints: false,
           cloudShadows: true, dualCascade: true, aerialPerspective: true,
           cloudStrength: 0.58, farFadeStart: 145.0, farFadeEnd: 215.0,
         });
@@ -3219,6 +3256,7 @@ varying float vMarkFraction;`,
         #endif`,
       );
     applyWorldAtmosphere?.(shader, {
+      lampPoints: false,
       cloudShadows: true,
       dualCascade: true,
       aerialPerspective: true,
@@ -3547,6 +3585,7 @@ float matSpots(vec2 p) { vec2 i = floor(p), f = fract(p); f *= f * (3.0 - 2.0 * 
             diffuseColor.a *= clamp((vAstroFade - 0.90) / max(fwidth(vAstroFade), 0.02) + 0.5, 0.0, 1.0);`,
           );
         applyWorldAtmosphere?.(shader, {
+          lampPoints: false,
           cloudShadows: true,
           dualCascade: true,
           aerialPerspective: true,
@@ -3604,6 +3643,7 @@ float matSpots(vec2 p) { vec2 i = floor(p), f = fract(p); f *= f * (3.0 - 2.0 * 
     startMat.customProgramCacheKey = () => "ApexWetRoadMarking2026_v2";
     startMat.onBeforeCompile = (shader) => {
       applyWorldAtmosphere?.(shader, {
+        lampPoints: false,
         cloudShadows: true,
         dualCascade: true,
         aerialPerspective: true,
@@ -3637,6 +3677,7 @@ float matSpots(vec2 p) { vec2 i = floor(p), f = fract(p); f *= f * (3.0 - 2.0 * 
     gridMat.customProgramCacheKey = () => "ApexWetRoadMarking2026_v2";
     gridMat.onBeforeCompile = (shader) => {
       applyWorldAtmosphere?.(shader, {
+        lampPoints: false,
         cloudShadows: true,
         dualCascade: true,
         aerialPerspective: true,
@@ -3670,6 +3711,7 @@ float matSpots(vec2 p) { vec2 i = floor(p), f = fract(p); f *= f * (3.0 - 2.0 * 
     secMat.customProgramCacheKey = () => "ApexWetRoadMarking2026_v2";
     secMat.onBeforeCompile = (shader) => {
       applyWorldAtmosphere?.(shader, {
+        lampPoints: false,
         cloudShadows: true,
         dualCascade: true,
         aerialPerspective: true,

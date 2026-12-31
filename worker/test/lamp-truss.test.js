@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import * as THREE from "../public/vendor/three.module.js";
 import { buildWorldLayout, parseTrackBytes } from "../public/js/world-colliders.js";
-import { Lighting, WORLD_ATMO } from "../public/js/lighting.js";
+import { Lighting, WORLD_ATMO, rowPieces } from "../public/js/lighting.js";
 import { buildTruss, planTruss, TRUSS, TRUSS_LAMP } from "../public/js/lamp-truss.js";
 
 // The light of a street circuit: a truss with a lamp every four metres behind the first barrier of one side.
@@ -81,16 +81,40 @@ describe("lamp truss of a street circuit", () => {
     });
   });
 
-  it("lies on a wet road as streaks of the nearest lamps, bright enough to see, and hardly shows on a dry one", () => {
-    const lamps = row.slice(0, 60).map((l) => ({ pos: new THREE.Vector3(l.x, l.y, l.z), color: new THREE.Color(1, 1, 1), level: 1, set: 1, ...TRUSS_LAMP }));
-    const at = lamps[30].pos, streaks = (wetness) => {
-      Lighting.prototype._lampGlints.call({ _poleLampPos: lamps, _qualityTier: 0, wetness }, at, null, 1);
-      return WORLD_ATMO.uLampGlint.value.map((v) => v.w);
-    };
-    const dry = streaks(0), wet = streaks(1);
-    expect(wet.filter((w) => w > 0.1).length).toBeGreaterThanOrEqual(3);
-    expect(wet[0]).toBeGreaterThan(0.5);
-    expect(dry[0]).toBeLessThan(0.3);
+  it("is known to the road and the lacquer as pieces that hold every lamp and bridge no gap", () => {
+    const lamps = row.map((l) => ({ pos: new THREE.Vector3(l.x, l.y, l.z), color: new THREE.Color(1, 1, 1), level: 1, set: 1, row: true, ...TRUSS_LAMP }));
+    const pieces = rowPieces(lamps, row.map((l) => l.last)), held = new Set();
+    for (const q of pieces) {
+      const from = lamps.indexOf(q.a), to = lamps.indexOf(q.b);
+      expect(to - from).toBe(q.n);
+      expect(row.slice(from, to).some((l) => l.last)).toBe(false);
+      for (let k = from; k <= to; k++) {
+        held.add(k);
+        // where the shader puts the lamp, on the straight line between both ends, one hangs
+        const at = q.a.pos.clone().lerp(q.b.pos, (k - from) / q.n);
+        expect(at.distanceTo(lamps[k].pos)).toBeLessThan(1.6);
+      }
+    }
+    expect(held.size).toBe(lamps.length);
+    // Ahead of the car the row is there at full strength, and a piece comes and goes with next to none
+    const at = new THREE.Vector3(), light = { _poleLampPos: lamps, _rowPieces: pieces, _qualityTier: 0, wetness: 1 };
+    let was = null;
+    const from = row.findIndex((_, k) => row.slice(k, k + 41).length === 41 && !row.slice(k, k + 41).some((l) => l.last)); // forty lamps in one run
+    for (let x = 0; x < 160; x++) {
+      at.lerpVectors(lamps[from + (x >> 2)].pos, lamps[from + 1 + (x >> 2)].pos, (x & 3) / 4);
+      Lighting.prototype._lampGlints.call(light, at, null, 1);
+      const now = new Map(WORLD_ATMO.uLampRow.value.filter((v, k) => k % 2 === 0 && v.w > 0).map((v) => [v.x, v.w]));
+      expect(Math.max(...now.values())).toBeGreaterThan(0.95);
+      expect([...now.values()].filter((v) => v > 0.3).length).toBeGreaterThanOrEqual(4);
+      if (was) {
+        for (const [k, w] of now) if (!was.has(k)) expect(w).toBeLessThan(0.1);
+        for (const [k, w] of was) if (!now.has(k)) expect(w).toBeLessThan(0.1);
+      }
+      was = now;
+    }
+    // the low step mirrors no lamps
+    Lighting.prototype._lampGlints.call({ _poleLampPos: lamps, _rowPieces: pieces, _qualityTier: 2, wetness: 1 }, at, null, 1);
+    expect(Math.max(...WORLD_ATMO.uLampRow.value.filter((_, k) => k % 2 === 0).map((v) => v.w))).toBe(0);
     for (const v of WORLD_ATMO.uLampGlint.value) v.set(0, -999, 0, 0);
   });
 });

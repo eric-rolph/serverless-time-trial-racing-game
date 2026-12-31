@@ -545,7 +545,7 @@ if ( citySurf < 0.17 ) {
   // light of the street lamps on the lower floors
   vec2 at = ( vAtmoWorldPos.xz + cityN.xz * 1.3 - uTownRect.xy ) * uTownRect.zw;
   float pool = textureLod( uTownMap, at, 0.0 ).b * smoothstep( 7.5, 0.8, vFa.y ) * uNightLampStrength;
-  cityGlow += cityAlb * vec3( 1.0, 0.72, 0.42 ) * pool * 1.1 / max( cityOn, 0.2 );
+  cityGlow += cityAlb * vec3( 1.0, 0.72, 0.42 ) * pool * 1.9 / max( cityOn, 0.2 );
   cityBump *= 1.0 - 0.96 * cityGlass;
 } else if ( citySurf < 0.5 ) {
   // Roofs: moss and soot, a dark line under the ridge
@@ -562,7 +562,7 @@ if ( citySurf < 0.17 ) {
     cityBump = vec2( 0.0 );
   }
   vec2 at = ( vAtmoWorldPos.xz - uTownRect.xy ) * uTownRect.zw;
-  cityGlow += cityAlb * vec3( 1.0, 0.72, 0.42 ) * textureLod( uTownMap, at, 0.0 ).b * smoothstep( 7.5, 0.8, vAtmoWorldPos.y - vWall.y ) * uNightLampStrength * 0.9 / max( cityOn, 0.2 );
+  cityGlow += cityAlb * vec3( 1.0, 0.72, 0.42 ) * textureLod( uTownMap, at, 0.0 ).b * smoothstep( 7.5, 0.8, vAtmoWorldPos.y - vWall.y ) * uNightLampStrength * 1.6 / max( cityOn, 0.2 );
 }
 diffuseColor.rgb = cityAlb * cityAO * vTint.a;
 `;
@@ -1529,7 +1529,7 @@ diffuseColor.rgb = gCol * 0.64;`)
   vec3 nW = normalize( vec3( gN.x * nearK, 1.0, -gN.y * nearK ) );
   normal = normalize( mix( normal, ( viewMatrix * vec4( nW, 0.0 ) ).xyz, 0.8 ) );
 }`)
-      .replace("#include <emissivemap_fragment>", "totalEmissiveRadiance = diffuseColor.rgb * vec3( 1.0, 0.72, 0.42 ) * town.b * uNightLampStrength * 1.8;");
+      .replace("#include <emissivemap_fragment>", "totalEmissiveRadiance = diffuseColor.rgb * vec3( 1.0, 0.72, 0.42 ) * town.b * uNightLampStrength * 2.9;");
     applyWorldAtmosphere(shader, { ...ATMO, wetDarken: 0.76 });
     // Wet stone is dark: only the tops of the stones, and here and there a film of water, throw the sky back
     shader.fragmentShader = shader.fragmentShader.replace("#include <lights_physical_fragment>", `#include <lights_physical_fragment>

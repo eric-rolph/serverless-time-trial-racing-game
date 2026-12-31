@@ -5,8 +5,8 @@ import * as THREE from "../vendor/three.module.js";
 import { barrierReach } from "./world-colliders.js";
 
 export const TRUSS = Object.freeze({ every: 4, pylon: 8, height: 10, behind: 0.9, tilt: 1.05 });
-/** What lighting.js needs to know about one lamp of the row: metres it reaches, its light on the ground, its share of glare, the size of its halo, and of its streak on a wet road: how bright dry and wet (the nearest six differ by little, and what the seventh has is taken off), how large against the head of a mast (squared), and from how many metres away at most. */
-export const TRUSS_LAMP = Object.freeze({ reach: 24, power: 0.52, near: 0.1, glow: 0.2, shine: 0.45, wetShine: 3.4, size: 0.02, shineTo: 40 });
+/** What lighting.js needs to know about one lamp of the row: metres to the next, metres it reaches, its light on the ground, its share of glare, the size of its halo, and of its sheen on a dry road: how bright, how large against the head of a mast (squared), and from how many metres away at most. On a wet road the whole row lies as streaks (track.js, uLampRow). */
+export const TRUSS_LAMP = Object.freeze({ every: TRUSS.every, reach: 24, power: 0.52, near: 0.1, glow: 0.2, shine: 0.45, wetShine: 0, size: 0.02, shineTo: 40 });
 
 const BLOCK = 240; // m of road that keep one side
 const FAR = 1e9, NEAR = 7; // m from the edge of the road within which a barrier can carry the truss
@@ -171,6 +171,7 @@ export function buildTruss(lamps, steel, lampMaterial, merge) {
   poles.castShadow = pylons.castShadow = false; // thin steel ten metres up: its shadow is lost in the light of the next lamp
   poles.receiveShadow = pylons.receiveShadow = true;
   panes.userData.lampKit = TRUSS_LAMP;
+  panes.userData.ends = lamps.map((l) => l.last); // where a run of the row stops, for what mirrors it
   return [poles, panes, pylons];
 }
 
