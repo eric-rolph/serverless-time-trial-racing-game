@@ -1,5 +1,10 @@
 import { expect, it } from "vitest";
+import { readFileSync } from "node:fs";
+import { gunzipSync } from "node:zlib";
+import * as THREE from "../public/vendor/three.module.js";
 import { PitCrew } from "../public/js/pit-crew.js";
+import { PitFigures, unfold } from "../public/js/pit-figures.js";
+import { crewContacts } from "../public/js/pit-contact.js";
 
 for (const side of [1, -1]) for (const hurry of [false, true]) {
   it(`stands in front of the stool and plants both boots before sitting, garage ${side}, hurry ${hurry}`, () => {
@@ -35,5 +40,81 @@ for (const side of [1, -1]) for (const hurry of [false, true]) {
       expect(s.w.sit).toBe(1);
       expect(s.b.at[1] + crew.room.floor(s.b.at[0])).toBeLessThan(0.74);
     }
+  });
+}
+
+// Clip each triangle of the drawn suit to the twelve sides of the
+// cushion top in ambience.js. The lowest point need not be a vertex.
+const planes = Array.from({ length: 12 }, (_, j) => {
+  const a = (j + 0.5) * Math.PI / 6;
+  return [Math.sin(a), Math.cos(a)];
+});
+const kit = unfold(Uint8Array.from(gunzipSync(readFileSync(new URL("../public/models/pit.bin", import.meta.url)))).buffer);
+const contacts = crewContacts(kit);
+function seatGap(figures, crew, i) {
+  const { index, position, skin, weight } = kit;
+  const { start, count } = kit.parts[3 * crew.kinds[i]];
+  const base = crew.rows[i] * figures.boneTex.image.width * 4, d = figures.data;
+  const [sx, sz] = crew.room.ways[i].n[0];
+  const points = new Map();
+  function vertex(v) {
+    if (points.has(v)) return points.get(v);
+    const j = 4 * v, x = position[j] / 4096, y = position[j + 1] / 4096, z = position[j + 2] / 4096;
+    const p = [-crew.side * sx, -0.4975, -sz];
+    for (let k = j; k < j + 4; k++) if (weight[k]) for (let a = 0; a < 3; a++) {
+      const m = base + 12 * skin[k] + a * 4;
+      p[a] += weight[k] / 255 * (d[m] * x + d[m + 1] * y + d[m + 2] * z + d[m + 3]);
+    }
+    points.set(v, p);
+    return p;
+  }
+
+  let lowest = Infinity;
+  for (let j = start; j < start + count; j += 3) {
+    const a = vertex(index[j]), b = vertex(index[j + 1]), c = vertex(index[j + 2]);
+    if (Math.min(a[1], b[1], c[1]) > 0.08) continue;
+    let poly = [a, b, c];
+    for (const [x, z] of planes) {
+      const side = p => x * p[0] + z * p[2] - 0.175 * Math.cos(Math.PI / 12);
+      const out = [];
+      let p = poly.at(-1), u = side(p);
+      for (const q of poly) {
+        const v = side(q);
+        if ((u < 0) !== (v < 0)) out.push(p.map((n, k) => n + (q[k] - n) * u / (u - v)));
+        if (v <= 0) out.push(q);
+        p = q; u = v;
+      }
+      poly = out;
+      if (!poly.length) break;
+    }
+    for (const p of poly) lowest = Math.min(lowest, p[1]);
+  }
+  return lowest;
+}
+
+for (const side of [1, -1]) for (const seed of [0, 1, 2, 3, 4]) {
+  it(`supports every gun operator on the cushion before and after a call, garage ${side}, seed ${seed}`, () => {
+    const figures = new PitFigures({ THREE }), crew = new PitCrew(seed, side, true);
+    const car = { near: false, x: 0, z: -400, y: 0.3, yaw: 0, v: 0, lift: 0,
+      corner: [0, 0, 0, 0], wheels: Array.from({ length: 4 }, () => [0, 0, 0]) };
+    try {
+      figures.ready = true;
+      figures._kit = { contacts };
+      expect(crew.dress(figures, { suit: [1, 1, 1], hat: [1, 1, 1], trim: [1, 1, 1] })).toBe(true);
+      crew.room.open = true;
+      for (let j = 0; j <= 26 * 30; j++) {
+        car.home = j < 15 || j >= 14 * 30;
+        car.hurry = !car.home;
+        crew.update(1 / 30, car);
+        if (j && j !== 26 * 30) continue;
+        crew.draw(figures);
+        for (const i of [0, 3, 6, 9]) {
+          const gap = seatGap(figures, crew, i);
+          expect(crew.room.ways[i].sit).toBe(1);
+          expect(gap).toBeGreaterThanOrEqual(-0.0001);
+          expect(gap).toBeLessThan(0.005);
+        }
+      }
+    } finally { figures.dispose(); }
   });
 }

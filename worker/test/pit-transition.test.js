@@ -41,7 +41,11 @@ describe("wheel gun handoff", () => {
           if (i === 13 * hz) expect(q.gun[10]).toBeGreaterThan(0.25);
           if (i === 26 * hz - 1) {
             expect(q.gun[10]).toBeLessThan(0.07);
-            expect(b.f[10]).toBeLessThan(0.62);
+            // The ankle floor rises along the garage. Compare the pelvis
+            // to the actual seated support in this actor's local frame.
+            expect(crew.room.ways[3 * k].sit).toBe(1);
+            expect(b.seatHeight).toBeGreaterThan(0.60);
+            expect(Math.abs(b.f[10] - b.seatHeight)).toBeLessThan(0.004);
           }
         }
       }
@@ -53,23 +57,29 @@ describe("wheel gun handoff", () => {
     });
   }
 
-  for (const [side, operator, leg, startFrame] of [[1, 6, 0, 506], [-1, 3, 1, 524]]) {
+  for (const [side, operator] of [[1, 6], [-1, 3]]) {
     it(`keeps the walking step smooth as operator ${operator} takes the gun`, () => {
-      const crew = new PitCrew(1, side, true), car = start(), b = crew.people[operator], foot = b.feet[leg];
+      const crew = new PitCrew(1, side, true), car = start(), b = crew.people[operator];
       crew.room.open = true;
-      let sample = 0, peak = 0, landing = Infinity, lastSwing = 0;
-      for (let n = 0; n <= startFrame + 5; n++) {
+      let sample = 0, peak = 0, landing = Infinity, lastSwing = 0, started = false;
+      for (let n = 0; n < 6 * 120 && sample < 6; n++) {
         car.home = n < 60;
         car.hurry = !car.home;
-        const x = foot.x, z = foot.z, t = foot.t;
+        const was = b.feet.map(f => [f.x, f.z, f.t]);
         crew.update(1 / 120, car);
-        const speed = Math.hypot(foot.x - x, foot.z - z) * 120;
-        // A wider turn can bring the stance change forward. Find the
-        // actual contact in the six frames on either side of the grasp.
-        if (n >= startFrame - 6 && t < 1 && (foot.t === 1 || foot.t < t)) landing = speed;
-        if (n >= startFrame && b.hands[1].key === "gun") {
-          if (!sample) lastSwing = t;
-          sample++;
+        if (b.hands[1].key !== "gun") continue;
+        // The forward step from the stool swaps the leading leg. Track
+        // the actual swing and both boots for the six ticks after pickup.
+        if (!started) {
+          started = true;
+          lastSwing = b.feet.find(f => f.t < 1)?.t ?? 0;
+          continue;
+        }
+        sample++;
+        for (const [k, foot] of b.feet.entries()) {
+          const [x, z, t] = was[k];
+          const speed = Math.hypot(foot.x - x, foot.z - z) * 120;
+          if (t < 1 && (foot.t === 1 || foot.t < t)) landing = speed;
           peak = Math.max(peak, speed);
         }
       }
