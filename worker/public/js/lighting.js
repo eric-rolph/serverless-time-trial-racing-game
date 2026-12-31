@@ -764,6 +764,12 @@ if ( uNightLampStrength > 0.004 ) {
       // One way stands for a row of lamps: on water or lacquer its mirror picture would be one white band with a ruled edge
       vec3 atmoGlossNew = max( reflectedLight.directSpecular - atmoGloss, vec3( 0.0 ) );
       reflectedLight.directSpecular = atmoGloss + atmoGlossNew / ( 1.0 + 1.6 * max( atmoGlossNew.r, max( atmoGlossNew.g, atmoGlossNew.b ) ) );
+      #ifdef STANDARD
+        // Bare steel catches the nearest lamps as a thin bright line down its lamp side: posts, rails, wire, a roll hoop
+        vec3 atmoHalf = normalize( atmoLamp.direction + geometryViewDir );
+        float atmoEdge = pow( max( dot( geometryNormal, atmoHalf ), 0.0 ), 64.0 ) * step( 0.0, dot( geometryNormal, atmoLamp.direction ) );
+        reflectedLight.directSpecular += atmoLamp.color * material.specularColor * ( 1.6 * atmoEdge * smoothstep( 0.08, 0.3, max( material.specularColor.r, material.specularColor.g ) ) );
+      #endif
 
       vec3 atmoWN = inverseTransformDirection( geometryNormal, viewMatrix );
       vec2 atmoRow = normalize( vec2( -atmoWayW.z, atmoWayW.x ) + vec2( 1e-4 ) ) * 0.84;
