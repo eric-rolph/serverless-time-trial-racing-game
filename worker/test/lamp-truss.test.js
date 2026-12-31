@@ -2,6 +2,7 @@ import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import * as THREE from "../public/vendor/three.module.js";
 import { buildWorldLayout, parseTrackBytes } from "../public/js/world-colliders.js";
+import { Lighting, WORLD_ATMO } from "../public/js/lighting.js";
 import { buildTruss, planTruss, TRUSS, TRUSS_LAMP } from "../public/js/lamp-truss.js";
 
 // The light of a street circuit: a truss with a lamp every four metres behind the first barrier of one side.
@@ -78,5 +79,18 @@ describe("lamp truss of a street circuit", () => {
       expect(w.y).toBeLessThan(-0.6);
       expect(w.x * l.tx + w.z * l.tz).toBeGreaterThan(0.2);
     });
+  });
+
+  it("lies on a wet road as streaks of the nearest lamps, bright enough to see, and hardly shows on a dry one", () => {
+    const lamps = row.slice(0, 60).map((l) => ({ pos: new THREE.Vector3(l.x, l.y, l.z), color: new THREE.Color(1, 1, 1), level: 1, set: 1, ...TRUSS_LAMP }));
+    const at = lamps[30].pos, streaks = (wetness) => {
+      Lighting.prototype._lampGlints.call({ _poleLampPos: lamps, _qualityTier: 0, wetness }, at, null, 1);
+      return WORLD_ATMO.uLampGlint.value.map((v) => v.w);
+    };
+    const dry = streaks(0), wet = streaks(1);
+    expect(wet.filter((w) => w > 0.1).length).toBeGreaterThanOrEqual(3);
+    expect(wet[0]).toBeGreaterThan(0.5);
+    expect(dry[0]).toBeLessThan(0.3);
+    for (const v of WORLD_ATMO.uLampGlint.value) v.set(0, -999, 0, 0);
   });
 });
