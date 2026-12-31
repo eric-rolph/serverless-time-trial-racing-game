@@ -255,10 +255,11 @@ export class PitRoom {
     if (gun) {
       // On return the last turn through the doorway puts the
       // swinging toe under a knee. Allow for the outside of the boot.
-      b.stepWidth = home ? .20 : STEP_WIDTH;
+      b.stepWidth = home ? .21 : STEP_WIDTH;
       // The free glove is already beside the leading thigh on the
       // last stride, before the other hand starts reaching for the gun.
-      if (!home && (i === 0 || i === 9)) b.openSide = smooth(1 - (len - w.s) / .65);
+      if (home) b.openSide = smooth((w.s - .4) / .55);
+      else if (i === 0 || i === 9) b.openSide = smooth(1 - (len - w.s) / .65);
     }
     // With no warning the route can start on the first tick. Pitch the
     // shoulders over the boots as the hips move forward off the cushion.
