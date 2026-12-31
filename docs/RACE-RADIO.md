@@ -20,7 +20,9 @@ Apex plays edited, local recordings. The new cast uses 241 performances made wit
 
 ## Build and review
 
-The 16 primary banks contain 57 mono takes (1,256,112 bytes). Nine optional banks contain 201 mono takes (3,036,501 bytes). All 258 clips together add 79,938 encoded bytes over the previous mix. The game loads banks on demand after interaction. The original listening library keeps its 1,257 source entries. In-game offsets for catalogue IDs refer to the current performance. The eight grid positions, 36 single-digit decimal readings and 41 temperatures from 68 to 108 °C are additional game phrases. When optional phrases are unavailable, a complete reading can use the original number tokens.
+The 16 primary banks contain 57 mono takes (1,242,288 bytes). Nine optional banks contain 201 mono takes (3,036,501 bytes). All 258 clips together add 66,114 encoded bytes over the previous mix. The game loads banks on demand after interaction. The original listening library keeps its 1,257 source entries. In-game offsets for catalogue IDs refer to the current performance. The eight grid positions, 36 single-digit decimal readings and 41 temperatures from 68 to 108 °C are additional game phrases. When optional phrases are unavailable, a complete reading can use the original number tokens.
+
+The short front-lock warning ends after “Ease off.” Its in-game caption follows the shorter take. The original library entry retains its full wording. Brake-point advice still requires an earlier braking reference.
 
 To verify a reviewed set of masters, run `python tools/pack_cast.py MASTERS` with FFmpeg on the path. Add `--write` to rebuild. The [packer](../tools/pack_cast.py) checks source hashes, format, length, peak level and phrase coverage before writing. Keep the original WAVs and mix sheet outside the public tree. Use `node tools/advice-check.mjs` in the shared queue to exercise the actual browser decoders. Check both compact and full playback. At race speed, trigger a traffic alert just before a virtual safety car and confirm the caption and audio switch together. Repeat with blocked recordings and check the same text and speaker tag.
 

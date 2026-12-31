@@ -83,8 +83,8 @@ export const RADIO = {
     v_tyre_engineer_rear_hot: [324033, 123534],
     v_tyre_engineer_rear_hot_b: [449103, 114654],
   } },
-  v_tyre_engineer_3: { bytes: 31149, frames: 121980, channels: 1, clips: {
-    v_tyre_engineer_front_lock: [1536, 118908],
+  v_tyre_engineer_3: { bytes: 17325, frames: 66096, channels: 1, clips: {
+    v_tyre_engineer_front_lock: [1536, 63024],
   } },
   v_tyre_engineer_4: { bytes: 29997, frames: 116568, channels: 1, clips: {
     v_tyre_engineer_front_lock_b: [1536, 113496],

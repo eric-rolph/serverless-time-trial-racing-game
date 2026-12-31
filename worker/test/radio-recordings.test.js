@@ -89,8 +89,13 @@ describe("recorded race radio", () => {
       const event = e.update(t, { ...tel, brakedLater: t === 295 });
       expect(event?.code).toBe("player_lockup");
       expect(event.line).toBe(t === 295 ? "front_lock_late" : "");
-      expect(voiceClips.select(event).id).toBe(t === 295
+      const take = voiceClips.select(event);
+      expect(take.id).toBe(t === 295
         ? "v_tyre_engineer_front_lock_b" : "v_tyre_engineer_front_lock");
+      if (t !== 295) {
+        expect(recordedCaption(take.id)).toEqual({ source: "engineer", text: "Front lock. Ease off." });
+        expect(take.duration).toBeLessThan(1.5);
+      }
       e.cancelSpeech();
     }
   });
