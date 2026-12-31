@@ -117,6 +117,30 @@ describe("how people walk", () => {
     go(lame, 0.8);
     expect(lame.DUTY[1]).toBeGreaterThan(lame.DUTY[0] + 0.05); // the good leg carries longer
   });
+  it("keeps a walking responder in stride while the camera faces away", () => {
+    const { cl, cc } = R, h = cl.castClaim("MARSHAL", 0, 5, 0, 0, { seed: 37, group: 1 });
+    const a = cl._castOf(h), feet = new Feet(), camera = cc.camFwd.clone(), from = cc.camPos.clone();
+    try {
+      cc.camPos.set(0, 7, -22);
+      cl.castWalk(h, 0, 8, 1.5);
+      let worst = 0, hidden = 0;
+      for (let i = 0; i < 330; i++) {
+        cc.camFwd.set(0, 0, i >= 50 && i < 260 ? -1 : 1);
+        cl.update(1 / 60, cc);
+        if (!a.inView) hidden++;
+        feet.look(F, a, ground, 1 / 60, e => {
+          if (e.time > .06) worst = Math.max(worst, e.slide);
+        });
+      }
+      expect(hidden).toBe(210);
+      expect(a.z).toBeGreaterThan(7);
+      expect(worst).toBeLessThan(.03);
+    } finally {
+      cl.castRelease(h, true);
+      cc.camPos.copy(from); cc.camFwd.copy(camera);
+    }
+  });
+
   it.each([30, 60, 120])("keeps walking speed across short queued segments at %i Hz", hz => {
     const { cl } = R;
     const a = { x: 0, y: 5, z: 0, stand: -1, f_delay: 0, deck: 5, yOff: 0, path: new Float32Array(24) };
