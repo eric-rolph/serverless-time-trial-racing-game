@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import { gunzipSync } from "node:zlib";
 import * as THREE from "../public/vendor/three.module.js";
 import { PitCrew } from "../public/js/pit-crew.js";
-import { PitFigures, unfold } from "../public/js/pit-figures.js";
+import { BONE, PitFigures, unfold } from "../public/js/pit-figures.js";
 import { crewContacts } from "../public/js/pit-contact.js";
 
 for (const side of [1, -1]) for (const hurry of [false, true]) {
@@ -21,6 +21,17 @@ for (const side of [1, -1]) for (const hurry of [false, true]) {
       for (const state of stations) {
         const { b, w } = state, [x, z] = w.n[0];
         if (w.there) state.visited = true;
+        // Project the midpoint of the two upper arms along the seat normal.
+        // Compare both directions at the same ten millimetres of lift.
+        if (w.s < 0.36 && !w.there) {
+          const ahead = bone => (b.f[12 * bone + 9] - x * side) * Math.sin(w.yaw) + (b.f[12 * bone + 11] - z) * Math.cos(w.yaw);
+          const shoulders = (ahead(BONE.ARM) + ahead(BONE.ARM + BONE.SIDE)) * 0.5;
+          const hip = b.f[10] + crew.room.floor(b.at[0]);
+          if (j === 24) { state.rest = shoulders; state.seated = hip; }
+          if (!state.visited && j >= 30 && hip >= state.seated + 0.01) state.rise ??= shoulders;
+          if (state.visited && car.home && hip <= state.seated + 0.01) state.sit ??= shoulders;
+          state.last = shoulders;
+        }
         // The cushion is 175 mm in radius. The foot has to clear it
         // throughout the rise and turn, even at the back of the heel.
         for (const f of b.feet) state.shoe = Math.min(state.shoe, Math.hypot(f.x - side * x, f.z - z));
@@ -35,6 +46,8 @@ for (const side of [1, -1]) for (const hurry of [false, true]) {
       expect(s.visited).toBe(true);
       expect(s.shoe).toBeGreaterThan(0.35);
       expect(s.low).toBeGreaterThan(0.68);
+      expect(s.rise - s.rest).toBeGreaterThan(0.15);
+      expect(s.sit - s.last).toBeGreaterThan(0.10);
       expect(s.descent).toBeGreaterThan(30);
       expect(s.lifts).toBe(0);
       expect(s.w.sit).toBe(1);
