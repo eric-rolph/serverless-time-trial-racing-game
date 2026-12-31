@@ -675,13 +675,18 @@ class Actor {
       // Roll the first glove between the two pinches while the
       // newly freed hand closes over it. Its tip changes hands.
       const slide = i && hand ? kit.reach((glove.held - this.exchange) / 0.18) : 1;
+      // Hold the seam just below the finger pads. The position of the
+      // hand bone is inside the glove and would bury the fabric.
+      const lifted = 1 - kit.reach((glove.held - 0.28) / 0.22), pinch = 0.33 + 0.06 * lifted;
+      const support = 1 - 2.4 * slide * (1 - slide);
+      turn(_v, glove.wq, set(_v, 0.012 + 0.003 * lifted, 0, 0));
       for (let j = 0; j < 3; ++j) {
         const finger = mix(index[j], middle[j], i && hand ? 0.56 : 0.12);
-        const at = mix(finger, thumb[j], 0.20);
+        const at = mix(finger, thumb[j], pinch);
         const from = slide === 1 ? at : mix(
-          mix(b.pos[BONES.index2L][j], b.pos[BONES.finger2L][j], 0.12), b.pos[BONES.thumb2L][j], 0.20
+          mix(b.pos[BONES.index2L][j], b.pos[BONES.finger2L][j], 0.12), b.pos[BONES.thumb2L][j], pinch
         );
-        const p = mix(from, at, slide) - (j === 1 ? 0.005 : 0);
+        const p = mix(from, at, slide) - support * ((j === 1 ? 0.014 + 0.001 * lifted : 0) + _v[j]);
         glove.wp[j] += (p - glove.wp[j]) * grip;
       }
     }

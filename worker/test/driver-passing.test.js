@@ -1,6 +1,6 @@
 import { expect, it } from "vitest";
 import { DriverScene } from "../public/js/driver-scene.js";
-import { BONES, kit, readFigure, _test } from "../public/js/driver-figure.js";
+import { AT, BONES, kit, readFigure, _test } from "../public/js/driver-figure.js";
 
 function standing(scene, slot, z = 0) {
   scene.begin(slot, {
@@ -215,7 +215,7 @@ it.each([24, 30, 60, 90, 120])("rolls over the ball of a full-size boot on banke
   }
 });
 
-it.each([24, 30, 60, 90, 120])("keeps a hand on the loose glove through the transfer at %i Hz", hz => {
+it.each([20, 24, 25, 30, 36, 48, 50, 60, 75, 90, 120, 144])("keeps a hand on the loose glove through the transfer at %i Hz", hz => {
   const scene = new DriverScene({ seed: 6 }), a = standing(scene, 0), m = a.m;
   a.it = a.gloves();
   const delta = kit.V();
@@ -255,6 +255,16 @@ it.each([24, 30, 60, 90, 120])("keeps a hand on the loose glove through the tran
         d = Math.min(d, kit.len(kit.sub(delta, item.wp, b.pos[k])));
       }
       gap = Math.max(gap, d);
+      // Once either hand has taken the weight, the material should
+      // hang below its finger pads. A near-zero gap at the bone
+      // would put the palm through the loose glove.
+      const withRight = item.f === AT.HAND_R;
+      if (item === right && withRight && item.held - a.exchange < 0.18) continue;
+      const index = b.pos[withRight ? BONES.index2R : BONES.index2L];
+      const thumb = b.pos[withRight ? BONES.thumb2R : BONES.thumb2L];
+      const drop = (index[1] + thumb[1]) * 0.5 - item.wp[1];
+      expect(drop).toBeGreaterThan(0.025);
+      expect(drop).toBeLessThan(0.05);
     }
   }
   expect(covered).toBeGreaterThanOrEqual(2);
