@@ -196,6 +196,141 @@ which the generator cannot know. The kernel takes it as plain asphalt only
 while pit service is on; otherwise it is the map's grass or soil
 ([DRIVING-NEXT §5](DRIVING-NEXT.md)).
 
+## 8. The living road (track version 3, feature bit 4)
+
+Laser-scanned circuits feel alive because their road is not a wave: it is uneven
+at every length, differently under the two wheel tracks, calm here and restless
+there, and it carries single things a driver learns by heart. We have no scans.
+What we have is what a scanned road does to a car: 21 recorded laps of one car
+on 14 scanned circuits give the shake of its body by frequency, and how fast a
+bump dies away. The road of a circuit with feature bit 4 is built so that our
+car shakes the same way. Only averages of those laps were used; none of their
+data is in the repository.
+
+**The file decides** (`trackgen/surface_relief.py`, written into the `SRF1` chunk
+by `surface_map.py`; bytes in [CONTRACTS §8](CONTRACTS.md#8-track-data-trk1-little-endian)):
+
+| In the file | What the kernel makes of it (`physics/src/surface_relief.c`) |
+|---|---|
+| The material of each band | how rough that lane lies: new asphalt 0.55 in short waves and 0.60 in long, bedded-in 1 and 1, coarse 1.55 and 1.20, polished 0.75 and 1.30, concrete 0.85 and 0.80, paint 0.80 and 1, cobbles 3 and 1.5 [E] |
+| Two level bytes per sample | the age of the stretch: `fine` scales waves up to 4 m, `wave` those of 5 to 20 m, its root the settlement beyond. The generator lays stretches of 150 to 600 m, each with its own two numbers, and raises `fine` by up to 45 % where cars brake |
+| The list of single things | joints, patches, settled trenches, humps and swells, drain covers, slab joints, and bumps in the last part of every braking zone, each with its place, size and height |
+| The parameter of a kerb band | flat painted, ramp with teeth, rumble strip, sausage |
+
+A file that says nothing (all level bytes 0, no things) gets a road by its
+materials alone, at middle age, with the short waves of the kernel's own guess
+of the braking zones. That is the default, and what a twin of an older map
+drives on.
+
+**Every circuit has a character**, taken from the kind of circuit it is, or
+from its own geometry where the file names none: *modern* (laid in one piece),
+*classic* (long waves, bumps where everybody brakes), *patched* (mended many
+times), *street* (drain covers, joints, patches), *slabs* (stretches of
+concrete slabs with a joint every 6 m), *mountain* (settled outer edges, humps
+where the frost lifted the road). The six stored circuits are classic (gp),
+patched (club, rot-916937), slabs (rot-916936), modern (rot-916938) and
+mountain (rot-916939). No stored circuit is a street circuit yet.
+
+**How the height is made.** Once, when the track is loaded (about 10 to 50 ms
+more than without it, in Node, for 2.2 to 4 km), into a table of 0.25 m by 0.30 m cells over the road, heights in steps
+of 2 µm; a tyre reads it with one bicubic look-up and its exact slopes, in
+place of the three sines of §1. Eight octaves of smooth noise from whole-number
+hashes of the circuit's own shape, with nodes 0.30 m to 38 m apart. Each node
+is taken less the mean of its two neighbours along the road, so every octave
+holds only waves of about its own length (1, 2, 4, 8, 16, 32, 63 and 127 m)
+and the eight heights can be set one by one: 0.35, 0.6, 2.6, 2.0, 1.7, 2.3,
+3.4 and 3.0 mm rms on bedded-in asphalt of middle age [E]. Across the road the
+nodes are as far apart as along it, so the two wheel tracks are alike in long
+waves and different in short ones (measured in `test_relief`: alike by 0.99
+over 10 m and more, by 0.29 under 2 m). A thing shorter than 1.5 m has its
+middle moved onto a row of the table, by an eighth of a metre at most, so that
+it is as deep in the table as in the file.
+
+Around 4 m these heights are four to five times what ISO 8608 class A would
+give. That is not a claim about real circuits. Our car's tyre is soft (200
+kN/m) and passes less of that length on to the body than the recorded car's
+does; the numbers were raised until the body shakes alike, and the price is in
+the table below.
+
+**Kerbs.** `road.c` still raises the ramp with teeth where the road bends hard.
+The rest is new: a flat painted kerb and a rumble strip are slabs laid against
+the road as the game draws them (28 mm proud at their inner edge, falling half
+as fast as the shoulder), where versions 1 and 2 let the wheel fall with the
+shoulder, 10 cm lower half way out. On a flat kerb lies its paint, 1.5 mm in
+blocks of 1.25 m; on a rumble strip ribs 10 mm deep every 0.30 m; a sausage is
+a hump 50 mm high and 0.40 m wide along the back of a kerb with teeth. The
+generator makes a painted kerb on the way out of a corner a rumble strip, and
+puts a sausage behind the middle third of a kerb on the inside of a corner
+tighter than 25 m. Width and place of every kerb are as before, so a twin
+without the bit is the old map byte for byte.
+
+**The car.** With the heave element of version 3 the body stands on springs
+stiffer than its tyres, and little of its motion passes through the dampers:
+after a bump it swung on at 5 Hz with a damping of 0.13, and that swinging hid
+the road. Doubling the heave damper gives 0.14 to 0.16, four times the tyre's
+damping 0.15 to 0.16, and a lag of the floor's suction makes it worse (0.05).
+The recorded car swings at 4.6 Hz with about 0.28 (middle of 21 laps; 0.15 to
+0.33 between them). Public figures put a Formula 1 car's heave at 4 to 5 Hz and
+counted 4.8 to 5.4 Hz from film of the cars of 2022, so the springs stay as
+they are. On a circuit with bit 4 a force acts against each axle's own rise
+and fall along the road's up: 5 kN s/m and 9 N s/m per m/s of speed
+(`relief_air`) [E, set so that the same measure reads 0.18 to 0.30 on our six
+circuits]. A wing's change of angle in a rise accounts for the part that grows
+with speed; the rest stands for what a stiffer tyre with damping of its own
+would give. It is nothing on a body at rest on its springs: ride heights,
+downforce and balance are as before.
+
+**Seen and heard.** `worker/public/js/road-things.js` reads the same list: tar
+joints, patches with a sealed border, trenches, drain covers in their frame,
+slab joints, the scuffed tone of humps and bumps, the ribs of rumble strips at
+the kernel's own phase, the sausages. The seam every 42 m of the old road is
+not drawn on such a circuit. A wheel that reaches a single thing is heard with
+that thing's own sound (`sound-detail.js`, `thing`); the ground under each tyre
+has the sound of its material and its kind of kerb, as before. Pad, picture
+and wheel take the bumps from the kernel's own suspension and rack, tick by
+tick, as they did. [FFB](FFB.md#living-road) has the wheel's side.
+
+**Measured** (30 December 2026, kernel `5882f126`, the guide's lap with
+smoothed hands on the six stored circuits; vertical acceleration of the body
+read 60 times a second, as the recordings are):
+
+| Target | Scanned circuits | Before, six circuits | Now, six circuits |
+|---|---|---|---|
+| Body shake on straights, 1-3 / 3-6 / 6-10 / 10-16 / 16-25 Hz (g) | 0.05-0.095 / 0.06-0.24 / 0.03-0.29 / 0.04-0.20 / 0.06-0.17 | 0.047-0.079 / 0.26-0.57 / 0.04-0.18 / 0.02-0.05 / 0.008-0.023 | 0.057-0.084 / 0.11-0.23 / 0.09-0.15 / 0.031-0.076 / 0.061-0.12 |
+| Bands inside the scanned range | | 1 to 3 of 5 | 5 of 5 on five circuits, 4 on rot-916936 (10-16 Hz: 0.031) |
+| Strongest tone against the middle of the spectrum | 4 to 33 times | 1,800 to 4,700 | 11 to 32 |
+| Rough and calm 60 m pieces, 10th / 50th / 90th percentile (g) | 0.10-0.20 / 0.11-0.34 / 0.25-0.64 | 0.15-0.19 / 0.25-0.34 / 0.33-0.52 | 0.08-0.18 / 0.13-0.25 / 0.28-0.35 |
+| Single events (kurtosis, target 8) | 6 to 98 | 4.5 to 13.7 | 5.4 to 10.3 on the guide's line; 6.4 to 10.5 on five circuits with the outer wheels on the kerbs |
+| Smoothest against roughest circuit | | 1.36 | 1.96 (target 2) |
+| Wheel torque 25 to 100 Hz on straights | not recorded | 0.03 to 0.26 N m | 0.21 to 0.49 N m, 2 to 6 % of the cornering torque |
+| A wheel off the ground on plain road above 30 m/s, crests left out | | 0.03 to 1.16 % of the time | 0.33 to 0.92 %, and 1.71 % on rot-916937 |
+| The same, counting only a wheel that carries 1.5 kN | | 0.01 to 0.45 % | 0.01 to 0.32 % |
+| Ripple of the front and rear wheel loads on straights | | 11-16 % / 9-13 % | 10-21 % / 7-13 % |
+| Guide's lap time against the lap without the bit | | | −0.17 to +0.11 % |
+| How fast a bump dies away (damping) | 0.28 (0.15 to 0.33) | 0.06 to 0.14 | 0.18 to 0.30 |
+
+Not met, and why. **Kurtosis**: the recorded laps were driven over the kerbs
+by racing drivers and peak at 1.4 to 6.4 g; the guide stays off them and peaks
+at 1.1 to 1.5 g. **A wheel off the ground**: it is the inside front wheel at
+130 to 160 km/h under full throttle out of a corner, which carries about 1 kN
+there and left the ground on the old road as well; more short waves lift it
+more often. Wheels that carry a load stay down. **Rough against smooth** is
+1.96, a hair under 2. **The 60 m pieces** are calmer than the scanned range on
+the two smoothest circuits. The check of package 4, no wheel in the air for
+more than 0.15 s on a kerb, is met by neither road: on kerb laps the inside
+front wheel hangs for up to 0.4 to 1.1 s over a kerb with teeth (0.4 to 0.7 s
+before), and over the new level slab of a flat kerb for up to 0.6 s (0.12 s
+over the falling shoulder before); the wheel carries 0.5 to 2 kN there. The
+limit of 6 % ripple on plain asphalt was not met by the road of version 2
+either (9 to 16 %). On the kerb lap of rot-916938 the guide, told of a wider
+road and at full lock, runs out of road in one corner and crosses the grass;
+on the road without the bit it just stays on. The package's own matrix (each
+kerb with two wheels at 60, 120 and 200 km/h, the sausage at 100 km/h) was
+not driven: the figures above are what laps over the kerbs happened to meet
+(flat kerbs at 93 to 121 km/h, teeth at 62 to 83, one sausage at 55).
+
+Not measured: what any of this is like in the hands. No real wheel was used.
+
 ## 7. Wet practice
 
 The practice host sets a fixed wetness after loading the track. The

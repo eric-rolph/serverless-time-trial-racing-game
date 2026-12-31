@@ -129,6 +129,10 @@ sim_set_wear(rate: f32)                   // 0 none, 1 normal, 2 twice that. On 
                                           // in a short race; 0 switches the life off. Hashed there
 sim_tire_wear(wheel: u32) -> f32          // 0 new .. 1 worn out (bit 6: the zone that is furthest gone)
 sim_tire_flat(wheel: u32) -> f32          // flat spot, 0..1 (bit 6: its depth against 4 mm)
+sim_tire_texture(wheel: u32) -> f32       // ABI 1.16: how rough the ground under a tyre is to the hand on a
+                                          // track with feature bit 4: 1 on bedded-in asphalt of middle age,
+                                          // 0.55 on new asphalt, 1.55 on coarse, times the stretch's own
+                                          // level; 0 off the road, in the air and without the bit. Output only
 sim_tire_life(wheel: u32, which: u32) -> f32 // ABI 1.15: what a stint has done to a tyre on a track with
                                           // feature bit 6, else 0. which 0..2: share of the tread worn off
                                           // the inner, middle and outer zone; 3..5 graining and 6..8
@@ -656,7 +660,7 @@ session   16 bytes
   weather  u8    0 (a timeline is package 9's)
   reserved u8    0
   samples  u32   must equal the track's sample count
-  things   u32   single bumps and covers behind the cells; 0 unless bit 4 is set
+  things   u32   single things of the road behind the cells; 0 unless bit 4 is set
 ground    16 bytes: the outer ground
   x0, z0   f32   world position of the corner of cell (0, 0), m
   nx, nz   u16   cells along x and z, nx · nz at most 4096²
@@ -668,15 +672,28 @@ per sample, 12 bytes and its bands:
   left     i16   where the first band begins
   limit_l  i16   track limit on the left, > 0, at most `left`
   limit_r  i16   track limit on the right, > 0, as a distance
-  crown    i16   0.1 mm (stored; the relief of package 4 reads it)
-  reserved u16   0
+  crown    i16   0.1 mm (stored; nothing reads it: the drawn road has one crown of 25 mm)
+  fine     u8    how rough this stretch lies in waves shorter than 4 m, in 1/64 of bedded-in asphalt
+  wave     u8    the same for the bumps of 5 to 20 m; the longer settlement goes by its root.
+                 Both 0 unless bit 4 is set. With bit 4, both 0 on every sample: the file says
+                 nothing, and every stretch lies as at 64
   bands × { right i16, material u8, parameter u8 }
                  from left to right: each band runs from the right edge of the one
                  before it (the first from `left`) to its own `right`, at least 1 cm.
                  The last must reach -limit_r. `parameter` is the kind of a kerb:
                  0 flat painted, 1 ramp with teeth, 2 sunk rumble strip, 3 sausage
 cells     nx · nz bytes, one material each, row by row along x; padded with zeros to 4
-things    things × 16 bytes (none read before package 4)
+things    things × 16 bytes, with bit 4 only (docs/ROAD-SURFACE.md §8):
+  kind     u8    1 joint across the road, 2 patch, 3 settled trench, 4 hump, 5 drain cover,
+                 6 slab joint, 7 bump of a braking zone
+  edge     u8    width of the ramp at its borders, cm (0 = 40)
+  height   i16   0.01 mm, + = proud of the road
+  at       u32   cm along the centreline from the first sample, its middle
+  lateral  i16   its middle, cm left of the centreline
+  length   u16   cm along the road, > 0
+  width    u16   cm across it; 0xffff = the whole road
+  skew     i8    cm it lies further on per metre to the left
+  zero     u8    0
 ```
 
 Under each tyre the kernel takes the bands of the nearer sample and blends the
@@ -694,7 +711,7 @@ lane is exempt as before.
 | 1 | surface map, materials, track limit from the file (needs format 2) | yes |
 | 2 | the car: heave element, energy rule, brake migration, the effect of brake migration, recovery and deployment mode (§2; docs/DRIVING-NEXT.md §11). Its own state is not hashed: like the store and the engine speed it follows from the inputs | yes |
 | 3 | the tyre: friction level and load law, inflation pressure, three tread zones and four layers, growth with speed, the compounds and minimum pressures the circuit names (`TYR1`), a puncture, brakes 1.18 times as strong (docs/DRIVING-NEXT.md §8). Its temperatures, the air left in each tyre and the two pressure settings are part of the state hash. With bit 2 the brake migration map is the one made for this tyre | yes |
-| 4 | kerb kinds, relief by material | no |
+| 4 | the living road: unevenness by the material of each band and the two level bytes of each sample, the single things of the list, four kinds of kerb by the band's parameter, and a force that damps the body's own rise and fall (docs/ROAD-SURFACE.md §8). Without a map (format 1) the road lies as plain asphalt of middle age. Nothing of it is state, so the hash has no block for it. Level bytes or things in a file without the bit are refused | yes |
 | 5 | road state: rubber, loose, fine | no |
 | 6 | the tyre's life: wear by zone, graining, blistering, flat spots by sliding power, a carcass that fails, one factor of tyre life for the session (`sim_set_wear`; docs/DRIVING-NEXT.md §8). Needs bit 3: without it the file is refused. With the factor at 0 the track drives tick for tick as without the bit (`physics/tests/test_tyre2_life.c`) | yes |
 | 7 | water on the road, rain tyres | no |
@@ -736,3 +753,5 @@ ABI 1.14 adds the `TYR1` chunk of a version 3 track and three calls for the
 tyre of feature bit 3 (compound names, set pressure, a puncture), all additive.
 ABI 1.15 adds feature bit 6 (the tyre's life) and `sim_tire_life`, additive: a
 track without the bit drives and hashes as before.
+ABI 1.16 adds feature bit 4 (the living road) and `sim_tire_texture`, additive
+in the same way (`tools/golden-laps.mjs`, also with `--as-v3`).

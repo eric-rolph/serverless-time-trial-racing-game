@@ -250,6 +250,18 @@ detail on a loaded wheel, above 1.5 m/s and below 9 m/s. On pads with impulse
 triggers the right trigger keeps its separate traction cue. A fresh gearshift
 pulse now starts at the same strength regardless of the previous frame's length.
 
+### Living road
+
+On a circuit with a living road ([ROAD-SURFACE](ROAD-SURFACE.md) §8) the road reaches the rack through the tyres: on straights the simulated torque between 25 and 100 Hz is 0.21 to 0.49 N·m on the six stored circuits, where the older road gave 0.03 to 0.26. Three things follow in `ffb.js`.
+
+- **Less of what stood in for the road.** The kerb punch (up to 2.6 N·m from the difference of the two front springs) is at 0.4 and the suspension jolt at 0.5 of what they were. Both were made for a road that gave the rack nothing; at full strength they would now say everything twice. The cues that tell of grip (lock, scrub, understeer lightness, the gyro) are as they were.
+- **The grain.** A report carries the mean torque of its interval. At one report every 5 to 8 ms nothing above 60 to 100 Hz arrives, and the stones of a surface pass far faster. So the grain has a small voice of its own: 24 to 52 Hz rising with speed, two partials and a slow wander so that it is never a tone, as strong as `sim_tire_texture` says the ground is rough, by the root of the front tyres' load and by speed: 0.09 N·m at its peak on bedded-in asphalt at 4 kN [C]. It swings around zero.
+- **Pure rack** stays clean: none of the cues, no grain.
+
+What the path to a wheel really carries is now counted as it happens: `reportHz` (reports per second that left, smoothed over about twenty) and `writeMs` (how long a write took). With a software endpoint that takes 1.5 ms per write, 8 ms asked for gives 105 reports a second. **No real wheel has been measured.** Until one is, the 125 to 200 reports a second of this document are what the code asks for, not what a base receives, and the pitch of the grain is a choice that has to be made again by hand.
+
+The pad gets the same grain on its light motor (`haptics.js`, at most 0.16 of full, by texture and speed). Its bumps come from the kernel's spring travel, as before.
+
 ### Short signals
 
 `haptics.js` gives four signals to whatever the driver holds: the wheel, the
