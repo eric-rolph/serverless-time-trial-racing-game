@@ -733,6 +733,56 @@ function cameraHand(a, palms, c, side, grip, pad) {
   palms[(a.mi * 2 + k) * 4 + 2] = k ? .71 : grip.curl;
 }
 
+// From the eye line to a portrait grip. The forearm turns the palm,
+// then the cuff bends across it. The thumb seats against the case and
+// the pads of the fingers brace the back. Keep the phone rigid in that
+// frame when the head turns further than the wrist can follow.
+// For each bind hand: finger curl, palm angle, thumb-side slope, and
+// the distance from the cuff to the centre in phone axes (mm).
+// people-near body order, followed by the simple hand.
+const PHONE_HAND = [
+  [.421, .691, -.125, 77.3, 117.0, 33.9],
+  [.517, .785, -.206, 86.3, 127.8, 31.3],
+  [.302, .684, -.152, 87.0, 132.6, 40.4],
+  [.567, .772, -.184, 96.4, 130.4, 65.1],
+  [.440, .823, -.112, 78.3, 132.3, 42.6],
+  [.397, .659, -.146, 74.8, 116.9, 30.8],
+  [.541, .785, -.208, 86.2, 141.4, 46.4],
+  [.803, .720, -.070, 53.5, 138.8, 28.3],
+];
+function framePhone(a, palm, tmp) {
+  const f = a.fr, inv = 1 / a.scale, i = a.mi * 8 + 4;
+  const simple = a.skinBody < 0, hand = PHONE_HAND[simple ? 7 : a.skinBody];
+  const slope = hand[2], across = Math.sqrt(1 - slope * slope);
+  const dx = f[F_HEAD + 6] * inv * inv, dy = f[F_HEAD + 7] * inv * inv, dz = f[F_HEAD + 8] * inv * inv;
+  const x = dx * f[F_HANDR] + dy * f[F_HANDR + 1] + dz * f[F_HANDR + 2];
+  const y = dx * f[F_HANDR + 3] + dy * f[F_HANDR + 4] + dz * f[F_HANDR + 5];
+  const z = dx * f[F_HANDR + 6] + dy * f[F_HANDR + 7] + dz * f[F_HANDR + 8];
+  // Keep a single branch of the turn, including the first lift when
+  // the eye line goes through the long axis of the forearm.
+  const tilt = clamp(Math.asin(clamp(-y / across, -.97, .97)) - hand[1], -.55, .52);
+  const roll = clamp(-Math.PI / 2 + Math.atan2(-x, Math.max(.36, -z)) -
+    Math.atan2(slope, across * Math.cos(tilt + hand[1])), -1.65, -.56);
+  a.cupWrist[2] = roll; a.cupWrist[3] = tilt; a.cupWrist[4] |= 2;
+  const girth = simple ? 0 : a.skinGirth;
+  const size = inv - 1;
+  a.rightHand[2] = hand[0] - .13 * girth - .04 * size;
+  palm[i] = roll; palm[i + 1] = -tilt;
+  palm[i + 2] = PHONE_HAND[7][0] - .04 * size; palm[i + 3] = -1.349;
+  fCopy(tmp, 0, f, F_HANDR);
+  fTrans(tmp, 0, 0, simple ? .054 : .049, 0);
+  fRotY(tmp, 0, roll);
+  fRotZ(tmp, 0, tilt + hand[1]);
+  fRotY(tmp, 0, Math.asin(slope));
+  // The long side of the portrait screen runs from heel to index.
+  fRotZ(tmp, 0, -Math.PI / 2);
+  fRotX(tmp, 0, Math.PI / 2);
+  fRotZ(tmp, 0, -.96);
+  // Keep the same full-size lower corner against large and small palms.
+  fTrans(tmp, 0, .001 * hand[3] + .036 * size, .001 * hand[4] + .004 * girth + .0725 * size, .001 * hand[5]);
+  for (let k = 0; k < 9; k++) tmp[k] *= inv;
+}
+
 // The ball is light and wide. Bring both palms down on either side
 // and take it up with the chest, keeping the stance solver's shoulders.
 const BALL_REACH = .73, BALL_RADIUS = .21, LOOSE_BALL = 5;
@@ -4071,8 +4121,8 @@ export class CrowdLife {
           }
         }
       }
-      if (a.camera === p && a.posed && !a.zeroed) {
-        // Start a dropped camera in the exact orientation last carried.
+      if ((a.camera === p || p.kind === P_PHONE && this._vigs[a.vig]?.type === V_PHONES) && a.posed && !a.zeroed) {
+        // Start a dropped camera or phone in the exact orientation last carried.
         this._m4.fromArray(this._propArr[p.kind], p.idx * 16);
         this._euler.setFromRotationMatrix(this._m4, "XYZ");
         p.rx = this._euler.x; p.ry = this._euler.y; p.rz = this._euler.z;
@@ -8471,14 +8521,21 @@ export class CrowdLife {
         break;
       case A_PHONE_LOW:
         tg[RR] = 0.55; tg[RE] = 1.45; tg[RT] = 0.4; tg[HP] = 0.55; tg[LR] = 0.3; tg[LE] = 1.2; tg[LT] = 0.4;
-        if (phone) { tg[HY] = -.23; tg[HP] = .79; }
+        if (phone) { tg[HY] = a.skinBody < 0 ? -.22 : -.13; tg[HP] = .79; }
         osc[RT] = 0.04 * Math.sin(t * 6);
         break;
       case A_SELFIE:
         // Reach above eye height with a soft elbow. The camera is on
         // the actor's right (-X), so the head must turn to the right too.
         tg[RR] = 2.11; tg[RA] = .04; tg[RE] = .32; tg[RT] = .48;
-        tg[HP] = -.265; tg[HY] = -.34; tg[LR] = .4; tg[LA] = .4; tg[LE] = .9;
+        tg[HP] = -.265; tg[HY] = -.34;
+        if (phone) {
+          // Lower the shoulder slightly for the longer reach to the top of the grip.
+          tg[RR] -= a.skinBody < 0 ? .12 : .075; tg[RA] += .03;
+          tg[HY] += a.skinBody < 0 ? .02 : .112;
+          rate *= .92;
+        }
+        tg[LR] = .4; tg[LA] = .4; tg[LE] = .9;
         osc[SR] = 0.05 * Math.sin(t * 1.3);
         break;
       case A_PHOTO:
@@ -9235,6 +9292,8 @@ export class CrowdLife {
       for (let c = SY; c <= HY; c++) { tg[c] += osc[c]; osc[c] = 0; }
     }
     if (phone) {
+      // Keep a little head movement while lining up the selfie.
+      if (act === A_SELFIE && !hasLook) { osc[HY] *= .34; osc[HP] *= .46; }
       // Ease the sway and the small adjustments of the wrist with the
       // arm so neither appears or disappears in the first frame.
       for (let c = SB; c <= RE; c++) {
@@ -9338,10 +9397,12 @@ export class CrowdLife {
       // Bring the screen across with the pan. The right elbow opens
       // out to the right and folds in across the chest to the left.
       // These angles fit the 28 and 29 cm links with a bent elbow.
-      const pan = clamp(tg[HY], -.65, .47);
-      tg[RA] = -.036 - .59 * pan;
+      // Lead the slower elbow by a fraction of the current head turn.
+      const pan = clamp(tg[HY] + .038 * clamp(a.speeds[HY], -1.9, 1.9), -.65, .47);
+      const size = 1 / a.scale - 1;
+      tg[RA] = (a.skinBody < 0 ? 0 : .07) - .645 * pan + .136 * size;
       tg[RT] = .65 + pan * (.75 - .46 * pan);
-      tg[RR] += .05 + .32 * pan + clamp(.1 - tg[HP], -.15, .15);
+      tg[RR] += (a.skinBody < 0 ? -.114 : -.078) + .29 * pan - .156 * size + clamp(.1 - tg[HP], -.15, .15);
     }
 
     if (a.sale?.ready) {
@@ -9788,8 +9849,11 @@ export class CrowdLife {
           upper = Math.min(upper, Math.asin(clamp((margin - reach) / UARM, -.65, 1)));
         }
       }
-      const clear = Math.max(smooth01((raise - 1.55) / .6),
+      let clear = Math.max(smooth01((raise - 1.55) / .6),
         smooth01((raise - 1.05) / .45) * smooth01((forearm - 1.8) / .73));
+      // Ease the last correction out before the pane stops constraining
+      // a raised forearm. Otherwise the upper arm snaps past vertical.
+      if (phone) clear = mix(1, clear, smooth01((UARM + hand - margin) / .24));
       fin[q] = mix(Math.max(-.88, upper + fin[SB]), fin[q], clear);
       fin[q + 2] = mix(elbow, fin[q + 2], clear);
     }
@@ -10300,7 +10364,14 @@ export class CrowdLife {
     switch (p.kind) {
       case P_BALLOON: upright = true; oy = -0.03; break;
       case P_CUP: upright = true; oy = -0.07; oz = 0.03; break;
-      case P_PHONE: rotSrc = F_HEAD; oy = -0.03; oz = 0.03; break;
+      case P_PHONE:
+        if (src === F_HANDR && !a.taken && !a.panicStage && !a.dodge && this._vigs[a.vig]?.type === V_PHONES) {
+          framePhone(a, this._palm.array, tmp);
+          p.x = tmp[9]; p.y = tmp[10]; p.z = tmp[11];
+          fWrite(tmp, 0, arr, o);
+          return;
+        }
+        rotSrc = F_HEAD; oy = -0.03; oz = 0.03; break;
       case P_EXT: upright = true; oy = -0.02; break;
       case P_CAP: oy = 0.206; oz = -0.004; break;
       case P_CAMERA:

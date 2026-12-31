@@ -107,6 +107,69 @@ describe("Spectators taking photos and filming a pass", () => {
     expect(clearance).toBeLessThan(.5);
   });
 
+  it.each([false, true])("holds both phones between thumb and fingertips through the lift and return (close skin %s)", close => {
+    const { cl, step, film, selfie } = phones(60, 35);
+    const y = new THREE.Vector3(0, 1, 0), z = new THREE.Vector3(0, 0, 1);
+    let drift = 0, gap = 0, inside = 0, flexion = 0;
+    for (const a of [film, selfie]) a.scale = 1;
+    const pins = new Map();
+    for (let i = 0; i < 540; i++) {
+      // Simulate adoption by the detailed adult rig. The headless renderer
+      // otherwise clears skinBody on each update.
+      if (close) film.skinBody = selfie.skinBody = 0;
+      step(i);
+      for (const a of [film, selfie]) {
+        const f = a.fr, inverse = sample(cl, a).m.invert(), j = a.mi * 8 + 4;
+        const palm = cl._palm.array, roll = close ? a.cupWrist[2] : palm[j];
+        const bend = close ? a.cupWrist[3] : -palm[j + 1];
+        flexion = Math.max(flexion, Math.abs(bend));
+        const toPhone = p => {
+          p.applyAxisAngle(z, bend).applyAxisAngle(y, roll);
+          p.y += close ? .049 : .054;
+          const axis = k => f[k + 9] + p.x * f[k] + p.y * f[k + 3] + p.z * f[k + 6];
+          return new THREE.Vector3(axis(60), axis(61), axis(62)).applyMatrix4(inverse);
+        };
+        // Two bind-space skin samples per hand. people-near vertices
+        // 335 and 251 use the sine-weighted knuckle bend and cuff fit.
+        const near = (px, py, pz, weight) => {
+          const s = weight * Math.sin(a.rightHand[2]);
+          const p = new THREE.Vector3(px - .018, py + .317, pz).applyAxisAngle(z, Math.asin(s));
+          return toPhone(p.add(new THREE.Vector3(.008, -.076, 0)));
+        };
+        const thumb = close ? near(.05220, -.35829, .02401, .61067) : toPhone(
+          new THREE.Vector3(0, -.05454, .03495).applyAxisAngle(z, -palm[j + 3] - 1)
+            .add(new THREE.Vector3(.014, -.030, 0)));
+        const curl = 1.04 * palm[j + 2];
+        const tip = close ? near(.04745, -.41445, .00914, .99596) : toPhone(
+          new THREE.Vector3(.00380, -.036, -.00866).applyAxisAngle(z, .67 * curl)
+            .addScaledVector(y, -.036).applyAxisAngle(z, .78 * curl).addScaledVector(y, -.078));
+        if (!pins.has(a)) pins.set(a, [thumb, tip]);
+        const [prevThumb, prevTip] = pins.get(a);
+        drift = Math.max(drift, prevThumb.distanceTo(thumb), prevTip.distanceTo(tip));
+        // The thumb wraps over the left case edge. The fingertip stays
+        // on the back, inside the outline and clear of the case volume.
+        gap = Math.max(gap, Math.abs(thumb.x + .036), Math.abs(thumb.z + .004),
+          Math.abs(tip.z - .0045), Math.abs(tip.x) - .026, Math.abs(tip.y) - .06);
+        inside = Math.max(inside, .0045 - tip.z, Math.min(thumb.x + .036, thumb.z + .0045));
+      }
+    }
+    cl.dispose();
+    expect(drift).toBeLessThan(.0002);
+    expect(gap).toBeLessThan(.005);
+    expect(inside).toBeLessThan(.0002);
+    expect(flexion).toBeLessThan(.58);
+  });
+
+  it("starts a dropped phone at the last held position and angle", () => {
+    const { cl, step, selfie } = phones(60, 35);
+    for (let i = 0; i < 300; i++) step(i);
+    const held = sample(cl, selfie).m, p = cl._props[selfie.propR], free = new Float32Array(16);
+    cl._releaseProp(p.gi, 2, 0, 0, 0);
+    cl._writeFree(p, free, 0);
+    cl.dispose();
+    for (let i = 0; i < 16; i++) expect(free[i]).toBeCloseTo(held.elements[i], 5);
+  });
+
   it("still turns away from the screen for a scheduled incident", () => {
     const { cl, step, selfie: a } = phones(60, 35);
     for (let i = 0; i < 300; i++) step(i);
