@@ -56,6 +56,10 @@ travel along the strut axis (chassis-local −Y at the hardpoint):
   1,350 kg car this section was written for.
 - Travel clamps as today (max_travel); on clamp, kill travel_vel toward the stop.
 
+### 1a. Heave element of track version 3 (30 December 2026)
+
+Versions 1 and 2 have a third spring per axle on the mean compression of its two wheels: 145 kN/m front and 185 kN/m rear per wheel, behind a gap of 10 mm, with a damper of 3.0 and 3.9 kN s/m. On a track with feature bit 2 it is replaced by `car2_heave` (`physics/src/car2.c`): 280 and 310 kN/m per wheel with no gap, 4.5 and 5.5 kN s/m, and a stop of 600 kN/m beyond 22 and 30 mm. The platform then sinks 38 mm front and 62 mm rear from standing to 280 km/h, tyres included, where versions 1 and 2 sink 57 and 82 mm; the rear tyres alone give 40 mm of that. The aero map is read at the height the softer element would have reached under the same load (`car2_aero_heights`), so downforce and balance stay within 1 % of versions 1 and 2. Reasons, measurements and what was tried: [DRIVING-NEXT](DRIVING-NEXT.md) §11.
+
 ## 2. Kinematic camber and toe
 
 - Static setup: camber `−1.5°` front / `−1.0°` rear; toe `+0.05°` out front /

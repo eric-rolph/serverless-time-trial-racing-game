@@ -46,6 +46,26 @@ extern "C" {
 #define SIM_FLAG_DRS 0x0008u   // ABI 1.9: open both wings (works inside a zone only)
 #define SIM_FLAG_BOOST 0x0010u // ABI 1.9: spend the energy store
 
+// ABI 1.11: live controls, on tracks with SIM_FEATURE_CONTROLS only. Bits 8-11
+// name a control (SIM_CTL_*, 0 = none), bit 12 is the direction (0 = one step
+// up, 1 = one step down). The kernel acts when these five bits differ from the
+// previous tick's: one step per change, holding does nothing further. A step
+// beyond a limit, an unknown control and every tick on a track without the
+// feature do nothing and leave the state hash as it is.
+#define SIM_FLAG_CTL_SHIFT 8
+#define SIM_FLAG_CTL_WHICH 0x0F00u
+#define SIM_FLAG_CTL_DOWN 0x1000u
+#define SIM_FLAG_CTL_FIELD 0x1F00u
+
+#define SIM_CTL_BRAKE_BALANCE 1u   // -4..4 points of front share from 58 %, as in the setup
+#define SIM_CTL_BRAKE_MIGRATION 2u // -3..3 balance toward the rear (+) as the pedal comes off (needs SIM_FEATURE_CAR2)
+#define SIM_CTL_DIFF_ENTRY 3u	   // -3..3 locking off the throttle
+#define SIM_CTL_DIFF_MID 4u		   // -3..3 preload
+#define SIM_CTL_DIFF_EXIT 5u	   // -3..3 locking under power
+#define SIM_CTL_RECOVERY 6u		   // -3..3 how hard the motor holds the car back off the throttle (SIM_FEATURE_CAR2)
+#define SIM_CTL_DEPLOY 7u		   // -2..2 how much of the deployment map is asked for (SIM_FEATURE_CAR2)
+#define SIM_CTL_COUNT 8u
+
 // ---------------------------------------------------------------------------
 // SimStateV1 (CONTRACTS §1.2) — packed little-endian, fixed offsets, 200 bytes
 // ---------------------------------------------------------------------------
@@ -117,6 +137,8 @@ int32_t sim_load_track( sim_ptr_t ptr, uint32_t len );
 #define SIM_ERR_BAD_COUNTS ( -4 )
 #define SIM_ERR_ALLOC ( -5 )
 #define SIM_ERR_BAD_GEOMETRY ( -6 )
+#define SIM_ERR_BAD_CHUNK ( -7 )	// TRK1 v3: a chunk is cut short, repeated or malformed
+#define SIM_ERR_BAD_FEATURES ( -8 ) // TRK1 v3: asks for a feature this kernel does not have
 
 // Car to spawn pose, tick = 0, lap state cleared.
 void sim_reset( void );
@@ -419,7 +441,9 @@ int32_t sim_set_practice_balance( int32_t roll, int32_t coast );
 #endif
 
 // Energy store 0..1 (4 MJ), full at reset. Braking recovers up to 350 kW.
-// SIM_FLAG_BOOST requests up to 350 kW above 50 km/h.
+// SIM_FLAG_BOOST requests up to 350 kW above 50 km/h. On a track with
+// SIM_FEATURE_CAR2 the kernel also deploys by its own map at full throttle
+// without the flag, and harvests at part throttle and off the throttle.
 float sim_energy( void );
 float sim_boost( void ); // 0..1, how hard the motor pushes right now
 
@@ -458,6 +482,102 @@ uint32_t sim_tire_surface( uint32_t wheel ); // what the wheel runs over
 #define SIM_LIMIT_NOW 2u	 // ticks outside right now
 #define SIM_LIMIT_TOTAL 3u	 // excursions since the last reset
 uint32_t sim_limits( uint32_t which );
+
+// ---------------------------------------------------------------------------
+// ABI 1.11 (additive): track version 3, feature bits, live controls.
+// ---------------------------------------------------------------------------
+
+// Feature bits of a version 3 track (SRF1 chunk, CONTRACTS §8). A version 1 or
+// 2 track has none. With every bit off a version 3 track drives exactly like
+// the same bytes marked version 2.
+#define SIM_FEATURE_CONTROLS ( 1u << 0 )  // live controls
+#define SIM_FEATURE_SURFACE ( 1u << 1 )	  // surface map, materials, track limit (package 1)
+#define SIM_FEATURE_CAR2 ( 1u << 2 )	  // energy rule, brake migration (package 2)
+#define SIM_FEATURE_TYRE2 ( 1u << 3 )	  // pressure, zones, layers (package 3)
+#define SIM_FEATURE_RELIEF ( 1u << 4 )	  // kerb kinds, relief by material (package 4)
+#define SIM_FEATURE_ROADSTATE ( 1u << 5 ) // rubber, loose, fine (package 6)
+#define SIM_FEATURE_TYRELIFE ( 1u << 6 )  // wear by zone, graining, blistering (package 7)
+#define SIM_FEATURE_WATER ( 1u << 7 )	  // water on the road, rain tyres (package 8)
+#define SIM_FEATURE_WEATHER ( 1u << 8 )	  // weather timeline, wind (package 9)
+// What this kernel has built. A track that asks for anything else is refused
+// with SIM_ERR_BAD_FEATURES, so a bit can never mean two things.
+#define SIM_FEATURE_READY                                                                                              \
+	( SIM_FEATURE_CONTROLS | SIM_FEATURE_SURFACE | SIM_FEATURE_CAR2 | SIM_FEATURE_TYRE2 | SIM_FEATURE_TYRELIFE )
+
+uint32_t sim_features( void ); // of the loaded track, 0 without one
+
+// Additive, read-only, not in the state hash: the torque each front brake
+// gives at full pressure in the last tick (Nm), on a track with
+// SIM_FEATURE_CAR2, where it follows the brake migration map, the balance
+// and the wetness. 0 on every other track and before the first tick: there
+// the front brakes are the 2,250 Nm of the car table plus the balance.
+// For the client's pedal reference and its marker; no input to the kernel.
+float sim_brake_front( void );
+
+// ABI 1.12 (additive): the material under a tyre on a track with a surface
+// map (SIM_FEATURE_SURFACE): bits 0-7 its number in physics/src/materials.inc
+// (0 = bedded-in asphalt, which is also the answer on every other track),
+// bits 8-15 the band's own byte (the kind of a kerb). Output only: picture,
+// sound, dust and force feedback read it, the state hash does not.
+uint32_t sim_tire_material( uint32_t wheel );
+
+// Setup of LAPLOG 3: 12 signed bytes at `ptr` — wing, brake balance, final
+// drive, front and rear pressure (must be 0 until package 3), brake migration,
+// differential entry, middle and exit, recovery, deployment mode, one zero.
+// Same moment as sim_set_setup: after reset or grid placement, before tick
+// one. A control off stock needs SIM_FEATURE_CONTROLS. Returns 1 when taken,
+// 0 with nothing changed.
+int32_t sim_set_setup3( sim_ptr_t ptr );
+
+// ABI 1.13 (additive): the tyre of track version 3 (SIM_FEATURE_TYRE2).
+// Outputs only, 0 on a track without it; they leave the state hash alone.
+// A temperature of one tyre (deg C): layer 0 inner, 1 middle, 2 outer zone of
+// the tread, 3 tread bulk, 4 carcass, 5 gas and rim.
+float sim_tire_layer( uint32_t wheel, uint32_t layer );
+// Inflation pressure now (bar, gauge).
+float sim_tire_pressure( uint32_t wheel );
+
+// ABI 1.14 (additive): compounds and pressures by circuit, a puncture
+// (SIM_FEATURE_TYRE2; docs/DRIVING-NEXT.md §8, package 3b).
+// Which of the five dry compounds C1 (hardest) to C5 a slot of
+// sim_set_compound is on this circuit: 1..5, 0 on a track without the tyre.
+// The track file names them (TYR1 chunk, CONTRACTS §8); C4, C3 and C2 are
+// soft, medium and hard without it.
+uint32_t sim_compound_name( uint32_t slot );
+// The pressure a tyre was set to at 70 deg C (bar, gauge): the circuit's
+// minimum plus the steps of the setup.
+float sim_tire_set_pressure( uint32_t wheel );
+// A puncture: from now on the tyre loses `rate` of its air per second (0.005
+// is a slow one: a quarter gone in 50 s; at most 0.5). 0 stops the leak; a
+// pit stop and a reset fit tight tyres. A session event like the wetness:
+// not part of a lap log, so never in a ranked lap. Returns 1 when taken.
+int32_t sim_tire_leak( uint32_t wheel, float rate );
+
+// ABI 1.15 (additive): what a stint does to the tyre (SIM_FEATURE_TYRELIFE;
+// docs/DRIVING-NEXT.md §8, package 7): wear by zone, graining, blistering,
+// flat spots, a carcass that fails. On such a track sim_set_wear sets the
+// life factor of the session: 1 is real life and what a new track starts
+// with, so what ranked laps use; a short race may run up to 6 (wear,
+// graining, blistering and the clearing of graining that much faster; heat
+// and pressure stay real); 0 switches all of it off. The factor is part of
+// the state hash. sim_tire_wear is then the zone that is furthest gone and
+// sim_tire_flat the flat spot against one 4 mm deep.
+// sim_tire_life: outputs only, 0 on a track without the bit; they leave the
+// state hash alone. `which` 0..2: share of the tread worn off the inner,
+// middle and outer zone (0 new .. 1 down to the cords); 3..5 graining and
+// 6..8 blistering of the same zones (0..1); then per tyre:
+#define SIM_LIFE_GRAINING 9u	// graining, mean of the zones, 0..1 (a full layer costs 6 % of the grip)
+#define SIM_LIFE_BLISTERING 10u // blistering, mean of the zones, 0..1 (full costs 10 %)
+#define SIM_LIFE_SPOT_MM 11u	// depth of the flat spot (mm)
+#define SIM_LIFE_CARCASS 12u	// damage to the carcass, 0..1; at 1 it has come apart
+#define SIM_LIFE_HELD 13u		// share of the grip that graining and blistering hold back now, by the load on the zones
+#define SIM_LIFE_TREAD 14u		// grip left by the tread that is left, by the load on the zones
+#define SIM_LIFE_FACTOR 15u		// the life factor of the session
+#define SIM_LIFE_WEAR_MM 16u	// tread worn off, mean of the zones (mm)
+float sim_tire_life( uint32_t wheel, uint32_t which );
+
+// Where a control stands now (SIM_CTL_*). Output only.
+int32_t sim_control( uint32_t which );
 
 // Native-test helper (not a wasm export): direct state access.
 const SimStateV1* sim_state( void );

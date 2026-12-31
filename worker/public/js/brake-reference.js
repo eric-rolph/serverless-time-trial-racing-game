@@ -6,7 +6,12 @@ import { TICK_RATE } from "./sim.js";
 
 // vehicle_update in physics/src/vehicle.c moves one percent of the total
 // hydraulic torque per setup detent. Both values are per wheel, in N·m.
+// On a circuit with the car bit the split is the kernel's brake migration
+// map instead, which moves with speed, wing, balance and wetness: there the
+// kernel says what a front brake gives at full pressure (Sim.brakeFront),
+// and every pedal below is worked out for that torque.
 const FRONT = 2250, REAR = 1630;
+const mapped = front => Number.isFinite(front) && front > 0;
 // vehicle.c uses a progressive hydraulic curve. Compliance below half
 // travel leaves the value and slope at the join unchanged.
 const COMPLIANCE = .086;
@@ -29,14 +34,15 @@ export function brakePedalForTorque(ratio) {
   return b;
 }
 
-export function brakeReference(speed, wet, bias = 0, source = null) {
+export function brakeReference(speed, wet, bias = 0, source = null, front = source?.brakeFront?.()) {
   const right = source?.tireLoad?.(0), left = source?.tireLoad?.(1);
-  const torque = FRONT + .01 * (FRONT + REAR) * bias;
+  // The kernel's figure already holds the balance.
+  const torque = mapped(front) ? front : FRONT + .01 * (FRONT + REAR) * bias;
   if (!Number.isFinite(right) || !Number.isFinite(left) || right < 0 || left < 0 || right + left <= 10) {
     // Older recordings and the queued online controls have no current axle
     // measurement. Keep the stock speed table exact for the stock setup.
     const stock = brakePedalAt(speed, wet);
-    if (!bias) return stock;
+    if (!bias && !mapped(front)) return stock;
     const stockTorque = brakeTarget(stock);
     return brakePedalForTorque(stockTorque * FRONT / torque);
   }
@@ -44,9 +50,19 @@ export function brakeReference(speed, wet, bias = 0, source = null) {
   // Average across the axle. Deliberately leave the inside tyre to the driver
   // in a turn. Load sensitivity and wet speed loss follow vehicle.c and road.c.
   // 1.30 and .73 are calibrated margins for the stock medium on the test oval.
+  // On a circuit with the tyre of track version 3 (feature bit 3,
+  // physics/src/tyre2.c) the tyre holds 1.33 times as much on a dry road and
+  // as before on a soaked one, with the steeper load law of vehicle.c
+  // (TYRE2_K_LOAD, TYRE2_LOAD_LO). Between dry and soaked the level fades in
+  // a straight line with the wetness of the session, as in tyre2.c, and the
+  // water takes its share of the grip in proportion (road.c): a damp road
+  // is not a soaked one. `source.wetness` is that share (Sim keeps it).
   const load = .5 * (right + left);
-  const sensitivity = Math.max(.70, 1 - .138 * (load / 3500 - 1));
-  const surface = wet ? .73 - .12 * Math.min(1, speed * speed / (55 * 55)) : 1;
+  const tyre3 = ((source?.features?.() ?? 0) & 8) !== 0;
+  const sensitivity = tyre3 ? Math.max(.60, 1 - .183 * (load / 3500 - 1)) : Math.max(.70, 1 - .138 * (load / 3500 - 1));
+  const soaked = .73 - .12 * Math.min(1, speed * speed / (55 * 55));
+  const share = Number.isFinite(source?.wetness) ? Math.max(0, Math.min(1, source.wetness)) : wet ? 1 : 0;
+  const surface = tyre3 ? (1 + .33 * (1 - share)) * (1 - share * (1 - soaked)) : wet ? soaked : 1;
   return brakePedalForTorque(CAR.wheelRadius * 1.30 * sensitivity * surface * load / torque);
 }
 
@@ -57,7 +73,12 @@ const GROUP = TICK_RATE / 40;
 export class QueuedKeyBrake {
   held = 0;
 
-  limit(dt, state, pressed) {
+  // `front`: Sim.brakeFront() on a circuit with the car bit. The fits below
+  // are pressures for a front brake of 2,250 N·m; the same torque at the
+  // tyre needs more or less pedal there.
+  limit(dt, state, pressed, front = 0) {
+    const scale = mapped(front) ? FRONT / front : 1;
+    const pedal = p => scale === 1 ? p : brakePedalForTorque(brakeTarget(p) * scale);
     const tick = state?.tick;
     if (dt !== 1 / 40 || !Number.isSafeInteger(tick) || tick < 0) {
       this.next = undefined;
@@ -101,7 +122,7 @@ export class QueuedKeyBrake {
     // With no lead this equals the regular pedal.
     if (this.medium && lead < 6 * GROUP) {
       const start = Math.max(0, state.speed - lead / TICK_RATE * brakingAt(state.speed));
-      return .98 * brakePedalAt(start);
+      return .98 * pedal(brakePedalAt(start));
     }
 
     // Project to the end of this hold. At the start of braking, some older
@@ -113,6 +134,6 @@ export class QueuedKeyBrake {
     // Downforce falls with speed squared. Ease the last 11 percentage points
     // below 15 m/s to leave room for an unloaded tyre on uneven asphalt.
     const base = .34 + .11 * Math.min(1, speed / 15);
-    return .98 * brakePedalForTorque(base + .000225 * speed * speed);
+    return .98 * brakePedalForTorque((base + .000225 * speed * speed) * scale);
   }
 }

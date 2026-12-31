@@ -65,6 +65,9 @@ typedef struct WheelRuntime
 	// and what it stands on (SIM_SURFACE_*). For the lap rules and telemetry.
 	float outside;
 	uint32_t surface;
+	// Track version 3 with a surface map: material and band byte under the
+	// tyre (sim_tire_material). Output only, 0 elsewhere.
+	uint32_t material;
 	// Tread wear 0..1 and flat spot 0..1. Both stay 0 unless wear is switched on.
 	float wear;
 	float flat;
@@ -72,6 +75,58 @@ typedef struct WheelRuntime
 
 // The damage one crash has already caused on one side of the car, so a scrape
 // along ten rail segments or a slide on the roof is charged once.
+// Tyre of track version 3 (tyre2.c, docs/DRIVING-NEXT.md §8). Per wheel:
+// three tread zones across the width (0 inner, 1 middle, 2 outer), the tread
+// bulk under them, the carcass, and the gas with the rim (deg C); the gauge
+// pressure that follows from the gas (bar); the share of the load each zone
+// carried in the last tick.
+typedef struct Tyre2State
+{
+	float zone[3];
+	float bulk;
+	float carcass;
+	float gas;
+	float pressure;
+	float share[3];
+	float air;	// share of the air it was filled with that is still in it, 1 = all
+	float leak; // share lost per second (a puncture), 0 = tight
+} Tyre2State;
+
+// What a stint does to the tread (tyre2_life.c, package 7), per zone: rubber
+// worn off (mm), a layer of torn rubber rolled up on the surface (graining,
+// 0..1) and holes from overheating inside the tread (blistering, 0..1). Per
+// tyre: the depth of a flat spot (mm), damage to the carcass (0..1; at 1 it
+// comes apart) and the sliding power since its last slow step.
+typedef struct Tyre2Life
+{
+	float wear[3];
+	float grain[3];
+	float blister[3];
+	float spot;
+	float ruin;
+	float power;
+} Tyre2Life;
+
+// What the fast tyre code reads, worked out once per tick from the state.
+typedef struct Tyre2Patch
+{
+	float mu;		// friction against the version 2 tyre: level, compound, pressure
+	float p_term;	// the pressure part of it alone, for the floor of the grip rule
+	float thermal;	// grip left by the temperatures of the three zones, 1 inside the window
+	float cp;		// bristle stiffness against version 2: level, compound, pressure
+	float patch;	// patch length against version 2 at the same load
+	float spring;	// vertical stiffness against 200 kN/m: pressure and speed
+	float growth;	// free radius gained with speed (m)
+	float radius;	// rolling radius (m)
+	float rolling;	// rolling loss, share of the load
+	float flex;		// flexing heat against version 2: pressure and compound
+	float level;	// the friction level on this ground now: 1.33 dry and firm, 1 on loose ground or a soaked road
+	float mu1;		// friction and bristle stiffness at level 1
+	float cp1;
+	float dry;		// share of the contact that is dry
+	float flat;		// how far it is on its way from a quarter below the reference pressure to none, 0..1
+} Tyre2Patch;
+
 typedef struct DamageEpisode
 {
 	b3Vec3 local_normal;
@@ -145,6 +200,36 @@ typedef struct Vehicle
 	int practice_roll, practice_coast; // local practice only
 #endif
 	int wing, bias, gearing; // signed setup detents from sim_set_setup
+	// Track version 3 (gen3.h). `features` comes from the track and survives
+	// reset; `ctl` holds the live controls by SIM_CTL_* and goes back to stock
+	// on reset. Brake balance lives in `bias`, so ctl[1] is unused.
+	uint32_t features;
+	int8_t ctl[SIM_CTL_COUNT];
+	// Package 2 (car2.c), on tracks with SIM_FEATURE_CAR2 only. Like the engine
+	// and the store they follow from the inputs and are not hashed themselves.
+	float car2_ramp;   // share of the deployment map let in, 0..1
+	float car2_charge; // W the engine may put into the store beside the driver's demand
+	float car2_clip;   // W taken from the engine at full throttle at the end of a straight
+	float car2_regen;  // Nm at the crank that the motor holds back off the throttle
+	float car2_v_prev; // m/s forward in the last tick, for the next line
+	float car2_slowing; // m/s² the car is losing, smoothed over 25 ms, never below 0
+	float car2_front;	// Nm each front brake gives at full pressure in this tick (sim_brake_front)
+	// Package 3 (tyre2.c), on tracks with SIM_FEATURE_TYRE2 only. `t2` is
+	// state and part of the hash; `t2p` follows from it once per tick; the two
+	// pressure detents come from the setup and survive a rejoin.
+	Tyre2State t2[SIM_WHEEL_COUNT];
+	Tyre2Patch t2p[SIM_WHEEL_COUNT];
+	int8_t t2_set[2];
+	// What the circuit names (the TYR1 chunk, or the defaults of tyre2.c):
+	// which of C1..C5 (0..4) is fitted as SIM_COMPOUND_SOFT, _MEDIUM and _HARD,
+	// and the minimum starting pressure of each axle (bar at 70 deg C).
+	uint8_t t2_trio[3];
+	float t2_min[2];
+	// Package 7 (tyre2_life.c), on tracks with SIM_FEATURE_TYRELIFE only:
+	// state, part of the hash, with the life factor of the session
+	// (`wear_rate`) and the phase of the slow step.
+	Tyre2Life t2l[SIM_WHEEL_COUNT];
+	uint32_t t2l_phase;
 	float recovered; // J harvested this lap
 	float electric_w; // instantaneous deployment at the motor
 	float energy;
@@ -360,6 +445,9 @@ void vehicle_lsd_split( float t_axle, float omega_l, float omega_r, float* out_t
 // Engine braking crank torque (Nm, <= 0): linear from -20 Nm at idle to
 // -60 Nm at redline, faded to zero by 10% throttle (docs/DRIVETRAIN.md §2).
 float vehicle_engine_brake_torque( float engine_omega, float throttle );
+// Put mechanical joules into the store: the room left, the 8.5 MJ a lap may
+// recover and the storage loss, as for braking. Returns the joules taken.
+float vehicle_store( Vehicle* v, float joules );
 
 // One 1600 Hz sub-step of the per-wheel slip relaxation filter
 // (docs/DRIVETRAIN.md §5): advances w->sigma_x_rel / w->sigma_y_rel toward

@@ -28,7 +28,7 @@ import { Bindings, BindingsPanel } from "./bindings.js";
 import { Stability, stickCurve, stickLimit, advanceStick, MAX_STICK_GAIN } from "./stick-steering.js";
 import { CAR, steeringAt } from "./car-data.js";
 import { brakeReference, QueuedKeyBrake } from "./brake-reference.js";
-import { autoDeploy } from "./guide-lap.js";
+import { autoDeploy, FEATURE_CAR2 } from "./guide-lap.js";
 import { BrakeHelp } from "./brake-help.js";
 import { CarSignals } from "./haptics.js";
 import { TouchControls } from "./touch-controls.js";
@@ -1015,7 +1015,7 @@ export class Input {
       const pressed = out.source === "keyboard" && this.levels.get("keyboard") === "pro" &&
         this.stockSetup && this.simHandle?.wet === false && !this.gearAuto && !out.onlineAids &&
         !this.kFine && !out.handbrake && this.bindings.pressed(this.keys, "brake");
-      const limit = this.queuedBrake.limit(dt, state, pressed);
+      const limit = this.queuedBrake.limit(dt, state, pressed, this.sim()?.brakeFront?.() ?? 0);
       // Start the usual release ramp at the pressure actually committed.
       if (pressed && out.brake > limit) this.kBrake = this.kBrakeDemand = out.brake = limit;
       return out;
@@ -1371,7 +1371,7 @@ export class Input {
     // Online commits several 25 ms commands ahead. A load dip seen now can
     // be over by the time that brake is applied, so start from its speed table.
     const best = !direct && brHeld && !(enabled && abs)
-      ? brakeReference(tel.speed, wet, this.brakeBias, this._deferPedals ? null : this.sim())
+      ? brakeReference(tel.speed, wet, this.brakeBias, this._deferPedals ? null : this.sim(), this.sim()?.brakeFront?.() ?? 0)
       : 1;
     const press = !brPressed ? 0 : direct ? (fine ? this.kbAssist.fineBrake : 1)
       : travel * (enabled && abs ? 1 : tel.speed > 2.5 ? Math.min(1, 0.98 * best) : 1);
@@ -1878,6 +1878,7 @@ export class Input {
     d.steer = out.steer;
     d.energy = this.sim()?.energy?.() ?? 0;
     d.slip = rearSpin;
+    d.car2 = ((this.sim()?.features?.() ?? 0) & FEATURE_CAR2) !== 0;
     const flags = autoDeploy(d);
     if (flags & FLAG_DRS) out.drs = true;
     if (flags & FLAG_BOOST) out.boost = true;

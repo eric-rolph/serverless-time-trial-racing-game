@@ -1,7 +1,7 @@
 // Revision one recordings replay the original driver in online-bots.js.
 // The Ready stamp and new four-car tapes both bind the active revision.
 import { OnlineBot } from "./online-bots.js";
-import { autoDeploy } from "./guide-lap.js";
+import { autoDeploy, FEATURE_CAR2 } from "./guide-lap.js";
 import { CAR, brakePedalAt } from "./car-data.js";
 import { FLAG } from "./sim.js";
 import { circuitGuide } from "./track.js";
@@ -155,6 +155,7 @@ export class ClubDriver extends OnlineBot {
     const d = this.deploy;
     d.speed = s.speed; d.throttle = this.throttle / 65535; d.brake = 0;
     d.steer = this.steer / 32767; d.energy = sim.energy(); d.slip = spin;
+    d.car2 = ((sim.features?.() ?? 0) & FEATURE_CAR2) !== 0;
     this.flags |= autoDeploy(d);
   }
 }

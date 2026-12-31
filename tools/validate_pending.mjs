@@ -6,7 +6,7 @@
 //
 // Env: CLOUDFLARE_API_TOKEN (required), CF_ACCOUNT_ID, KV_NAMESPACE_ID, WORKER_URL
 
-import { readSetup } from "../worker/public/js/car-setup.js";
+import { flagsValid, readLogSetup, setupBytes, setupUsesControls } from "../worker/public/js/car-setup.js";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { buildWorldColliders, fnv1a64, packWorldColliders, WORLD_LAYOUT_VERSION } from "../worker/public/js/world-colliders.js";
@@ -266,7 +266,7 @@ function parseLapLogStrict(log, expectedTrackHashHex) {
   const dv = new DataView(log.buffer, log.byteOffset, log.byteLength);
   if (dv.getUint32(0, true) !== LAPLOG_MAGIC) throw new ValidationError("bad magic");
   const version = dv.getUint16(4, true);
-  if (version !== 1 && version !== 2) throw new ValidationError(`unsupported version ${version}`);
+  if (setupBytes(version) < 0) throw new ValidationError(`unsupported version ${version}`);
   const tickRate = dv.getUint16(6, true);
   if (tickRate !== TICK_RATE) throw new ValidationError(`bad tick rate ${tickRate}`);
   const logTrackHash = dv.getBigUint64(8, true).toString(16).padStart(16, "0");
@@ -277,7 +277,7 @@ function parseLapLogStrict(log, expectedTrackHashHex) {
   if (tickCount < 1 || tickCount > MAX_TICKS) {
     throw new ValidationError(`tick count out of range (${tickCount})`);
   }
-  const tail = 20 + 8 * tickCount + (version === 2 ? 4 : 0);
+  const tail = 20 + 8 * tickCount + setupBytes(version);
   const expectedLen = tail + 12;
   if (log.byteLength !== expectedLen) {
     throw new ValidationError(`length ${log.byteLength} != expected ${expectedLen}`);
@@ -286,26 +286,29 @@ function parseLapLogStrict(log, expectedTrackHashHex) {
   const steer = new Int16Array(tickCount);
   const throttle = new Uint16Array(tickCount);
   const brake = new Uint16Array(tickCount);
+  let usesControls = false;
   for (let i = 0; i < tickCount; i++) {
     const o = 20 + 8 * i;
     steer[i] = dv.getInt16(o, true);
     throttle[i] = dv.getUint16(o + 2, true);
     brake[i] = dv.getUint16(o + 4, true);
     const f = dv.getUint16(o + 6, true);
-    if ((f & ~TICK_FLAG_MASK) !== 0) throw new ValidationError("reserved flag bits set");
+    if (!flagsValid(f, version)) throw new ValidationError("reserved flag bits set");
+    if ((f & ~TICK_FLAG_MASK) !== 0) usesControls = true;
   }
 
   let setup;
-  if (version === 2) {
-    try { setup = readSetup(dv, tail - 4); }
+  if (version >= 2) {
+    try { setup = readLogSetup(dv, version, tail); }
     catch { throw new ValidationError("invalid car setup"); }
   }
+  usesControls ||= setupUsesControls(setup);
   const finalHash = dv.getBigUint64(tail, true);
   const claimed = dv.getUint32(tail + 8, true);
   if (claimed < 1 || claimed !== tickCount) { // the same rule as the Worker: a standing start, nothing before it
     throw new ValidationError(`claimed lap ticks out of range (${claimed}/${tickCount})`);
   }
-  return { tickCount, steer, throttle, brake, finalHash, claimed, setup };
+  return { tickCount, steer, throttle, brake, finalHash, claimed, setup, version, tail, usesControls };
 }
 
 function instantiateSim(module) {
@@ -556,7 +559,12 @@ export async function sweepPending(opts = {}) {
       }
       sim.sim_reset();
       const { setup } = parsed;
-      if (setup && sim.sim_set_setup?.(setup.wing, setup.bias, setup.gearing) !== 1) {
+      if (parsed.version === 3) {
+        // As worker/src/replay.ts: the signed bytes, and live controls only where the track has them.
+        if (parsed.usesControls && !((sim.sim_features?.() ?? 0) & 1)) throw new ValidationError("live controls on a track without them");
+        new Uint8Array(sim.memory.buffer, logPtr, 12).set(log.subarray(parsed.tail - 12, parsed.tail));
+        if (sim.sim_set_setup3?.(logPtr) !== 1) throw new ValidationError("car setup unavailable");
+      } else if (setup && sim.sim_set_setup?.(setup.wing, setup.bias, setup.gearing) !== 1) {
         throw new ValidationError("car setup unavailable");
       }
       const tickBytes = log.subarray(20, 20 + 8 * parsed.tickCount);

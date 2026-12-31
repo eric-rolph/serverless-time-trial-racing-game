@@ -1,8 +1,38 @@
 # Stock AR-01 reference laps
 
-C.1a and H.1a, 29 December 2026. [Current v4](../tools/fixtures/stock-ar01-v4.json) · [Archived v3](../tools/fixtures/stock-ar01-v3.json) · [Archived v2](../tools/fixtures/stock-ar01-v2.json) · [Archived v1](../tools/fixtures/stock-ar01-v1.json) · [Verifier](../tools/stock-ar01.mjs) · [Acceptance matrix](../APEX-QUALITY-SCORECARD.md)
+C.1a and H.1a, 30 December 2026. [Current v5](../tools/fixtures/stock-ar01-v5.json) · [Archived v4](../tools/fixtures/stock-ar01-v4.json) · [Archived v3](../tools/fixtures/stock-ar01-v3.json) · [Archived v2](../tools/fixtures/stock-ar01-v2.json) · [Archived v1](../tools/fixtures/stock-ar01-v1.json) · [Verifier](../tools/stock-ar01.mjs) · [Acceptance matrix](../APEX-QUALITY-SCORECARD.md)
 
 These solo CPU checks exercise the AR-01 practice kernel and fixed inputs. **C8 remains open** until rendered grid measurements establish which scene produces the highest load. These laps provide no evidence of physical accuracy, human driving or target hardware performance.
+
+## Version 5: the kernel that knows track version 3
+
+Kernel `e6f79146` at `49533f0` (30 December 2026) adds track version 3, feature bits and live controls ([DRIVING-NEXT](DRIVING-NEXT.md) §14, package 0). On version 1 and 2 tracks it takes the code of kernel `d26622ba`. Version 5 of this corpus is version 4 with the new kernel hash, date and revision: no track, command, tick count or final hash changed. Checked on 30 December with `node tools/stock-ar01.mjs C1 C2 C3 C5 C6 C7`: the ten solo laps of those six cases were driven again from scratch in the new kernel and ended on the tick counts and state hashes of version 4. **C4 and C8 were not run** (they need the generated street venue). The first build of that day was kernel `d7240349` at `6e45dbc`; a review found two faults in the live controls of version 3 tracks, their repair changed the kernel bytes, and the six cases were driven again in `e6f79146` with the same result. The branch is local: nothing is live and no leaderboard event has started.
+
+### The kernel with the surface map
+
+Kernel `d9061ec5` at `9fef47d` (30 December 2026) adds the surface map, the materials and the track limit of a version 3 file ([DRIVING-NEXT](DRIVING-NEXT.md) §14, package 1). On version 1 and 2 tracks it still takes the code of kernel `d26622ba`. Version 5 keeps its number, because it was never live, and now names this kernel and revision: no track, command, tick count or final hash changed. Checked on 30 December with all eight cases: `node tools/stock-ar01.mjs C1 C2 C3 C5 C6 C7`, and `node tools/stock-ar01.mjs C4 C8 --street street-v2/track.bin`, first driven from scratch and then replayed from the saved logs. The twelve solo laps ended on the tick counts and state hashes of version 4, the street venue among them (35,521 ticks dry, 46,943 wet). **C4 and C8 are run for the first time since version 4**: the street venue was generated with the generator of `673b87b` taken out of the repository's history, and its bytes have the pinned SHA-256 `66a3ed4a…`. C8's rendering question stays open as before: these are solo CPU replays.
+
+### The kernel after the review of the surface map
+
+Kernel `226ce214` at `f234d33` (30 December 2026) repairs how gravel and sand treat a car under power ([DRIVING-NEXT](DRIVING-NEXT.md) §6 and §14). The change lies behind the surface bit of a version 3 file; on version 1 and 2 tracks the kernel still takes the code of `d26622ba`. Version 5 keeps its number and now names this kernel and revision: no track, command, tick count or final hash changed. Checked on 30 December with all eight cases, driven from scratch, and C4 and C8 replayed from the saved logs as well; the street venue is the file with the pinned SHA-256 `66a3ed4a…` made for the check before. C8's rendering question stays open.
+
+### The kernel with the car of track version 3
+
+Kernel `f7067da4` at `50f27ff` (30 December 2026) adds the car of a version 3 file: heave element, energy rule, brake migration and three more live controls ([DRIVING-NEXT](DRIVING-NEXT.md) §11 and §14, package 2). All of it lies behind feature bit 2; on version 1 and 2 tracks the kernel still takes the code of `d26622ba`. Version 5 keeps its number and now names this kernel and revision: no track, command, tick count or final hash changed. Checked on 30 December with all eight cases driven from scratch (`node tools/stock-ar01.mjs C1 C2 C3 C5 C6 C7`, and C4 and C8 with the street venue of the pinned SHA-256 `66a3ed4a…`). C8's rendering question stays open. After the repair of that package the kernel is `24fd6c1e` at `dba994e`: the same eight cases, driven again from scratch, end on the same ticks and hashes.
+
+Kernel `2cf54ccd` at `0e961fe` (30 December 2026) adds the tyre of a version 3 file: friction level, pressure, tread zones and layers, growth and compounds ([DRIVING-NEXT](DRIVING-NEXT.md) §8 and §14, package 3). All of it lies behind feature bit 3; on version 1 and 2 tracks the kernel still takes the code of `d26622ba`. Version 5 keeps its number and names this kernel and revision: no track, command, tick count or final hash changed. Checked on 30 December with all eight cases driven from scratch, as above. C8's rendering question stays open.
+
+Kernel `039e6be7` at `2dac0cb` (30 December 2026) repairs that tyre after its review: a pit stop fits a new set in every layer, the friction level counts on dry, firm ground alone, the standing car holds on the same tyre, and the brake map for the tyre has new rows for a wet road ([DRIVING-NEXT](DRIVING-NEXT.md) §8 item 14 and §14). All of it lies behind feature bit 3. Version 5 keeps its number and names this kernel and revision: no track, command, tick count or final hash changed. Checked on 30 December: C1, C2, C3, C5, C6 and C7 driven from scratch and verified; C4 and C8 with the street venue of the note above.
+
+Kernel `10cd1d32` at `07263ad` (30 December 2026) brings the data of package 3b: gravel and sand from measurements, plain road paint, the minimum pressure as a rule, a puncture, five compounds with three named per circuit, and brakes that grew with the tyre ([DRIVING-NEXT](DRIVING-NEXT.md) §6, §8 and §14). All of it lies behind feature bits 1 and 3; on version 1 and 2 tracks the kernel still takes the path it took, so version 5 keeps its number and its laps: all eight cases were driven again and verified with this kernel.
+
+Kernel `03231035` at `433404b` (30 December 2026) gives the tyre of a version 3 file a life: wear by zone, graining, blistering, flat spots by sliding power, a carcass that fails, and one factor of tyre life for the session ([DRIVING-NEXT](DRIVING-NEXT.md) §8 item 17). All of it lies behind feature bit 6; on version 1 and 2 tracks the kernel takes the path it took, so version 5 keeps its number and its laps: all eight cases were driven again and verified with this kernel.
+
+Kernel `fcc17645` at `2bb69d8` (30 December 2026) repairs that life after its review: the wear by heat turns at one temperature for every compound, a tread that is worn through takes the carcass with it, loose ground rubs a tyre a fifth as much as asphalt, and the life factor of a session stops at 6 ([DRIVING-NEXT](DRIVING-NEXT.md) §8 item 17). All of it lies behind feature bit 6; on version 1 and 2 tracks the kernel takes the path it took, so version 5 keeps its number and its laps: all eight cases were driven again and verified with this kernel.
+
+Kernel `b2bbbdca` at `cdef072c` (30 December 2026) changes one row of the version 3 materials, grass ([DRIVING-NEXT](DRIVING-NEXT.md) question 20). Version 1 and 2 tracks do not read it, so version 5 keeps its numbers.
+
+Kernel `7f064029` at `7ddbdb3f` (30 December 2026) gives the pit lane of a version 3 circuit the water film of open asphalt; it gripped as a dry road in the rain. Version 1 and 2 tracks do not take this path, so version 5 keeps its numbers.
 
 ## Containment and scoring in v4
 

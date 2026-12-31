@@ -334,6 +334,44 @@ float road_dry_grip( const RoadQuery* q )
 	return mu_tarmac + paint_curb * ( 0.935f - mu_tarmac );
 }
 
+// Track version 3 with a surface map (surface.c): the driven line alone, as
+// two shares 0..1. The paint and the kerb of road_dry_grip are materials of
+// the map there and must not be counted a second time.
+void road_line_terms( const RoadQuery* q, float* groove, float* marbles )
+{
+	float edge = b3AbsFloat( q->lateral ) - q->half_width;
+	float off_line = b3AbsFloat( q->lateral - q->line );
+	*groove = 1.0f - sRamp( 1.1f, 2.0f, off_line );
+	*marbles = sRamp( 2.4f, 3.4f, off_line ) * ( 1.0f - sRamp( -0.15f, 0.05f, edge ) );
+}
+
+// The same: the share of grip a water film takes on hard ground, which is
+// road_wet_grip without its paint and kerb term (the material's wet factor
+// carries those).
+float road_wet_film( const RoadQuery* q, float speed, float wetness )
+{
+	if ( wetness <= 0.0f )
+	{
+		return 0.0f;
+	}
+	float groove = 1.0f - sRamp( 0.9f, 2.2f, b3AbsFloat( q->lateral - q->line ) );
+	float pool = sRoadPoolBasin( q );
+	float u = b3ClampFloat( speed / 55.0f, 0.0f, 1.0f );
+	float loss = 0.15f + 0.12f * u * u + 0.10f * groove + 0.22f * pool * u * u;
+	return b3MinFloat( 0.65f, wetness * loss );
+}
+
+// The same on asphalt without a driven line and without pools: the pit lane.
+float road_wet_film_open( float speed, float wetness )
+{
+	if ( wetness <= 0.0f )
+	{
+		return 0.0f;
+	}
+	float u = b3ClampFloat( speed / 55.0f, 0.0f, 1.0f );
+	return b3MinFloat( 0.65f, wetness * ( 0.15f + 0.12f * u * u ) );
+}
+
 float road_wet_grip( const RoadQuery* q, float speed, float wetness )
 {
 	if ( wetness <= 0.0f )
@@ -422,6 +460,9 @@ int road_load( Road* r, const RoadSample* samples, uint32_t count, int grass_fal
 	r->samples = samples;
 	r->count = count;
 	r->grass_fallback = grass_fallback;
+	r->features = 0u; // sim.c sets these three for a version 3 track
+	r->surface = NULL;
+	r->state = NULL;
 
 	// Off-corridor grass height (docs/ROAD-SURFACE.md §6, shared formula):
 	// min over centerline samples of pos.y, minus ROAD_GROUND_DROP. Computed

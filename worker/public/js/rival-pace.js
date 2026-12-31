@@ -2,7 +2,7 @@
 // that sets how fast he takes corners, how late he brakes and how early he is back on the throttle. It is solved per
 // circuit so that he laps in the time his level asks for.
 
-import { ACCEL, ACCEL_DRS, CAR as KERNEL, COMPOUNDS, DRS, HYBRID, accelAt, boostAccelAt, brakingAt, lateralAt } from "./car-data.js";
+import { ACCEL, ACCEL_DRS, CAR as KERNEL, COMPOUNDS, DRS, HYBRID, accelAt, boostAccelAt, brakingAt, lateralAt, onCar } from "./car-data.js";
 import roster from "../data/rivals.json" with { type: "json" };
 
 const clamp = (v, lo, hi) => (v < lo ? lo : v > hi ? hi : v);
@@ -11,14 +11,16 @@ const clamp = (v, lo, hi) => (v < lo ? lo : v > hi ? hi : v);
 const CORNER = 0.9, BRAKE = 0.8, EXIT = 0.62;
 // The rain torque map in vehicle.c acts before drag. Approximate the
 // engaged gear from the upshift speed when planning a full-throttle exit.
-const UPSHIFT = KERNEL.gears.map(ratio => KERNEL.shiftUpRpm * KERNEL.wheelRadius * Math.PI / (30 * ratio));
+let UPSHIFT;
+onCar(() => { UPSHIFT = KERNEL.gears.map(ratio => KERNEL.shiftUpRpm * KERNEL.wheelRadius * Math.PI / (30 * ratio)); });
 const WET_CARE = 0.9;     // nobody goes as near to the limit in the rain
 const sideGrip = (v, wet) => (wet ? WET_CARE * lateralAt(v, true) : lateralAt(v, false));
 
 /** The player's car as the rivals need it: everything comes from car-data.js, which is measured on the simulation. */
-export const CAR = (() => {
+export const CAR = {};
+onCar(() => {
   const top = ACCEL.length - 3, v = top * 5;
-  return Object.freeze({
+  Object.assign(CAR, {
     mass: KERNEL.massKg,
     gears: KERNEL.gears,
     vmax: KERNEL.topSpeed,
@@ -32,7 +34,7 @@ export const CAR = (() => {
     compounds: Object.freeze(Object.fromEntries(COMPOUNDS.map((c) => [c.name[0], Object.freeze({ grip: c.grip, wear: 1 / c.life })])
       .concat([["W", Object.freeze({ grip: 1, wear: 0.5 })]]))),
   });
-})();
+});
 
 /** Full-throttle acceleration includes drag. Continue drag above the end of
  * the table so a tow or deployment cannot accelerate a car indefinitely. */
@@ -63,6 +65,27 @@ export const STOP_LAPS = 8;
 const WEAR_PER_LOAD = 0.014; // in the simulation a medium rear tyre lasts some 25 laps, 40 with a smooth driver and 15 with a rough one
 /** What `metres` on a bend of curvature `absK` do to a medium tyre: 1 wears it out. */
 export const tyreLoad = (metres, absK) => WEAR_PER_LOAD * 0.001 * metres * (0.7 + 24 * absK);
+// On a circuit whose tyres have a life (tyre-life.js) the player's tyre is the kernel's of package 7, and the
+// rivals, the engineer and the pit window have to wear as it does: the figures above belong to the older tyre and
+// to raceWearRate, and gave a rival's medium 34 % of its tread a lap in a race of ten laps on `gp` where the
+// player's lost about 16 %. LIFE_WEAR scales tyreLoad to the kernel's medium (C3) at the guide's steady pace on
+// `gp`, driving the car of 2026 at its own pace (tools/tyre-sweep.mjs race gp: 4.0 laps to 75 % of the tread at
+// factor 6; 3.9 on rot-916939. With the speeds of the older car it was 4.8, and the figure 0.59; a rival's wear is a straight line in the factor, the kernel's is not quite, so the figure is set for the
+// races the game runs, 5 to 20 laps). Softer and harder are the kernel's own steps there, 0.875 and 1.19 times
+// the medium's laps. worker/test/tyre-life-rivals.test.js holds both against the kernel, within 15 %.
+const LIFE_WEAR = 0.72;
+/** Compounds as rivals, engineer and pit window count them on a circuit whose tyres have a life. */
+export const LIFE_TYRES = Object.freeze({
+  S: Object.freeze({ grip: CAR.compounds.S.grip, wear: LIFE_WEAR / 0.875 }),
+  M: Object.freeze({ grip: CAR.compounds.M.grip, wear: LIFE_WEAR }),
+  H: Object.freeze({ grip: CAR.compounds.H.grip, wear: LIFE_WEAR / 1.19 }),
+  W: CAR.compounds.W,
+});
+/** There the player's tyre comes apart soon after its tread is worn through (physics/src/tyre2_life.c), at 1.03
+ *  on a rival's scale: a rival comes in before his reaches this. */
+export const LIFE_WORN_THROUGH = 1;
+/** The compounds of a race: `life` on a circuit whose tyres have a life. */
+export const tyresOf = (life) => life ? LIFE_TYRES : CAR.compounds;
 /** Grip left at this wear. Two worn rear and two better front tyres: a little milder than one worn tyre in the simulation. */
 export const tyreCondition = (wear) => 1 - 0.06 * wear - (wear > 0.75 ? 1.2 * (wear - 0.75) ** 2 : 0);
 /** How much faster than real life tyres wear in a race of this length: one stop in a long one, a slow finish in a middle one. */

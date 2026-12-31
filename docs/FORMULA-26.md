@@ -132,6 +132,10 @@ node worker/build.mjs
 
 For circuit `76254e5178f0a52f`, simulation `9089b4f6971adab3`, layout 3, the reference is **1:15.973**. Gold is **1:20.600**, silver **1:27.400** and bronze **1:38.800**. Generate a new set if the circuit or kernel changes. The event key separates standings and queued submissions. Old results stay in their own event. LAPLOG v2 stores the setup in the signed bytes. See [contracts](CONTRACTS.md) and [ADR-015](DECISIONS.md). A deployment changes the active board. Running these tools locally leaves the live service alone.
 
+## The car of track version 3
+
+The figures on this page are those of track versions 1 and 2, which every live circuit is. A version 3 circuit with the car bit drives a changed car: the battery is spent by a map without the button, the rear brakes take 29 to 43 % of the braking and can lock, the platform sinks a third less, and rev counters read 12,000 at the limiter (on every circuit). Nobody has driven it by hand yet. See [DRIVING-NEXT](DRIVING-NEXT.md) §11 and §14 and [drivetrain](DRIVETRAIN.md) §6.9.
+
 ## Loading, rivals and multiplayer
 
 - **Loading.** The browser can start preparing track and car shaders while it builds the rest of the scene. It falls back to the normal grid pass when parallel compilation is unavailable. A fresh-profile Chrome pair on loopback measured 14.37 → 13.75 s to the grid and 18.56 → 17.71 s to Drive, about 4.6% faster to Drive. One pair cannot predict hosted performance. Repeat with `node tools/startup-benchmark.mjs --dir dist` and compare several cold runs on the same device before setting a budget. Local practice reuses complete staged house laps when available.

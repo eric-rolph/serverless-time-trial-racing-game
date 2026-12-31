@@ -38,7 +38,8 @@ describe("medals", () => {
 describe("house laps in the browser", () => {
   const base = `/house/${TRACK}-${SIM}`;
   it("give times at once and fetch a lap only when it is asked for", async () => {
-    const log = Uint8Array.from({ length: 32 + 8 * 50 }, (_, i) => i & 7), get = serve({ [`${base}.json`]: JSON.stringify(FILE), [`${base}-bronze.lap`]: await packLog(log) });
+    const log = Uint8Array.from({ length: 32 + 8 * 50 }, (_, i) => (i === 4 ? 1 : i === 5 ? 0 : i & 7)); // bytes 4 and 5: lap log version 1, the store refuses versions it does not know
+    const get = serve({ [`${base}.json`]: JSON.stringify(FILE), [`${base}-bronze.lap`]: await packLog(log) });
     const house = await houseLaps.load(TRACK, SIM, { get });
     expect(house).toMatchObject({ author: 100_000, referenceMs: 100_000, gold: 106_000, silver: 115_000, bronze: 130_000, corners: [1000, 99_000] });
     expect(get).toHaveBeenCalledTimes(1);

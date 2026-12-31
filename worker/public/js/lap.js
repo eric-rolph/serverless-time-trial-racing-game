@@ -2,7 +2,7 @@
 // and WebSocket submission per CONTRACTS §§3-5.
 import * as ed from "../vendor/ed25519.js";
 import { fnv1a64 } from "./track.js";
-import { writeSetup } from "./car-setup.js";
+import { isSetup3, setupBytes, writeSetup, writeSetup3 } from "./car-setup.js";
 import { unpackLog } from "./lap-store.js";
 import { TICK_RATE } from "./sim.js";
 
@@ -141,17 +141,19 @@ export class LapInputs {
 
 export function buildLapLog(trackBytes, ticks, finalHash, lapTicks, setup = null) {
   const n = ticks.length;
-  const tail = 20 + 8 * n + (setup === null ? 0 : 4);
+  const version = setup === null ? 1 : isSetup3(setup) ? 3 : 2;
+  const tail = 20 + 8 * n + setupBytes(version);
   const buf = new ArrayBuffer(tail + 12);
   const dv = new DataView(buf);
   [0x53, 0x54, 0x4c, 0x47].forEach((b, i) => dv.setUint8(i, b)); // "STLG"
-  dv.setUint16(4, setup === null ? 1 : 2, true);
+  dv.setUint16(4, version, true);
   dv.setUint16(6, TICK_RATE, true);
   dv.setBigUint64(8, fnv1a64(trackBytes), true);
   dv.setUint32(16, n, true);
   if (ticks instanceof LapInputs) new Uint8Array(buf,20,n*8).set(ticks.bytes);
   else ticks.forEach((t, i) => writeCommand(dv,20+8*i,t));
-  if (setup !== null) writeSetup(dv, tail - 4, setup);
+  if (version === 3) writeSetup3(dv, tail - 12, setup);
+  else if (version === 2) writeSetup(dv, tail - 4, setup);
   dv.setBigUint64(tail, finalHash, true);
   dv.setUint32(tail + 8, lapTicks, true);
   return new Uint8Array(buf);
