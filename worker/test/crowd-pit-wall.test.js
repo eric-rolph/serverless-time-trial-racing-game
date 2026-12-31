@@ -40,7 +40,11 @@ function palm(a) {
   const normal = x.clone().multiplyScalar(Math.cos(bend)).addScaledVector(vec(3), Math.sin(bend));
   const y = vec(3).multiplyScalar(Math.cos(bend)).addScaledVector(x, -Math.sin(bend));
   const at = vec(9).addScaledVector(vec(3), .05).addScaledVector(y, -.05).addScaledVector(normal, .0345 + .01342 * a.skinGirth);
-  return { at, normal: normal.normalize() };
+  const tip = vec(9).addScaledVector(vec(3), .05).addScaledVector(y, -.17).addScaledVector(normal, .019);
+  const head = new THREE.Vector3().fromArray(a.fr, 45)
+    .addScaledVector(new THREE.Vector3().fromArray(a.fr, 39), .121)
+    .addScaledVector(new THREE.Vector3().fromArray(a.fr, 42), .018);
+  return { at, tip, head, normal: normal.normalize() };
 }
 
 describe("pit-wall celebration", () => {
@@ -52,7 +56,7 @@ describe("pit-wall celebration", () => {
       const crew = Array.from(v.a.slice(0, v.n), i => cl._actors[i]);
       expect(crew).toHaveLength(grade === "perfect" ? 3 : 2);
       let off = 0, apart = Infinity, contact = 0, fastest = 0, peak = 0, open = false;
-      let last, left = -1, right = -1;
+      let last, left = -1, right = -1, approach = Infinity, rebound = Infinity, cheek = Infinity;
       for (let j = 0; j < 7 * hz; j++) {
         tick();
         if (j === Math.round(.55 * hz)) {
@@ -76,6 +80,14 @@ describe("pit-wall celebration", () => {
         const hands = crew.slice(0, 2).map(palm);
         const [a, b] = hands;
         const gap = a.at.distanceTo(b.at);
+        // A hand can pass the other in projection without touching.
+        // Keep both tips on their own side until the final reach.
+        const across = b.tip.x - a.tip.x;
+        if (v.t < .42) approach = Math.min(approach, across);
+        if (v.t > .72) rebound = Math.min(rebound, across);
+        for (const hand of hands) {
+          cheek = Math.min(cheek, hand.at.distanceTo(hand.head), hand.tip.distanceTo(hand.head));
+        }
         if (gap < .008 && a.normal.dot(b.normal) < -.95) {
           contact += 1 / hz;
           for (const a of crew.slice(0, 2)) expect(a.cupWrist[5]).toBeGreaterThan(.98);
@@ -93,6 +105,9 @@ describe("pit-wall celebration", () => {
       expect(apart).toBeGreaterThan(.5);
       expect(contact).toBeGreaterThan(.05);
       expect(contact).toBeLessThan(.22);
+      expect(approach).toBeGreaterThan(.04);
+      expect(rebound).toBeGreaterThan(.05);
+      expect(cheek).toBeGreaterThan(.128);
       expect(peak).toBeGreaterThan(1.48);
       expect(open).toBe(true);
       expect(fastest).toBeLessThan(5.5);
@@ -223,8 +238,13 @@ describe("pit-wall celebration", () => {
     const { cl, tick } = rail(5, 1, -3.6, 24);
     const people = () => cl._actors.filter(a => a.active && a.railSlot >= 0);
     const flags = () => people().filter(a => a.railSlot >= 3 && a.railSlot < 9);
+    cl.notify("checkered", { win: false });
+    for (let j = 0; j < 12 * 24; j++) tick();
+    const first = flags().map(a => [a.i, a.x, a.z]);
+    expect(first).toHaveLength(3);
     cl.notify("checkered", { win: true });
     for (let j = 0; j < 23 * 24; j++) tick();
+    expect(flags().slice(0, 3).map(a => [a.i, a.x, a.z])).toEqual(first);
     const ids = flags().map(a => a.i);
     expect(ids).toHaveLength(6);
     cl.notify("checkered", { win: true });

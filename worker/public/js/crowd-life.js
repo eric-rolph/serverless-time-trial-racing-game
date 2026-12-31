@@ -170,24 +170,29 @@ const V_DROPS_ON_CAUTION = [false, true, false, false, false, true, true, true, 
 
 // Fixed stations upstream of the finish group on the raised walkway.
 const PIT_WALL = [-4.78, -3.58, -2.90];
+// When there is room the finish party stands nearer the box. Keep
+// the physical order in both directions through a retreat and return.
+const railOrder = (pit, slot) => pit.flagsFirst && slot >= 3 && slot < 9 ? slot - 9 : slot;
 
 // Bring both right palms to one point. Their shoulders start at different
 // heights, and each torso is still settling from its own step along the rail.
 const highFiveShoulder = new Float64Array(3), highFiveFrame = new Float64Array(12);
 const flatWrist = [0, 0];
 function meetPalms(a, b, t, interrupt) {
-  const amount = (1 - smooth01(interrupt)) * smooth01((t - .14) / .32) * smooth01((1.06 - t) / .36);
   if (t <= .09 || t >= 1.06 || interrupt >= 1 || !b || b.act !== A_HIGHFIVE || b.panicStage || b.dodge || b.taken) return;
   const dx = b.x - a.x, dz = b.z - a.z, d = Math.hypot(dx, dz);
   if (d < .35 || d > .94) return;
+  const active = 1 - smooth01(interrupt);
+  const release = active * smooth01((1.06 - t) / .36);
+  const amount = release * smooth01((t - .14) / .32);
   // Bring the open fingers and palm pads onto the same plane.
   const ny = .001, k = Math.sqrt(1 - ny * ny) / d;
   const nx = dx * k, nz = dz * k;
   const pad = .0345 + .01342 * (a.skinGirth || 0);
   const reach = smooth01((t - .31) / .22) * smooth01((.83 - t) / .25);
-  const gap = (.105 + .094 * (1 - smooth01((t - .34) / .18))) * (1 - reach);
+  const gap = (.092 + .059 * (1 - smooth01((t - .34) / .18))) * (1 - reach);
   const px = (a.x + b.x) * .5 - nx * gap, pz = (a.z + b.z) * .5 - nz * gap;
-  const py = (a.y + b.y) * .5 + Math.min(a.scale, b.scale) * (1.65 + .05 * reach - .08 * smooth01((t - .61) / .31));
+  const py = (a.y + b.y) * .5 + Math.min(a.scale, b.scale) * (1.68 + .02 * reach - .045 * smooth01((t - .61) / .31));
   const P = a.fin, s = a.scale, f = a.fr, root = highFiveShoulder, F = highFiveFrame;
   const lift = P[RR], out = P[RA], elbow = P[RE], twist = P[RT];
   shoulderAt(P, -1, 0, 0, 0, a.yaw, s, root);
@@ -211,25 +216,33 @@ function meetPalms(a, b, t, interrupt) {
   P[RA] = mix(out, P[RA], amount);
   P[RE] = mix(elbow, P[RE], amount);
   P[RT] = twist + amount * wrapPi(P[RT] - twist);
+  // Keep the forearm folded until the hand has come up past the chest.
+  const fold = active * smooth01((t - .09) / .183) * smooth01((.425 - t) / .18);
+  P[RE] = mix(P[RE], 2.53, fold);
+  P[RR] -= .33 * fold;
+  P[RT] += .42 * fold;
+  P[RA] -= .17 * fold;
+
   // Open the palm during the lift. The elbow still has a little
   // way to travel when the fingers come up past the chin.
-  const turn = smooth01((t - .09) / .255) * smooth01((1.06 - t) / .36) * (1 - smooth01(interrupt));
+  const turn = release * smooth01((t - .09) / .255);
   a.cupWrist[2] = roll * turn;
-  a.cupWrist[3] = bend * turn;
+  a.cupWrist[3] = (bend - .62 * fold) * turn;
   a.cupWrist[4] |= 2;
   a.cupWrist[5] = turn;
 
   // The partner can leave the scene on any tick. Cache the solved
   // pose so an interrupted reach can follow its own shoulder to cover.
-  const arm = a.releasePalm ??= new Float64Array(8);
-  arm[0] = a.time + .23 * turn;
+  const arm = a.releasePalm;
+  arm[8] = .23 * Math.max(fold, turn);
+  arm[0] = a.time + arm[8];
   arm[1] = P[RR]; arm[2] = P[RA]; arm[3] = P[RE]; arm[4] = P[RT];
   arm[5] = a.cupWrist[2]; arm[6] = a.cupWrist[3]; arm[7] = turn;
 }
 
 function withdrawPalm(a) {
   const arm = a.releasePalm, P = a.fin;
-  const keep = smooth01((arm[0] - a.time) / (.23 * arm[7]));
+  const keep = smooth01((arm[0] - a.time) / arm[8]);
   P[RR] += keep * wrapPi(arm[1] - P[RR]);
   P[RA] = mix(P[RA], arm[2], keep);
   P[RE] = mix(P[RE], arm[3], keep);
@@ -417,7 +430,8 @@ class Actor {
     this.anchor = null;
     this.lift = 0; // height above the ground while dropping off someone's shoulders
     this.onScreen = false;
-    this.inPit = false; this.railSlot = -1; this.railWait = 0; this.releasePalm = null; // positive while sheltered, -1 on the way back
+    this.inPit = false; this.railSlot = -1; this.releasePalm = null;
+    this.railWait = 0; // positive while sheltered, -1 on the way back
     // Per-scene scratch flags
     this.f_delay = 0; this.f_fall = 0; this.f_ground = 0; this.f_hf = 0; this.f_evacStop = NaN;
     this.seed = 0; this.time = 0;
@@ -1899,13 +1913,23 @@ export class CrowdLife {
       const first = width * .185 - 3.55;
       const last = Math.min(width * .31 - 3, board?.x > 0 ? board.x - 1.22 : Infinity);
       const minRail = along ? -first : -last, maxRail = along ? last : first;
-      // Stand downstream where a departing driver can see the signal.
-      // Leave space for the flag group and photographer before the stand.
-      const box = pl.boxes[playerIdx].along, end = PIT_WALL[2] + 7 * .72;
-      const station = Math.max(minRail - PIT_WALL[0], Math.min(box + 11.6, maxRail - end));
+      // The driver is already rolling when the hands meet. Leave the
+      // camera on the car and put the gesture downstream of the box.
+      const box = pl.boxes[playerIdx].along;
+      const flagsFirst = maxRail - minRail > 13 && maxRail > box + 11;
+      const end = PIT_WALL[2] + (flagsFirst ? 1 : 7) * .72;
+      const station = Math.max(minRail - PIT_WALL[0], Math.min(box + 16.75, maxRail - end));
       const photo = Math.min(maxRail, Math.max(box + 5.7, station + end));
+      // Keep each finish place fixed across a podium, a win and an
+      // interrupted cheer. A shorter group uses the same first spots.
+      const lower = flagsFirst ? minRail : station + PIT_WALL[2];
+      const upper = flagsFirst ? station + PIT_WALL[0] : photo;
+      const flagCount = clamp(Math.floor((upper - lower) / .72 + .0001) - 1, 0, 6);
+      const flagStart = clamp(box - .5, lower + .72, upper - flagCount * .72);
       this._pit = {
-        minRail, maxRail, station, photo,
+        minRail, maxRail, station, photo, flagsFirst, flagCount, flagStart,
+        // Reserve both interrupted reaches before the first stop.
+        palms: [new Float64Array(9), new Float64Array(9)],
         bx: pl.base[0], by: pl.base[1], bz: pl.base[2], walkwayY: ud.pitWalkwayY, wallShift: pl.wallShift ?? 0,
         tx: pl.th0[0], tz: pl.th0[2], fx: pl.fwdOut[0], fz: pl.fwdOut[2],
         boxes: pl.boxes.map((b) => b.along),
@@ -3255,7 +3279,7 @@ export class CrowdLife {
     a.anchor = null; a.lift = 0; a.onScreen = false;
     a.seed = this._rand();
     a.tread.is(a.seed); a.tread.heavy = role === R_FIRE ? 1 : 0; a.brace = false; a.gait = 0;
-    if (a.releasePalm) a.releasePalm[0] = 0;
+    a.releasePalm = null;
     a.time = a.seed * 40; a.breath = a.seed * TAU; a.effort = a.calm = 0;
     a.leftHand.set(HANDS.LOOSE); a.rightHand.set(HANDS.LOOSE);
     a.propR = -1; a.propL = -1; a.capProp = -1;
@@ -4409,7 +4433,7 @@ export class CrowdLife {
           // room too. Test the stretch occupied by the whole team.
           const p = this._pit;
           const along = (f.x - p.bx) * p.tx + (f.z - p.bz) * p.tz;
-          const x = clamp(along, p.station + PIT_WALL[0], p.photo);
+          const x = clamp(along, p.flagsFirst ? p.flagStart : p.station + PIT_WALL[0], p.photo);
           const z = (f.x - p.bx) * p.fx + (f.z - p.bz) * p.fz - p.wallShift;
           if ((along - x) ** 2 + (z + 5.2) ** 2 > (f.clear + .75) ** 2) continue;
         }
@@ -5219,6 +5243,8 @@ export class CrowdLife {
       a.react = a.reactT = 0;
       this._setAct(a, A_IDLE);
       if (k < 2) {
+        a.releasePalm = pit.palms[k];
+        a.releasePalm[0] = 0;
         this._pitPt(along + (k ? -3.84 : -4.52), -5.20, p);
         this._moveTo(a, p.x, p.y, p.z, .92);
         a.faceMode = FM_MOVE;
@@ -5237,12 +5263,10 @@ export class CrowdLife {
     for (let i = 0; i < MAX_VIG; i++) if (this._vigs[i].active && this._vigs[i].type === V_PIT_CHEER) return -1;
     const v = this._allocVig(V_PIT_CHEER, false);
     if (!v) return -1;
-    const along = pit.boxes[pit.playerIdx];
     const p = this._v1;
     this._teamIdx = 0;
-    const lower = pit.station + PIT_WALL[2];
-    const n = Math.min(win ? 6 : 3, Math.floor((pit.photo - lower) / .72 + .0001) - 1);
-    const first = clamp(along - .5, lower + .72, pit.photo - n * .72);
+    const n = Math.min(win ? 6 : 3, pit.flagCount);
+    const first = pit.flagStart;
     for (let k = 0; k < n; k++) {
       this._pitPt(first + k * .72, -5.16, p); // clear of the mechanics at the rail
       // A crew member who saw the previous finish can still be
@@ -5276,7 +5300,7 @@ export class CrowdLife {
       a.lookMode = L_CAR;
     }
     if (v.n === 0) return this._abortVig(v);
-    this._pitPt(along, -5.16, p);
+    this._pitPt(first + .36 * (v.n - 1), -5.16, p);
     v.x = p.x; v.y = p.y; v.z = p.z;
     v.f[0] = win ? 22 : 10;
     this._beginVig(v);
@@ -6700,7 +6724,7 @@ export class CrowdLife {
           let blocked = false;
           for (let j = 2; j < v.n; j++) {
             const o = this._A(v, j);
-            if (!o || o.railSlot < 0 || (o.railSlot - a.railSlot) * dir <= 0) continue;
+            if (!o || o.railSlot < 0 || (railOrder(pit, o.railSlot) - railOrder(pit, a.railSlot)) * dir <= 0) continue;
             if (o.railWait > 0 && ((o.x - p.x) * pit.tx + (o.z - p.z) * pit.tz) * dir < .65) blocked = true;
           }
           if (blocked) continue;
@@ -7161,7 +7185,7 @@ export class CrowdLife {
     let before = 0, after = 0;
     for (const o of this._actors) {
       if (!o.active || o === a || o.railSlot < 0) continue;
-      if (o.railSlot < a.railSlot) before++; else after++;
+      if (railOrder(pit, o.railSlot) < railOrder(pit, a.railSlot)) before++; else after++;
     }
     const tight = pit.maxRail - pit.minRail < 13;
     const pitch = tight ? .55 : .69;
@@ -7806,12 +7830,13 @@ export class CrowdLife {
           // forearm back into the next gesture after the palms part.
           const lift = smooth01((a.actT - .025 * s) / .135);
           const recoil = smooth01((a.actT - .56) / .32);
-          tg[RR] = -.78 * lift + 2.54 * smooth01((a.actT - .30) / .25) + .14 * recoil;
-          tg[RE] = .36 + 2.10 * lift - .78 * smooth01((a.actT - .30) / .25);
-          tg[RA] = .3 + .10 * lift - .15 * recoil;
-          tg[RT] = .16 * recoil;
+          const lead = a.railSlot === 0;
+          tg[RR] = -.78 * lift + 2.54 * smooth01((a.actT - .30) / .25) - (lead ? .73 : .36) * recoil;
+          tg[RE] = .36 + 2.10 * lift - .78 * smooth01((a.actT - .30) / .25) + (lead ? .37 : .165) * recoil;
+          tg[RA] = .12 + .10 * lift - .38 * recoil;
+          tg[RT] = .29 * recoil;
           tg[LR] = -.12 * lift; tg[LE] = .42 + .22 * recoil;
-          tg[SB] = .02 * lift - .04 * recoil;
+          tg[SB] = -.076 * lift - .026 * recoil;
           tg[SY] = .04 * lift - .10 * recoil;
           rate = 10;
           break;
