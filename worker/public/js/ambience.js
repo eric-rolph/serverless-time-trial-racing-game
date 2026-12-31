@@ -4851,6 +4851,13 @@ export function* buildScenery(track, hash = null, heroAssets = null, { prepare, 
           faceParts.push(new THREE.PlaneGeometry(0.56, 0.44).translate(x, y, 0.175));
         }
       }
+      // Every row has a visor below its lamps. Its lip stands in their light: from the side and from behind that thin bright
+      // line is all that shows of them
+      for (let r = 0; r < ROWS; r++) {
+        const lip = new THREE.BoxGeometry(COLS * PX - 0.1, 0.03, 0.16).translate(0, (r - (ROWS - 1) / 2) * PY - 0.27, 0.23), uv = lip.getAttribute("uv");
+        for (let k = 0; k < uv.count; k++) uv.setXY(k, 0.5, 0.5);
+        faceParts.push(lip);
+      }
       for (const x of [-1.25, 1.25]) headParts.push(new THREE.BoxGeometry(0.10, ROWS * PY + 0.3, 0.10).translate(x, 0, -0.33));
       const place = (g) => g.rotateX(MAST_TILT).translate(0, MAST_H + 0.35, 1.15);
       const armG = new THREE.BoxGeometry(0.22, 0.24, 1.5).rotateX(-0.25).translate(0, MAST_H + 0.1, 0.5);

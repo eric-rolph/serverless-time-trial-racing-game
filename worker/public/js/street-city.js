@@ -4,7 +4,7 @@
 // from the place on the wall, so a house needs only a few dozen triangles. Paving is the terrain's own
 // triangles once more, coloured from a small map of the town that also holds the light of the street lamps.
 import * as THREE from "../vendor/three.module.js";
-import { applyWorldAtmosphere, atmoCacheKey } from "./lighting.js";
+import { applyWorldAtmosphere, atmoCacheKey, LAMP_WET_PARS, lampsOnWetPaving } from "./lighting.js";
 import { heightsOf } from "./city-layout.js";
 import { windowPeople } from "./people-near.js";
 
@@ -299,9 +299,13 @@ if ( citySurf < 0.17 ) {
   float yr = up > 0.5 ? y - iy * fH : p.y - ( fH > 0.5 ? max( 0.0, gH - fH ) * 0.5 : 0.0 );
   bool room = up > 0.5 ? gH + ( iy + 1.0 ) * fH < hW + 0.05 && vWall.w > 0.5 : true;
   float h1 = cHash( vec3( ix + 1.0, iy + 2.0, seed ) ), h2 = cHash( vec3( ix + 5.0, iy + 9.0, seed + 3.0 ) ), h3 = cHash( vec3( ix + 11.0, iy + 4.0, seed + 7.0 ) );
-  float litShare = smoothstep( 0.16, 1.7, cityOn ) * 0.44;
+  float litShare = smoothstep( 0.16, 1.7, cityOn ) * mix( 0.44, 0.36, uNightDarken );
   vec3 warm = mix( vec3( 1.0, 0.50, 0.17 ), vec3( 1.0, 0.76, 0.45 ), h3 );
   float far = smoothstep( 0.34, 0.95, max( cityFw.x / bw, cityFw.y / max( fH, 2.6 ) ) );
+  // By night no two rooms are lit alike: a candle's warmth here, a kitchen's white there, and one three times as bright as the next
+  float dusky = uNightDarken, room1 = cHash( vec3( ix + 21.0, iy + 13.0, seed + 9.0 ) ), room2 = cHash( vec3( ix + 27.0, iy + 19.0, seed + 5.0 ) );
+  warm = mix( warm, mix( vec3( 1.0, 0.47, 0.14 ), vec3( 1.0, 0.80, 0.56 ), room2 * room2 ), dusky );
+  float lampOf = mix( 1.0, 0.32 + 1.05 * room1 * room1, dusky );
 
   // Timber frame above the ground floor, up into the gable
   if ( beams && p.y > gH - 0.12 ) {
@@ -380,8 +384,9 @@ if ( citySurf < 0.17 ) {
       float ledge = step( dq.y, lo + 0.05 );
       inside = mix( inside, thingC, thing ); inside = mix( inside, vec3( 0.24, 0.20, 0.15 ), ledge );
     }
-    float open = step( 0.16, s2 );
-    vec3 lamp = mix( vec3( 1.0, 0.70, 0.40 ), vec3( 1.0, 0.90, 0.74 ), s1 );
+    float pane1 = cHash( vec3( si + 31.0, 3.0, seed ) ), open = step( mix( 0.16, 0.38, dusky ), s2 ) * mix( 1.0, 0.35 + 1.0 * pane1 * pane1, dusky ); // some have closed for the night
+    vec3 lamp = mix( mix( vec3( 1.0, 0.70, 0.40 ), vec3( 1.0, 0.90, 0.74 ), s1 ), mix( vec3( 1.0, 0.60, 0.27 ), vec3( 1.0, 0.86, 0.66 ), s1 ), dusky );
+    inside *= mix( 1.0, 0.55 + 0.9 * exp( -pow( ( hit.x - ( pane1 - 0.5 ) * sw ) / ( 0.42 * sw ), 2.0 ) ) * smoothstep( 0.0, 2.2, hit.y ), dusky );
     float ceilL = rd.y > 0.0 && ty < tx && t < tz ? 1.6 * step( abs( abs( hit.x ) - rx * 0.45 ), 0.22 ) : 0.0;
     cityAlb = mix( cityAlb, inside * 0.20, P );
     cityGlow += P * inside * lamp * ( 0.42 + ceilL ) * mix( 0.10, 1.0, open );
@@ -530,8 +535,11 @@ if ( citySurf < 0.17 ) {
       if ( ground && st > 7.5 ) { lit = 0.55; }
       float body = mix( 0.42 + 0.24 * smoothstep( y0, y1, c.y ), 0.27 * fold, curtain ) * ( 0.65 + 0.5 * h2 );
       if ( st > 1.5 && st < 2.5 ) body = 0.18 + 0.30 * smoothstep( y0, y1, c.y );
+      // one lamp under the ceiling somewhere in the room: the light runs out towards the corners
+      vec2 spot = ( c - vec2( ( room2 - 0.5 ) * hw * 1.2, mix( y0, y1, 0.86 ) ) ) / vec2( hw * 1.1, max( y1 - y0, 0.5 ) * 0.8 );
+      body *= mix( 1.0, lampOf * ( 0.45 + 1.0 * exp( -dot( spot, spot ) ) ), dusky );
       float glowP = mix( P * lit, meanO * litShare, far );
-      cityGlow += glowP * warm * mix( body, 0.36, far );
+      cityGlow += glowP * warm * mix( body, 0.36 * mix( 1.0, 0.75, dusky ), far );
       cityGlass = P; cityRough = mix( cityRough, 0.07, P );
       cityBump = mix( cityBump, ( vec2( h2, h3 ) - 0.5 ) * 0.05, G );
       if ( st > 6.5 && st < 7.5 && !ground ) {
@@ -571,7 +579,7 @@ diffuseColor.rgb = cityAlb * cityAO * vTint.a;
 function cityMaterial(biome, uniforms) {
   const mat = new THREE.MeshStandardMaterial({ color: 0xffffff, emissive: 0xffffff, roughness: 1.0, metalness: 0.0 });
   mat.name = "Town houses";
-  mat.customProgramCacheKey = () => "TownHouses_v5_" + atmoCacheKey(ATMO);
+  mat.customProgramCacheKey = () => "TownHouses_v6_" + atmoCacheKey(ATMO);
   mat.onBeforeCompile = (shader) => {
     Object.assign(shader.uniforms, uniforms);
     shader.vertexShader = shader.vertexShader
@@ -1478,7 +1486,7 @@ function townMap(plan, track, walls = []) {
 function pavingMaterial(uniforms) {
   const mat = new THREE.MeshStandardMaterial({ color: 0xffffff, emissive: 0xffffff, roughness: 0.92, metalness: 0, polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -2 });
   mat.name = "Town paving";
-  mat.customProgramCacheKey = () => "TownPaving_v3_" + atmoCacheKey(ATMO);
+  mat.customProgramCacheKey = () => "TownPaving_v4_" + atmoCacheKey(ATMO);
   mat.onBeforeCompile = (shader) => {
     Object.assign(shader.uniforms, uniforms);
     shader.fragmentShader = shader.fragmentShader
@@ -1537,7 +1545,11 @@ diffuseColor.rgb = gCol * 0.64;`)
   float gTop = smoothstep( 0.30, 0.72, mix( mix( gSlab.g, gSett.g, gCobble ), gTar.g, gIsRoad ) ), gPool = smoothstep( 0.60, 0.80, gBig.b * 0.6 + gDrift.r * 0.4 );
   material.specularF90 = mix( 1.0, 0.10 + 0.22 * gTop + 0.45 * gPool, atmoWetMask );
   material.roughness = mix( material.roughness, mix( 0.55, 0.22, gPool ), atmoWetMask );
-}`);
+}`)
+      .replace("#include <common>", `#include <common>\n${LAMP_WET_PARS}`)
+      .replace("#include <opaque_fragment>", `// By night the wet stone is darker still between the lamps it shows
+outgoingLight *= 1.0 - 0.3 * atmoWetMask * uNightDarken;
+${lampsOnWetPaving("atmoWetMask")}#include <opaque_fragment>`);
   };
   return mat;
 }

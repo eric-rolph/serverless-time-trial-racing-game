@@ -495,7 +495,7 @@ void nearVertex(out vec3 oPos, out vec3 oNrm) {
   vec3 oil = fract(seed * 311.7) < 0.45 ? vec3(0.62, 0.70, 0.76) : fract(seed * 311.7) < 0.75 ? vec3(0.72, 0.52, 0.06) : vec3(0.10, 0.22, 0.46);
   float open = nHas(fl, ${F.OPEN_GROUND}), hgt = (pos.y - iP.w) / max(iP.z, 0.1), ao = mix(mix(0.50, 0.66, open), 1.0, smoothstep(0.0, 1.05, hgt)) * mix(0.93, 1.0, open);
   float lot = fract(sin((seed * 7.3 + 0.17) * 12.9898 + 0.31 * 78.233) * 43758.5453); // the shade he stands in at night, as in crowd-mesh.js
-  ao *= mix(1.0, 0.22 + 0.95 * lot * lot, 0.85 * uCrowdNight);
+  ao *= mix(1.0, 0.40 + 0.80 * lot * lot, 0.85 * uCrowdNight);
   vNA = vec4(nUv.xy, arm, leg);
   vec2 cell = nUv.xy * vec2(4.0, 2.0), in_ = fract(cell);
   vNFace = vec4(nUv.z, nUv.w * 2.0 - 0.5, in_.x < 0.8 ? (floor(cell) + vec2(in_.x * 1.25, in_.y)) * vec2(0.25, 0.5) : vec2(-1.0));
@@ -504,7 +504,7 @@ void nearVertex(out vec3 oPos, out vec3 oNrm) {
   vNF = vec4(nHas(fl, ${F.SHORTS}), sleeves, nHas(fl, ${F.RAGLAN}), nHas(fl, ${F.APRON}));
   vNS = vec4(seed, coat, iN.z, iN.w);
   vNShirt = vec4(mix(nUnpack(iC.x), oil, coat), ao);
-  vNTrim = vec4(mix(nUnpack(iC.y), oil * 0.85, coat), uCrowdNight * mix(0.045, 0.012, open) * (0.65 + 0.35 * oNrm.y) * ao);
+  vNTrim = vec4(mix(nUnpack(iC.y), oil * 0.85, coat), uCrowdNight * mix(0.045, 0.17, open) * (0.65 + 0.35 * oNrm.y) * ao);
   vNPants = nUnpack(iC.z);
   vNSkin = nUnpack(iC.w);
   vNSkin *= mix(vec3(1.0), vec3(0.94, 0.84, 0.77), smoothstep(0.30, 0.60, vNSkin.g)); // the palest skin is not chalk in the sun

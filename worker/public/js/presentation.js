@@ -1334,7 +1334,7 @@ export function createContactPatch(scene, ground = null, stationAt = null) {
     polygonOffsetFactor: -2,
     polygonOffsetUnits: -3,
   });
-  mat.customProgramCacheKey = () => "apex_contact_patch_lamps_v6";
+  mat.customProgramCacheKey = () => "apex_contact_patch_lamps_v7";
   mat.onBeforeCompile = (shader) => {
     shader.uniforms.uPatchWet = patchWetUniform;
     shader.uniforms.uPatchSky = skyShade;
@@ -1369,7 +1369,7 @@ float lampShade(vec4 s) {
 // shadow and not eight outlines, and its edge is the softer the further it lies from what throws it
 float lampCast(vec4 s) {
   if (s.w < 0.004) return 0.0;
-  float dark = 0.0, wide = log2(max(length(s.xy) * ${(CAR_HIGH / 8 / (SKY_SHEET[0] / 64)).toFixed(3)}, 1.0)) + 0.6;
+  float dark = 0.0, wide = 1.3 * s.z + log2(max(length(s.xy) * ${(CAR_HIGH / 8 / (SKY_SHEET[0] / 64)).toFixed(3)}, 1.0)) + 0.6;
   for (int i = 0; i < 8; i++) {
     float high = (float(i) + 0.5) * ${(CAR_HIGH / 8).toFixed(5)};
     float top = textureLod(uCarHigh, (vPatchXZ - s.xy * high) / vec2(${SKY_SHEET[0].toFixed(2)}, ${SKY_SHEET[1].toFixed(2)}) + 0.5, min(wide + 1.6 * high, 3.6)).r * ${CAR_HIGH.toFixed(2)};
@@ -1390,7 +1390,7 @@ float lampCast(vec4 s) {
           diffuseColor.a *= (1.0 - pWet * clamp(0.30 * pRear + 0.18 * pSide * pRear, 0.0, 0.48));
         }
         // What the car hides of a sky that shines from everywhere. A fifth comes back from the road beside it and from below the car
-        if (uPatchSky > 0.001) diffuseColor.a = 1.0 - (1.0 - mix(1.0, 0.6, uPatchSky) * diffuseColor.a) * (1.0 - 0.82 * opacity * uPatchSky * textureLod(uSkyShade, vPatchXZ / vec2(${SKY_SHEET[0].toFixed(2)}, ${SKY_SHEET[1].toFixed(2)}) + 0.5, 0.0).r);
+        if (uPatchSky > 0.001) diffuseColor.a = 1.0 - (1.0 - mix(1.0, uPatchWide.y > 1.6 ? 0.95 : 0.6, uPatchSky) * diffuseColor.a) * (1.0 - 0.82 * opacity * uPatchSky * textureLod(uSkyShade, vPatchXZ / vec2(${SKY_SHEET[0].toFixed(2)}, ${SKY_SHEET[1].toFixed(2)}) + 0.5, 0.0).r);
         if (uPatchWide.x > 1.5) diffuseColor.a = 1.0 - (1.0 - diffuseColor.a) * (1.0 - opacity * (uPatchSharp > 0.5
           ? min(0.74, ${each("lampCast")})
           : min(0.62, ${each("lampShade")})));`,
@@ -1413,7 +1413,7 @@ float lampCast(vec4 s) {
     const at = mesh.position, night = (WORLD_ATMO?.uNightLampStrength?.value ?? 0) > 0.01 && mesh.visible;
     const sky = night ? 0 : (1 - (WORLD_ATMO?.uSunDisc?.value ?? 1)) * (1 - (WORLD_ATMO?.uNightDarken?.value ?? 0));
     // Lamps stand all round the track, as the sky does: whichever of them throws a shadow, below the car and at its tyres it is dark
-    skyShade.value = night ? 0.8 * Math.min(1, WORLD_ATMO.uNightLampStrength.value) : sky;
+    skyShade.value = night ? 0.9 * Math.min(1, WORLD_ATMO.uNightLampStrength.value) : sky;
     wide.value.set(night ? 2.1 : 1 + (SKY_SHEET[0] / 3.2 - 1) * sky, night ? 1.66 : 1 + (SKY_SHEET[1] * 96 / 512 - 1) * sky);
     if (!night) return;
     lampsNear(at.x, at.y, at.z, lamps);
@@ -1429,7 +1429,7 @@ float lampCast(vec4 s) {
       const same = drawn * (1 - 0.85 * patchWetUniform.value) * THREE.MathUtils.smoothstep(-(lamps[k].x * cast.x + lamps[k].z * cast.z) / (far * flat), 0.6, 0.95);
 
       run.set(lamps[k].x, 0, lamps[k].z).applyQuaternion(turn);
-      lampShadows.value[k].set(run.x, run.z, 0, (sharp.value ? 1 : 0.72) * lamps[k].w * (1 - same));
+      lampShadows.value[k].set(run.x, run.z, lamps[k].y, (sharp.value ? 1 : 0.72) * lamps[k].w * (1 - same));
     }
   };
 

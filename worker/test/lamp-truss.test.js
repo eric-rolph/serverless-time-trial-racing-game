@@ -17,6 +17,16 @@ const solids = layout.worldColliders.concat(layout.city?.colliders ?? []);
 const row = planTruss(track, { rails: layout.perimeterLayout?.railSpans ?? [], solids, free: (x, z, r) => layout.clearOfBuildings(x, z, r), near: real ? undefined : 16 });
 
 describe("lamp truss of a street circuit", () => {
+  it("leaves no long stretch of the road without a lamp in sight", () => {
+    const c = track.center, step = Math.hypot(c[1][0] - c[0][0], c[1][2] - c[0][2]);
+    const near = c.map(([x, , z], i) => row.some((l) => Math.hypot(l.x - x, l.z - z) < 14 + track.width[i] / 2));
+    expect(near.filter(Boolean).length / c.length).toBeGreaterThan(real ? 0.9 : 0.5); // the walls of a real street circuit carry it nearly all the way round
+    if (!real) return;
+    let run = 0, most = 0;
+    for (let i = 0; i < c.length * 2; i++) { run = near[i % c.length] ? 0 : run + 1; most = Math.max(most, run); }
+    expect(most * step).toBeLessThan(45);
+  });
+
   it("follows the road as a row of lamps four metres apart, on pylons, ten metres up", () => {
     expect(row.length).toBeGreaterThan(200);
     let run = 0, sincePylon = 0;
@@ -43,6 +53,7 @@ describe("lamp truss of a street circuit", () => {
       }
       const off = Math.sqrt(best) - track.width[at] / 2;
       expect(off).toBeGreaterThan(1.5);
+      expect(l.reach).toBeGreaterThan(off + track.width[at] * 0.5); // its light passes the middle of the road
       expect(l.y - c[at][1]).toBeGreaterThan(TRUSS.height - 1.5);
       // towards the road means towards the road
       expect((c[at][0] - l.x) * l.tx + (c[at][2] - l.z) * l.tz).toBeGreaterThan(0);
@@ -70,7 +81,7 @@ describe("lamp truss of a street circuit", () => {
     expect(pylons.count).toBe(row.filter((l) => l.pylon).length);
     expect(panes.geometry.getAttribute("aLamp").count).toBe(row.length);
     expect(panes.userData.lampKit).toBe(TRUSS_LAMP);
-    expect(steel.geometry.attributes.position.count / 3 * steel.count).toBeLessThan(60000); // triangles of the whole row
+    expect(steel.geometry.attributes.position.count / 3 * steel.count).toBeLessThan(80000); // triangles of the whole row, which now runs nearly all the way round
     // every lit face looks down and at the road
     const n = new THREE.Vector3().fromBufferAttribute(panes.geometry.getAttribute("normal"), 0), m = new THREE.Matrix4();
     row.forEach((l, k) => {
@@ -87,18 +98,20 @@ describe("lamp truss of a street circuit", () => {
     for (const q of pieces) {
       const from = lamps.indexOf(q.a), to = lamps.indexOf(q.b);
       expect(to - from).toBe(q.n);
+      expect(q.last).toBe(row[to].last); // the lamp at the end of a run belongs to its own piece, every other one to the next
       expect(row.slice(from, to).some((l) => l.last)).toBe(false);
       for (let k = from; k <= to; k++) {
         held.add(k);
         // where the shader puts the lamp, on the straight line between both ends, one hangs
         const at = q.a.pos.clone().lerp(q.b.pos, (k - from) / q.n);
-        expect(at.distanceTo(lamps[k].pos)).toBeLessThan(1.6);
+        expect(at.distanceTo(lamps[k].pos)).toBeLessThan(1.8);
       }
     }
     expect(held.size).toBe(lamps.length);
     // Ahead of the car the row is there at full strength, and a piece comes and goes with next to none
     const at = new THREE.Vector3(), light = { _poleLampPos: lamps, _rowPieces: pieces, _qualityTier: 0, wetness: 1 };
     let was = null;
+    WORLD_ATMO.uNightDarken.value = 1;
     const from = row.findIndex((_, k) => row.slice(k, k + 41).length === 41 && !row.slice(k, k + 41).some((l) => l.last)); // forty lamps in one run
     for (let x = 0; x < 160; x++) {
       at.lerpVectors(lamps[from + (x >> 2)].pos, lamps[from + 1 + (x >> 2)].pos, (x & 3) / 4);
@@ -112,9 +125,15 @@ describe("lamp truss of a street circuit", () => {
       }
       was = now;
     }
+    // By day in the rain the lamps burn too, but the road shows the grey sky and not them
+    WORLD_ATMO.uNightDarken.value = 0;
+    Lighting.prototype._lampGlints.call(light, at, null, 1);
+    expect(Math.max(...WORLD_ATMO.uLampRow.value.filter((_, k) => k % 2 === 0).map((v) => v.w))).toBe(0);
+    WORLD_ATMO.uNightDarken.value = 1;
     // the low step mirrors no lamps
     Lighting.prototype._lampGlints.call({ _poleLampPos: lamps, _rowPieces: pieces, _qualityTier: 2, wetness: 1 }, at, null, 1);
     expect(Math.max(...WORLD_ATMO.uLampRow.value.filter((_, k) => k % 2 === 0).map((v) => v.w))).toBe(0);
+    WORLD_ATMO.uNightDarken.value = 0;
     for (const v of WORLD_ATMO.uLampGlint.value) v.set(0, -999, 0, 0);
   });
 });

@@ -305,6 +305,8 @@ async function pack(surface) {
   // The game has already drawn what the wet road shows, for its own camera: once more for ours
   await page.evaluate(() => {
     window.mirror = ({ renderer, scene, camera }, { wetness, timeSec }) => {
+      const { lighting } = __sttr; // and which lamps lie on it: the game picks them for the camera it draws with
+      lighting._lampGlints?.(lighting.car.position, camera, lighting.halos?.material.uniforms.strength.value ?? 0);
       for (const o of scene.children) o.userData.reflectSurface?.(renderer, scene, camera, 0, wetness ?? 0, timeSec ?? 0, true);
     };
   });
@@ -407,6 +409,8 @@ async function road(surface) {
     __sttr.replayTape.playing && document.getElementById("playRecording").click();
     hold();
     window.mirror = ({ renderer, scene, camera }, { wetness, timeSec }) => {
+      const { lighting } = __sttr; // and which lamps lie on it: the game picks them for the camera it draws with
+      lighting._lampGlints?.(lighting.car.position, camera, lighting.halos?.material.uniforms.strength.value ?? 0);
       for (const o of scene.children) o.userData.reflectSurface?.(renderer, scene, camera, 0, wetness ?? 0, timeSec ?? 0, true);
     };
   });

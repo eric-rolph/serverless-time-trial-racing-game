@@ -16,7 +16,7 @@ export function edgeMaterial(biome, wetMarking, town = false) {
     color: 0xffffff, map: tracksideTexture("edge"), roughness: 0.80, metalness: 0, envMapIntensity: 0.5,
     transparent: true, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -2,
   });
-  mat.customProgramCacheKey = () => `TracksideEdge_8_${biome === "moab" ? "d" : "m"}${town ? "t" : ""}`;
+  mat.customProgramCacheKey = () => `TracksideEdge_9_${biome === "moab" ? "d" : "m"}${town ? "t" : ""}`;
   mat.onBeforeCompile = (shader) => {
     shader.uniforms.uEdgeNoise = { value: tracksideTexture("zinc") };
     shader.vertexShader = shader.vertexShader

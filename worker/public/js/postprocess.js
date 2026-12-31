@@ -1982,6 +1982,9 @@ void main() {
     // A night is graded deep. What glows faintly in it gets fainter and does not end: cut off, the halo of a lamp is a disc
     col = max(col + uGradeLift * (shMask * (0.28 + 0.72 * smoothstep(0.0, 0.08, gLum))), col * (0.4 * smoothstep(0.015, 0.03, -uGradeLift.g)));
     col *= mix(vec3(1.0), uGradeGain, 0.08 + 0.92 * smoothstep(0.02, 0.5, gLum));
+    // A camera set for a lit road by night lets paint, boards and lamps burn: the road stays where it is, what is lighter climbs to white
+    float hiLum = dot(col, gradeLw), hiNight = smoothstep(0.015, 0.03, -uGradeLift.g) * smoothstep(0.12, 0.37, hiLum);
+    if (hiNight > 0.0) col *= mix(hiLum, 1.0 - pow(max(1.0 - hiLum, 0.0), 2.5), hiNight) / max(hiLum, 1e-4);
     float postLum = dot(col, gradeLw);
     // Blue and purple fade in the shade, as they do for the eye; paint keeps its colour
     float cool = clamp((col.b - col.g) / max(col.b, 1e-4) * 4.0, 0.0, 1.0) * (1.0 - smoothstep(1.1, 1.8, col.r / max(col.b, 1e-4)));

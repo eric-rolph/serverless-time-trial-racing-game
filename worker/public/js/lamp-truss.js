@@ -9,7 +9,7 @@ export const TRUSS = Object.freeze({ every: 4, pylon: 8, height: 10, behind: 0.9
 export const TRUSS_LAMP = Object.freeze({ every: TRUSS.every, reach: 24, power: 0.52, near: 0.1, glow: 0.2, shine: 0.45, wetShine: 0, size: 0.02, shineTo: 40 });
 
 const BLOCK = 240; // m of road that keep one side
-const FAR = 1e9, NEAR = 7; // m from the edge of the road within which a barrier can carry the truss
+const FAR = 1e9, NEAR = 12; // m from the edge of the road within which a barrier can carry the truss
 
 /**
  * How far from the middle of the road the first barrier stands at every station, on both sides (barrierReach): those of
@@ -27,7 +27,7 @@ export function firstBarriers(track, rails = []) {
 }
 
 /**
- * Where the lamps hang: [{ x, y, z, ax, ay, az (along the truss to the next lamp), tx, tz (towards the road), pylon, foot, last }].
+ * Where the lamps hang: [{ x, y, z, ax, ay, az (along the truss to the next lamp), reach (metres; those further from the road have a longer throw), tx, tz (towards the road), pylon, foot, last }].
  * `rails` = [[[x, y, z], [x, y, z]]] are barriers beside those of the track file (they carry the row within `near` metres of the road's edge), `solids` = [{ pos, yaw, half }] that nothing may stand in, `free(x, z, r)` says whether a place is clear of buildings.
  */
 export function planTruss(track, { rails = [], solids = [], free = () => true, groundAt = null, near = NEAR } = {}) {
@@ -43,7 +43,7 @@ export function planTruss(track, { rails = [], solids = [], free = () => true, g
     for (let i = 0; i < n; i++) {
       let far = 0;
       for (let k = -w; k <= w; k++) far = Math.max(far, wall[s][(i + k + n) % n]);
-      raw[i] = far - track.width[i] / 2 > near ? FAR : far + TRUSS.behind; // from further out its small lamps would not reach the road
+      raw[i] = far - track.width[i] / 2 > near ? FAR : far + TRUSS.behind;
     }
     const fair = new Float64Array(n);
     for (let i = 0; i < n; i++) {
@@ -91,7 +91,7 @@ export function planTruss(track, { rails = [], solids = [], free = () => true, g
         const foot = groundAt?.(lx, lz) ?? c[j][1];
         // Where a pylon cannot stand, the next lamp along gets it
         const pylon = since % TRUSS.pylon === 0 && !blocked(lx, lz, foot + 0.5, 0.35);
-        lamps.push({ x: lx, y, z: lz, ax: 1, ay: 0, az: 0, tx: dir[j * 2 + 1] * sign, tz: -dir[j * 2] * sign, pylon, foot, last: false });
+        lamps.push({ x: lx, y, z: lz, ax: 1, ay: 0, az: 0, reach: TRUSS_LAMP.reach + 1.3 * Math.max(0, d - track.width[j] / 2 - 4.5), tx: dir[j * 2 + 1] * sign, tz: -dir[j * 2] * sign, pylon, foot, last: false });
         if (pylon || since % TRUSS.pylon) since++;
       }
       px = lx; pz = lz; seg -= run; run = TRUSS.every;
@@ -111,6 +111,12 @@ export function planTruss(track, { rails = [], solids = [], free = () => true, g
     const d = Math.hypot(b.x - a.x, b.y - a.y, b.z - a.z);
     if (d > 0.1) { l.ax = (b.x - a.x) / d; l.ay = (b.y - a.y) / d; l.az = (b.z - a.z) / d; } else { l.ax = -l.tz; l.ay = 0; l.az = l.tx; }
     if (first || l.last) l.pylon = true; // a run ends on a pylon
+    // Where the row swings out to a barrier further off, its lamps still look across it
+    const along = l.ax * l.tx + l.az * l.tz;
+    if (Math.abs(along) > 0.4) {
+      const x = l.tx - l.ax * along, z = l.tz - l.az * along, s = Math.hypot(x, z) || 1;
+      l.tx = x / s; l.tz = z / s;
+    }
   }
   return lamps;
 }
@@ -171,6 +177,7 @@ export function buildTruss(lamps, steel, lampMaterial, merge) {
   poles.castShadow = pylons.castShadow = false; // thin steel ten metres up: its shadow is lost in the light of the next lamp
   poles.receiveShadow = pylons.receiveShadow = true;
   panes.userData.lampKit = TRUSS_LAMP;
+  panes.userData.reach = lamps.map((l) => l.reach);
   panes.userData.ends = lamps.map((l) => l.last); // where a run of the row stops, for what mirrors it
   return [poles, panes, pylons];
 }
