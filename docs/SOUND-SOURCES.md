@@ -65,3 +65,12 @@ These four recordings total 975,588 bytes on disk. At 48 kHz their combined mono
 | ground.mp3 | 278,253 | `c944ae07e7b50073ca60259306f98e1bdfb54df9eb9e7f4323ab72c6907b5766` |
 | stands.mp3 | 254,733 | `739b2c03ca6fc693eb925c8ab9dca951244123218a2552740abb5e60f7da0da7` |
 | storm.mp3 | 159,981 | `0debfc173c37fb52b3f7a0639ca747e784ba609d99f74d4e89807e737e476c8c` |
+
+## Melbourne listening reference and idle studies · 30 December 2026
+
+| Source | Access and limits | SHA-256 | Use |
+| --- | --- | --- | --- |
+| [George Russell's 2026 Australian pole onboard](https://www.formula1.com/en/video/onboard-george-russells-pirelli-pole-position-award-lap-at-the-australian-grand-prix.1858990719444929099) · Formula 1 · 7 March 2026 | Public playback on 30 December 2026. Copyright retained. Private listening and measurements only. | 16.70 s local stereo observation `54249e65cf1f3c59714f90fd68d122c712cd086ad7992df8587c4b6e744aed4f`. Independent side channel observation `5dafefb2d4379c44ec809b25dd46376b7fbcb63a31258aea1e15cd965fe8a7cf`. These hashes identify local measurement inputs. | Pitch relative to RPM, order balance by channel and three blind mono listening pairs. No driver audio, samples, loops, transfer functions, impulse responses or training data enter the game or the listening pack. |
+| [OpenF1 qualifying lap](https://api.openf1.org/v1/laps?session_key=11230&driver_number=63&lap_number=21) and [car data](https://api.openf1.org/v1/car_data?session_key=11230&driver_number=63) · session 11230, car 63 | Original timing source. Keep local input outside the repo. | Car data export `0687e2e066c8d041d08553b7977adfa192ba845c6f6dc7faf72a3f14af5ca283` | Controls only. Lap 21 lasted 78.518 s, matching the official video. Interpolated RPM, gear, speed, throttle and brake are diagnostic inputs. No location or tyre telemetry. |
+| OpenAI Sound · fast stationary V6 · 8 s | Generated study on 30 December 2026. Private audition. | `676625c16117a280bb45cb6768b73794a3a2a335b9b12fef942ad4178c0f7e51` | Listen to grouping and airbox texture only. The dominant approximately 64 Hz component does not establish idle RPM. No bank. |
+| OpenAI Sound · throttle and wall · 8 s | Generated study on 30 December 2026. Private audition. | `7177d9603a5c875b30dde70d6383351b28353251514ee94ae8dd4dadd987ddd1` | Unequal rev envelopes, onset and air hiss. The long second hold differed from the requested short blip. Do not use it as a timing or spatial reference. No bank. |
