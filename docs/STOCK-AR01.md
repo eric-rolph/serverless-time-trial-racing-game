@@ -26,6 +26,8 @@ Kernel `039e6be7` at `2dac0cb` (30 December 2026) repairs that tyre after its re
 
 Kernel `10cd1d32` at `07263ad` (30 December 2026) brings the data of package 3b: gravel and sand from measurements, plain road paint, the minimum pressure as a rule, a puncture, five compounds with three named per circuit, and brakes that grew with the tyre ([DRIVING-NEXT](DRIVING-NEXT.md) §6, §8 and §14). All of it lies behind feature bits 1 and 3; on version 1 and 2 tracks the kernel still takes the path it took, so version 5 keeps its number and its laps: all eight cases were driven again and verified with this kernel.
 
+Kernel `03231035` at `433404b` (30 December 2026) gives the tyre of a version 3 file a life: wear by zone, graining, blistering, flat spots by sliding power, a carcass that fails, and one factor of tyre life for the session ([DRIVING-NEXT](DRIVING-NEXT.md) §8 item 17). All of it lies behind feature bit 6; on version 1 and 2 tracks the kernel takes the path it took, so version 5 keeps its number and its laps: all eight cases were driven again and verified with this kernel.
+
 ## Containment and scoring in v4
 
 [World version 6](CONTRACTS.md) includes the wire above the steel fence. Kernel `d26622ba` at `e7e04ac` limits closing speed as a rail folds and preserves the contact side as a wreck slides across a joint. The change starts a fresh leaderboard event.
