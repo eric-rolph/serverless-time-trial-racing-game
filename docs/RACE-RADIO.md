@@ -2,6 +2,28 @@
 
 S4, S2, D08.3, D19.1, D18.1c, B.1, F.1 and K03. Integration and Steward, 28 December 2026.
 
+## Who is talking
+
+In **Setup → Sound**, choose **Spotter + engineer** to hear both members of the crew. The label beside each message identifies the speaker. A race control flag can come through the spotter. The engineer relays the pit wall’s orders.
+
+| Speaker | What to listen for | Try it |
+|---|---|---|
+| Spotter | A higher Welsh female voice. Short calls about traffic and flags. Directional warnings come from the affected side. | Drive alongside a rival and wait for the all-clear. |
+| Engineer | A lower American male voice. Starting position, pace, car condition, strategy and finish. | Ask for the gap with F3, then change a tyre-only pit order. |
+| Trackside | A quieter PA in the stands, marshals and individual fans. These voices move relative to the camera. | Uncheck **Trackside voices** to keep the two crew voices and crowd cheers. |
+
+**Spotter only** keeps spoken warnings about traffic and flags. Pit holds and wheel loss still have a warning tone and a caption. **Text only** keeps captions and alert tones. **Off** silences the radio. Switching away from full radio suspends trackside speech and remembers the preference.
+
+Apex plays edited, local recordings. The new cast uses 241 performances made with OpenAI Sound and 17 earlier library takes. No browser voice or speech service fills in missing words. When a clip is unavailable or would omit live information, read the exact caption. An urgent call can also play a tone. A late download never speaks an old message.
+
+## Build and review
+
+The 16 primary banks contain 57 mono takes (1,254,672 bytes). Nine optional banks contain 201 mono takes (3,070,485 bytes). All 258 clips together add 112,482 encoded bytes over the previous mix. The game loads banks on demand after interaction. The original listening library keeps its 1,257 source entries. In-game offsets for catalogue IDs refer to the current performance. The eight grid positions, 36 single-digit decimal readings and 41 temperatures from 68 to 108 °C are additional game phrases. When optional phrases are unavailable, a complete reading can use the original number tokens.
+
+To verify a reviewed set of masters, run `python tools/pack_cast.py MASTERS` with FFmpeg on the path. Add `--write` to rebuild. The [packer](../tools/pack_cast.py) checks source hashes, format, length, peak level and phrase coverage before writing. Keep the original WAVs and mix sheet outside the public tree. Use `node tools/advice-check.mjs` in the shared queue to exercise the actual browser decoders. Check both compact and full playback. At race speed, trigger a traffic alert just before a virtual safety car and confirm the caption and audio switch together. Repeat with blocked recordings and check the same text and speaker tag.
+
+The earlier measurements below describe previous mixes. Use the current bank sizes and playback rules above for new checks.
+
 ## Spoken measurements and service calls
 
 The first F3 query reads intervals from the same standings update as the text. In a five-lap race, the gap uses tenths of a second. The timing words can also report tyre temperatures, wear, pit loss and forecast position. The text keeps the opponent's name and supporting detail. A straight-mode instruction, missing recording or report over 6.8 seconds keeps the normal fallback. A late download cannot replay an old reading. An urgent warning can interrupt a report.
@@ -48,7 +70,7 @@ Only a confirmed leader in green racing, clear of traffic and out of the pits, c
 
 The first audition exposed a caption problem. The strategist appeared as the engineer and the text could differ from the leader's advice. The [speaker and complete subtitle](../worker/public/js/radio-recordings.js) now follow the selected take only when playback starts. The original dynamic caption remains available if the file is missing, the player disables the voice or the browser cannot start it. Timed gaps, warnings and repair details keep their original text.
 
-[Repack](../tools/pack_strategy.py) with `python tools/pack_strategy.py PATH_TO_PREPARED_RUNTIME --check`. This compares the two lossless sources against their pinned hashes and verifies the MP3 bytes, frame offsets and catalog. The new bank has 695,161 stereo frames, 349,056 transfer bytes and 5,561,288 decoded bytes at 48 kHz. Its SHA-256 is `d4373a5dab3f3e01ebaddfacc737ec33f6cdafcfb4769366d5dc67681f23e926`.
+The previous [strategy packer](../tools/pack_strategy.py) compared two lossless sources against their pinned hashes and verified the MP3 bytes, frame offsets and catalog. That bank had 695,161 stereo frames, 349,056 transfer bytes and 5,561,288 decoded bytes at 48 kHz. Its SHA-256 is `d4373a5dab3f3e01ebaddfacc737ec33f6cdafcfb4769366d5dc67681f23e926`.
 
 The 16 radio banks contain 49 takes, 2,101,347 encoded bytes and 33,254,504 bytes of stereo float samples at 48 kHz. The radio cache has a 32 MiB limit. On faster devices the decoder uses 48 kHz where available. Without that decoder the safety calls have first claim on memory. This accounting excludes decoder scratch space, channel nodes and other audio.
 

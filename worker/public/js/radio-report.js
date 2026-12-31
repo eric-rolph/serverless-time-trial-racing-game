@@ -11,6 +11,31 @@ function integer(n) {
     [timing("n" + (n - n % 10)), timing("n" + (n % 10))];
 }
 
+// Use the exact timing tokens that produced the caption. A connected take
+// replaces a whole numeric phrase, never a rounded or approximate value.
+const degrees = new Map();
+for (let t = 68; t <= 108; t++) degrees.set(integer(t).join(" "), "v_temperature_" + t);
+
+export function phrasedReport(ids, intervals, temperatures) {
+  if (!intervals && !temperatures) return ids;
+  const phrases = [];
+  for (let i = 0; i < ids.length; i++) {
+    const word = ids[i];
+    if (intervals && ids[i + 1] === timing("unit_pt") && /^v_timing_n[0-3]$/.test(word) &&
+        /^v_timing_n[1-9]$/.test(ids[i + 2])) {
+      phrases.push("v_tenths_" + word.at(-1) + ids[i + 2].at(-1));
+      i += 2;
+    } else {
+      phrases.push(word);
+      if (!temperatures || (word !== timing("tfront") && word !== timing("trear"))) continue;
+      const unit = ids.indexOf(timing("unit_deg"), i + 1);
+      const take = unit > i && degrees.get(ids.slice(i + 1, unit).join(" "));
+      if (take) { phrases.push(take); i = unit; }
+    }
+  }
+  return phrases;
+}
+
 export function seconds(head, value, gap = false) {
   if (!safe(value)) return null;
   if (gap && value > 60) return [timing(head), timing("gap_over")];

@@ -2,8 +2,8 @@ import { describe, it, expect, vi, afterEach } from "vitest";
 import { readFileSync } from "node:fs";
 import { AIRaceManager } from "../public/js/ai-race.js";
 import { RaceEngineerDirector } from "../public/js/race-engineer.js";
-import { VoiceClips } from "../public/js/voice-clips.js";
-import { RadioRecordings, recordedCaption } from "../public/js/radio-recordings.js";
+import { VoiceClips, cueFor } from "../public/js/voice-clips.js";
+import { RadioRecordings, recordedCaption, recordedSpeaker, radioRole } from "../public/js/radio-recordings.js";
 import { RADIO } from "../public/js/radio-catalog.js";
 import { AdviceRecordings } from "../public/js/advice-recordings.js";
 import { ADVICE } from "../public/js/advice-catalog.js";
@@ -16,7 +16,7 @@ function rig(sampleRate = 48000) {
   const ctx = {
     state: "running", currentTime: 1, sampleRate,
     createBuffer: (_n, length) => ({ length, getChannelData: () => new Float32Array(length) }),
-    decodeAudioData: async ({ key }) => ({ key, numberOfChannels: 2, duration: RADIO[key].frames / 48000,
+    decodeAudioData: async ({ key }) => ({ key, numberOfChannels: RADIO[key].channels, duration: RADIO[key].frames / 48000,
       length: Math.round(RADIO[key].frames * sampleRate / 48000) }),
   };
   const takes = [], cues = [], clicks = [], ducks = [];
@@ -57,7 +57,7 @@ describe("recorded race radio", () => {
       compact,
       decoder: { sampleRate: 16000, async decodeAudioData({ key }) {
         const length = Math.round(ADVICE[key].frames / 3);
-        return { numberOfChannels: 2, sampleRate: 16000, length, duration: length / 16000 };
+        return { numberOfChannels: ADVICE[key].channels, sampleRate: 16000, length, duration: length / 16000 };
       } },
       get: async url => {
         const key = url.split("/").at(-1).split(".")[0];
@@ -121,7 +121,82 @@ describe("recorded race radio", () => {
       hit.add(voiceClips.select({ category: "query_box", code: "pit_confirm", line }).id);
     }
     hit.add(voiceClips.select({ category: "query_box", code: "stay_out" }).id);
+    for (let i = 1; i <= 8; i++) hit.add(voiceClips.select({ category: "grid_briefing", code: "grid_" + i }).id);
     expect(hit).toEqual(ids);
+  });
+
+  it("keeps the same two roles across flags, traffic, strategy and complete grid briefings", async () => {
+    const { voiceClips, e, takes, warm } = rig();
+    await warm();
+    for (let i = 1; i <= 8; i++) {
+      e.reset();
+      const ev = e.emitExternal("Grid " + i + ". Watch Mora.", "engineer", 2, 10, { category: "grid_briefing", code: "grid_" + i });
+      expect(ev.message).toContain("Watch Mora");
+      expect(takes.at(-1).id).toBe("v_grid_" + i);
+      expect(recordedSpeaker(takes.at(-1).id)).toBe("Engineer");
+    }
+    for (const code of ["grid_0", "grid_9", "grid_1.5", "constructor"])
+      expect(voiceClips.select({ category: "grid_briefing", code })).toBeNull();
+    expect(voiceClips.select({ category: "race_control", code: "grid_1" })).toBeNull();
+    for (const id of ["v_rapid_left", "v_pitwall_still_left", "v_control_red", "v_immediate_virtual", "v_incident_blue_ahead"])
+      expect(recordedSpeaker(id)).toBe("Spotter");
+    for (const id of ["v_chief_release", "v_strategy_box_soft", "v_engineer_radio_check", "v_timing_tfront", "v_spotter_final_lap"])
+      expect(recordedSpeaker(id)).toBe("Engineer");
+    e.cancelSpeech();
+  });
+
+  it.each([false, true])("an accepted VSC replaces the overlap caption and sound together, warm=%s", async hot => {
+    const { e, warm, spot, takes, cues, voiceClips } = rig();
+    if (hot) await warm();
+    else voiceClips.setMode("full");
+    spot("car_left", 10);
+    const raceState = race();
+    raceState.vsc.active = true;
+    const ev = e.raceControl("vsc", raceState, "Virtual safety car.", 10.2);
+    expect(ev).toMatchObject({ interrupt: true, code: "vsc", message: "Virtual safety car." });
+    expect(radioRole(ev)).toBe("Spotter");
+    if (hot) expect(takes.at(-1).recording).toBe("v_control_vsc_on");
+    else expect(cues).toHaveLength(2);
+    e.reset();
+    expect(e.emitExternal("Car retired", "race-control", 4, 30)).toMatchObject({ interrupt: false });
+    e.cancelSpeech();
+  });
+
+  it("a single wheel-loss edge interrupts a pit order with a danger tone even without advice", async () => {
+    const { e, warm, takes, cues, ducks, audio } = rig();
+    await warm();
+    expect(cueFor("wheel_lost")).toBe("danger");
+    e.query("box", { box: true, repairSec: 0, nextCompound: "S" }, 6);
+    expect(takes.at(-1).id).toBe("v_strategy_box_soft");
+    const ev = e.notifyWheelLoss(1 << 11, 6.1);
+    expect(ev).toMatchObject({ interrupt: true, message: "Lost the left front wheel. Stop the car." });
+    expect(radioRole(ev)).toBe("Engineer");
+    expect(audio.stopRadioVoice).toHaveBeenCalled();
+    expect(ducks.at(-1)).toBe(false);
+    expect(cues).toHaveLength(1);
+    e.setStill(true);
+    expect(e.notifyWheelLoss(1 << 12, 7)).toBeNull();
+  });
+
+  it("never hands an unmapped or cold line to a system voice, including after failure or cancellation", async () => {
+    const { voiceClips: v, library, audio, takes, cues, ducks } = rig();
+    const synth = { getVoices: vi.fn(() => []), speak: vi.fn(), cancel: vi.fn() };
+    vi.stubGlobal("window", { speechSynthesis: synth });
+    vi.stubGlobal("SpeechSynthesisUtterance", class {});
+    const fetchImpl = vi.fn(), e = new RaceEngineerDirector({ audio, enabled: true, voiceEnabled: true, voiceClips: v, fetchImpl });
+    v.setMode("full");
+    v.unlock();
+    e.emitExternal("A named rival has retired.", "engineer", 1, 1);
+    e.notifyPitSpeeding(94, 3, 60);
+    expect(cues).toHaveLength(1);
+    await Promise.all([...library.banks.jobs.values()].map(j => j.result));
+    expect(takes).toEqual([]);
+    expect(ducks).toEqual([]);
+    expect(e.speaking).toBe(false);
+    e.cancelSpeech();
+    expect(fetchImpl).not.toHaveBeenCalled();
+    expect(synth.speak).not.toHaveBeenCalled();
+    expect(synth.cancel).not.toHaveBeenCalled();
   });
 
   it("keeps the speaker and caption with the take that started, including the rotated leader line", async () => {
@@ -197,7 +272,7 @@ describe("recorded race radio", () => {
     expect([...clicks, ...cues]).toEqual([]);
   });
 
-  it("keeps exact repair speech and never guesses a planned tyre from an incomplete order", async () => {
+  it("keeps exact repair captions and never guesses a planned tyre from an incomplete order", async () => {
     const { e, warm, takes } = rig();
     const words = [];
     vi.stubGlobal("window", { speechSynthesis: { getVoices: () => [], speak: u => words.push(u), cancel() {} } });
@@ -205,15 +280,13 @@ describe("recorded race radio", () => {
     await warm();
     const request = (overrides, t) => e.query("box", { box: true, nextCompound: "H", repairSec: 0, ...overrides }, t);
     request({}, 1);
-    request({ repairSec: 2.75 }, 1.1);
-    expect(words[0].text).toMatch(/hards.*bodywork repair.*2\.75 seconds/i);
+    expect(request({ repairSec: 2.75 }, 1.1).message).toMatch(/hards.*bodywork repair.*2\.75 seconds/i);
     request({ nextCompound: "I" }, 1.2);
     request({ nextCompound: undefined, compound: "M" }, 1.3);
     request({ repairSec: undefined }, 1.4);
     request({ wingSwapActive: true }, 1.5);
-    expect(words).toHaveLength(5);
+    expect(words).toEqual([]);
     expect(takes.map(t => t.id)).toEqual(["v_strategy_box_hard"]);
-    words.at(-1).onend();
     expect(e.speaking).toBe(false);
   });
 
@@ -293,7 +366,7 @@ describe("recorded race radio", () => {
       constructor(channels, length, hz) { this.sampleRate = hz; create(channels, length, hz); }
       async decodeAudioData({ key }) {
         decodes(key);
-        return { key, sampleRate: this.sampleRate, numberOfChannels: 2, length: RADIO[key].frames,
+        return { key, sampleRate: this.sampleRate, numberOfChannels: RADIO[key].channels, length: RADIO[key].frames,
           duration: RADIO[key].frames / this.sampleRate };
       }
     });
@@ -311,7 +384,7 @@ describe("recorded race radio", () => {
     expect(banks.failures + banks.evictions).toBe(0);
     expect(create).toHaveBeenCalledTimes(rate > 48000 ? 1 : 0);
     expect(decodes).toHaveBeenCalledTimes(rate > 48000 ? banks.cache.size : 0);
-    if (rate > 48000) expect(banks.bytes).toBe(Object.values(RADIO).reduce((n, bank) => n + bank.frames * 8, 0));
+    if (rate > 48000) expect(banks.bytes).toBe(Object.values(RADIO).reduce((n, bank) => n + bank.frames * bank.channels * 4, 0));
     const [start, count] = RADIO.v_strategy.clips.v_strategy_box_hard;
     e.query("box", { box: true, nextCompound: "H", canRepair: true, repairSec: 0 }, 30);
     expect(takes).toHaveLength(1);
@@ -405,6 +478,7 @@ describe("recorded race radio", () => {
     const { warm, spot, e, takes, voiceClips } = rig();
     await warm();
     voiceClips.setMode("spotter");
+    expect(voiceClips.select({ category: "unsafe_hold", code: "unsafe_hold" })).toEqual({ tone: "unsafe_hold" });
     spot("blue_flag");
     expect(takes[0].id).toBe("v_incident_blue_ahead");
     e.checkTraffic({ blueFlagAhead: false });
@@ -462,15 +536,15 @@ describe("recorded race radio", () => {
     spot("car_left");
     e.update(10.02, { unsafeReleaseHold: true, inPit: true });
     expect(e.notifyPitComplete({ unsafeReleaseHold: true, stoppedSeconds: 2.5 }, 10.5)).toBeNull();
-    e.notifyPitComplete({ stoppedSeconds: 3.74, nextCompound: "W" }, 13);
+    const stop = e.notifyPitComplete({ stoppedSeconds: 3.74, nextCompound: "W" }, 13);
     expect(takes.map(x => x.id)).toEqual(["v_rapid_left", "v_pitwall_pit_traffic"]);
-    expect(words[0]).toMatch(/3\.7 seconds.*wet/i);
-    e.reset(); e.notifyPitSpeeding(96, 50, 60);
-    e.reset(); e.emit("jump_start", "Two second penalty.", 3, 70);
-    e.reset(); e.query("box", { canRepair: true, repairSec: 3.2, nextCompound: "M", wingSwapActive: true, box: true }, 90);
-    expect(words[1]).toMatch(/96.*60/);
-    expect(words[2]).toContain("Two second");
-    expect(words[3]).toMatch(/wing|repair/i);
+    expect(stop.message).toMatch(/3\.7 seconds.*wet/i);
+    e.reset(); expect(e.notifyPitSpeeding(96, 50, 60).message).toMatch(/96.*60/);
+    e.reset(); expect(e.emit("jump_start", "Two second penalty.", 3, 70).message).toContain("Two second");
+    e.reset();
+    const box = e.query("box", { canRepair: true, repairSec: 3.2, nextCompound: "M", wingSwapActive: true, box: true }, 90);
+    expect(box.message).toMatch(/wing|repair/i);
+    expect(words).toEqual([]);
     e.cancelSpeech();
   });
 

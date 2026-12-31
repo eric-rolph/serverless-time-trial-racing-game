@@ -1,7 +1,7 @@
 // Pick from events, never from the words of a caption. A spotter can be
 // several corners out of date by the time a mobile download completes.
 import { RecordingBanks } from "./recording-banks.js";
-import { RADIO } from "./radio-catalog.js";
+import { RADIO, SPOTTER_TAKES, GRID_CALLS } from "./radio-catalog.js";
 
 // The second blue flag is shown to the driver. "Blue flag" alone would be
 // actively misleading for traffic that's being lapped by the driver.
@@ -51,6 +51,25 @@ const ORDERS = {
   stay_out: ["v_strategy_plan_off_b"],
 };
 
+// The source is the authority for a message, the speaker is the person who
+// relays it. For example the spotter relays flags from race control.
+export function recordedSpeaker(id) {
+  return SPOTTER_TAKES.has(id) ? "Spotter" : "Engineer";
+}
+
+// Keep the assigned role on screen when a call is text or tone only too.
+export function radioRole(ev) {
+  if (ev.category === "race_control" || ev.source === "spotter") return "Spotter";
+  if (ev.source === "engineer" || ev.source === "pit-wall" || ev.source === "pit-crew" ||
+      ev.source === "pit-control") return "Engineer";
+  return null;
+}
+
+export function gridBriefing(position) {
+  return Number.isInteger(position) && position > 0 && position <= GRID_CALLS.length
+    ? GRID_CALLS[position - 1] : null;
+}
+
 // Only replace a whole caption when the take conveys the entire call.
 // Live gaps, repairs and the direction of a warning stay in the director's text.
 const CAPTIONS = {
@@ -75,9 +94,10 @@ export function recordedCaption(id) {
 // optional bank must not evict a flag, even on a direct request for a cut.
 const WARM = [
   { priority: 10, spotter: true, menu: true, keys: ["v_rapid"] },
+  { priority: 9, menu: true, keys: ["v_engineer_1"] },
   { priority: 8, spotter: true, race: true, keys: ["v_pitwall_1", "v_control_2", "v_incident_2", "v_incident_3"] },
   { priority: 3, keys: ["v_tyre_engineer_3", "v_tyre_engineer_2", "v_stint_5", "v_immediate_1"] },
-  { priority: 1, keys: ["v_tyre_engineer_4", "v_stint_6", "v_engineer_1"] },
+  { priority: 1, keys: ["v_tyre_engineer_4", "v_stint_6"] },
   { priority: 1, race: true, keys: ["v_incident_1", "v_engineer_3", "v_stint_4"] },
   { priority: 1, keys: ["v_strategy"] },
 ];
@@ -118,7 +138,7 @@ export class RadioRecordings {
       this.allowed = new Set();
       let free = this.banks.limit;
       for (const group of WARM) for (const key of group.keys) {
-        const size = Math.ceil((RADIO[key].frames / 48000 + .005) * this.banks.decoder.sampleRate) * 8;
+        const size = Math.ceil((RADIO[key].frames / 48000 + .005) * this.banks.decoder.sampleRate) * RADIO[key].channels * 4;
         if (size > free) continue;
         this.allowed.add(key);
         free -= size;
@@ -131,15 +151,20 @@ export class RadioRecordings {
     }
   }
 
-  // false = captions only, null = dynamic speech, tone = urgent cache miss.
+  // false suppresses a call. A null result can still use an optional take or an exact caption.
   select(ev, mode, defer = false) {
     const key = ev?.line || ev?.code;
     const control = ev?.category === "race_control" && Object.hasOwn(CONTROL, key);
     const urgent = control || Object.hasOwn(SPOTTER, key);
-    if (mode === "off" || (!urgent && mode !== "full")) return false;
-    if (mode === "text") return { tone: key };
+    if (mode === "off") return false;
+    // A warm advice bank can replace this immediate cue with the exact corner.
+    if (ev?.category === "wheel_lost") return { tone: "wheel_lost" };
+    if (!urgent && mode !== "full") return false;
+    // A hold in the service lane is a pit engineer call. Preserve its warning in spotter mode.
+    if (mode === "text" || (mode === "spotter" && key === "unsafe_hold")) return { tone: key };
     const order = ev?.category === "query_box" && Object.hasOwn(ORDERS, key);
-    const pool = control ? CONTROL[key] : urgent ? SPOTTER[key] : order ? ORDERS[key] :
+    const grid = ev?.category === "grid_briefing" && GRID_CALLS.find(c => c.code === key);
+    const pool = grid ? [grid.id] : control ? CONTROL[key] : urgent ? SPOTTER[key] : order ? ORDERS[key] :
       Object.hasOwn(ENGINEER, key) ? ENGINEER[key] : null;
     if (!pool) return null;
     const i = this.next.get(key) ?? 0;

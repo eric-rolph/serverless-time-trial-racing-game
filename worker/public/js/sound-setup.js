@@ -35,7 +35,7 @@ function choiceRow(id, text, options) {
  */
 export function setupSound(sound, seat, syncOptions, { radio = null, radioMode = "text", silence = null, score = null, wet = false } = {}) {
   let demo, frame, music = null, musicAsked = false, touched = false;
-  const prefs = {music: true, replayMusic: false, ui: true, listening: "headphones", radio: radioMode};
+  const prefs = {music: true, replayMusic: false, ui: true, listening: "headphones", radio: radioMode, tracksideVoices: true};
   // The page may have room for the newer rows or not
   const put = (place, ...rows) => { const box = $(place); if (box) for (const row of rows) if (row) box.append(row); return !!box; };
   put("listenRow", choiceRow("listening", "Listening on", LISTENING));
@@ -46,6 +46,8 @@ export function setupSound(sound, seat, syncOptions, { radio = null, radioMode =
   put("uiSoundRow", switchRow("uiSoundOn", "Menu sounds"));
   if (radio && $("engineerRow")) { $("engineerRow").replaceChildren(); put("engineerRow", choiceRow("radioMode", "Radio", voiceClips.choices)); }
   put("engineerRow", sliderRow("engineer", "Radio volume"));
+  if (radio && sound.trackside) put("engineerRow", switchRow("tracksideVoices", "Trackside voices",
+    "PA, marshals and fans. Switch off to hear just your crew and keep crowd noise."));
 
   const button = $("testSound"), enabled = $("soundOn");
   const label = $("demoLabel"), bar = $("demoBar").firstElementChild;
@@ -82,6 +84,10 @@ export function setupSound(sound, seat, syncOptions, { radio = null, radioMode =
     }
     if ($("uiSoundOn")) $("uiSoundOn").checked = prefs.ui;
     if ($("radioMode")) $("radioMode").value = voiceClips.mode;
+    if ($("tracksideVoices")) {
+      $("tracksideVoices").disabled = voiceClips.mode !== "full";
+      $("tracksideVoices").checked = prefs.tracksideVoices && voiceClips.mode === "full";
+    }
   }
   function save() {
     reflect();
@@ -94,6 +100,7 @@ export function setupSound(sound, seat, syncOptions, { radio = null, radioMode =
     sound.muted = settings?.muted === true;
     if (typeof settings?.music === "boolean") prefs.music = settings.music;
     prefs.replayMusic = settings?.replayMusic === true;
+    prefs.tracksideVoices = settings?.tracksideVoices !== false;
     if (typeof settings?.ui === "boolean") prefs.ui = settings.ui;
     if (LISTENING.some(([v]) => v === settings?.listening)) prefs.listening = settings.listening;
     if (typeof settings?.radio === "string") prefs.radio = settings.radio;
@@ -101,11 +108,12 @@ export function setupSound(sound, seat, syncOptions, { radio = null, radioMode =
   uiAudio.connect(sound).setOn(prefs.ui);
   uiAudio.attach(document);
   voiceClips.connect(sound).setMode(prefs.radio);
-  voiceClips.onMode(mode => {
+  function tracksideSpeech(mode) {
     if (!sound.trackside) return;
-    sound.trackside.full = mode === "full";
+    sound.trackside.full = mode === "full" && prefs.tracksideVoices;
     sound.trackside.sync();
-  });
+  }
+  voiceClips.onMode(tracksideSpeech);
   if (radio) voiceClips.onMode(mode => radio(mode, voiceClips.speaks, voiceClips.writes));
   function updateVoice() {
     silence?.(sound.muted || sound.mix?.engineer === 0 || sound.mix?.master === 0 || (touched && sound.ctx?.state !== "running"));
@@ -233,6 +241,12 @@ export function setupSound(sound, seat, syncOptions, { radio = null, radioMode =
     save();
   };
   if (uiOn) uiOn.onchange = () => { prefs.ui = uiOn.checked; uiAudio.setOn(prefs.ui); save(); };
+  const trackside = $("tracksideVoices");
+  if (trackside) trackside.onchange = () => {
+    prefs.tracksideVoices = trackside.checked;
+    tracksideSpeech(voiceClips.mode);
+    save();
+  };
   if (radioChoice) radioChoice.onchange = () => { voiceClips.setMode(radioChoice.value); prefs.radio = voiceClips.mode; save(); };
   function toggle() {
     sound.toggleMute();

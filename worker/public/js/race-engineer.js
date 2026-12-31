@@ -4,7 +4,7 @@
 //   - Five levels of importance: spotter, flags, pits and safety, race, pace.
 //   - Says a thing once. Advice about the driving comes back after 90 s at the earliest, and only when it has got worse.
 //     Every frequent topic has four wordings, and at most two calls in 45 s are not urgent.
-//   - Event codes select local recordings. Exact dynamic answers can use browser speech.
+//   - Event codes select local takes. Keep exact live details on the radio display.
 //   - No objects are made in update(), which runs every frame.
 
 import { STOP_LAPS } from "./rival-pace.js";
@@ -54,6 +54,12 @@ export const ENGINEER_PRIORITY = Object.freeze({
   FLAG: 4,
   SPOTTER: 5,
 });
+
+// These events are delivered once. Sound and captions must replace the
+// previous transmission together, even during a higher-priority overlap.
+function interrupts(category) {
+  return category === "unsafe_hold" || category === "race_control" || category === "wheel_lost";
+}
 
 const CATEGORY_COOLDOWNS = Object.freeze({
   // Priority 5: Spotter (preempts all lower tiers immediately)
@@ -640,14 +646,6 @@ export class StrategyAdvisor {
   }
 }
 
-function getSpeechSynth() {
-  if (typeof window === "undefined") return null;
-  const synth = window.speechSynthesis;
-  if (!synth || typeof synth.speak !== "function" || typeof synth.cancel !== "function") return null;
-  if (typeof SpeechSynthesisUtterance !== "function") return null;
-  return synth;
-}
-
 export class RaceEngineerDirector {
   constructor({
     onRadio = null,
@@ -702,6 +700,7 @@ export class RaceEngineerDirector {
       timeSec: 0,
       boxConfirmed: false,
       preview: false,
+      interrupt: false,
     };
     this._clickOpts = {
       code: "",
@@ -736,8 +735,6 @@ export class RaceEngineerDirector {
     /** True between an opening squelch click/duck and its matching close (zero orphan close clicks). */
     this._radioOpen = false;
     this._spokeInEmit = false;
-    this._cachedVoice = null;
-    this._voiceResolved = false;
     this._activeAbort = null;
     this._voiceCache = new Map();
     this._ttsBackoffUntilMs = 0;
@@ -965,7 +962,7 @@ export class RaceEngineerDirector {
     this.still = Boolean(still);
   }
 
-  /** Safely cancel any in-flight neural TTS fetch, Web Audio voice buffer, or speechSynthesis cue. */
+  /** Stop only the transmission owned by this director. */
   cancelSpeech() {
     if (this._speakWatchdog !== null) {
       clearTimeout(this._speakWatchdog);
@@ -982,10 +979,6 @@ export class RaceEngineerDirector {
     this._speakingPriority = 0;
     this._radioOpen = false;
     this.audio?.stopRadioVoice?.();
-    const synth = getSpeechSynth();
-    if (synth) {
-      try { synth.cancel(); } catch { /* ignore */ }
-    }
     if (wasSpeaking || wasOpen) {
       this._fireRadioDuck(false);
     }
@@ -1023,7 +1016,7 @@ export class RaceEngineerDirector {
     }
 
     const sinceLast = t - this._lastEmitTime;
-    const managed = category === "unsafe_hold" || category === "race_control" || category === "final_lap" ||
+    const managed = interrupts(category) || category === "final_lap" ||
       (opts?.source === "spotter" && prio >= ENGINEER_PRIORITY.FLAG);
     if (!managed &&
         this._lastEmitPriority >= ENGINEER_PRIORITY.SPOTTER && prio < ENGINEER_PRIORITY.SPOTTER && sinceLast < HIGH_PRIO_HOLD_SEC) {
@@ -1094,6 +1087,7 @@ export class RaceEngineerDirector {
     ev.boxConfirmed = this._boxConfirmed;
     // Explicit player-triggered preview (e.g. toggling the engineer ON from a menu) may speak while paused.
     ev.preview = Boolean(opts?.preview);
+    ev.interrupt = interrupts(category);
 
     this._spokeInEmit = false;
     const handled = this.onRadio?.(message, source, ev) === true;
@@ -1353,14 +1347,13 @@ export class RaceEngineerDirector {
   // and repeated telemetry samples cannot create a fresh emergency.
   notifyWheelLoss(mask, t) {
     const lost = (mask >>> 10) & 15;
-    if (!lost || this.still || this._alongside || this._unsafeHoldLatched ||
-        this._speaking && this._speakingPriority >= ENGINEER_PRIORITY.CRITICAL) return null;
+    if (!lost || this.still) return null;
     const single = (lost & (lost - 1)) === 0;
     const corner = single ? Math.log2(lost) : 0;
     const side = ["front_r", "front_l", "rear_r", "rear_l"][corner];
     const msg = single ? "Lost the " + CORNERS[corner] + " wheel. Stop the car." : "Wheels detached. Stop the car.";
     return this.emit("wheel_lost", msg, ENGINEER_PRIORITY.CRITICAL, t, {
-      emotion: "urgent", words: [single ? "v_immediate_lost_" + side :
+      bypassCooldown: true, emotion: "urgent", words: [single ? "v_immediate_lost_" + side :
         lost === 15 ? "v_immediate_wheel" : "v_tyre_engineer_wheel_gone"],
     });
   }
@@ -1694,27 +1687,6 @@ export class RaceEngineerDirector {
     return null;
   }
 
-  _pickVoice(synth) {
-    if (this._voiceResolved) return this._cachedVoice;
-    if (typeof synth.getVoices !== "function") return null;
-    const voices = synth.getVoices();
-    if (!voices || voices.length === 0) return null;
-    this._voiceResolved = true;
-    let best = null;
-    for (let i = 0; i < voices.length; i++) {
-      const v = voices[i];
-      const lang = (v.lang || "").toLowerCase();
-      if (!lang.startsWith("en")) continue;
-      if (!best) best = v;
-      if (lang.startsWith("en-gb") || /daniel|george|ryan|arthur|alex|david|guy/i.test(v.name || "")) {
-        best = v;
-        break;
-      }
-    }
-    this._cachedVoice = best;
-    return best;
-  }
-
   _cacheVoiceBuffer(key, buf) {
     if (this._voiceCache.has(key)) {
       this._voiceCache.delete(key);
@@ -1738,42 +1710,7 @@ export class RaceEngineerDirector {
     return Boolean(ctx && typeof ctx.decodeAudioData === "function" && typeof this.audio?.playRadioVoiceBuffer === "function");
   }
 
-  _speakFallbackBrowser(textStr, token, clickSnap, finish) {
-    const synth = getSpeechSynth();
-    if (!synth) {
-      finish(false);
-      return false;
-    }
-    try {
-      const utter = new SpeechSynthesisUtterance(textStr);
-      utter.rate = 1.06;
-      utter.pitch = 0.95;
-      const mix = this.audio?.mix;
-      utter.volume = Math.min(1, 0.92 * (mix?.master ?? 0.8) / 0.8 * (mix?.engineer ?? 0.85) / 0.85);
-      utter.lang = "en-GB";
-      const voice = this._pickVoice(synth);
-      if (voice) utter.voice = voice;
-      utter.onstart = () => {
-        if (this._speechToken !== token) return;
-        this._fireRadioDuck(true);
-      };
-      utter.onend = () => finish(true);
-      utter.onerror = () => finish(true);
-      this._lastTtsProvider = "browser-fallback";
-      synth.speak(utter);
-      return true;
-    } catch {
-      finish(false);
-      return false;
-    }
-  }
-
-  /**
-   * Spoken cockpit radio cue via SOTA emotional neural voice (`/api/engineer/speak`:
-   * ElevenLabs -> Gemini 2.5 TTS -> Cloudflare Workers AI Deepgram Aura-2 `draco`),
-   * played through Web Audio `audio.playRadioVoiceBuffer()` with LRU caching, AbortController preemption,
-   * PTT squelch clicks, and -3.5 dB sidechain ducking. Gracefully falls back to speechSynthesis offline.
-   */
+  /** The game uses the local cast. A separate client without a library may use its speech endpoint. */
   speakCue(text, priority = ENGINEER_PRIORITY.COACHING, opts = null, onRecording = null) {
     this._spokeInEmit = true;
     const isPreview = Boolean(opts?.preview);
@@ -1785,7 +1722,7 @@ export class RaceEngineerDirector {
     const order = opts?.category === "query_box" && opts.code !== "pit_unavailable";
     const replacesOrder = order && this._speakingOrder && prio === this._speakingPriority;
     const replacesQuery = opts?.topic && this._speakingCode?.startsWith("query_") && prio >= this._speakingPriority;
-    const mandatory = opts?.category === "unsafe_hold" || opts?.category === "race_control" ||
+    const mandatory = interrupts(opts?.category) ||
       (opts?.source === "spotter" && prio === ENGINEER_PRIORITY.FLAG && this._speakingPriority === prio);
     if (this._speaking && !replacesOrder && !replacesQuery && !mandatory && prio <= this._speakingPriority && prio < ENGINEER_PRIORITY.SPOTTER) {
       return false;
@@ -1808,13 +1745,15 @@ export class RaceEngineerDirector {
       if (this.voiceClips.play(clip, URGENT_LINES[clip][1])) return true;
     }
 
-    // Check voice availability BEFORE preempting: if neither neural TTS nor speechSynthesis can
-    // speak, leave the current transmission alone instead of killing it and stranding the duck.
-    const useNeural = !take && this._canUseNeuralTts();
-    const synth = getSpeechSynth();
-    if (!take && !useNeural && !synth) {
-      // A replacement repair order can require live speech while offline.
-      // The obsolete recorded confirmation must stop either way.
+    // No device voice, network request or late callback for a missing recording.
+    // Preserve the exact caption and leave unrelated speech alone. Safety calls
+    // still get their immediate cue and obsolete orders must stop.
+    if (!take && (this.voiceClips?.select || !this._canUseNeuralTts())) {
+      if (this.voiceClips?.select && this.voiceClips.play && prio >= ENGINEER_PRIORITY.PIT) {
+        if (this._speaking) this.cancelSpeech();
+        this.voiceClips.play(opts?.code || "pit", opts?.pan);
+        return true;
+      }
       if (replacesOrder || replacesQuery) this.cancelSpeech();
       return false;
     }
@@ -1831,9 +1770,6 @@ export class RaceEngineerDirector {
         this._activeAbort = null;
       }
       this.audio?.stopRadioVoice?.();
-      if (synth) {
-        try { synth.cancel(); } catch { /* ignore */ }
-      }
       // The preempted transmission stays "open" (duck held); the new cue either re-opens it or,
       // if it never gets to speak, its finish() closes it exactly once.
     }
@@ -1883,7 +1819,6 @@ export class RaceEngineerDirector {
         if (this._speechToken !== token) return;
         this._speakWatchdog = null;
         this.audio?.stopRadioVoice?.();
-        try { window.speechSynthesis?.cancel(); } catch { /* ignore */ }
         finish(!take);
       }, ms);
     };
@@ -1897,7 +1832,7 @@ export class RaceEngineerDirector {
       const started = this.audio?.playRadioVoiceBuffer?.(take.buffer, {
         recording: take.id,
         offset: take.offset, duration: take.duration, pan: clickPan * 0.67, preview: isPreview,
-        urgent: prio >= ENGINEER_PRIORITY.FLAG || clickCode === "unsafe_hold",
+        urgent: prio >= ENGINEER_PRIORITY.FLAG || mandatory,
         onEnded: () => finish(false), onError: () => finish(false),
       });
       if (!started) {
@@ -1908,12 +1843,6 @@ export class RaceEngineerDirector {
       // Neither a pending fetch nor an older call may change the next message.
       if (started) onRecording?.(take.id, take.duration);
       return Boolean(started);
-    }
-
-    if (!useNeural) {
-      armWatchdog(Math.max(5000, Math.min(11000, textStr.length * 105 + 2000)));
-      openRadio();
-      return this._speakFallbackBrowser(textStr, token, clickSnap, finish);
     }
 
     const cacheKey = `${role}|${emotion}|${textStr}`;
@@ -1942,7 +1871,7 @@ export class RaceEngineerDirector {
       return true;
     }
 
-    // Async neural TTS fetch with AbortController preemption and seamless fallback
+    // Optional client speech endpoint with abortable preemption.
     armWatchdog(12000);
     const ac = typeof AbortController === "function" ? new AbortController() : null;
     this._activeAbort = ac;
@@ -1973,21 +1902,7 @@ export class RaceEngineerDirector {
         this._cacheVoiceBuffer(cacheKey, decoded);
         playDecoded(decoded);
       })
-      .catch((err) => {
-        if (this._speechToken !== token) return;
-        if (err && err.name === "AbortError") {
-          finish(false);
-          return;
-        }
-        // Seamless offline/unavailable fallback so toggling engineer ON always works even locally
-        if (getSpeechSynth()) {
-          armWatchdog(Math.max(5000, Math.min(11000, textStr.length * 105 + 2000)));
-          openRadio();
-          this._speakFallbackBrowser(textStr, token, clickSnap, finish);
-        } else {
-          finish(false);
-        }
-      });
+      .catch(() => finish(false));
 
     return true;
   }
