@@ -547,21 +547,30 @@ function getCockpitConsoleTextures() {
     if (isEmissive) { ctx.fillStyle = "#000000"; ctx.fillRect(0, 0, 512, 256); }
     else drawBrushedBase(ctx, 512, 256);
   };
-  // A plate after a season in the car: print rubbed off in specks, scratches where overalls and belts drag along it,
-  // greasy thumb marks, dust along the lower edge and in the corners. `seed`: the two plates wear differently.
+  // A plate after a season in the car: print rubbed thin in soft patches and along the edges where a sleeve drags, a
+  // few long scratches each in its own direction, greasy thumb marks, dust along the lower edge and in the corners.
+  // `seed`: the two plates wear differently. (Many small marks of one kind read as a pattern, not as use.)
   const wearPlate = (ctx, seed) => {
     const rnd = mulberry32(seed), W = 512, H = 256;
-    for (let i = 0; i < 560; i++) {
-      const x = rnd() * W, y = rnd() * H, r = 0.6 + rnd() * rnd() * 3.4;
-      ctx.fillStyle = `rgba(14,17,23,${(0.35 + rnd() * 0.5).toFixed(2)})`;
-      ctx.fillRect(x, y, r * (1 + rnd() * 2.5), r);
+    for (let i = 0; i < 9; i++) {
+      const edge = i < 5, x = rnd() * W, y = edge ? (rnd() < 0.5 ? rnd() * 26 : H - rnd() * 26) : rnd() * H, r = 18 + rnd() * 46;
+      const g = ctx.createRadialGradient(x, y, 1, x, y, r), a = 0.30 + rnd() * 0.40;
+      g.addColorStop(0, `rgba(15,18,24,${a.toFixed(2)})`); g.addColorStop(0.55, `rgba(15,18,24,${(a * 0.45).toFixed(2)})`); g.addColorStop(1, "rgba(15,18,24,0)");
+      ctx.fillStyle = g;
+      ctx.save(); ctx.translate(x, y); ctx.rotate(rnd() * 3); ctx.scale(1 + rnd() * 1.6, 0.6); ctx.translate(-x, -y); ctx.fillRect(x - r, y - r, 2 * r, 2 * r); ctx.restore();
     }
     ctx.lineCap = "round";
-    for (let i = 0; i < 54; i++) {
-      const x = rnd() * W, y = rnd() * H, len = 8 + rnd() * rnd() * 170, tilt = (rnd() - 0.5) * 0.5;
-      ctx.strokeStyle = rnd() < 0.65 ? `rgba(150,158,170,${(0.05 + rnd() * 0.11).toFixed(3)})` : `rgba(0,0,0,${(0.18 + rnd() * 0.25).toFixed(3)})`;
-      ctx.lineWidth = 0.5 + rnd() * 1.0;
-      ctx.beginPath(); ctx.moveTo(x, y); ctx.lineTo(x + len * Math.cos(tilt), y + len * Math.sin(tilt)); ctx.stroke();
+    for (let i = 0; i < 7; i++) {
+      // A scratch: a hairline that wanders a little, pale where it cut the lacquer, with a dark lip
+      let x = rnd() * W, y = rnd() * H;
+      const turn = rnd() * Math.PI, len = 60 + rnd() * 260, steps = 7, pale = `rgba(168,174,184,${(0.16 + rnd() * 0.20).toFixed(3)})`;
+      for (const [shift, style, width] of [[0.9, "rgba(0,0,0,0.30)", 0.9], [0, pale, 0.55 + rnd() * 0.5]]) {
+        let px = x, py = y + shift, way = turn;
+        ctx.strokeStyle = style; ctx.lineWidth = width;
+        ctx.beginPath(); ctx.moveTo(px, py);
+        for (let k = 0; k < steps; k++) { way += (((k * 7 + i * 3) % 5) - 2) * 0.012; px += Math.cos(way) * len / steps; py += Math.sin(way) * len / steps; ctx.lineTo(px, py); }
+        ctx.stroke();
+      }
     }
     for (let i = 0; i < 6; i++) {
       const x = 40 + rnd() * (W - 80), y = 40 + rnd() * (H - 80), r = 16 + rnd() * 22, g = ctx.createRadialGradient(x, y, 2, x, y, r);
@@ -587,7 +596,8 @@ function getCockpitConsoleTextures() {
       p.ink("#868a90"); p.box(-72, 8, 64, 30);
       p.ink("#15171a"); p.text(-100, 15, 11, "AR-01/03", "left", 900);
       let x = -100;
-      for (const w of [0.6, 1.2, 0.6, 0.6, 1.8, 0.6, 1.2, 1.2, 0.6, 1.8, 0.6, 0.6, 1.2, 0.6, 1.8, 1.2, 0.6]) { p.box(x + w / 2, 0.5, w, 11); x += w + 1; }
+      // Few and thick bars: finer ones turn into changing zigzags at the distance of the eye
+      for (const w of [1.6, 3.2, 1.6, 4.4, 1.6, 3.2, 1.6, 1.6, 4.4, 3.2]) { p.box(x + w / 2, 0.5, w, 11); x += w + 2.4; }
     }
     p.ink("#a0a4aa", "#3a3a3a"); p.text(-26, 19, 12, "FR 1.52  RE 1.38", "left", 800);
     p.ink("#6e737b", "#202020"); p.text(-26, 5, 8.5, "BAR, TYRES COLD");
@@ -2990,6 +3000,13 @@ uniform vec3 uSleeveBend;
 vec2 apexSleeveSt(vec3 p) {
   return vec2(fract((atan(p.y, p.x) - atan(uSleeveBend.y, uSleeveBend.x)) / 6.2832 + 0.25), p.z / ${glsl(SLEEVE_END)});
 }
+// How much deeper than measured the folds are drawn at a place along the sleeve (0 shoulder, 1 cuff). The cloth was
+// simulated as a tube with 8 % to spare; a real sleeve is cut wider at the upper arm and gathers at the elbow and
+// where the cuff's elastic draws it together, and from the seat anything shallower is lost.
+float apexSleeveDeep(float along) {
+  float elbow = (along - uSleeveBend.z / ${glsl(SLEEVE_END)}) / 0.14;
+  return 1.5 + 1.1 * exp(-elbow * elbow) + 1.0 * smoothstep(0.80, 0.93, along) + 0.9 * (1.0 - smoothstep(0.12, 0.40, along));
+}
 `;
 
 const RUBBER_NIGHT = `#include <lights_fragment_end>
@@ -4820,7 +4837,7 @@ function applyTriplanarCarbonShader(mat, tag = "carbon", brakeThermal = null, re
           float ckPanelDist = length(vCarbonPos - vec3(0.0, 0.36, 0.50));
           float ckPanelFalloff = exp(-ckPanelDist * ckPanelDist * 5.2);
           vec3 ckOledSpill = (diffuseColor.rgb * 0.68 + vec3(0.007, 0.0095, 0.0125)) * vec3(0.84, 0.94, 1.08)
-            * (uCockpitNightFill * (0.42 + 0.38 * ckPanelFalloff));
+            * (uCockpitNightFill * 0.62 * ckPanelFalloff); // the display's light falls off with distance; nothing lights the rest
           vec3 ckShiftSpill = (diffuseColor.rgb * 0.72 + vec3(0.010, 0.012, 0.015)) * uShiftGlowCol * (0.20 * ckPanelFalloff);
           totalEmissiveRadiance += ckOledSpill + ckShiftSpill;
         }`,
@@ -6659,6 +6676,8 @@ export function buildCar(colorOrLivery = SCARLET, opacity = 1, withWheels = fals
   // Shared car-instance uniforms: rear taillight bounce + cockpit-only night/wet OLED & shift-LED bounce fill
   const rearTaillightBounce = { value: 0 };
   const cockpitNightFill = { value: 0 };
+  // How wet the circuit is (0..1): rain soaks the driver's overalls where they look up at the sky
+  const suitWet = { value: 0 };
   const shiftGlowCol = { value: new THREE.Color(0x000000) };
   // Public live shift-LED / pit-limiter glow color (zero-alloc THREE.Color for Helmet Visor Cam reflection!)
   const liveShiftGlowCol = new THREE.Color(0x000000);
@@ -9861,7 +9880,7 @@ export function buildCar(colorOrLivery = SCARLET, opacity = 1, withWheels = fals
   const consoleFaceMats = [];
   let consoleGlowAmberMatRef = null;
   let cockpitInterior = null;
-  const _interiorState = { throttle: 0, brake: 0, wear: 0, latG: 0, lonG: 0, speed: 0, timeSec: 0, glow: 0, steer: 0 };
+  const _interiorState = { throttle: 0, brake: 0, wear: 0, latG: 0, lonG: 0, speed: 0, timeSec: 0, glow: 0, steer: 0, wet: 0 };
   let leftConsoleFrame = null;
   let rightConsoleFrame = null;
   // Service plates on the tub's walls: 128 mm long. Real ones are small stickers and tags, not signs
@@ -10027,13 +10046,6 @@ export function buildCar(colorOrLivery = SCARLET, opacity = 1, withWheels = fals
       cockpitWallGeos.push(
         inFrame(new THREE.BoxGeometry(CONSOLE_W + 0.003, CONSOLE_H + 0.003, 0.012).translate(0, 0, -0.0062), frameMat),
       );
-      for (const bx of [-CONSOLE_W * 0.475, CONSOLE_W * 0.475]) {
-        for (const by of [-CONSOLE_H * 0.42, CONSOLE_H * 0.42]) {
-          cockpitTiGeos.push(
-            inFrame(new THREE.CylinderGeometry(0.0024, 0.0026, 0.0012, 8).rotateX(Math.PI / 2).translate(bx, by, 0.0012), frameMat),
-          );
-        }
-      }
       const faceGeo = inFrame(new THREE.PlaneGeometry(CONSOLE_W, CONSOLE_H).translate(0, 0, 0.0008), frameMat);
       const faceMat = stdMat(mapTex ? 0xffffff : 0x161a22, {
         map: mapTex ?? null,
@@ -10403,7 +10415,7 @@ export function buildCar(colorOrLivery = SCARLET, opacity = 1, withWheels = fals
               if (uCockpitNightFill > 0.001 || dot(uShiftGlowCol, uShiftGlowCol) > 1e-5) {
                 float whD = length(vWheelLocalPos - vec3(0.0, 0.06, -0.02));
                 float whFall = exp(-whD * whD * 22.0);
-                totalEmissiveRadiance += (diffuseColor.rgb * 0.55 + vec3(0.010, 0.013, 0.017)) * vec3(0.84, 0.94, 1.08) * (uCockpitNightFill * (0.45 + 0.35 * whFall));
+                totalEmissiveRadiance += (diffuseColor.rgb * 0.55 + vec3(0.010, 0.013, 0.017)) * vec3(0.84, 0.94, 1.08) * (uCockpitNightFill * 0.62 * whFall);
                 totalEmissiveRadiance += (diffuseColor.rgb * 0.65 + vec3(0.012, 0.015, 0.018)) * uShiftGlowCol * (0.24 * whFall);
               }`,
             ).replace(
@@ -10777,12 +10789,13 @@ export function buildCar(colorOrLivery = SCARLET, opacity = 1, withWheels = fals
             normalScale: new THREE.Vector2(0.62, 0.62),
             roughnessMap: nomexTex.roughnessMap ?? null,
             // Cohesive cool charcoal aramid sheen matching driver thighs (zero mauve/scarlet tint!)
-            sheen: 0.42,
-            sheenRoughness: 0.76,
+            // Matt aramid: only a dull soft edge light, no shine
+            sheen: 0.14,
+            sheenRoughness: 0.92,
             sheenColor: new THREE.Color(0x3e4656),
             emissive: new THREE.Color(0x5a7488),
             emissiveIntensity: 0.0,
-            envMapIntensity: 0.24,
+            envMapIntensity: 0.10,
           })
         : stdMat(0x2a2c2e, {
             metalness: 0.0,
@@ -10794,7 +10807,7 @@ export function buildCar(colorOrLivery = SCARLET, opacity = 1, withWheels = fals
         // Set by the driver rig: direction of the crook of the elbow times the bend, and the elbow's z.
         const sleeveBend = { value: new THREE.Vector3(0, 0, 0.27) };
         mat.userData.sleeveBend = sleeveBend.value;
-        mat.customProgramCacheKey = () => "apex_driver_sleeve_team_2026_v9";
+        mat.customProgramCacheKey = () => "apex_driver_sleeve_team_2026_v11";
         mat.onBeforeCompile = (shader) => {
           shader.uniforms.uSleeveBend = sleeveBend;
           shader.uniforms.uSuitFolds = SUIT_FOLDS.uSuitFolds;
@@ -10804,14 +10817,15 @@ export function buildCar(colorOrLivery = SCARLET, opacity = 1, withWheels = fals
               {
                 // The mesh has a ring every centimetre: it takes the broad shape of the folds, the normal below the rest
                 vec2 slSt = apexSleeveSt(position);
-                float slUp = mix(apexFoldHeight(0.0, slSt, 2.5), apexFoldHeight(2.0, slSt, 2.5), apexSleevePose(length(uSleeveBend.xy)));
-                transformed += normalize(vec3(position.xy, 1e-4)) * (slUp * smoothstep(0.0, 0.012, ${glsl(SLEEVE_END)} - position.z));
+                float slUp = mix(apexFoldHeight(0.0, slSt, 1.5), apexFoldHeight(2.0, slSt, 1.5), apexSleevePose(length(uSleeveBend.xy)));
+                transformed += normalize(vec3(position.xy, 1e-4)) * (slUp * (0.4 + 0.6 * apexSleeveDeep(slSt.y)) * smoothstep(0.0, 0.012, ${glsl(SLEEVE_END)} - position.z));
               }`);
           shader.uniforms.uSuitAccent = sleeveAccentUniform;
+          shader.uniforms.uSuitWet = suitWet;
           shader.uniforms.uShiftGlowCol = shiftGlowCol;
           shader.uniforms.uCockpitNightFill = cockpitNightFill;
           shader.fragmentShader =
-            SLEEVE_FOLD + "uniform vec3 uSuitAccent;\nuniform vec3 uShiftGlowCol;\nuniform float uCockpitNightFill;\n" +
+            SLEEVE_FOLD + "uniform vec3 uSuitAccent;\nuniform vec3 uShiftGlowCol;\nuniform float uCockpitNightFill;\nuniform float uSuitWet;\n" +
             shader.fragmentShader
               .replace(
                 "#include <normal_fragment_maps>",
@@ -10835,18 +10849,24 @@ export function buildCar(colorOrLivery = SCARLET, opacity = 1, withWheels = fals
                 #ifdef USE_MAP
                   float slCloth = smoothstep(0.08, 0.22, diffuseColor.r - max(diffuseColor.g, diffuseColor.b));
                   // Dyed aramid gives back about half of its colour, and a little of every other
-                  vec3 slDye = mix(uSuitAccent, vec3(dot(uSuitAccent, vec3(0.2126, 0.7152, 0.0722))), 0.10);
-                  diffuseColor.rgb = mix(diffuseColor.rgb, slDye * (diffuseColor.r * 0.56), slCloth);
+                  vec3 slDye = mix(uSuitAccent, vec3(dot(uSuitAccent, vec3(0.2126, 0.7152, 0.0722))), 0.24);
+                  diffuseColor.rgb = mix(diffuseColor.rgb, slDye * (diffuseColor.r * 0.43), slCloth);
                 #endif
                 // Where on the sleeve's tiles, and how that changes from one picture point to the next (the way round wraps)
                 vec2 slSt = apexSleeveSt(vSleeveP), slAr = normalize(vSleeveP.xy + vec2(1e-5, 0.0));
                 vec2 slDx = vec2((slAr.x * dFdx(slAr.y) - slAr.y * dFdx(slAr.x)) / 6.2832, dFdx(slSt.y));
                 vec2 slDy = vec2((slAr.x * dFdy(slAr.y) - slAr.y * dFdy(slAr.x)) / 6.2832, dFdy(slSt.y));
                 vec4 slFolds = mix(apexFold(0.0, slSt, slDx, slDy), apexFold(2.0, slSt, slDx, slDy), apexSleevePose(length(uSleeveBend.xy)));
-                vec2 slSlope = slFolds.xy * smoothstep(0.0, 0.012, ${glsl(SLEEVE_END)} - vSleeveP.z);
-                // Little light reaches the bottom of a fold
-                diffuseColor.rgb *= mix(0.60, 1.03, slFolds.w);`,
+                float slDeep = apexSleeveDeep(slSt.y);
+                vec2 slSlope = slFolds.xy * (slDeep * smoothstep(0.0, 0.012, ${glsl(SLEEVE_END)} - vSleeveP.z));
+                // Little light reaches the bottom of a fold, and less the deeper it is
+                diffuseColor.rgb *= 1.12 * max(0.34, pow(slFolds.w, 0.8 * slDeep));
+                // Rain soaks first what looks up, in patches that grow together: wet cloth is darker and a little smoother
+                float slPatch = 0.5 + 0.25 * sin(vSleeveP.z * 61.0 + 3.0 * sin(slSt.x * 19.0)) + 0.25 * sin(slSt.x * 31.0 + vSleeveP.z * 23.0);
+                float slWet = uSuitWet * smoothstep(-0.15, 0.55, dot(normalize(vNormal), viewMatrix[1].xyz)) * smoothstep(0.62, 0.30, slPatch - 0.45 * uSuitWet);
+                diffuseColor.rgb *= 1.0 - 0.42 * slWet;`,
               )
+              .replace("#include <roughnessmap_fragment>", "#include <roughnessmap_fragment>\nroughnessFactor *= 1.0 - 0.30 * slWet;")
               .replace(
                 "#include <emissivemap_fragment>",
                 `#include <emissivemap_fragment>
@@ -11331,12 +11351,11 @@ export function buildCar(colorOrLivery = SCARLET, opacity = 1, withWheels = fals
   let inCockpit = false;
   let headLevel = 0;
   const wheelDetached = [false, false, false, false]; // ABI order: FR=0, FL=1, RR=2, RL=3
-  // Zero-cost cockpit-only night/wet OLED & instrument bounce fill (active strictly when inCockpit && (headLevel > 0.2 || wetness > 0.35)!)
+  // What the display and the shift lights throw onto the parts near them, seen only when it is dark. A wet day is
+  // not dark: the sky lights the tub then as on a dry one.
   const syncCockpitNightFill = () => {
-    const wetVal = Math.max(0, lastWetness);
     const nightFill = headLevel > 0.2 ? Math.min(1, (headLevel - 0.2) / 0.8) : 0;
-    const wetFill = wetVal > 0.35 ? Math.min(0.68, ((wetVal - 0.35) / 0.65) * 0.68) : 0;
-    const fill = inCockpit ? Math.max(nightFill, wetFill) : 0;
+    const fill = inCockpit ? nightFill : 0;
     cockpitNightFill.value = fill;
     if (!inCockpit) shiftGlowCol.value.setRGB(0, 0, 0);
     for (let i = 0; i < cockpitNightMats.length; i++) {
@@ -12057,6 +12076,7 @@ export function buildCar(colorOrLivery = SCARLET, opacity = 1, withWheels = fals
       _interiorState.speed = speed;
       _interiorState.timeSec = timeSec;
       _interiorState.steer = steerWheel.rotation.z;
+      _interiorState.wet = suitWet.value;
       // The lighting gives the car no lamp level by night, only how dark it is: the inside of the tub answers that itself
       _interiorState.glow = (darkness - 0.15) / 0.6;
       cockpitInterior.update(_interiorState);
@@ -12318,6 +12338,7 @@ export function buildCar(colorOrLivery = SCARLET, opacity = 1, withWheels = fals
     const wetClamped = THREE.MathUtils.clamp(wetness, 0, 1);
     if (wetness !== lastWetness) {
       lastWetness = wetness;
+      suitWet.value = wetClamped;
       mirrorWetUniform.value = wetClamped;
       for (const p of painted) {
         p.clearcoatNormalScale?.setScalar(wetClamped * 0.17);

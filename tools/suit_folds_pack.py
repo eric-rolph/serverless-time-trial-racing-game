@@ -38,6 +38,15 @@ def fill(h):
         h[bad] = mean[bad]
     return np.nan_to_num(h, nan=0.0)
 
+def unring(h):
+    """A tube pushed together along its length buckles in even rings, like a hose; cloth on a seated leg does not.
+    Take out what runs straight round the limb and repeats along it faster than every 6 cm, and keep the slanting folds."""
+    f = np.fft.fft2(h)
+    kv = np.abs(np.fft.fftfreq(h.shape[0]) * h.shape[0])[:, None]
+    ku = np.abs(np.fft.fftfreq(h.shape[1]) * h.shape[1])[None, :]
+    ringlike = np.clip((kv - 8) / 6, 0, 1) * np.clip(1.6 - ku / np.maximum(kv, 1) * 4.0, 0, 1)
+    return np.real(np.fft.ifft2(f * (1 - 0.92 * ringlike)))
+
 def shade(h, du, dv):
     """How much of the sky a place in the folds sees: the horizon in eight directions, to 14 mm away."""
     seen = np.zeros_like(h)
@@ -63,6 +72,9 @@ def rgb(y, cb, cr):
 def tiles(kind, name):
     file = os.path.join(src, name + ".npy")
     h = fill(np.load(file).astype(np.float64)) if os.path.exists(file) else np.zeros((H, W))
+    if kind == "leg":
+        h = unring(h)
+        if look: np.save(os.path.join(look, name + "_unringed.npy"), h)
     # In the crook of a joint the cloth stands centimetres off the pinched limb, in a heap that no height can tell:
     # there it is drawn as a soft bulge, 8 mm at the most
     crook = np.clip((blur(h, 6) - 0.005) / 0.004, 0, 1)

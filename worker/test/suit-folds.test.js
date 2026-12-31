@@ -57,4 +57,17 @@ describe("the simulated folds of the driver's overalls", () => {
     }
     expect(SUIT_FOLD_GLSL.match(/uniform sampler2D/g)).toHaveLength(1);
   });
+
+  it("soaks sleeves and legs in rain, and lights neither by night without a source", () => {
+    const car = readFileSync(new URL("js/car.js", PUBLIC), "utf8"), tub = readFileSync(new URL("js/cockpit-interior.js", PUBLIC), "utf8");
+    for (const [text, file] of [[car, "car.js"], [tub, "cockpit-interior.js"]]) {
+      expect(text, file).toContain("uniform float uSuitWet;");
+      expect(text, file).toMatch(/diffuseColor\.rgb \*= 1\.0 - 0\.42 \* (sl|lg)Wet/);
+    }
+    // The display's light on carbon and wheel falls off with distance: no share of it that reaches everything
+    expect(car).not.toMatch(/uCockpitNightFill \* \(0\.\d+ \+/);
+    // A wet day is not a dark one
+    expect(car).not.toContain("wetFill");
+    expect(Number(tub.match(/const NIGHT_GLOW = ([\d.]+)/)[1])).toBeLessThan(0.6);
+  });
 });
