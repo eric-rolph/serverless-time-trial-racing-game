@@ -697,7 +697,7 @@ export function buildCockpitWheel({ rim, screen, level = "high", dress = null, l
     // Parts that are drawn many times at once need materials of their own
     matte: housing("matte"), knob: housing("knob"), metal: anodised("metal"), thumb: anodised("thumb"),
     // Moulded caps, handled all season: a soft sheen, no gloss. Every one its own colour, and its own glow when its function is on
-    cap: named(new THREE.MeshStandardMaterial({ roughness: .46, metalness: 0, envMapIntensity: .6 }), "cap", shader => {
+    cap: named(new THREE.MeshStandardMaterial({ roughness: .56, metalness: 0, envMapIntensity: .45 }), "cap", shader => {
       shader.vertexShader = "attribute float aGlow;\nvarying float vGlow;\n" + shader.vertexShader.replace("#include <begin_vertex>", "#include <begin_vertex>\nvGlow = aGlow;");
       shader.fragmentShader = "varying float vGlow;\n" + shader.fragmentShader.replace("#include <emissivemap_fragment>", "#include <emissivemap_fragment>\ntotalEmissiveRadiance += vColor.rgb * vGlow;");
     }),
@@ -763,7 +763,7 @@ export function buildCockpitWheel({ rim, screen, level = "high", dress = null, l
   const capPlace = BUTTONS.map((b, k) => { const [u, v, big] = BUTTON_PLACES[k % 6]; return [(k < 6 ? -1 : 1) * u, v, big ? 1.34 : 1]; });
   const setCap = (k, down) => { const [u, v, size] = capPlace[k]; put(_m, u, v, Z_POD + down).scale(_v.set(size, size, 1)); caps.setMatrixAt(k, _m); };
   // Dyed plastic is greyer and darker than the same colour on a screen
-  BUTTONS.forEach((b, k) => { setCap(k, 0); _c.set(b.hex).getHSL(_hsl); caps.setColorAt(k, _c.setHSL(_hsl.h, _hsl.s * .66, _hsl.l * .86)); });
+  BUTTONS.forEach((b, k) => { setCap(k, 0); _c.set(b.hex).getHSL(_hsl); caps.setColorAt(k, _c.setHSL(_hsl.h, _hsl.s * .70, _hsl.l * .62)); }); // dyed plastic gone dull and dark with use, not pale
   geo.cap.setAttribute("aGlow", glow);
   const knobs = many("wheel rotaries", geo.knob, mats.knob, 4);
   const setKnob = (k, turn) => knobs.setMatrixAt(k, put(_m, ROTARIES[k][0], ROTARIES[k][1], Z_PLATE - 3.6, 0, 0, turn));
