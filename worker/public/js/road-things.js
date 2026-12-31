@@ -2,18 +2,19 @@
 //
 // The generator writes them into the surface map (trackgen/surface_relief.py), the kernel builds the road's height from
 // them (physics/src/surface_relief.c), and this file reads the same list (surface-map.js, parseSurfaceMap().single): a
-// joint is a line of tar, a patch a darker or paler field with a sealed border, a trench two lines with a darker fill, a
-// drain cover a dark plate in a pale frame, a slab joint a thin line. Humps and bumps have no edge to draw; they get the
-// scuffed, polished tone that a road has where every car touches down. Rumble kerbs get their ribs and sausages their
-// hump, because the kerb mesh of track.js knows only the flat and the toothed kind.
+// joint is a line of tar, a patch a darker or paler field with a sealed border and a worn pale rim, a trench two lines
+// with a darker fill, a drain cover a dark plate in a pale frame, a slab joint a thin line. Humps and bumps have no edge
+// to draw; they get what a road has where every car touches down: dark prints of the tyres and pale scrapes of the floors.
+// The kerbs with their ribs and sausages are in the kerb mesh of track.js.
+//
+// A driver sits a metre above the road. From there a line of tar 12 cm wide is a tenth of a pixel high at 25 m, so it was
+// felt before it was seen. The marks are therefore drawn never thinner than about a pixel, up to a metre of road.
 //
 // roadThings() needs nothing but arrays, so that Node can test it; roadThingsMesh() makes the picture.
 
 import { thingCovers } from "./surface-map.js";
 
 const CROWN = 0.025, LIFT = 0.012; // the road's crown (kerb-profile.js, roadH) and how far a mark lies above the road
-const SLAB = 0.028, SLAB_FALL = 0.0735; // the painted slab of a flat kerb (surface_relief.c)
-const TEETH_BACK = 0.012; // where the back of a kerb with teeth stands above the road's plane (road.c: lip and mean tooth)
 
 /** Metres along the centreline at each station, n + 1 values. */
 export function stationDistances(track) {
@@ -29,7 +30,7 @@ export function stationDistances(track) {
 export function roadPoint(track, distance = stationDistances(track)) {
   const n = track.S, total = distance[n];
   let at = 0;
-  return (s, lateral, lift, out = [0, 0, 0], deck = null) => {
+  return (s, lateral, lift, out = [0, 0, 0]) => {
     s = ((s % total) + total) % total;
     if (distance[at] > s) at = 0;
     while (at + 1 < n && distance[at + 1] <= s) at++;
@@ -40,25 +41,25 @@ export function roadPoint(track, distance = stationDistances(track)) {
     // side = up x tangent: the road's left (road.c)
     const side = [up[1] * tan[2] - up[2] * tan[1], up[2] * tan[0] - up[0] * tan[2], up[0] * tan[1] - up[1] * tan[0]];
     const len = Math.hypot(side[0], side[1], side[2]) || 1, half = ((1 - u) * track.width[at] + u * track.width[j]) / 2;
-    const over = Math.abs(lateral) - half, f = Math.min(1, Math.abs(lateral) / half);
-    const h = (deck ?? (over <= 0 ? -CROWN * f * f : -CROWN - SLAB_FALL * over * over + SLAB * Math.min(1, over / 0.07))) + lift;
+    const f = Math.min(1, Math.abs(lateral) / half), h = lift - CROWN * f * f;
     for (let k = 0; k < 3; k++) out[k] = c0[k] + (c1[k] - c0[k]) * u + (side[k] / len) * lateral + up[k] * h;
     out.half = half;
     return out;
   };
 }
 
-// Tone of each mark as [red, green, blue, cover]: laid over the asphalt, so black with little cover darkens it and a pale
-// grey with little cover bleaches it.
-const TAR = [0.035, 0.035, 0.04, 0.82], SEAL = [0.04, 0.04, 0.045, 0.6], NEW = [0.05, 0.05, 0.055, 0.30], OLD = [0.62, 0.61, 0.58, 0.16];
-const IRON = [0.11, 0.105, 0.1, 0.95], FRAME = [0.5, 0.5, 0.48, 0.55], SCUFF = [0.02, 0.02, 0.02, 0.22], RIB = [0.03, 0.03, 0.03, 0.55], SAUSAGE = [0.93, 0.66, 0.06, 1];
+// What each mark makes of the road under it: a factor for red, green and blue (below 1 darker, above 1 paler), and its
+// kind for the shader. The marks multiply, so they lie in the same light, shadow, haze and rain as the asphalt.
+const mark = (kind, ...factor) => Object.freeze({ kind, factor });
+const TAR = mark(0, 0.30, 0.30, 0.32), THIN = mark(0, 0.42, 0.42, 0.43), NEW = mark(1, 0.62, 0.62, 0.64), OLD = mark(1, 1.42, 1.40, 1.34);
+const FILL = mark(2, 0.58, 0.58, 0.60), IRON = mark(3, 0.42, 0.40, 0.39), SCUFF = mark(4, 0.45, 0.445, 0.44);
 
 /**
  * Everything to draw as flat quads on the road: { quads: [[sA, sB, latA, latB, skew, tone, lift], ...] } with sA..sB
  * metres along and latA..latB metres to the left. `map` is parseSurfaceMap()'s answer, `distance` stationDistances().
  */
 export function roadThings(track, map, distance = stationDistances(track)) {
-  const quads = [], total = distance[track.S];
+  const quads = [];
   if (!map?.stations) return { quads };
   const halfAt = (s) => {
     let i = 0;
@@ -66,77 +67,125 @@ export function roadThings(track, map, distance = stationDistances(track)) {
     return track.width[i] / 2;
   };
   for (const t of map.single ?? []) {
-    const half = halfAt(t.at), wide = t.width ?? 2 * half - 0.3, a = t.lateral - wide / 2, b = t.lateral + wide / 2, k = t.skew, s = t.at, long = t.length;
-    const strip = (from, to, tone, l0 = a, l1 = b, lift = LIFT) => quads.push([from, to, l0, l1, k, tone, lift]);
-    if (t.kind === "joint") strip(s - 0.06, s + 0.06, TAR);
-    else if (t.kind === "slab-joint") strip(s - 0.035, s + 0.035, TAR);
-    else if (t.kind === "patch") {
-      const tone = t.height > 0 ? NEW : OLD, e = 0.07;
-      strip(s - long / 2, s + long / 2, tone);
-      strip(s - long / 2, s - long / 2 + e, SEAL, a, b, LIFT + 0.001); strip(s + long / 2 - e, s + long / 2, SEAL, a, b, LIFT + 0.001);
-      strip(s - long / 2, s + long / 2, SEAL, a, a + e, LIFT + 0.001); strip(s - long / 2, s + long / 2, SEAL, b - e, b, LIFT + 0.001);
-    } else if (t.kind === "trench") {
-      strip(s - long * 0.3, s + long * 0.3, NEW);
-      strip(s - long * 0.3 - 0.05, s - long * 0.3 + 0.05, TAR, a, b, LIFT + 0.001); strip(s + long * 0.3 - 0.05, s + long * 0.3 + 0.05, TAR, a, b, LIFT + 0.001);
-    } else if (t.kind === "cover") {
-      strip(s - long / 2 - 0.09, s + long / 2 + 0.09, FRAME, a - 0.09, b + 0.09);
-      strip(s - long / 2, s + long / 2, IRON, a, b, LIFT + 0.001);
-    } else if (t.kind === "hump" || t.kind === "bump") strip(s - long * 0.35, s + long * 0.35, SCUFF);
-  }
-  // Kerbs: ribs across a rumble strip every 0.30 m, as the kernel lays them (phase from the start line), and the sausage.
-  const kindOf = (st, left) => {
-    for (let b = 0; b < st.materials.length; b++) if (st.materials[b] === 6 && (st.edges[b] >= 0) === left) return st.params[b];
-    return -1;
-  };
-  for (let i = 0; i < track.S; i++) for (const left of [true, false]) {
-    const kind = kindOf(map.stations[i], left), half = track.width[i] / 2, sign = left ? 1 : -1;
-    if (kind === 2) {
-      for (let r = Math.ceil(distance[i] / 0.30); r * 0.30 < distance[i + 1]; r++) {
-        const at = (r + 0.5) * 0.30; // the groove lies half a period on (surface_relief.c: deepest where the cosine is -1)
-        if (at < total) quads.push([at - 0.06, at + 0.06, sign * (half + 0.14), sign * (half + 0.94), 0, RIB, LIFT]);
-      }
-    } else if (kind === 3) quads.push([distance[i], distance[i + 1], sign * (half + 0.66), sign * (half + 1.06), 0, SAUSAGE, 0.052]);
+    const half = halfAt(t.at), wide = t.width ?? 2 * half - 0.3, a = t.lateral - wide / 2, b = t.lateral + wide / 2, s = t.at, long = t.length;
+    const strip = (reach, tone, rim = 0) => quads.push([s - reach, s + reach, a - rim, b + rim, t.skew, tone, LIFT]);
+    if (t.kind === "joint") strip(0.06, TAR);
+    else if (t.kind === "slab-joint") strip(0.035, THIN);
+    else if (t.kind === "patch") strip(long / 2, t.height > 0 ? NEW : OLD);
+    else if (t.kind === "trench") strip(long * 0.3 + 0.05, FILL);
+    else if (t.kind === "cover") strip(long / 2 + 0.09, IRON, 0.09);
+    else if (t.kind === "hump" || t.kind === "bump") strip(long / 2, SCUFF);
   }
   return { quads };
 }
 
-/** The same as positions, colours and indices: four corners per quad, bent along the road where it is longer than 1.5 m. */
+/**
+ * The same as a grid of corners per quad, that follows bend and crown. For the shader every corner also has its place in
+ * the mark (`box`: metres along and across from its middle, half its length, half its width) and the road's direction
+ * (`along`), with -1 or +1 on the first and the last row, which are the ones that move apart far away.
+ */
 export function roadThingsGeometry(track, map, distance = stationDistances(track)) {
-  const { quads } = roadThings(track, map, distance), point = roadPoint(track, distance), pos = [], col = [], idx = [], p = [0, 0, 0];
+  const { quads } = roadThings(track, map, distance), point = roadPoint(track, distance), pos = [], col = [], box = [], dir = [], idx = [], p = [0, 0, 0], q = [0, 0, 0];
   quads.sort((x, y) => x[0] - y[0]);
   for (const [sA, sB, lA, lB, skew, tone, lift] of quads) {
-    const steps = Math.max(1, Math.ceil((sB - sA) / 1.5)), base = pos.length / 3, mid = (lA + lB) / 2, sausage = tone === SAUSAGE;
-    for (let q = 0; q <= steps; q++) {
-      const s = sA + ((sB - sA) * q) / steps;
-      for (const l of sausage ? [lA, mid, lB] : [lA, lB]) {
-        point(s + skew * (l - mid), l, sausage && l !== mid ? 0.004 : lift, p, sausage ? TEETH_BACK : null); // a sausage stands on the back of a kerb with teeth
-        pos.push(p[0], p[1], p[2]); col.push(tone[0], tone[1], tone[2], tone[3]);
-      }
+    const rows = Math.max(1, Math.ceil((sB - sA) / 1.5)), across = Math.max(1, Math.ceil((lB - lA) / 1.5)), base = pos.length / 3;
+    const mid = (lA + lB) / 2, at = (sA + sB) / 2, w = across + 1, own = 0.4 * ((at * 0.6180339) % 1); // so that no two are worn alike
+    for (let r = 0; r <= rows; r++) for (let c = 0; c <= across; c++) {
+      const s = sA + ((sB - sA) * r) / rows, l = lA + ((lB - lA) * c) / across, here = s + skew * (l - mid);
+      point(here + 0.2, l, lift, q); point(here - 0.2, l, lift, p);
+      const x = q[0] - p[0], y = q[1] - p[1], z = q[2] - p[2], d = Math.hypot(x, y, z) || 1;
+      point(here, l, lift, p);
+      pos.push(p[0], p[1], p[2]); col.push(tone.factor[0], tone.factor[1], tone.factor[2], tone.kind + own);
+      box.push(s - at, l - mid, (sB - sA) / 2, (lB - lA) / 2); dir.push(x / d, y / d, z / d, r === 0 ? -1 : r === rows ? 1 : 0);
     }
-    const w = sausage ? 3 : 2;
-    for (let q = 0; q < steps; q++) for (let c = 0; c < w - 1; c++) {
-      const a = base + q * w + c, b = a + w;
-      idx.push(a, b, a + 1, b, b + 1, a + 1);
+    for (let r = 0; r < rows; r++) for (let c = 0; c < across; c++) {
+      const a = base + r * w + c, b = a + w;
+      idx.push(a, a + 1, b, b, a + 1, b + 1);
     }
   }
-  return { position: new Float32Array(pos), color: new Float32Array(col), index: idx, count: quads.length };
+  return { position: new Float32Array(pos), color: new Float32Array(col), box: new Float32Array(box), along: new Float32Array(dir), index: idx, count: quads.length };
 }
 
-/** The picture: one mesh, one draw call. THREE is passed in so that this file loads without it. */
+const VERTEX = `attribute vec4 box;
+attribute vec4 along;
+varying vec4 vBox;
+varying vec4 vTone;
+varying vec2 vPlace;
+varying float vFar;
+void main() {
+  vec3 to = cameraPosition - position;
+  float far = length( to );
+  // how much road along the view one pixel of a picture 1000 lines high covers here
+  float px = far * 0.002 / projectionMatrix[ 1 ][ 1 ] * far / max( abs( to.y ), 0.02 * far );
+  float half1 = color.a < 0.5 ? clamp( 0.60 * px, box.z, max( box.z, 0.65 ) ) : color.a > 3.5 ? clamp( 1.1 * px, box.z, max( box.z, 1.6 ) ) : box.z;
+  float grow = along.w * ( half1 - box.z + min( 0.8 * px, 1.0 ) );
+  vBox = vec4( box.x + grow, box.y, half1, box.w );
+  vPlace = vec2( box.x + grow, box.y ) + 230.0 * fract( color.a ) * vec2( 1.0, 0.7 );
+  vTone = color;
+  vFar = far;
+  gl_Position = projectionMatrix * viewMatrix * vec4( position + along.xyz * grow, 1.0 );
+}`;
+
+const FRAGMENT = `varying vec4 vBox;
+varying vec4 vTone;
+varying vec2 vPlace;
+varying float vFar;
+float grain( vec2 p ) { vec3 q = fract( vec3( p.xyx ) * 0.1031 ); q += dot( q, q.yzx + 33.33 ); return fract( ( q.x + q.y ) * q.z ); }
+float spots( vec2 p ) { vec2 i = floor( p ), f = fract( p ); f *= f * ( 3.0 - 2.0 * f ); return mix( mix( grain( i ), grain( i + vec2( 1.0, 0.0 ) ), f.x ), mix( grain( i + vec2( 0.0, 1.0 ) ), grain( i + vec2( 1.0 ) ), f.x ), f.y ); }
+// share of this pixel within half h of the middle, where a pixel is w wide
+float inside( float d, float h, float w ) { return clamp( ( h - abs( d ) ) / w + 0.5, 0.0, 1.0 ) * min( 1.0, 2.0 * h / w ); }
+void main() {
+  float wx = max( fwidth( vBox.x ), 0.002 ), wy = max( fwidth( vBox.y ), 0.002 ), kind = vTone.a, near = 1.0 - smoothstep( 0.02, 0.12, wx );
+  float edge = ( spots( vPlace * vec2( 3.0, 5.0 ) ) - 0.5 ) * near; // nothing is cut with a knife
+  float cover = inside( vBox.x + 0.03 * edge, vBox.z, wx ) * inside( vBox.y + 0.05 * edge, vBox.w, wy );
+  vec3 tone = vTone.rgb;
+  float worn = spots( vPlace * vec2( 1.1, 0.8 ) ), toEnd = vBox.z - abs( vBox.x ), toSide = vBox.w - abs( vBox.y );
+  if ( kind < 0.5 ) { // a line of tar: rubbed thin where the cars run, broken here and there
+    cover *= 0.72 + 0.28 * smoothstep( 0.25, 0.6, worn );
+  } else if ( kind < 2.5 ) { // patch and trench: sealed all round, the seal at least a pixel, the rim outside it worn pale
+    float seal = max( 0.07, min( 0.5 * wx, 0.35 ) ), rim = max( 0.16, min( 1.2 * wx, 0.8 ) ), side = max( 0.07, 0.7 * wy );
+    float line = max( inside( toEnd - seal, seal, wx ), inside( toSide - side * 0.5, side * 0.5, wy ) );
+    float pale = kind < 1.5 ? inside( toEnd - 2.0 * seal - rim * 0.5, rim * 0.5, wx ) * smoothstep( 0.15, 0.55, worn ) : 0.0;
+    tone *= 0.90 + 0.20 * worn;
+    tone = mix( tone, tone * 1.35 + 0.12, 0.75 * pale );
+    tone = mix( tone, vec3( 0.36, 0.36, 0.38 ), line * ( kind < 1.5 ? 0.85 : 1.0 ) );
+  } else if ( kind < 3.5 ) { // an iron plate in its concrete frame
+    float frame = 1.0 - clamp( ( min( toEnd, toSide ) - 0.09 ) / max( wx, wy ) + 0.5, 0.0, 1.0 );
+    vec2 slot = abs( fract( vBox.xy * 14.0 ) - 0.5 );
+    tone = mix( tone * ( 1.0 - 0.35 * near * step( 0.34, max( slot.x, slot.y ) ) ), vec3( 1.7, 1.68, 1.6 ), frame );
+  } else { // where every car touches down: tyre beside tyre, each a little further on than the next, and pale scrapes of the floors
+    float lane = spots( vec2( vPlace.y * 2.1, 3.0 ) ), print = spots( vec2( vPlace.y * 5.3, 11.0 ) );
+    float bell = 1.0 - smoothstep( 0.30, 0.95, abs( vBox.x / vBox.z + 0.8 * ( lane - 0.5 ) * near ) ), broad = smoothstep( 0.0, 0.9, toSide );
+    float stroke = smoothstep( 0.70, 0.86, spots( vec2( vPlace.x * 0.30, vPlace.y * 13.0 ) ) ) * smoothstep( 0.40, 0.65, spots( vec2( vPlace.x * 0.2 + 5.0, vPlace.y * 1.3 ) ) );
+    // close by only a trace is needed; from far away the whole band has to speak
+    tone = mix( tone, vec3( 1.0 ), near * ( 0.25 + 0.42 * print ) );
+    cover *= max( bell, 0.8 * stroke ) * broad;
+    tone = mix( tone, vec3( 1.45, 1.43, 1.38 ), 0.75 * stroke );
+  }
+  // Far away the haze lies over the road and over its marks
+  tone = mix( vec3( 1.0 ), tone, cover * ( 1.0 - smoothstep( 90.0, 260.0, vFar ) ) );
+  #ifdef TONE_MAPPING
+    tone = pow( tone, vec3( 0.4545 ) ); // drawn straight into the picture, without the film stage
+  #endif
+  gl_FragColor = vec4( 0.5 * tone, 1.0 ); // the blend below doubles it: so an 8-bit picture can be made paler, too
+}`;
+
+/** The picture: one mesh, one draw call, no texture. THREE is passed in so that this file loads without it. */
 export function roadThingsMesh(THREE, track, map) {
   const g = roadThingsGeometry(track, map);
   if (!g.count) return null;
   const geo = new THREE.BufferGeometry();
   geo.setAttribute("position", new THREE.BufferAttribute(g.position, 3));
   geo.setAttribute("color", new THREE.BufferAttribute(g.color, 4));
+  geo.setAttribute("box", new THREE.BufferAttribute(g.box, 4));
+  geo.setAttribute("along", new THREE.BufferAttribute(g.along, 4));
   geo.setIndex(g.index);
-  geo.computeVertexNormals();
-  const mat = new THREE.MeshLambertMaterial({ vertexColors: true, transparent: true, depthWrite: false, side: THREE.DoubleSide,
+  const mat = new THREE.ShaderMaterial({ vertexShader: VERTEX, fragmentShader: FRAGMENT, vertexColors: true, transparent: true, depthWrite: false, side: THREE.DoubleSide,
+    blending: THREE.CustomBlending, blendSrc: THREE.DstColorFactor, blendDst: THREE.SrcColorFactor, blendSrcAlpha: THREE.ZeroFactor, blendDstAlpha: THREE.OneFactor,
     polygonOffset: true, polygonOffsetFactor: -3, polygonOffsetUnits: -3 });
   const mesh = new THREE.Mesh(geo, mat);
   mesh.name = "road-things";
   mesh.renderOrder = 2;
-  mesh.receiveShadow = true;
   return mesh;
 }
 

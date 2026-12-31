@@ -98,6 +98,13 @@ export function parseSurfaceMap(bytes) {
   return { features, session, stations, grid, things, single };
 }
 
+/** The kind of kerb at every station, left and right of the road: 0 flat, 1 teeth, 2 rumble, 3 sausage, -1 where there is none. */
+export function kerbKinds(map) {
+  const n = map.stations.length, sides = [new Int8Array(n).fill(-1), new Int8Array(n).fill(-1)];
+  map.stations.forEach((st, i) => st.materials.forEach((m, k) => { if (m === MATERIAL_ID.kerb) sides[st.edges[k] >= 0 ? 0 : 1][i] = st.params[k]; }));
+  return sides;
+}
+
 /** Whether a single thing lies under a point `s` metres along the centreline and `lateral` metres to its left. */
 export function thingCovers(thing, s, lateral, half) {
   const wide = thing.width ?? 2 * half + 2;

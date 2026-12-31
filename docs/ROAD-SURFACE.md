@@ -281,10 +281,23 @@ would give. It is nothing on a body at rest on its springs: ride heights,
 downforce and balance are as before.
 
 **Seen and heard.** `worker/public/js/road-things.js` reads the same list: tar
-joints, patches with a sealed border, trenches, drain covers in their frame,
-slab joints, the scuffed tone of humps and bumps, the ribs of rumble strips at
-the kernel's own phase, the sausages. The seam every 42 m of the old road is
-not drawn on such a circuit. A wheel that reaches a single thing is heard with
+joints, patches with a sealed border and a worn pale rim, trenches, drain
+covers in their frame, slab joints, the dark prints and pale scrapes of humps
+and bumps. The marks multiply what the road is there, so they lie in its light,
+shadow and haze. From the seat, a metre above the road, a line 12 cm wide is a
+tenth of a pixel high at 25 m; so a mark is never drawn thinner than about a
+pixel, at most 1.3 m of road for a line and 3.2 m for a hump. The seam every
+42 m, the repairs and the cross joints of the old road are not drawn on such a
+circuit: nobody would feel them. The kerbs come from the file as well
+(`track.js`, `kerb-profile.js`): flat kerbs and rumble strips keep their 1.1 m
+to the end and sink into the ground over the last 2.5 m, as the kernel eases
+them; ribs lie at its phase; the sausage is a round roll on the back of the
+kerb, and bollards beside one stand 0.38 m further out. Checked against
+`road_query` on club and rot-916936: teeth and the crest of the sausage lie
+within 10 mm of the kernel (the picture as a whole is 5 mm higher), the slab of
+flat and rumble kerbs within 5 mm in the middle of all points and within 20 mm
+for nine in ten, because its ground is the drawn terrain; the grooves within
+1 % of their period. A wheel that reaches a single thing is heard with
 that thing's own sound (`sound-detail.js`, `thing`); the ground under each tyre
 has the sound of its material and its kind of kerb, as before. Pad, picture
 and wheel take the bumps from the kernel's own suspension and rack, tick by

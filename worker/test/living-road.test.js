@@ -4,11 +4,14 @@ import { readFileSync } from "node:fs";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { FanatecFFB } from "../public/js/ffb.js";
 import { guideLap } from "../public/js/guide-lap.js";
+import { GamepadHaptics, kerbUnder } from "../public/js/haptics.js";
+import { kerbShare } from "../public/js/kerb-profile.js";
 import { RoadWatch, ThingWatch, roadPoint, roadThings, roadThingsGeometry, stationDistances } from "../public/js/road-things.js";
 import { Sim } from "../public/js/sim.js";
 import { Detail } from "../public/js/sound-detail.js";
-import { FEATURE, MATERIAL_ID, THING_KINDS, materialOf, parseSurfaceMap, thingCovers } from "../public/js/surface-map.js";
-import { buildTrackMeshes, parseTrack } from "../public/js/track.js";
+import { FEATURE, MATERIAL_ID, THING_KINDS, kerbKinds, materialOf, parseSurfaceMap, thingCovers } from "../public/js/surface-map.js";
+import { buildTrackMeshes, kerbRuns, parseTrack } from "../public/js/track.js";
+import { buildWorldLayout, parseTrackBytes } from "../public/js/world-colliders.js";
 import { parseLapLog } from "../src/protocol";
 import { replayLap, resetReplayCache } from "../src/replay";
 import { FEATURE_RELIEF, STORED, storedTwin, surfaceChunk, withoutRelief } from "../../tools/v3-twin.mjs";
@@ -85,21 +88,91 @@ describe("the picture of a living road", () => {
     expect((a[0] - edge[0]) * up[0] + (a[1] - edge[1]) * up[1] + (a[2] - edge[2]) * up[2]).toBeCloseTo(0.025, 2);
   });
 
-  it("gives a rumble strip its ribs at the kernel's own phase and a sausage its hump", () => {
-    const { quads } = roadThings(circuit("rot-916936", LIVING), parseSurfaceMap(circuit("rot-916936", LIVING).bytes));
-    const ribs = quads.filter(q => Math.abs(q[1] - q[0] - 0.12) < 1e-9 && Math.abs(Math.abs(q[3] - q[2]) - 0.8) < 1e-9);
-    expect(ribs.length).toBeGreaterThan(500);
-    expect(ribs.every(q => Math.abs(((q[0] + q[1]) / 2 / 0.30) % 1 - 0.5) < 1e-6)).toBe(true);
-    expect(quads.some(q => q[6] === 0.052)).toBe(true);
+  it("tells the shader where in its mark every corner lies and which way the road runs, so that a far line can be widened", () => {
+    const g = roadThingsGeometry(track, map, distance), corners = g.position.length / 3;
+    expect(g.box.length).toBe(4 * corners);
+    expect(g.along.length).toBe(4 * corners);
+    for (let i = 0; i < corners; i++) {
+      const [x, , long, wide] = g.box.subarray(4 * i, 4 * i + 4), [a, b, c, end] = g.along.subarray(4 * i, 4 * i + 4);
+      expect(long > 0.03 && wide > 0.3).toBe(true);
+      expect(Math.hypot(a, b, c)).toBeCloseTo(1, 3);
+      expect(end === 0 || Math.abs(x - end * long) < 1e-3).toBe(true); // only the first and the last row may move
+    }
   });
+});
+
+// A canvas that takes every call, as worker/test/surface-looks.test.js has it: the textures are not looked at here.
+function canvas() {
+  const image = (w, h) => ({ width: w, height: h, data: new Uint8ClampedArray(w * h * 4) }), stops = () => ({ addColorStop() {} });
+  const own = { createImageData: image, getImageData: (_x, _y, w, h) => image(w, h), createLinearGradient: stops, createRadialGradient: stops, measureText: () => ({ width: 20 }), createPattern: () => ({}) };
+  vi.stubGlobal("document", { createElement: () => ({ getContext: () => new Proxy(own, { get: (target, key) => target[key] ?? (() => {}) }) }) });
+}
+
+describe("the kerbs of a living road", () => {
+  const track = circuit("rot-916936", LIVING), kinds = kerbKinds(parseSurfaceMap(track.bytes)), distance = stationDistances(track);
+
+  it("lie as wide and as long as the kernel has them, rumble strips with ribs at its phase, sausages 50 mm high on the kerb's back", () => {
+    canvas();
+    const g = buildTrackMeshes(track).getObjectByName("Kerbs").geometry, pos = g.attributes.position.array, kind = g.attributes.aKerb.array;
+    const watch = new RoadWatch(track, { single: [] }, distance), centre = track.center, corners = [];
+    for (let i = 0; i < pos.length / 3; i++) {
+      const p = [pos[3 * i], pos[3 * i + 1], pos[3 * i + 2]];
+      let best = 0, far = Infinity;
+      for (let s = 0; s < track.S; s++) { const d = (centre[s][0] - p[0]) ** 2 + (centre[s][2] - p[2]) ** 2; if (d < far) { far = d; best = s; } }
+      const [s, lateral, half] = watch.locate(p, best), up = track.up[best], c = centre[best];
+      corners.push({ s, side: lateral > 0 ? 0 : 1, over: Math.abs(lateral) - half, high: (p[0] - c[0]) * up[0] + (p[1] - c[1]) * up[1] + (p[2] - c[2]) * up[2], raised: kind[3 * i], ribs: kind[3 * i + 1], phase: kind[3 * i + 2] });
+    }
+    const strips = kerbRuns(kinds, 2), ribbed = corners.filter(c => c.ribs > 0.98);
+    expect(strips.length).toBeGreaterThan(8);
+    for (const { start, len, sign } of strips) for (const at of [start, start + len - 1]) { // both ends of every strip, over its whole width
+      const here = ribbed.filter(c => c.side === (sign > 0 ? 0 : 1) && Math.abs(c.s - distance[at % track.S]) < 0.35);
+      expect(Math.max(...here.map(c => c.over)), `strip at ${at}`).toBeGreaterThan(0.9);
+      expect(Math.min(...here.map(c => c.over)), `strip at ${at}`).toBeLessThan(0.1);
+    }
+    // deepest half a period after every 0.30 m from the start line: the phase of a corner is its place along the road
+    // (measured from the nearest station's own direction, which in a bend misses by centimetres; a wrong phase would miss by 75 mm in the mean)
+    const miss = ribbed.map(c => Math.abs((((c.phase - c.s / 0.30) % 1) + 1.5) % 1 - 0.5) * 0.30);
+    expect(miss.reduce((a, b) => a + b, 0) / miss.length).toBeLessThan(0.03);
+    const flat = kerbRuns(kinds, 0)[0], bare = corners.filter(c => c.raised === 0 && c.side === (flat.sign > 0 ? 0 : 1) && c.s > distance[flat.start] && c.s < distance[flat.start] + 5);
+    expect(bare.length).toBeGreaterThan(20);
+    expect(bare.every(c => c.ribs === 0)).toBe(true);
+    const rolls = kerbRuns(kinds, 3);
+    expect(rolls.length).toBeGreaterThan(0);
+    for (const { start, len, sign } of rolls) {
+      const middle = distance[start + (len >> 1)], roll = corners.filter(c => c.raised < 0 && c.side === (sign > 0 ? 0 : 1) && Math.abs(c.s - middle) < 1.5);
+      expect(Math.max(...roll.map(c => c.over)) - Math.min(...roll.map(c => c.over))).toBeGreaterThan(0.4);
+      const crest = roll.filter(c => Math.abs(c.over - 0.86) < 0.03).map(c => c.high), foot = roll.filter(c => Math.abs(c.over - 0.66) < 0.02).map(c => c.high);
+      const mean = a => a.reduce((x, y) => x + y, 0) / a.length;
+      expect(mean(crest) - mean(foot)).toBeGreaterThan(0.045);
+      expect(mean(crest)).toBeGreaterThan(0.05); // it stands above the road, the kerb in front of it at most 3 cm
+    }
+  }, 120000);
+
+  it("ease from one kind to the next as the kernel does", () => {
+    expect(kerbShare([2, -1], 0, 0, 2)).toBe(1);
+    expect(kerbShare([2, -1], 0, 0.5, 2)).toBeCloseTo(0.5, 6);
+    expect(kerbShare([-1, 2], 0, 0.25, 0, 2)).toBeCloseTo(0.15625, 6);
+    expect(kerbShare([0, 2], 0, 0.3, 0, 2)).toBeCloseTo(1, 6);
+  });
+
+  it("keep the bollards out of the sausages", () => {
+    const layout = buildWorldLayout(parseTrackBytes(track.bytes)), watch = new RoadWatch(track, { single: [] }, distance);
+    let beside = 0;
+    for (const item of layout.items.filter(i => i.tag === "flex_bollard")) {
+      let best = 0, far = Infinity;
+      for (let s = 0; s < track.S; s++) { const d = Math.hypot(track.center[s][0] - item.pos[0], track.center[s][2] - item.pos[2]); if (d < far) { far = d; best = s; } }
+      const [, lateral, half] = watch.locate(item.pos, best);
+      if (kinds[lateral > 0 ? 0 : 1][best] !== 3) continue;
+      beside++;
+      expect(Math.abs(lateral) - half - 0.12).toBeGreaterThan(1.06 + 0.3); // sausage to 1.06 m, bollard 12 cm to each side of its middle
+    }
+    expect(beside).toBeGreaterThan(0);
+  }, 60000);
 });
 
 describe("the track's own picture", () => {
   it("holds the marks of a living road and no longer draws the seam every 42 m", () => {
-    // A canvas that takes every call, as worker/test/surface-looks.test.js has it: the textures are not looked at here.
-    const image = (w, h) => ({ width: w, height: h, data: new Uint8ClampedArray(w * h * 4) }), stops = () => ({ addColorStop() {} });
-    const own = { createImageData: image, getImageData: (_x, _y, w, h) => image(w, h), createLinearGradient: stops, createRadialGradient: stops, measureText: () => ({ width: 20 }), createPattern: () => ({}) };
-    vi.stubGlobal("document", { createElement: () => ({ getContext: () => new Proxy(own, { get: (target, key) => target[key] ?? (() => {}) }) }) });
+    canvas();
     const living = buildTrackMeshes(circuit("club", LIVING)), plain = buildTrackMeshes(circuit("club", PLAIN));
     const marks = living.getObjectByName("road-things");
     expect(marks.geometry.attributes.position.count).toBeGreaterThan(400);
@@ -228,6 +301,79 @@ describe("the wheel on a living road", () => {
     const old = rms(cues(a, { kerb: true })), living = rms(cues(b, { kerb: true }));
     expect(old).toBeGreaterThan(0.2);
     expect(living / old).toBeCloseTo(0.4, 1);
+  });
+
+  // Kinds as haptics.js counts them: 1 flat paint, 2 teeth, 3 rumble strip, 4 sausage.
+  const ground = (right, left) => ({ tireTexture: i => (i % 2 ? left : right) === null ? 0 : 0.3, tireMaterial: i => { const k = i % 2 ? left : right; return k ? MATERIAL_ID.kerb | ((k - 1) << 8) : 0; } });
+  const on = (kind, speedMps, left = false) => {
+    const { ffb } = rig();
+    ffb.livingRoad = true;
+    ffb.ground(left ? ground(0, kind) : ground(kind, 0), [4000, 4000]);
+    cues(ffb, { speedMps }); // the first second runs in
+    return cues(ffb, { speedMps });
+  };
+  const share = (a, limit) => a.filter(x => Math.abs(x) > limit).length / a.length;
+
+  it("gives every kind of kerb its own rhythm, at every speed, small and around zero", () => {
+    for (const v of [17, 28, 42, 56, 90]) {
+      const [flat, teeth, rumble, sausage] = [1, 2, 3, 4].map(k => on(k, v));
+      expect(rms(rumble), `${v} m/s`).toBeGreaterThan(3.5 * rms(flat));
+      expect(rms(rumble), `${v} m/s`).toBeGreaterThan(3.5 * rms(on(0, v))); // the grain of asphalt does not hide it
+      expect(share(rumble, 0.1)).toBeGreaterThan(0.8); // a strip hums without a pause, teeth and sausage have theirs
+      expect(share(teeth, 0.1)).toBeGreaterThan(0.35);
+      expect(share(teeth, 0.1)).toBeLessThan(0.65);
+      expect(share(sausage, 0.1)).toBeLessThan(0.45);
+      expect(Math.max(...sausage)).toBeGreaterThan(1.3 * Math.max(...rumble));
+      for (const a of [flat, teeth, rumble, sausage]) {
+        expect(Math.max(...a.map(Math.abs))).toBeLessThan(1.1);
+        expect(Math.abs(mean(a))).toBeLessThan(0.02);
+      }
+      // Its pitch is one that a hundred reports a second can carry
+      let turns = 0;
+      for (let i = 1; i < rumble.length; i++) if (rumble[i - 1] < 0 && rumble[i] >= 0) turns++;
+      expect(turns).toBeGreaterThanOrEqual(20);
+      expect(turns).toBeLessThanOrEqual(45);
+    }
+  });
+
+  it("begins a beat with a push away from the kerb, says nothing off it, and stays out of the clean mode and of older roads", () => {
+    const first = a => a.find((x, i) => i > 8 && Math.abs(x) > 0.2 && a.slice(i - 8, i - 1).every(y => Math.abs(y) < 0.05)); // after a pause
+    expect(first(on(4, 40, false))).toBeLessThan(0); // a kerb on the right: the rim is pushed to the left
+    expect(first(on(4, 40, true))).toBeGreaterThan(0);
+    const { ffb } = rig();
+    ffb.livingRoad = true;
+    ffb.ground(ground(3, 0), [4000, 4000]);
+    expect(rms(cues(ffb))).toBeGreaterThan(0.3);
+    ffb.pureRack = true;
+    expect(rms(cues(ffb))).toBe(0);
+    ffb.pureRack = false; ffb.livingRoad = false;
+    cues(ffb);
+    expect(rms(cues(ffb))).toBe(0);
+    expect(kerbUnder(ground(null, 3), 0)).toBe(0); // no texture: in the air, on grass, or a circuit without a living road
+    expect(kerbUnder(ground(null, 3), 1)).toBe(3);
+  });
+
+  it("lets a pad tell the kinds apart at speed, where the springs hardly move", () => {
+    const actuator = { effects: ["trigger-rumble"], playEffect: async () => {}, reset() {} }, pad = { connected: true, mapping: "standard", vibrationActuator: actuator };
+    const wheels = Array.from({ length: 4 }, () => ({ compression: 0.05, slipAngle: 0, slipRatio: 0 }));
+    const play = kind => {
+      const h = new GamepadHaptics(), strong = [], weak = [], left = [];
+      for (let i = 0; i < 120; i++) {
+        for (let k = 0; k < 7; k++) h.ground(ground(0, kind));
+        h.update({ pads: [pad], state: { speed: 50, wheels }, dtSec: 1 / 60, nowMs: 1000 + i * 16.7, brake: 0, throttle: 0 });
+        strong.push(h.activeStrong); weak.push(h.activeWeak); left.push(h.activeLeftTrigger - h.activeRightTrigger);
+      }
+      return { strong: mean(strong), most: Math.max(...strong), weak: mean(weak), beats: strong.filter((x, i) => i && x > 0.2 && strong[i - 1] <= 0.2).length, left: Math.max(...left) };
+    };
+    const [none, flat, teeth, rumble, sausage] = [0, 1, 2, 3, 4].map(play);
+    expect(none.strong + none.weak).toBe(0);
+    expect(rumble.weak).toBeGreaterThan(4 * flat.weak);
+    expect(flat.weak).toBeGreaterThan(0.01);
+    expect(rumble.beats).toBe(0);
+    expect(teeth.beats).toBeGreaterThan(12); // two seconds: eight or nine knocks in each
+    expect(sausage.beats).toBeGreaterThan(8); // two thumps each, four times a second
+    expect(sausage.most).toBeGreaterThan(1.5 * teeth.most);
+    expect(rumble.left).toBeGreaterThan(0.1); // the trigger of the side that is on the kerb
   });
 
   it("counts the reports that really leave and how long a write takes", async () => {

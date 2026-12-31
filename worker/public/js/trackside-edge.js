@@ -157,7 +157,7 @@ export function gridBoxTexture() {
 }
 
 /** Everything flat on the road as one mesh, sorted along it. Returns null for a road without any. */
-export function marksGeometry({ n, distance, half, on, turns = [], grid = [], lineOff = null, city = false, rim, seed = 1 }) {
+export function marksGeometry({ n, distance, half, on, turns = [], grid = [], lineOff = null, city = false, rim, kerb = () => false, joints = true, seed = 1 }) {
   const strips = [], step = distance[n] / n, wrap = (s) => ((s % n) + n) % n;
   /** A strip along the road from station s, `long` metres, at lat (m from the middle, may drift) */
   const along = (s, long, lat0, lat1, wide, uv, lift = 0.008, show = 1) => strips.push({ s: wrap(Math.floor(s)), from: s, long, lat0, lat1, wide, uv, lift, show });
@@ -199,7 +199,8 @@ export function marksGeometry({ n, distance, half, on, turns = [], grid = [], li
   for (let s = 9 + Math.round((60 * hash(seed, 20)) / step), k = 0; s < n; k++) {
     const h = half(wrap(s)), kind = hash(k, 21 + seed), side = hash(k, 23) < 0.5 ? -1 : 1;
     let long = 5;
-    if (kind < 0.42) {
+    if (kind < 0.42 && !joints) long = 0; // a living road's patches and joints are felt, so they come from its file
+    else if (kind < 0.42) {
       // As wide as the lane the paver laid and as long as the money lasted, or a small one round a pipe
       const lane = hash(k, 22) < 0.55, wide = lane ? h * 0.63 : 1.1 + 0.9 * hash(k, 24), middle = lane ? side * h * 0.655 : side * h * (0.12 + 0.62 * hash(k, 26));
       long = 2 + 3 * (lane ? 3 + Math.floor(9 * hash(k, 27)) : hash(k, 28) < 0.5 ? 0 : 1);
@@ -207,14 +208,14 @@ export function marksGeometry({ n, distance, half, on, turns = [], grid = [], li
       for (let m = 1; m < long - 1; m += 3) along(s + m / step, 3, middle, middle, wide, REPAIR[1], 0.006);
       along(s + (long - 1) / step, 1, middle, middle, wide, REPAIR[2], 0.006);
     } else if (kind < 0.68) along(s, long = 5.5 + 3 * hash(k, 29), side * h * (0.40 + 0.30 * hash(k, 30)), null, 1.4, CRACK, 0.006, 0.6);
-    else if (kind < 0.80) strips.push({ s: wrap(s), from: s, across: true, wide: 0.62, uv: CROSS, lift: 0.007 });
+    else if (kind < 0.80) { if (joints) strips.push({ s: wrap(s), from: s, across: true, wide: 0.62, uv: CROSS, lift: 0.007 }); }
     else along(s, long = 0.9, (hash(k, 32) - 0.5) * h * 1.3, null, 0.9, SPILL, 0.006);
     s += Math.round((long + (city ? 46 : 105) * (0.5 + hash(k, 25))) / step);
   }
   // Drains stand in the concrete edging, on the lower side of the road; lids are a thing of streets
   for (let s = 4, k = 0; s < n; s += Math.round((city ? 24 : 34) / step), k++) {
     const side = on(wrap(s), -half(wrap(s)), 0)[1] < on(wrap(s), half(wrap(s)), 0)[1] ? -1 : 1;
-    if (rim(wrap(s), side)) strips.push({ s: wrap(s), from: s, long: 0.9, lat0: side * (half(wrap(s)) + 0.20), wide: 0.34, uv: GRATE, lift: 0.014, flat: true });
+    if (rim(wrap(s), side) && !kerb(wrap(s), side)) strips.push({ s: wrap(s), from: s, long: 0.9, lat0: side * (half(wrap(s)) + 0.20), wide: 0.34, uv: GRATE, lift: 0.014, flat: true });
     if (city && k % 2) strips.push({ s: wrap(s), from: s + 0.5, long: 0.9, lat0: (hash(k, 31) - 0.5) * half(wrap(s)) * 1.2, wide: 0.9, uv: LID, lift: 0.007, flat: true });
   }
   if (!strips.length) return null;
@@ -294,6 +295,11 @@ export function tramGeometry({ n, distance, kappa, at }) {
 
 /** Cross-section of a flat painted kerb: m from the edge of the road, height above the ground, place in the kerb picture. */
 export const PAINT_ROWS = [[-0.03, 0.004, 0.05], [0.07, 0.024, 0.16], [0.58, 0.032, 0.50], [1.06, 0.027, 0.83], [1.14, -0.08, 0.98]];
+/** The same on a living road, as its kernel has the slab (surface_relief.c): it goes back to the ground over its last 16 cm. */
+export const SLAB_ROWS = [0.94, 0.98, 1.02, 1.06, 1.10].reduce((rows, d) => {
+  const t = (1.10 - d) / 0.16;
+  return [...rows, [d, 0.028, 0.80 + (d - 0.94) * 1.1, t * t * (3 - 2 * t)]];
+}, [[-0.03, 0.004, 0.05, 1], [0.035, 0.014, 0.10, 1], [0.07, 0.028, 0.16, 1], [0.58, 0.028, 0.50, 1]]);
 /**
  * Flat painted kerbs of the faster corners, as on a Grand Prix circuit: inside at the apex, outside at the turn-in and on the way out.
  * Paint only: the physics knows the raised ones (raised(s)), and beside those and in the pit area (clear(s)) none is painted.
