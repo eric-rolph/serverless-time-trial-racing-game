@@ -2342,7 +2342,12 @@ void main() {
 
   /** Hand one step to crowd-life.js. face NaN: the way they go; slip: small steps sideways or back are fine. */
   _step(c, vx, vz, face, dt, slip) {
-    const K = this.cast, S = this.space;
+    const K = this.cast, S = this.space, G = c.scene?.rig;
+    if (G) for (const g of G.guides) { // somebody bends over the rope he ties: round him, or wait the two seconds
+      const o = g.state < 2 && g.t > 0.05 && g.who >= 0 && g.who !== c.id ? this.crew[g.who] : null; if (!o?.there) continue;
+      const dx = c.px - o.px - Math.sin(o.yaw) * 0.35, dz = c.pz - o.pz - Math.cos(o.yaw) * 0.35, d = dx * dx + dz * dz, to = vx * dx + vz * dz; if (d > 1.05 || to >= 0) continue;
+      vx -= (dx * to) / d; vz -= (dz * to) / d; if (!S.safe(c.id, vx, vz, dt)) vx = vz = 0;
+    }
     let v = Math.sqrt(vx * vx + vz * vz), dir = v > 0.02 ? Math.atan2(vx, vz) : c.yaw;
     const tightly = c.free || c.phase === C_BACK && (c.x - c.px) ** 2 + (c.z - c.pz) ** 2 < 9; // round the open doors of a vehicle every step is measured
     const want = face === face ? face : dir, d = wrapPi(want - c.yaw), most = v > 2.4 ? 3.4 : v > 0.3 || tightly ? 2.7 : 2.2; // on the spot a quarter turn takes about a second, with small steps

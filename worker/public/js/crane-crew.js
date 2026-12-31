@@ -205,9 +205,12 @@ export class CraneCrew {
     if (G.released) { rd._act(c, "IDLE"); return true; }
     rd._look(c, 0); G.work(c, c.arg, dt); return true;
   }
+  /** Does somebody stand or walk where his head and arms will be? */
+  _inTheWay(c) { const x = c.px + Math.sin(c.yaw) * 0.4, z = c.pz + Math.cos(c.yaw) * 0.4; for (const o of this.rd.crew) if (o !== c && o.phase > 1 && Math.hypot(o.px - x, o.pz - z) < 0.72) return true; return false; }
   /** On a guide rope. True when he has moved himself. */
   _guide(c, sc, v, dt) {
     const rd = this.rd, G = sc.rig, k = c.arg, g = G.guides[k]; g.who = c.id;
+    if (g.state < 2 && g.t < 0.05 && (g.held += dt) < 6 && this._inTheWay(c)) { c.kind = "stand"; rd._act(c, "IDLE"); rd._look(c, 0); return true; } // he lets the other one by before he bends down
     c.kind = g.state < 2 ? "kneel" : sc.lift > L_HOOK ? "reach" : "stand"; /* so much room the others leave him: his arms are out in front */
     if (g.state < 2) { rd._look(c, 0); if (G.tie(c, k, dt)) { c.task = -1; c.think = 0; } return true; }
     G.anchor(k, T0); rd._look(c, 1, T0[0], T0[1] + 0.3, T0[2]);

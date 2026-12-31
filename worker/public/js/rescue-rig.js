@@ -32,13 +32,13 @@ const set = (o, x, y, z) => { o[0] = x; o[1] = y; o[2] = z; return o; }, lerp = 
 export class LiftRig {
   constructor(rd, sc) {
     this.rd = rd; this.sc = sc; this.load = new LiftedLoad(); this.a = new Rope(NA, 0.35); this.b = new Rope(NA, 0.35); this.c = new Rope(NA, 0.35); this.thread = new Float64Array(6); this.points = new Float64Array(9);
-    this.guides = [0, 1].map(() => ({ rope: new Rope(NG, 0.08), state: 0, who: -1, t: 0, side: 1, x: 0, z: 0, gather: 0 })); this.levers = new Float32Array(4); this.lidT = this.lid = 0; this.cmd = { yaw: 0, main: 0, jib: 0, ext: 0, legs: 0 }; this.was = { yaw: 0, main: 0, jib: 0, ext: 0, legs: 0 };
+    this.guides = [0, 1].map(() => ({ rope: new Rope(NG, 0.08), state: 0, who: -1, t: 0, side: 1, x: 0, z: 0, gather: 0, held: 0 })); this.levers = new Float32Array(4); this.lidT = this.lid = 0; this.cmd = { yaw: 0, main: 0, jib: 0, ext: 0, legs: 0 }; this.was = { yaw: 0, main: 0, jib: 0, ext: 0, legs: 0 };
     this.reset();
   }
   reset() {
     this.t = 0; this.from = 1.06; this.close = false; this.state = 0;       // 0 in the locker, 1 over a shoulder, 2 in their hands, 3 on the hook, 4 off the hook and on its way out through the hoop, 5 put away
     this.side = 1; this.single = false; this.latch = 0; this.pull = 0.2; this.miss = this.gap = 0; this.fetchT = 0; this.sat = 0; this.wait = 0; this.live = false; this.off = 0; this.ratchet = 0; this.levers.fill(0); this.lid = this.lidT = 0; this.landT = 0; this.lidSide = 1; this.sideOk = false; this.three = false; this.hookFree = false; this.ran = false; this.offSide = 1; this.coil = 0; this.stowT = 0; this.a.whole = this.b.whole = this.c.whole = true; this.gap0 = this.gap1 = this.miss0 = this.miss1 = 0; this.seen0 = this.seen1 = -9;
-    for (const g of this.guides) { g.state = 0; g.who = -1; g.t = 0; g.gather = 0; g.seen = -9; }
+    for (const g of this.guides) { g.state = 0; g.who = -1; g.t = g.held = 0; g.gather = 0; g.seen = -9; }
     for (const k in this.cmd) this.cmd[k] = this.was[k] = 0; this.load.live = false;
   }
   get secured() { return this.t >= SNAP; }
