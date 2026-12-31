@@ -202,6 +202,21 @@ describe("movement between reactions", () => {
     expect(report.limits).toBe(0);
   });
 
+  it("settles applause below the face in the open and by the glass", () => {
+    for (const front of [false, true]) for (const role of [0, 1]) {
+      const { a, act } = spectator(60, role, 0, 39, front);
+      let highest = -Infinity, lowest = Infinity;
+      act(CLAP, 1.6, t => {
+        if (t < .6) return;
+        const level = ((a.fr[58] + a.fr[70]) * .5 - a.fr[46]) / a.scale;
+        highest = Math.max(level, highest);
+        lowest = Math.min(level, lowest);
+      });
+      expect(highest).toBeLessThan(-.045);
+      expect(lowest).toBeGreaterThan(-.22);
+    }
+  });
+
   it("keeps a front-row fan's hands clear while leaving a resting pose", () => {
     const { a, cl, act } = spectator(60, 0, 0, 5, true);
     let clearance = Infinity;

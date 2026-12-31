@@ -7900,12 +7900,13 @@ export class CrowdLife {
       case A_CLAP: {
         if (gesture) {
           const f = t * 1.2 + s * 17;
-          tg[LR] = .96 + .12 * s; tg[RR] = tg[LR] + .042 * (s < .5 ? 1 : -1);
+          tg[LR] = .678 + .12 * s; tg[RR] = tg[LR] + .042 * (s < .5 ? 1 : -1);
           tg[LA] = tg[RA] = -.12;
           tg[LE] = tg[RE] = 1.33 + .16 * s; tg[LT] = tg[RT] = .19;
           if (close) {
-            // Shorten the reach at the front of the stand.
-            tg[LR] = tg[RR] = .86 + .04 * s;
+            // Pass the top of the pane before settling into a
+            // shorter, chest-high clap. Keep the face clear.
+            tg[LR] = tg[RR] = .32 + .04 * s + .585 * (1 - smooth01((a.applause - .155) / .245));
             tg[LA] = tg[RA] = -.23;
             tg[LE] = tg[RE] = 1.92 + .06 * s;
           }
