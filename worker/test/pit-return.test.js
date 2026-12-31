@@ -80,11 +80,12 @@ function secondVisit(side, hz, firstWing, nextWing, speedIn = 22.2, checkStride 
   const { crew, car, dt, service } = departed(side, hz, firstWing);
   const front = crew.people[12], rear = crew.people[13];
   const pose = () => [front.at.slice(), rear.at.slice(), ...crew.jack.map(handle), ...crew.people.map(b => b.at.slice())];
-  let last = pose(), body = 0, speed = 0, grip = 0, hip = 0, changes = 0, hidden = 0, early = 0;
+  let last = pose(), body = 0, speed = 0, rearSpeed = 0, grip = 0, hip = 0, changes = 0, hidden = 0, early = 0;
   const check = () => {
     const p = pose();
     hip = Math.max(hip, dist(p[0], last[0]) * hz, dist(p[1], last[1]) * hz);
     for (let k = 4; k < p.length; k++) body = Math.max(body, dist(p[k], last[k]) * hz);
+    rearSpeed = Math.max(rearSpeed, dist(p[3], last[3]) * hz);
     speed = Math.max(speed, dist(p[2], last[2]) * hz, dist(p[3], last[3]) * hz);
     for (const b of [front, rear]) for (const hand of b.hands) grip = Math.max(grip, hand.miss);
     if (crew.wing.on && crew.wing.w > 0.05 && crew.wing.w < 0.95 && car.serving) changes++;
@@ -127,6 +128,9 @@ function secondVisit(side, hz, firstWing, nextWing, speedIn = 22.2, checkStride 
   expect(body).toBeLessThan(4.6);
   expect(hip).toBeLessThan(4.3);
   expect(speed).toBeLessThan(5.5);
+  // With ample warning and a centred car the rear jack can pivot
+  // under the gearbox at walking pace, even while the nose comes off.
+  expect(rearSpeed).toBeLessThan(2.1);
   expect(grip).toBeLessThan(0.004);
 }
 
@@ -280,6 +284,10 @@ describe("visible returns with a change of plan", () => {
     it("keeps the pad outside the tyre with a short warning on side " + side, () => {
       approach(side, 60, false, true, 22.2, 0, 0, 25, 47);
       approach(side, 24, false, false, 22.2, 3, .5);
+    });
+    it("turns the rear jack clear of the passing slick on side " + side, () => {
+      approach(side, 24, false, true, 22.2, 0, .5);
+      approach(side, 60, true, true, 7, 3, .5);
     });
     it("preserves both grips around the nose even on a slow call on side " + side, () => {
       approach(side, 60, false, true, 3.8, 0, 0, 17.83);
