@@ -1184,17 +1184,17 @@ const SPARE_LAYER = makeLayer();
 
 /** Emitter kinds in the order of their numbers; 0 is silence. */
 export const TRACKSIDE_KINDS = Object.freeze([
-  "", "siren", "diesel", "fire", "extinguisher", "crane", "beeper", "applause_driver", "grill", "broom", "radio",
+  "", "siren", "diesel", "fire", "extinguisher", "crane", "beeper", "applause_driver", "grill", "broom", "radio", "drone",
 ]);
 const K = Object.freeze({
-  SIREN: 1, DIESEL: 2, FIRE: 3, EXTINGUISHER: 4, CRANE: 5, BEEPER: 6, APPLAUSE: 7, GRILL: 8, BROOM: 9, RADIO: 10,
+  SIREN: 1, DIESEL: 2, FIRE: 3, EXTINGUISHER: 4, CRANE: 5, BEEPER: 6, APPLAUSE: 7, GRILL: 8, BROOM: 9, RADIO: 10, DRONE: 11,
 });
 export const TRACKSIDE_VOICES = 8;
 /** Seconds a voice takes to open and to close, by kind. Closing is never faster than a click-free 30 ms. */
-const GATE_IN = [0.03, 0.05, 0.35, 0.5, 0.03, 0.12, 0.004, 0.25, 0.4, 0.05, 0.6];
-const GATE_OUT = [0.05, 0.16, 0.5, 0.7, 0.09, 0.2, 0.03, 0.5, 0.5, 0.12, 0.6];
+const GATE_IN = [0.03, 0.05, 0.35, 0.5, 0.03, 0.12, 0.004, 0.25, 0.4, 0.05, 0.6, 0.3];
+const GATE_OUT = [0.05, 0.16, 0.5, 0.7, 0.09, 0.2, 0.03, 0.5, 0.5, 0.12, 0.6, 0.5];
 /** Trim that brings every kind to about the same loudness at level 1, before distance. */
-const KIND_GAIN = [0, 0.5, 0.45, 0.46, 0.46, 0.25, 0.32, 0.66, 0.8, 0.62, 0.2];
+const KIND_GAIN = [0, 0.5, 0.45, 0.46, 0.46, 0.25, 0.32, 0.66, 0.8, 0.62, 0.2, 0.42];
 
 const CLAPPERS = 26;
 const semi = (hz, steps) => hz * Math.pow(2, steps / 12);
@@ -1276,6 +1276,7 @@ export class TracksideSynth extends GrainPool {
       case K.GRILL: v.f0.band(4300, 0.6, sr); v.f1.band(8200, 0.7, sr); break;
       case K.BROOM: v.f0.band(2300, 0.8, sr); break;
       case K.APPLAUSE: for (let i = 0; i < CLAPPERS; i++) v.claps[i] = R.r(0, 0.5); break;
+      case K.DRONE: v.b = v.rate; v.f0.band(2900, 0.7, sr); v.f1.band(6400, 0.7, sr); break;
       case K.RADIO: v.f0.band(1450, 0.8, sr); v.f1.low(3700, 0.8, sr); this._writeTune(v); break;
     }
   }
@@ -1413,6 +1414,20 @@ export class TracksideSynth extends GrainPool {
     if (v.n0 <= 0) {
       v.n0 = R.r(0.25, 1.1);
       if (v.b > 0.1) { this._grain(G.LINK, R.f(1100, 2600), 0.22, v.bus, 0, 0); if (R.u() < 0.35) this._grain(G.TUBE, R.f(240, 420), 0.14, v.bus, 0, 0.03 * sr); }
+    }
+  }
+
+  /** Racing drone: four rotors that never turn quite alike, their blades tearing at the air. rate = share of full thrust. */
+  _drone(v, b, n, dt) {
+    const sr = this.sr, noise = this.noise;
+    v.b += (clamp(v.rate, 0.1, 1.2) - v.b) * (1 - Math.exp(-dt / 0.07));
+    // thrust goes with the square of the speed; three blades a rotor: about 560 Hz when it hovers, 1,400 flat out
+    const hz = 1360 * Math.sqrt(v.b) * v.a * v.pitch, u0 = this._wander(v, 0, 9, dt) - 0.5, u1 = this._wander(v, 1, 7, dt) - 0.5, u2 = this._wander(v, 2, 11, dt) - 0.5;
+    const s0 = hz * (1 + 0.035 * u0) / sr, s1 = hz * (1.017 + 0.03 * u1) / sr, s2 = hz * (0.981 + 0.03 * u2) / sr, air = 0.25 + 0.75 * v.b;
+    for (let i = 0; i < n; i++) {
+      v.ph += s0; if (v.ph >= 1) v.ph -= 1; v.ph2 += s1; if (v.ph2 >= 1) v.ph2 -= 1; v.ph3 += s2; if (v.ph3 >= 1) v.ph3 -= 1;
+      const x = noise[v.np = (v.np + 1) & NOISE_MASK], saw = 2 * (v.ph + v.ph2 + v.ph3) - 3 - blep(v.ph, s0) - blep(v.ph2, s1) - blep(v.ph3, s2);
+      b[i] += saw * 0.30 + Math.sin(v.ph * TWO_PI / 1) * 0.22 + (v.f0.tick(x) * 0.9 + v.f1.tick(x) * 0.6) * air * (1 + 0.5 * saw * 0.33);
     }
   }
 
@@ -1600,6 +1615,7 @@ export class TracksideSynth extends GrainPool {
             case K.BEEPER: this._beeper(v, b, m, dt); break;
             case K.GRILL: this._grillKind(v, b, m, dt); break;
             case K.BROOM: this._broom(v, b, m, dt); break;
+            case K.DRONE: this._drone(v, b, m, dt); break;
             case K.RADIO: this._radio(v, b, m, dt); break;
           }
           v.t += dt;
@@ -1631,11 +1647,11 @@ export { S as CRASH_STRUCT, NOISE_MASK, makeNoise, Rng, Biquad, clamp as clampNu
 
 // By kind: how much it matters when voices run out, the distance (m) at which it is at full level, how far it
 // is worth a voice at all, and how many of it may sound together.
-const PRIORITY = [0, 1, 0.8, 0.95, 1, 0.85, 0.7, 0.9, 0.35, 0.5, 0.4];
-const REF_M = [1, 15, 6.5, 7, 6, 7, 7, 9, 2.4, 4, 3.6];
-const REACH_M = [1, 1100, 300, 240, 170, 220, 280, 240, 50, 80, 75];
-const CAP = [0, 2, 3, 2, 2, 1, 2, 1, 2, 1, 1];
-const PEOPLE = [0, 0, 0, 0, 0, 0, 0, 1, 1, 0, 1]; // follow the crowd slider
+const PRIORITY = [0, 1, 0.8, 0.95, 1, 0.85, 0.7, 0.9, 0.35, 0.5, 0.4, 0.6];
+const REF_M = [1, 15, 6.5, 7, 6, 7, 7, 9, 2.4, 4, 3.6, 5.5];
+const REACH_M = [1, 1100, 300, 240, 170, 220, 280, 240, 50, 80, 75, 210];
+const CAP = [0, 2, 3, 2, 2, 1, 2, 1, 2, 1, 1, 1];
+const PEOPLE = [0, 0, 0, 0, 0, 0, 0, 1, 1, 0, 1, 0]; // follow the crowd slider
 const KIND_NUMBER = new Map(TRACKSIDE_KINDS.map((name, i) => [name, i]).filter(([name]) => name));
 const MAX_PICKS = 24;
 const SOUND_SPEED = 343;
