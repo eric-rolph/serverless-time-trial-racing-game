@@ -760,7 +760,7 @@ export class CockpitFeel {
     this.lookYaw += (apexTarget - this.lookYaw) * (1 - Math.exp(-apexRate * dt));
 
     // What the driver himself perceives (seat-body.js). The gaze lies in the bend ahead and not on the hands; when the rear has
-    // let go it leans to where the car goes
+    // let go it leans to where the car goes, by a degree and a half at most: more of it swung the view about when the tail came back
     const seat = this._seat;
     if (!idle && moving > 0.15) {
       if (kerbs) this._kerbs(kerbs, contacts, spd, moving, dt);
@@ -772,7 +772,7 @@ export class CockpitFeel {
     }
     seat.slide = clamp((Math.abs(rearSlipAvg) - 0.13) / 0.17, 0, 1) * moving;
     seat.dt = dt; seat.latG = latG; seat.lonG = lonG; seat.pitch = att.pitch; seat.roll = att.roll;
-    seat.gaze = gazeInto(wheelForBend(finite(gazeCurv)), spd) * (1 - seat.slide) + vSlip * 0.15 * seat.slide;
+    seat.gaze = gazeInto(wheelForBend(finite(gazeCurv)), spd) * (1 - seat.slide) + vSlip * 0.06 * seat.slide;
     seat.speed = spd; seat.tow = draftLevel; seat.carried = contacts ? this._carried(tireLoads, spd) : 0;
     const strip = kerbs && Math.max(kerbs[0], kerbs[1], kerbs[2], kerbs[3]) === 3; // a rumble strip hums
     seat.rough = strip ? Math.max(0.7, this.rough) : this.rough;

@@ -152,8 +152,8 @@ it("turns the view gently when the tail swings", () => {
     turn.push(camera.step(p).eyeYaw * 57.3);
   }
   const late = turn.slice(120);
-  expect(Math.max(...late) - Math.min(...late)).toBeLessThan(1.5); // deg
-  expect(Math.max(...late.slice(1).map((v, i) => Math.abs(v - late[i]) * 60))).toBeLessThan(5); // deg/s
+  expect(Math.max(...late) - Math.min(...late)).toBeLessThan(1.2); // deg
+  expect(Math.max(...late.slice(1).map((v, i) => Math.abs(v - late[i]) * 60))).toBeLessThan(3); // deg/s
 });
 
 it("falls silent in the seat when the whole car goes light over a crest", () => {
