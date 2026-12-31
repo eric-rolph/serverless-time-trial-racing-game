@@ -118,6 +118,15 @@ it("knocks the driver's seat for kerbs, gears and a blow of the springs, not for
   expect(camera.body.gears.size).toBe(-1);
 });
 
+it("falls silent in the seat when the whole car goes light over a crest", () => {
+  const camera = new CockpitFeel(), p = { ...frame(), speed: 75, dtSec: 1 / 60 };
+  const hum = (load) => { p.tireLoads.fill(load); for (let k = 0; k < 60; k++) camera.step(p); return camera.body.hum.value; };
+  const full = hum(7500);
+  expect(full).toBeGreaterThan(.1);
+  expect(hum(5200)).toBeLessThan(full * .7);
+  expect(hum(3300)).toBeLessThan(full * .02);
+});
+
 it("matches recorded wheel loads and part flags to curr through seeks and a short last interval", () => {
   const ticks = new DataView(new ArrayBuffer(11 * 8)), tape = new ReplayTape(11, ticks);
   const state = new DataView(new ArrayBuffer(200)); // SimStateV1, capture three distinct wheel snapshots

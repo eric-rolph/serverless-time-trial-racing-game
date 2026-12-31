@@ -143,7 +143,7 @@ export class SeatBody {
     // the roughness of the road. It stops while the car floats over a crest, and it is quieter in a fast corner, where the air
     // holds the car down: drivers say that it feels best there.
     this.time = idle ? this.time : (this.time + dt) % 1000; // both sines start again there
-    const pace = clamp(num(speed) / FAST, 0, 1.1), grip = smooth(0.12, 0.5, carried) * (1 - 0.45 * smooth(1, 3, Math.abs(side)));
+    const pace = clamp(num(speed) / FAST, 0, 1.1), grip = smooth(0.45, 0.85, carried) * (1 - 0.45 * smooth(1, 3, Math.abs(side)));
     const hum = this.hum.step(pace * Math.sqrt(pace) * (0.35 + 0.65 * clamp(num(rough), 0, 1)) * grip, 30, 16, dt);
     const t = 2 * Math.PI * this.time;
     // Wind on the helmet: it presses the head back and holds it there; behind another car the torn air plucks at it

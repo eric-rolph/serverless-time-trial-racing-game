@@ -15,7 +15,7 @@ const finite = (v, fallback = 0) => (Number.isFinite(v) ? v : fallback);
 // loads in full and big ones less and less, so that the view never swings
 // further than a driver can look through.
 const headLoad = (g) => g / Math.sqrt(1 + (g / 3.6) * (g / 3.6));
-const CAR_WEIGHT = 7000; // N
+const CAR_WEIGHT = 7800, AIR = 4; // N, and N for each (m/s)^2: measured from the seat over a lap of Raven Bluff
 const applyDeadzone = (v, dz) => (Math.abs(v) < dz ? 0 : v - Math.sign(v) * dz);
 
 // Scratch math objects (module-level, never allocated per frame)
@@ -192,11 +192,11 @@ export class CockpitFeel {
     this.shiftFovKick = clamp(this.shiftFovKick + 3.8 * q, -4.5, 5.8);
   }
 
-  /** How much of its weight the car has on the road, 0 to 1. Old recordings do not know it. */
-  _carried(loads) {
-    let sum = 0;
-    for (let i = 0; i < 4; i++) { if (!Number.isFinite(loads?.[i])) return 1; sum += loads[i]; }
-    return sum / CAR_WEIGHT;
+  /** How heavily the wheels that touch it lie on the road: 1 for the car's weight and the air's load, less over a crest. Old recordings do not know it. */
+  _carried(loads, speed) {
+    let sum = 0, on = 0;
+    for (let i = 0; i < 4; i++) if (loads?.[i] > 0) { sum += loads[i]; on++; }
+    return on ? sum * 4 / on / (CAR_WEIGHT + AIR * speed * speed) : 1;
   }
 
   /** Advance one render frame.
@@ -743,7 +743,7 @@ export class CockpitFeel {
     seat.slide = clamp((Math.abs(rearSlipAvg) - 0.13) / 0.17, 0, 1) * moving;
     seat.dt = dt; seat.latG = latG; seat.lonG = lonG; seat.pitch = att.pitch; seat.roll = att.roll;
     seat.gaze = gazeInto(0.15 * heldRim(st) + 0.85 * wheelForBend(rawApexCurv)) * (1 - counterBlend) + vSlip * 0.35 * counterBlend;
-    seat.speed = spd; seat.tow = draftLevel; seat.carried = contacts ? this._carried(tireLoads) : 0; seat.rough = this.rough;
+    seat.speed = spd; seat.tow = draftLevel; seat.carried = contacts ? this._carried(tireLoads, spd) : 0; seat.rough = this.rough;
     seat.tired = tired; seat.strapped = strapped;
     seat.moving = moving; seat.strength = gGain / 0.65; seat.steady = hLock; seat.idle = idle;
     const eye = this.body.step(seat);
