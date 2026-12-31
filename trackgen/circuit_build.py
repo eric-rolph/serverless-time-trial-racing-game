@@ -868,7 +868,7 @@ def generate_designer(seed: int, variant: int = 0, character: str | None = None,
                     worth, good = _worth(laid, cand, wanted)
                     tries.append((not good, (laid[0].get("ambush", False), -len(laid[0]["signature"])), -round(worth, 3), cand["try"], salt, laid, cand))
         spare = sorted(spare + [x for x in tries if x[0]], key=lambda x: x[1:3])[:24]
-        dead = set(); order = sorted((x for x in tries if not x[0]), key=lambda x: x[2:5]) + (spare if batch >= SEARCH - 1 else [])
+        dead = set(); order = sorted((x for x in tries if not x[0]), key=lambda x: (x[1][0], *x[2:5])) + (spare if batch >= SEARCH - 1 else [])
         if batch >= SEARCH - 1:
             spare = []
         for _, _, _, at, salt, laid, cand in order:

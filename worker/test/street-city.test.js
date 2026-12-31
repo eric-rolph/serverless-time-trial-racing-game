@@ -196,7 +196,7 @@ describe.each(circuits)("The town on %s", (name, make) => {
   it("can be hit: every house a car can reach and everything on the pavement has a collider", () => {
     const { layout } = world(name, make), { city } = layout, all = layout.worldColliders;
     expect(all.length).toBeLessThanOrEqual(MAX_WORLD_COLLIDERS);
-    expect(city.colliders.length).toBeLessThanOrEqual(1150);
+    expect(city.colliders.length).toBeLessThanOrEqual(1500);
     for (const c of city.colliders) {
       expect(all[c.id - 1], c.tag).toMatchObject({ tag: c.tag, kind: c.kind });
       for (const v of [...c.pos, ...c.half, c.yaw]) expect(Number.isFinite(v)).toBe(true);

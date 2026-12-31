@@ -532,12 +532,12 @@ class DesignerCircuits(unittest.TestCase):
     def test_a_circuit_that_lacks_something_is_the_last_resort(self):
         """Candidates with both principles are built first, those that the game's own check rejects are passed over, and
         only after SEARCH batches without success comes one that lacks a principle."""
-        def search(whole, faults):
+        def search(whole, faults, blind=()):
             asked = []
             plan = lambda batch, t: dict(batch=batch, whole=True, score=0., **{"try": t})
             both = lambda cand: cand["try"] in whole.get(cand["batch"], ())
             with mock.patch.multiple(
-                    B, lay=lambda cand, *rest: (dict(signature=["mark"] * (1 + both(cand))),) if rest[-1] == 0 else None,
+                    B, lay=lambda cand, *rest: (dict(signature=["mark"] * (1 + both(cand)), ambush=cand["try"] in blind),) if rest[-1] == 0 else None,
                     _worth=lambda laid, cand, wanted: (float(cand["try"]), both(cand)),
                     build=lambda laid, cand, *rest: ((cand["batch"], cand["try"]), [], {}), export=lambda built, *rest: built), \
                     mock.patch.object(D, "ranked", lambda seed, variant, name, batch: ([plan(batch, t) for t in range(3)], {})):
@@ -547,6 +547,7 @@ class DesignerCircuits(unittest.TestCase):
         self.assertEqual(search({0: (0, 1)}, {(0, 1): ["a post in a board"]}), ((0, 0), [(0, 1), (0, 0)]))
         self.assertEqual(search({2: (0,)}, {})[0], (2, 0))
         self.assertEqual(search({}, {})[0], (0, 2))
+        self.assertEqual(search({0: (0, 1)}, {}, blind=(1,))[0], (0, 0))      # a first stop behind a crest comes after better ones
 
     def test_older_modes_are_unchanged(self):
         self.assertEqual(self.old, OLD)
