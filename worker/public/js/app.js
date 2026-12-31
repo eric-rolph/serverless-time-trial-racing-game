@@ -11044,12 +11044,12 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
     _wheelDmgArr[i] = sim.wheelDamage?.(i) ?? 0;
     _feelParams.wheelDamage[i] = viewer ? 0 : _wheelDmgArr[i] * wheelContact.roll[i];
   }
-  // Predictive upcoming track curvature (rad/m, +left / -right) over 25–50 m speed-scaled lookahead
+  // Predictive upcoming track curvature (rad/m, +left / -right) over 25 to 72 m, about 0.9 s ahead
   let apexCurvNow = 0;
   if (track.tangent && track.S > 4 && curr.speed > 5) {
     const progNow = Number.isFinite(curr.lapProgress) ? curr.lapProgress : 0;
     const stIdx = ((Math.floor(progNow * track.S) % track.S) + track.S) % track.S;
-    const lookM = Math.max(25, Math.min(50, 25 + Math.max(0, curr.speed - 20) * 0.55));
+    const lookM = Math.max(25, Math.min(72, curr.speed * 0.9)); // the head of a racing driver leads the turn by about a second
     const lookSamples = Math.max(2, Math.round(lookM / TRACK_AVG_DS));
     const t0 = track.tangent[stIdx];
     const t1 = track.tangent[(stIdx + lookSamples) % track.S];

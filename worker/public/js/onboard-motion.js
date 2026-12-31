@@ -59,6 +59,12 @@ export const headLean = (deg) => curve(deg, 7.4, 21);
 /** Turn of the eyes into the corner, rad. */
 export const headLook = (deg) => curve(deg, 9.4, 30);
 
+// The two above are what a camera on the helmet sees. The view of the game is what the driver perceives (cockpit-feel.js):
+/** Where the gaze lies in a bend, rad, for the wheel that the bend ahead is going to need (deg, + = left). */
+export const gazeInto = (deg) => curve(deg, 8, 34);
+/** How far the world seems to tilt under a sideways load in g (+ = left turn), rad: felt, but the horizon stays the horizon. */
+export const leanFelt = (g) => 0.038 * Math.tanh(g / 1.7);
+
 /**
  * How a resting thumb lies at time t (s): rad about its knuckle, + = towards the middle of the wheel. It keeps still for
  * six to eight seconds, then settles a millimetre or two further along the rubber, each hand at its own moment. (A thumb
