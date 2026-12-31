@@ -167,3 +167,25 @@ for (const side of [1, -1]) for (const hz of [30, 60, 120]) {
     expect(elbow).toBeLessThan(3.1);
   });
 }
+
+it("clears the pad with the empty glove through the returning doorway turn", () => {
+  const crew = new PitCrew(1, -1, true), b = crew.people[6];
+  const car = { near: false, x: 0, z: -400, y: .3, yaw: 0, v: 0, lift: 0,
+    corner: [0, 0, 0, 0], wheels: Array.from({ length: 4 }, () => [0, 0, 0]) };
+  crew.room.open = true;
+  let gap = Infinity, speed = 0;
+  const prev = b.f.slice();
+  for (let j = 0; j <= 1269; j++) {
+    car.home = j < 30 || j >= 14 * 60;
+    crew.update(1 / 60, car);
+    // At tick 1248 the inside shoe used to cross the opposite pad.
+    // Widening the step alone still caught the glove on that thigh.
+    if (j >= 1227) {
+      gap = Math.min(gap, fingerClearance(b.f));
+      speed = Math.max(speed, 60 * distance(b.f, prev, 9 * 12 + 9));
+    }
+    prev.set(b.f);
+  }
+  expect(gap).toBeGreaterThan(.18);
+  expect(speed).toBeLessThan(4);
+});
