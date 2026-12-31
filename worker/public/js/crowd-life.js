@@ -592,6 +592,7 @@ class Actor {
     this.set = false; this.roll = 0; // held in place by castPlace()
     this.deck = NaN; this.yOff = 0; // fixed floor height, or a small offset from the ground
     this.autoProp = -1; this.helmProp = -1; this.team = -1;
+    this.camera = null;
     this.watch = 0;           // share of passing cars they look up for
     this.feetWant = 0; this.feetLow = 0; // feet this far below the seat (sitting on a bank)
     this.slope = 0;           // how fast the ground falls away in front of them
@@ -609,9 +610,77 @@ class Actor {
   }
 }
 
+// Palm centres and the direction of each hand's local X axis in camera
+// space. The left fingers curl up under the barrel, the right around the
+// shutter grip. Only the pad depth depends on the person's size.
+const barrelGrip = { x: .012, y: -.044, z: .125, normal: [.17279, -.33948, .92461], twist: 1.12, curl: .89 };
+const shutterGrip = { x: -.112, y: .009, z: -.026, normal: [.95674, .04212, .28787], twist: .18, curl: .94 };
+const lensShoulder = new Float64Array(3), lensWrist = new Float64Array(12);
+
+function frameCamera(a, palms) {
+  const p = a.camera, f = a.fr, P = a.fin, s = a.scale;
+  const c = p.lens.frame, u = smooth01(p.lens.lift), aim = smooth01((u - .1) / .9);
+  // Carry the lens above the glass at the front of a stand. Elsewhere
+  // let it point down, clearing the chest before rotating up to the eye.
+  const rail = a.stand >= 0;
+  fCopy(c, 0, f, F_TORSO);
+  fTrans(c, 0, -.038, rail ? .32 : .235, .22 + .11 * u);
+  fRotY(c, 0, aim * P[HY]);
+  fRotX(c, 0, mix(rail ? .025 : .37, P[HP], aim));
+  // The finder sits 30 mm left and 65 mm above the camera centre.
+  // Keep it in line with the right eye and leave room for the nose.
+  const arc = .054 * Math.sin(Math.PI * u);
+  for (let j = 0; j < 3; j++) {
+    const eye = f[F_HEAD + 9 + j] - (.034 + .03 / s) * f[F_HEAD + j]
+      + (p.lens.eye - .065 / s) * f[F_HEAD + 3 + j] + (p.lens.depth + .04 / s) * f[F_HEAD + 6 + j];
+    c[9 + j] = mix(c[9 + j], eye, u) + arc * f[F_TORSO + 6 + j];
+  }
+  for (let j = 0; j < 9; j++) c[j] /= s; // same size camera on every body
+  p.x = c[9]; p.y = c[10]; p.z = c[11];
+  if (a.dodge || a.panicStage || a.taken || a.own || a.cast) return;
+  cameraHand(a, palms, c, 1, barrelGrip, -.058 * s - .006 * u + .005 * u * P[HY]);
+  if (!a.react || a.busy) cameraHand(a, palms, c, -1, shutterGrip, 0);
+  a.was.set(P); // start a release from the arms as they were actually drawn
+}
+
+function cameraHand(a, palms, c, side, grip, pad) {
+  const P = a.fin, s = a.scale, f = a.fr, root = lensShoulder, w = lensWrist;
+  const x = grip.x, y = grip.y + pad, z = grip.z, n = grip.normal;
+  const tx = c[9] + c[0] * x + c[3] * y + c[6] * z;
+  const ty = c[10] + c[1] * x + c[4] * y + c[7] * z;
+  const tz = c[11] + c[2] * x + c[5] * y + c[8] * z;
+  const nx = c[0] * n[0] + c[3] * n[1] + c[6] * n[2];
+  const ny = c[1] * n[0] + c[4] * n[1] + c[7] * n[2];
+  const nz = c[2] * n[0] + c[5] * n[1] + c[8] * n[2];
+  shoulderAt(P, side, 0, 0, 0, a.yaw, s, root);
+  for (let j = 0; j < 3; j++)
+    root[j] = f[F_TORSO + 9 + j] + side * SH_X * f[F_TORSO + j] + SH_Y * f[F_TORSO + 3 + j] - root[j];
+
+  // Bending at the cuff moves the palm centre 49 mm beyond it.
+  // Feed that displacement back into the elbow solve as in meetPalms.
+  let px = tx, py = ty, pz = tz, roll = 0, bend = 0;
+  for (let i = 0; i < 3; i++) {
+    armTo(P, side, root[0], root[1], root[2], a.yaw, s, px, py, pz, grip.twist, true);
+    wristFrame(a, P, side, flatWrist, w);
+    roll = Math.atan2(-nx * w[6] - ny * w[7] - nz * w[8], nx * w[0] + ny * w[1] + nz * w[2]);
+    bend = Math.asin(clamp((nx * w[3] + ny * w[4] + nz * w[5]) / s, -.72, .72));
+    const r = .049 * Math.tan(.5 * bend), co = Math.cos(roll), sn = Math.sin(roll);
+    px = tx - r * (s * nx + w[0] * co - w[6] * sn);
+    py = ty - r * (s * ny + w[1] * co - w[7] * sn);
+    pz = tz - r * (s * nz + w[2] * co - w[8] * sn);
+  }
+  const k = side > 0 ? 0 : 1, hand = k ? a.rightHand : a.leftHand;
+  a.cupWrist[k * 2] = roll;
+  a.cupWrist[k * 2 + 1] = bend;
+  a.cupWrist[4] |= 1 << k;
+  hand[2] = grip.curl;
+  palms[(a.mi * 2 + k) * 4 + 2] = k ? .71 : grip.curl;
+}
+
 class Prop {
   constructor(kind, idx) {
     this.kind = kind;
+    this.lens = kind === P_CAMERA ? { frame: new Float64Array(12), lift: 0, speed: 0, eye: .2, depth: .133 } : null;
     this.sub = 0;    // which shape of a shared mesh
     this.bite = 0; this.restOn = null;
     this.idx = idx;  // slot inside its InstancedMesh
@@ -3381,7 +3450,7 @@ export class CrowdLife {
     a.lipY = 0.112; a.lipZ = 0.108; a.skinBody = -1; a.skinGirth = 0;
     a.fig = -1; a.hands = null; a.simple = false; a.look = this._variant ?? -1;
     for (let s = 0; s < MAX_ACTORS; s++) if (!this._slotUsed[s]) { a.mi = s; this._slotUsed[s] = 1; break; }
-    a.role = role;
+    a.role = role; a.camera = null;
     a.scale = role === R_KID ? 0.6 + this._rand() * 0.06 : 0.94 + this._rand() * 0.12;
     a.cast = false; a.shown = true; a.own = false; a.exact = false; a.set = false; a.roll = 0; a.deck = NaN; a.yOff = 0; a.group = 0;
     a.autoProp = -1; a.helmProp = -1; a.watch = 0; a.slope = 0;
@@ -3697,6 +3766,7 @@ export class CrowdLife {
       if (a.capProp === gi) a.capProp = -1;
       if (a.helmProp === gi) a.helmProp = -1;
       if (a.autoProp === gi) a.autoProp = -1;
+      if (a.camera === p) a.camera = null;
     }
     if (!p.zeroed) {
       zeroWrite(this._propArr[p.kind], p.idx * 16);
@@ -3728,12 +3798,18 @@ export class CrowdLife {
           }
         }
       }
-      if (!p.placed) p.ry = a.yaw;
+      if (a.camera === p && a.posed && !a.zeroed) {
+        // Start a dropped camera in the exact orientation last carried.
+        this._m4.fromArray(this._propArr[p.kind], p.idx * 16);
+        this._euler.setFromRotationMatrix(this._m4, "XYZ");
+        p.rx = this._euler.x; p.ry = this._euler.y; p.rz = this._euler.z;
+      } else if (!p.placed) p.ry = a.yaw;
       if (a.propR === gi) a.propR = -1;
       if (a.propL === gi) a.propL = -1;
       if (a.capProp === gi) a.capProp = -1;
       if (a.helmProp === gi) a.helmProp = -1;
       if (a.autoProp === gi) a.autoProp = -1;
+      if (a.camera === p) a.camera = null;
     }
     p.owner = -1;
     p.attach = AT_FREE;
@@ -4897,8 +4973,11 @@ export class CrowdLife {
     const ph = this._spawn(R_PHOTOG, p.x, p.y, p.z, v.yaw, v);
     if (ph < 0) return false;
     const a = this._actors[ph];
-    const cam = this._vigProp(v, this._allocProp(P_CAMERA, ph, AT_HEAD));
+    const cam = this._vigProp(v, this._allocProp(P_CAMERA, ph, AT_TORSO));
     if (cam < 0) return false;
+    a.camera = this._props[cam];
+    a.camera.lens.lift = a.camera.lens.speed = 0;
+    a.camera.lens.eye = .2; a.camera.lens.depth = .133;
     a.busy = true;
     a.faceMode = FM_LOOK;
     v.f[0] = 22 + this._rand() * 16; // next reposition
@@ -6148,19 +6227,24 @@ export class CrowdLife {
 
   _tPhotog(v, dt) {
     const a = this._A(v, 0);
-    if (!a) return true;
-    const cam = v.p[0] >= 0 ? this._props[v.p[0]] : null;
-    const shooting = this._hasCar && this._carDist2(a.x, a.z) < 150 * 150 && this._ncSpeed > 3;
+    if (!a || !a.camera) return true;
+    // Finish the pan before lowering. Bring the rear leg under the body
+    // before taking the first step to a new position.
+    const live = this._hasCar && this._carDist2(a.x, a.z) < 150 * 150 && this._ncSpeed > 3;
+    v.f[3] = live ? .34 : Math.max(0, v.f[3] - dt);
+    const remaining = Math.min(v.f[0] - v.t, v.f[1] + 30 - v.total);
+    const shooting = v.f[3] > 0 && remaining > 1;
     if (!a.moving) {
       if (shooting) {
-        this._setAct(a, v.k & 1 ? A_PHOTO_KNEEL : A_PHOTO);
+        const planted = Math.abs(wrapPi(a.yaw - v.yaw)) < .12 && !a.tread.going;
+        const down = (v.k & 1) && planted && v.f[3] > .18 && remaining > 1.2
+          && (a.act === A_PHOTO_KNEEL || a.act === A_PHOTO && a.actT > .32);
+        this._setAct(a, down ? A_PHOTO_KNEEL : A_PHOTO);
         a.lookMode = L_CAR;
         a.faceMode = FM_LOOK;
-        if (cam && cam.attach !== AT_HEAD) this._attachProp(v.p[0], a.i, AT_HEAD);
       } else {
         this._setAct(a, A_CAM_LOW);
         a.lookMode = L_NONE;
-        if (cam && cam.attach !== AT_TORSO) this._attachProp(v.p[0], a.i, AT_TORSO);
       }
     }
     if (v.t > v.f[0] && !a.moving) {
@@ -6172,13 +6256,12 @@ export class CrowdLife {
       this._spot(v, v.f[2], 0, 0, p);
       this._moveTo(a, p.x, p.y, p.z, 1.3);
       this._setAct(a, A_CAM_LOW);
-      if (cam) this._attachProp(v.p[0], a.i, AT_TORSO);
       a.faceMode = FM_MOVE;
       v.k = v.anchor.kind !== K_FRONT && this._rand() < 0.45 ? 1 : 0; // kneeling at the rail would hide them
       v.t = 0;
       v.f[0] = 18 + this._rand() * 18;
     }
-    return (v.total > v.f[1] && !a.moving && !shooting) || v.total > v.f[1] + 30;
+    return (v.total > v.f[1] && !a.moving && !shooting && a.actT > 1) || v.total > v.f[1] + 30;
   }
 
   _tPhones(v, dt) {
@@ -7668,8 +7751,10 @@ export class CrowdLife {
       return;
     }
     let want = a.yaw;
+    const shooting = a.camera && !a.moving && !a.panicStage && !a.dodge && !a.taken && a.vig >= 0;
     const watching = a.gazeT > 0 && a.gazeWait <= 0 && !a.moving && !a.dodge && !a.panicStage;
-    if (watching && !a.gazeCar && !a.own && a.act !== A_SIT && a.react !== A_TURN_AWAY && !isRescueRole(a.role)) {
+    if (shooting) want = this._vigs[a.vig].yaw;
+    else if (watching && !a.gazeCar && !a.own && a.act !== A_SIT && a.react !== A_TURN_AWAY && !isRescueRole(a.role)) {
       const rel = wrapPi(Math.atan2(a.gazeX - a.x, a.gazeZ - a.z) - a.yaw);
       want = a.yaw + Math.sign(rel) * Math.max(0, Math.abs(rel) - 0.55);
     } else if (watching && !a.busy && !a.cast && a.faceMode !== FM_LOOK && this._gazeAt(a, this._v3)) {
@@ -7769,7 +7854,8 @@ export class CrowdLife {
   _gazeAt(a, out) {
     if (a.gazeCar) {
       if (!a.gazeCar.on) { a.gazeT = 0; return false; }
-      out.set(a.gazeCar.x + a.gazeCar.vx * 0.12, a.gazeCar.y + 0.5, a.gazeCar.z + a.gazeCar.vz * 0.12);
+      const lead = a.camera ? .18 : .12;
+      out.set(a.gazeCar.x + a.gazeCar.vx * lead, a.gazeCar.y + 0.5, a.gazeCar.z + a.gazeCar.vz * lead);
     } else out.set(a.gazeX, a.gazeY, a.gazeZ);
     return true;
   }
@@ -7778,7 +7864,7 @@ export class CrowdLife {
     switch (a.lookMode) {
       case L_POINT: out.set(a.lookX, a.lookY, a.lookZ); return true;
       case L_CAR: {
-        const lead = 0.22;
+        const lead = a.camera ? .18 : .22;
         this._carDist2(a.x, a.z);
         out.copy(this._ncPos);
         out.y += 0.6;
@@ -7942,7 +8028,9 @@ export class CrowdLife {
         break;
       case A_PHOTO_KNEEL:
         tg[LR] = 1.25; tg[RR] = 1.25; tg[LE] = 1.95; tg[RE] = 1.95; tg[LT] = 0.75; tg[RT] = 0.65; tg[SB] = 0.06;
-        tg[HL] = 1.5; tg[KL] = 1.55; tg[HR] = 0.12; tg[KR] = 1.62; legsSet = true;
+        // Bring the rear knee pad down to the ground with the instep.
+        tg[HL] = a.camera ? 1.53 : 1.5; tg[KL] = a.camera ? 1.58 : 1.55;
+        tg[HR] = .12; tg[KR] = a.camera ? 1.66 : 1.62; legsSet = true;
         break;
       case A_CAM_LOW:
         tg[RR] = 0.55; tg[RE] = 1.55; tg[RT] = 0.45; tg[LR] = 0.45; tg[LE] = 1.5; tg[LT] = 0.5; tg[HP] = 0.25;
@@ -8560,11 +8648,34 @@ export class CrowdLife {
     G.free = a.attachTo >= 0 || a.set || act === A_LIE || act === A_LEAP || act === A_FALL || act === A_GETUP || act === A_GROUND_SIT || act === A_NAP || tg[RP] < -0.1 || tg[RP] > 0.25 || a.spin !== 0 || a.lift > 0.02;
     G.loose = !(a.exact && a.own) && (!legsSet || (act !== A_POSE || isCrew(a.role) && !a.brace) && Math.abs(tg[HL]) + Math.abs(tg[HR]) < 0.2); // no particular place for the feet
     if (G.walk < 0.99 && !G.held) osc[SR] -= 0.055 * G.side * (1 - G.walk) * (G.brace ? 0 : 1); // the shoulder sinks on the side that carries
-    if (G.low > 0) osc[SB] += 0.42 * Math.min(1, G.low * 1.6); // up from the knees with the trunk ahead
+    const camera = a.camera && !a.dodge && !a.panicStage && !a.taken && !a.own && !a.cast;
+    if (G.low > 0) {
+      // Let the back spring take the weight as the photographer rises.
+      // An instant incline here would pitch the lens at the ground.
+      if (camera) tg[SB] += .19 * G.low;
+      else osc[SB] += 0.42 * Math.min(1, G.low * 1.6);
+    }
     G.brace = a.own && !a.dodge && !a.panicStage && !(a.moving || G.going) && (a.brace || !isCrew(a.role) || a.taken > 0);
 
     // Head / torso look-at
     const own = act === A_POSE;
+    if (camera) {
+      // Exact critical damping keeps velocity on a mid-lift reversal.
+      const lens = a.camera.lens;
+      const raised = act === A_PHOTO || act === A_PHOTO_KNEEL ? 1 : 0;
+      const w = (raised ? 8.0 : 6.3) * (1 + .09 * (s - .5));
+      const d = lens.lift - raised, q = (lens.speed + w * d) * dt, e = Math.exp(-w * dt);
+      lens.lift = raised + (d + q) * e;
+      lens.speed = (lens.speed - w * q) * e;
+      // The detailed faces put the eyes 66-69 mm above the lips.
+      // Follow the fitted head across a change of detail without a pop.
+      const near = a.skinBody >= 0, fit = 1 - Math.exp(-21 * dt);
+      lens.eye = mix(lens.eye, near ? a.lipY + (a.skinBody === 4 ? .069 : .066) : .2, fit);
+      lens.depth = mix(lens.depth, near ? Math.max(.13, a.lipZ + .028) : .133, fit);
+      const breath = (.012 - .009 * lens.lift) * Math.sin(a.breath);
+      tg[SB] += .045 * lens.lift;
+      osc[SB] -= breath; osc[HP] += breath;
+    }
     const crew = isCrew(a.role);
     const assigned = crew && a.cast && a.lookMode === L_POINT && !a.dodge && !a.panicStage;
     const gaze = a.gazeT > 0 && !(a.gazeWait > 0) && !a.panicStage && !a.dodge && !assigned && !a.sale?.ready;
@@ -8580,7 +8691,7 @@ export class CrowdLife {
       const dy = this._v3.y - (seen ? fr[F_HEAD + 10] + (crew ? 0.15 : 0.10) * a.scale : a.y + (crew ? 1.59 : 1.55) * a.scale);
       let rel = wrapPi(Math.atan2(dx, dz) - a.yaw);
       if (Math.abs(rel) > 2.2 && rel * a.pose[HY] < 0) rel = Math.sign(a.pose[HY]) * Math.abs(rel); // behind them: over the shoulder they look over already
-      const sy = own ? 0 : clamp(rel * 0.35, -0.6, 0.6); // hands at work stay at work: only the head turns
+      const sy = own ? 0 : camera ? clamp(rel * .72, -.79, .79) : clamp(rel * 0.35, -0.6, 0.6); // hands at work stay at work: only the head turns
       tg[SY] += sy;
       // A hand on the radio or an arm extended towards the car can
       // already have rotated the chest. Do not turn twice at the neck.
@@ -8588,7 +8699,11 @@ export class CrowdLife {
       // Account for the pitch of the back, leaving the last few degrees
       // to the eyes. The director schedules a responder's glances already.
       const range = Math.sqrt(dx * dx + dz * dz);
-      if (a.tracking) {
+      if (camera) {
+        // Pan from the waist. Both hands still have to reach the viewfinder.
+        tg[HY] = clamp(rel - sy, -.46, .46);
+        tg[HP] = clamp(-Math.atan2(dy - .1 * a.scale, range) - tg[SB] * Math.cos(tg[HY]), -.55, .65);
+      } else if (a.tracking) {
         const pitch = -Math.atan2(dy, range + 0.08);
         tg[HP] = clamp(0.90 * pitch - tg[SB] * Math.cos(tg[HY]) + 0.08 * tg[HP], -0.68, 0.70);
       } else {
@@ -8602,6 +8717,13 @@ export class CrowdLife {
     } else if (!own && act !== A_LIE) {
       osc[HY] += 0.18 * Math.sin(t * 0.23 + s * 11) + 0.08 * Math.sin(t * 0.61 + s * 3);
       osc[HP] += 0.05 * Math.sin(t * 0.47 + s * 5);
+    }
+
+    if (camera) {
+      // Scanning resumes as the lens comes down. An oscillator added
+      // after easing would turn the camera the instant the pass ends.
+      tg[HY] += osc[HY]; tg[HP] += osc[HP];
+      osc[HY] = osc[HP] = 0;
     }
 
     // Mexican wave crest passing a hero in the main stand
@@ -9181,6 +9303,7 @@ export class CrowdLife {
           meetPalms(a, this._A(scene, scene.a[0] === a.i ? 1 : 0), scene.t, scene.f[5]);
       }
     }
+    if (a.camera) frameCamera(a, this._palm.array);
     if (a.releasePalm && a.releasePalm[0] > a.time && !(a.cupWrist[4] & 2) &&
         !a.taken && !a.own && !a.cast) withdrawPalm(a);
     // arms (L = +X side, R = -X side)
@@ -9190,7 +9313,9 @@ export class CrowdLife {
         // A bend in the plane of a cup uses a different axis from a wave.
         const palm = (a.mi * 2 + side) * 4;
         this._palm.array[palm] = -sg * a.cupWrist[2 * side];
-        this._palm.array[palm + 1] = (a.cupWrist[4] & (1 << side) ? 0 : 4) + a.cupWrist[2 * side + 1];
+        // The simple hand mirrors its bend and has a thinner shutter pad.
+        const bend = a.camera && side ? -a.cupWrist[3] - .12 : a.cupWrist[2 * side + 1];
+        this._palm.array[palm + 1] = (a.cupWrist[4] & (1 << side) ? 0 : 4) + bend;
       }
       if (side && a.role === R_SECURITY && a.vig >= 0 && !a.taken && !a.dodge && !a.panicStage) {
         const v = this._vigs[a.vig];
@@ -9424,6 +9549,7 @@ export class CrowdLife {
       case P_EXT: upright = true; oy = -0.02; break;
       case P_CAP: oy = 0.206; oz = -0.004; break;
       case P_CAMERA:
+        if (a.camera === p) { fWrite(p.lens.frame, 0, arr, o); return; }
         if (p.attach === AT_HEAD) { oy = 0.19; oz = 0.155; }
         else { oy = 0.3; oz = 0.2; rotSrc = F_ROOT; }
         break;
