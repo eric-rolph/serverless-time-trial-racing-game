@@ -265,6 +265,11 @@ class Actor {
     this._sides();
     this.st.side = this.side;
     this.spot = null;
+    this.crossing = false;
+    this.yielding = -1;
+    this.passing = 0;
+    this.loosening = this.tucking = false;
+    this.stance = 0;
     this.asked = this.crawling = this.way = false;
     this.asks = this.waitsFor = null;
     this.lastHabit = -1;
@@ -559,9 +564,12 @@ class Actor {
         m.walk(dt, this.o.out2[0], this.o.out2[1], this.face ?? m.yaw);
       } else if ((v[0] || v[1]) && !this._traffic(v)) {
         sp.steer(BODY_ID + this.slot, v[0], v[1], dt, this.o.out2);
+        if (this.crossing && !m.limp) this.brakeForFeet(this.o.out2);
         m.walk(dt, this.o.out2[0], this.o.out2[1], this.face ?? Math.atan2(v[0], v[1]));
       } else m.walk(dt, 0, 0, this.face ?? m.yaw);
     }
+    if (this.crossing && m.hipsAuto && !m.limp) this.giveRoom(dt);
+    if (this.loosening) this.drawBack();
     m.update(dt);
     this._touch();
     const st = this.st, b = m.body;
@@ -582,6 +590,94 @@ class Actor {
       sp.body?.(id, c[0], c[2], 0.4, "lie", Math.atan2(c[0] - st.x, c[2] - st.z));
       sp.rank?.(id, 9);
     }
+  }
+  // Roll the shoulder away and turn past them. Allow a little
+  // longer to unwind after passing than to get out of the way.
+  turnShoulders(side) {
+    this.passing = side;
+    this.m.side.to(-side * 0.22, side ? 0.28 : 0.42);
+    this.m.twist.to(-side * 0.37, side ? 0.31 : 0.46);
+  }
+  // A passer may come close enough for an outstretched hand to
+  // brush his sleeve. Both hands follow the chest during this task.
+  drawBack() {
+    const m = this.m, other = this.o.close(this, this.tucking ? 1.45 : 1.23);
+    const near = !!(other && other.st.clearOfCar && other.m.speed > 0.25 &&
+      Math.cos(m.yaw) * (other.m.z - m.z) + Math.sin(m.yaw) * (other.m.x - m.x) > 0.18);
+    if (near !== this.tucking) {
+      this.tucking = near;
+      m.lean.to(near ? -0.21 : this.stance, near ? 0.31 : 0.54);
+    }
+  }
+  // The route allows for two stationary bodies. A walking driver
+  // also needs the distance to shed his speed before the last step.
+  brakeForFeet(v) {
+    const m = this.m, speed = Math.hypot(v[0], v[1]);
+    if (speed < 0.02) return;
+    const hx = v[0] / speed, hz = v[1] / speed;
+    // In addition to the two body radii leave a boot's width.
+    const room = 0.68, deceleration = 2.5;
+    const sx = Math.sin(m.yaw), sz = Math.cos(m.yaw);
+    let cap = speed;
+    for (const b of this.o.people()) {
+      if (!b?.on || !b.still || b.id === BODY_ID + this.slot) continue;
+      const dx = b.x - m.x, dz = b.z - m.z;
+      const ahead = dx * hx + dz * hz, side = Math.abs(dx * hz - dz * hx);
+      if (ahead <= 0 || ahead > 1.4 || side > 0.30) continue;
+      // A broad working pose already has a larger exclusion area.
+      // Leave the route planner free to move sideways past it.
+      if (b.f > 0.35 || b.w > 0.35) continue;
+      // Brake for a closing stride, then stay back while the same
+      // person is in front. Starting from rest needs no extra margin.
+      if (m.speed < 0.95 && this.yielding !== b.id) continue;
+      if (dx * sx + dz * sz < 0.75 * ahead) continue;
+      const left = Math.max(0, ahead - Math.sqrt(room * room - side * side));
+      // Limit the final fraction of a step as well as the braking distance.
+      const limit = Math.min(Math.sqrt(2 * deceleration * left), 3.2 * left);
+      if (limit < cap) {
+        cap = limit;
+        this.yielding = b.id;
+      }
+    }
+    if (cap < speed) {
+      v[0] = hx * cap;
+      v[1] = hz * cap;
+    }
+  }
+  giveRoom(dt) {
+    const m = this.m, hx = Math.sin(m.yaw), hz = Math.cos(m.yaw);
+    let pass = 0, nearest = 1.3, stop = null, space = 0.85;
+    let waiting = false;
+    for (const b of this.o.people()) {
+      if (!b?.on || !b.still || b.id === BODY_ID + this.slot) continue;
+      const dx = b.x - m.x, dz = b.z - m.z, d = Math.hypot(dx, dz);
+      const x = dx * hz - dz * hx, z = dx * hx + dz * hz;
+      if (b.id === this.yielding && z > 0 && d < 1.5 && Math.abs(x) < 0.5) waiting = true;
+      if (d > 1.3) continue;
+      if (d < nearest && m.speed > 0.7 && z > -0.3 && Math.abs(x) > 0.30 && Math.abs(x) < 0.82) {
+        pass = Math.sign(x);
+        nearest = d;
+      }
+      if (z > 0 && d < space && m.speed < 1) {
+        stop = b;
+        space = d;
+      }
+    }
+    if (!waiting) this.yielding = -1;
+    if (stop) {
+      // The planted sole stays put. Only draw back the next landing,
+      // easing the change out before the heel meets the ground.
+      for (const g of m.gait) {
+        if (g.u <= 0 || g.u >= 0.88) continue;
+        const ahead = (g.tx - m.x) * hx + (g.tz - m.z) * hz;
+        const over = Math.min(ahead, 0.49 - Math.hypot(g.tx - stop.x, g.tz - stop.z));
+        if (over <= 0) continue;
+        const pull = Math.min(1.12 * dt, over * (1 - Math.exp(-dt * 32))) * Math.min(1, (0.88 - g.u) / 0.12);
+        g.tx -= pull * hx;
+        g.tz -= pull * hz;
+      }
+    }
+    if (pass !== this.passing) this.turnShoulders(pass);
   }
   /** What the body rests on: it must never be the car and the ground at once. */
   _touch() {
@@ -1770,6 +1866,8 @@ class Actor {
     const m = this.m;
     if (!this.free(0) || !this.free(1)) return;
     this.mark("gloves off");
+    this.loosening = true;
+    this.stance = m.lean.b;
     m.lookAt(AT.CHEST, 0, 0.0, 0.5, 4);
     for (const i of [1, 0]) {
       const s = i ? -1 : 1, j = 1 - i, pinch = (x, y, z, d, grip = "tips") => m.hand(j, AT.CHEST, [-s * x, y, z], [s * 0.85, -0.10, 0.25], [0, -1, -0.2], d, { grip });
@@ -1786,6 +1884,11 @@ class Actor {
       m.pullGlove(i);
       pinch(0.300, 0.075, 0.420, 0.40, "hold");
       yield 0.40;
+    }
+    this.loosening = false;
+    if (this.tucking) {
+      m.lean.to(this.stance, 0.48);
+      this.tucking = false;
     }
     this.arms();
     yield 0.35;
@@ -2136,7 +2239,14 @@ class Actor {
         }
         if (!S) break;
         this.wall = null;
-        if (!(yield* this.walkTo(S.x, S.z, 1.6, 0.2))) yield 1;
+        // Anticipate contact in open traffic, away from the deliberate
+        // close reaches at a door, a wall or a helper.
+        this.crossing = true;
+        const reached = yield* this.walkTo(S.x, S.z, 1.6, 0.2);
+        this.crossing = false;
+        this.yielding = -1;
+        if (this.passing) this.turnShoulders(0);
+        if (!reached) yield 1;
       }
     }
     st.safe = this.safeHere();
