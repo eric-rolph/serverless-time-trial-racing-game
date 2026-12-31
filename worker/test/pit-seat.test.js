@@ -51,9 +51,9 @@ const planes = Array.from({ length: 12 }, (_, j) => {
 });
 const kit = unfold(Uint8Array.from(gunzipSync(readFileSync(new URL("../public/models/pit.bin", import.meta.url)))).buffer);
 const contacts = crewContacts(kit);
-function seatGap(figures, crew, i) {
+function seatGap(figures, crew, i, lod) {
   const { index, position, skin, weight } = kit;
-  const { start, count } = kit.parts[3 * crew.kinds[i]];
+  const { start, count } = kit.parts[3 * crew.kinds[i] + lod];
   const base = crew.rows[i] * figures.boneTex.image.width * 4, d = figures.data;
   const [sx, sz] = crew.room.ways[i].n[0];
   const points = new Map();
@@ -69,7 +69,10 @@ function seatGap(figures, crew, i) {
     return p;
   }
 
-  let lowest = Infinity;
+  const { yaw } = crew.room.ways[i], f = crew.people[i].f;
+  const ahead = Math.sin(yaw), along = Math.cos(yaw);
+  const hip = (f[9] - crew.side * sx) * ahead + (f[11] - sz) * along;
+  let lowest = Infinity, centre = Infinity, rear = Infinity;
   for (let j = start; j < start + count; j += 3) {
     const a = vertex(index[j]), b = vertex(index[j + 1]), c = vertex(index[j + 2]);
     if (Math.min(a[1], b[1], c[1]) > 0.08) continue;
@@ -87,9 +90,17 @@ function seatGap(figures, crew, i) {
       poly = out;
       if (!poly.length) break;
     }
-    for (const p of poly) lowest = Math.min(lowest, p[1]);
+    for (const p of poly) {
+      lowest = Math.min(lowest, p[1]);
+      // A thigh touching the front lip is insufficient. Look for support
+      // in the central 105 mm and aft of the vertical through the hips.
+      if (Math.hypot(p[0], p[2]) < 0.105) {
+        centre = Math.min(centre, p[1]);
+        if (p[0] * ahead + p[2] * along < hip - 0.025) rear = Math.min(rear, p[1]);
+      }
+    }
   }
-  return lowest;
+  return { lowest, centre, rear };
 }
 
 for (const side of [1, -1]) for (const seed of [0, 1, 2, 3, 4]) for (const hz of seed === 1 ? [30, 60, 120] : [30]) {
@@ -107,15 +118,20 @@ for (const side of [1, -1]) for (const seed of [0, 1, 2, 3, 4]) for (const hz of
         car.hurry = !car.home;
         crew.update(1 / hz, car);
         // The first step at an immediate call can still bear weight on the seat.
-        const rising = j === hz / 2;
+        const rising = j >= hz / 2 && j <= hz / 2 + 2;
         if (j && !rising && j !== 26 * hz) continue;
         crew.draw(figures);
-        for (const i of [0, 3, 6, 9]) {
-          const gap = seatGap(figures, crew, i);
-          expect(gap).toBeGreaterThanOrEqual(0);
+        for (const i of [0, 3, 6, 9]) for (const lod of [0, 1, 2]) {
+          const { lowest, centre, rear } = seatGap(figures, crew, i, lod);
+          expect(lowest).toBeGreaterThanOrEqual(0);
           if (rising) continue;
           expect(crew.room.ways[i].sit).toBe(1);
-          expect(gap).toBeLessThan(0.005);
+          // At the coarsest level 8 mm projects to less than 0.4 px.
+          expect(lowest).toBeLessThan(lod === 2 ? 0.008 : 0.005);
+          if (lod === 0) {
+            expect(centre).toBeLessThan(0.006);
+            expect(rear).toBeLessThan(0.01);
+          }
         }
       }
     } finally { figures.dispose(); }

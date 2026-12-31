@@ -126,7 +126,14 @@ export class PitRoom {
         // have different thigh profiles. A lower floor tilts the thigh
         // farther down across the front edge, especially at the first stool.
         const floor = this.floor(p[0]) - this.base;
-        b.seatHeight = (w.thick ? 0.705 : 0.686) - floor + 0.30 * (0.065 - floor) + (w.thick && floor < 0.04 ? 0.008 : 0);
+        const lift = floor < 0.04 ? (w.thick ? 0.0105 : 0.0015) : 0;
+        b.seatHeight = (w.thick ? 0.717 : 0.701) - floor + 0.20 * (0.065 - floor) + lift;
+        const drop = Math.max(0, 0.065 - floor);
+        // At full rest support the folded suit under and just behind the pelvis.
+        // The pelvis and boots still travel towards the same standing marks.
+        b.seatBend = (w.thick ? 1.06 : 0.71) + 3.6 * drop;
+        b.seatDepth = 0.078 + 0.4 * drop + (w.thick && floor < 0.04 ? 0.012 : 0);
+        b.seatBack = w.thick ? 0.065 : 0.035;
         b.hipTo[0] += Math.sin(face) * 0.31 * stand; b.hipTo[2] += Math.cos(face) * 0.31 * stand;
         b.hipTo[1] = b.seatHeight + (0.855 - b.seatHeight) * stand;
         b.leanTo = (0.15 + 0.11 * seat.lean) * (1 - stand) + 0.12 * stand + 0.43 * Math.sin(Math.PI * stand);

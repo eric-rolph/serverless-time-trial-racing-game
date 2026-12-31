@@ -67,6 +67,7 @@ export class Body {
     this.feet = [0, 1].map(() => ({ x: 0, z: 0, yaw: 0, heel: 0, y: 0, tx: 0, tz: 0, tyaw: 0, theel: 0, fx: 0, fz: 0, vx: 0, vz: 0, fyaw: 0, t: 1, walking: false, width: 0, dur: 0.3, high: 0.08 }));
     this.hands = [0, 1].map(() => ({ key: "", t: 1, dur: 0.2, now: new Float64Array(9), from: new Float64Array(9), to: new Float64Array(9), roll: 0, curl: new Float64Array(3), curlFrom: new Float64Array(3), curlTo: GRIP.LOOSE, miss: 0, free: true }));
     this.look = new Float64Array([0, 1.4, 4]); this.hy = 0; this.hp = 0;
+    this.seatBack = 0; this.seatDepth = 0; this.seatBend = 0;
     this.kneeOut = 0; this.stepWidth = 0; this.seatHeight = 0; this.lastSeat = 0; this.floor = 0; this.stride = 0.75; this.slid = 0; this.fresh = true; this.swing = 0;
   }
 
@@ -74,7 +75,7 @@ export class Body {
   place(x, z, yaw, stance) {
     const c = Math.cos(yaw), s = Math.sin(yaw);
     this.hipTo[0] = x + c * (stance.sx || 0) + s * stance.back; this.hipTo[1] = stance.hip; this.hipTo[2] = z - s * (stance.sx || 0) + c * stance.back;
-    this.lastSeat = this.seatHeight; this.stepWidth = 0; this.seatHeight = 0;
+    this.stepWidth = 0; this.seatHeight = 0;
     this.yawTo = yaw + (stance.turn || 0); this.leanTo = stance.lean; this.sideTo = stance.tilt || 0; this.twistTo = stance.twist || 0;
     for (let k = 0; k < 2; k++) {
       const p = k ? stance.right : stance.left, f = this.feet[k];
@@ -341,9 +342,10 @@ export class Body {
         this._trunk(this.hip[0] + give[0], this.hip[1] + give[1], this.hip[2] + give[2], this.lean + give[3], this.twist + give[4], side, breath, sway);
       }
     }
-    // Carry support through the first step. On a call without warning,
-    // the hands can still pull the hips down on that first walking tick.
-    const cushion = this.seatHeight || this.lastSeat;
+    // An immediate call can still pull the hips down for several ticks
+    // after the first step begins. Carry support until the hips rise.
+    if (this.fresh || this.seatHeight) this.lastSeat = this.seatHeight;
+    const cushion = this.lastSeat;
     if (cushion && this.hip[1] + give[1] < cushion) {
       give[1] = cushion - this.hip[1];
       this._trunk(this.hip[0] + give[0], cushion, this.hip[2] + give[2], this.lean + give[3], this.twist + give[4], side, breath, sway);
@@ -469,6 +471,10 @@ export class Body {
   }
 
   _legs(step) {
+    // Keep the fold on the first walking tick of an immediate call. Release
+    // it as the hips rise, and clear it before the next kneel.
+    const seated = this.lastSeat ? smooth((this.lastSeat + 0.12 - this.at[1]) / 0.12) : 0;
+    if (!seated) this.lastSeat = 0;
     const f = this.f, trigger = this.hands[1];
     // Let the pads pass each other when walking. At pickup a close
     // stance needs a little more room until the rear foot tucks under.
@@ -522,6 +528,14 @@ export class Body {
       f[u] = hx; f[u + 1] = hy; f[u + 2] = hz; f[u + 3] = -cx; f[u + 4] = -cyy; f[u + 5] = -cz; f[u + 6] = zx; f[u + 7] = zy; f[u + 8] = zz; f[u + 9] = jx; f[u + 10] = jy; f[u + 11] = jz;
       f[m] = hx; f[m + 1] = hy; f[m + 2] = hz; f[m + 3] = -bx; f[m + 4] = -by; f[m + 5] = -bz; f[m + 6] = hy * -bz - hz * -by; f[m + 7] = hz * -bx - hx * -bz; f[m + 8] = hx * -by - hy * -bx; f[m + 9] = kx; f[m + 10] = ky; f[m + 11] = kz;
       copy(f, w, u); rz(f, w, -g * LEG_OUT); f[w + 9] = jx; f[w + 10] = jy; f[w + 11] = jz; between(f, b, 0, w);
+      // Preserve the rounded contact patch that linear skinning loses when
+      // seated. Change only the fabric guide between pelvis and thigh.
+      if (seated) {
+        rx(f, b, -this.seatBend * seated);
+        f[b + 10] -= this.seatDepth * seated;
+        f[b + 9] -= Math.sin(this.yaw) * this.seatBack * seated;
+        f[b + 11] -= Math.cos(this.yaw) * this.seatBack * seated;
+      }
       between(f, b + 24, u, m);
       const c = Math.cos(t.yaw), e = Math.sin(t.yaw);
       f[w] = c; f[w + 1] = 0; f[w + 2] = -e; f[w + 3] = 0; f[w + 4] = 1; f[w + 5] = 0; f[w + 6] = e; f[w + 7] = 0; f[w + 8] = c; f[w + 9] = kx + bx * SHIN; f[w + 10] = ky + by * SHIN; f[w + 11] = kz + bz * SHIN;
