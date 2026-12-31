@@ -11,7 +11,8 @@
 import * as THREE from "../vendor/three.module.js";
 import { FOR_EXTRAS, get } from "./loader.js";
 
-export const FOLD_FILE = "textures/suit_folds.webp";
+// Written out with its slash in front: build.mjs moves every such address into the folder of this release
+export const FOLD_FILE = "/textures/suit_folds.webp";
 const W = 256, H = 512, TILES = 8;
 const LOW = -0.003, HIGH = 0.009, SLOPE = 1.2, Y_SPAN = 0.6, CB_SPAN = 0.22, CR_SPAN = 0.28;
 /** Elbow angles of the two sleeve poses, rad: the ends of what the arms in the car bend. */
@@ -35,7 +36,7 @@ export function loadSuitFolds() {
   if (typeof createImageBitmap !== "function" || typeof OffscreenCanvas !== "function") return (asked = Promise.resolve(false));
   return (asked = (async () => {
     try {
-      const answer = await get("/" + FOLD_FILE, FOR_EXTRAS);
+      const answer = await get(FOLD_FILE, FOR_EXTRAS);
       if (!answer.ok) return false;
       const image = await createImageBitmap(await answer.blob(), { premultiplyAlpha: "none", colorSpaceConversion: "none" });
       if (image.width !== W || image.height !== H * TILES) return false;

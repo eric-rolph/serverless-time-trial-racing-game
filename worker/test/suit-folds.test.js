@@ -39,12 +39,13 @@ describe("the simulated folds of the driver's overalls", () => {
   });
 
   it("is one small file that the loading bar counts", () => {
-    expect(FILES).toContain(FOLD_FILE);
-    const size = statSync(new URL(FOLD_FILE, PUBLIC)).size;
+    const file = FOLD_FILE.slice(1);
+    expect(FILES).toContain(file);
+    const size = statSync(new URL(file, PUBLIC)).size;
     expect(size).toBeGreaterThan(4000);
     expect(size).toBeLessThan(110_000);
     // A RIFF container holding a WebP picture
-    const head = readFileSync(new URL(FOLD_FILE, PUBLIC)).subarray(0, 12).toString("latin1");
+    const head = readFileSync(new URL(file, PUBLIC)).subarray(0, 12).toString("latin1");
     expect(head.slice(0, 4) + head.slice(8)).toBe("RIFFWEBP");
   });
 
