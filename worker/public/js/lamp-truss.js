@@ -215,6 +215,7 @@ export const mastLights = (sites, height) => sites.map(({ p, toTrack: t }) => la
 /** A bar from a to b with four sides and no ends. */
 function bar(ax, ay, az, bx, by, bz, t) {
   const g = new THREE.BoxGeometry(t, t, 1), d = new THREE.Vector3(bx - ax, by - ay, bz - az), l = d.length();
+  g.setIndex(Array.from(g.index.array.slice(0, 24))); // the last two of its six sides are the ends
   g.scale(1, 1, l);
   g.applyQuaternion(new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0, 0, 1), d.normalize()));
   return g.translate((ax + bx) / 2, (ay + by) / 2, (az + bz) / 2);

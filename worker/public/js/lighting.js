@@ -243,14 +243,23 @@ function getFallbackCircuitLightMap() {
 }
 
 const ROW_FAR = 150; // m round the place ahead of the car
-const ROW_PIECES = 12, ROW_STEP = 4; // pieces of the truss that surfaces mirror, and lamps to a piece
+const ROW_PIECES = 12, ROW_STEP = 4, ROW_BEND = 1.6; // pieces of the truss that surfaces mirror, and lamps to a piece
 
-/** The row as straight pieces of ROW_STEP lamps, fewer at the end of a run: { a, b (the lamps at both ends), n (steps from one to the other), last (the run ends with b), x, z (its middle) }. */
+/** The row as straight pieces of ROW_STEP lamps, fewer at the end of a run and in a tight bend: { a, b (the lamps at both ends), n (steps from one to the other), last (the run ends with b), x, z (its middle) }. */
 export function rowPieces(lamps, ends) {
   const out = [];
   for (let i = 0; i + 1 < lamps.length;) {
     let n = 0;
-    while (n < ROW_STEP && i + n + 1 < lamps.length && !ends[i + n]) n++;
+    while (n < ROW_STEP && i + n + 1 < lamps.length && !ends[i + n]) {
+      if (n > 1) {
+        // a piece whose lamps hang more than ROW_BEND beside the straight line between its ends is none
+        const a = lamps[i].pos, b = lamps[i + n + 1].pos, l = Math.hypot(b.x - a.x, b.z - a.z) || 1;
+        let off = 0;
+        for (let k = 1; k <= n; k++) { const p = lamps[i + k].pos; off = Math.max(off, Math.abs((b.x - a.x) * (p.z - a.z) - (b.z - a.z) * (p.x - a.x)) / l); }
+        if (off > ROW_BEND) break;
+      }
+      n++;
+    }
     if (n) out.push({ a: lamps[i], b: lamps[i + n], n, last: i + n + 1 >= lamps.length || Boolean(ends[i + n]), x: (lamps[i].pos.x + lamps[i + n].pos.x) / 2, z: (lamps[i].pos.z + lamps[i + n].pos.z) / 2, d: 0 });
     i += Math.max(n, 1);
   }
