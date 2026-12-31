@@ -38,6 +38,7 @@ SRF1_MAGIC = 0x31465253
 TRX1_MAGIC = 0x31585254
 TYR1_MAGIC = 0x31525954
 FEATURE_CONTROLS, FEATURE_SURFACE, FEATURE_CAR2, FEATURE_TYRE2 = 1, 2, 4, 8
+FEATURE_TYRELIFE = 64     # wear by zone, graining, blistering (package 7); needs the tyre
 # The circuit's tyres (docs/DRIVING-NEXT.md section 8, package 3b): three of the five dry compounds C1 (hardest) to C5,
 # and the minimum starting pressures in hundredths of a bar at 70 degrees. The reference is Barcelona 2026.
 TYRE_REFERENCE = dict(hard=2, medium=3, soft=4, min_front=172, min_rear=165)
@@ -515,8 +516,12 @@ def request(features=("surface", "controls", "car2", "tyre2")):
 
 
 def feature_bits(names):
-    bits = {"surface": FEATURE_SURFACE, "controls": FEATURE_CONTROLS, "car2": FEATURE_CAR2, "tyre2": FEATURE_TYRE2}
-    return sum(bits[x] for x in set(names))
+    bits = {"surface": FEATURE_SURFACE, "controls": FEATURE_CONTROLS, "car2": FEATURE_CAR2, "tyre2": FEATURE_TYRE2,
+            "life": FEATURE_TYRE2 | FEATURE_TYRELIFE}
+    out = 0
+    for x in set(names):
+        out |= bits[x]
+    return out
 
 
 # ----------------------------------------------------------------------------------------------------------------------
@@ -596,6 +601,7 @@ def main():
     u = sub.add_parser("upgrade"); u.add_argument("src", type=pathlib.Path); u.add_argument("out", type=pathlib.Path)
     u.add_argument("--controls", action="store_true"); u.add_argument("--car2", action="store_true")
     u.add_argument("--tyre2", action="store_true", help="the tyre of version 3; the file then names its compounds and pressures")
+    u.add_argument("--life", action="store_true", help="the life of that tyre: wear, graining, blistering (sets --tyre2 too)")
     s = sub.add_parser("show"); s.add_argument("src", type=pathlib.Path)
     f = sub.add_parser("folds"); f.add_argument("src", type=pathlib.Path); f.add_argument("--depth", type=float, default=30.0)
     x = sub.add_parser("fixture"); x.add_argument("names", nargs="+")
@@ -611,7 +617,7 @@ def main():
     blob = a.src.read_bytes()
     if a.cmd == "upgrade":
         out = upgrade(blob, FEATURE_SURFACE | (FEATURE_CONTROLS if a.controls else 0) | (FEATURE_CAR2 if a.car2 else 0) |
-                      (FEATURE_TYRE2 if a.tyre2 else 0))
+                      (FEATURE_TYRE2 if a.tyre2 or a.life else 0) | (FEATURE_TYRELIFE if a.life else 0))
         a.out.parent.mkdir(parents=True, exist_ok=True)
         a.out.write_bytes(out)
         print(f"{a.src} ({len(blob)} bytes) -> {a.out} ({len(out)} bytes, version 3, track_hash={_fnv(out):016x})")

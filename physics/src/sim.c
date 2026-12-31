@@ -326,6 +326,11 @@ static void sBuildWorld( void )
 	b3Vec3 spawn_pos = b3MulAdd( spawn->pos, 0.9f, spawn->up );
 	vehicle_create( g_sim.world, &g_sim.vehicle, spawn_pos, t->spawn_yaw );
 	g_sim.vehicle.features = t->features;
+	if ( ( t->features & SIM_FEATURE_TYRELIFE ) != 0u )
+	{
+		// Real tyre life, until the session says otherwise: what ranked laps use.
+		g_sim.vehicle.wear_rate = 1.0f;
+	}
 	if ( t->have_tyres )
 	{
 		tyre2_circuit( &g_sim.vehicle, t->tyre_trio, t->tyre_min[0], t->tyre_min[1] );
@@ -488,6 +493,10 @@ int32_t sim_load_track( sim_ptr_t ptr, uint32_t len )
 				have_tyres = 1;
 			}
 			off += 8 + (size_t)chunk_len;
+		}
+		if ( ( features & SIM_FEATURE_TYRELIFE ) != 0u && ( features & SIM_FEATURE_TYRE2 ) == 0u )
+		{
+			return SIM_ERR_BAD_FEATURES; // the life of a tyre that is not there
 		}
 		if ( have_tyres && ( features & SIM_FEATURE_TYRE2 ) == 0u )
 		{
@@ -1072,6 +1081,13 @@ float sim_tire_set_pressure( uint32_t wheel )
 			   : 0.0f;
 }
 
+float sim_tire_life( uint32_t wheel, uint32_t which )
+{
+	return g_sim.track_valid && g_sim.world_valid && wheel < SIM_WHEEL_COUNT
+			   ? tyre2_life_out( &g_sim.vehicle, (int)wheel, which )
+			   : 0.0f;
+}
+
 int32_t sim_tire_leak( uint32_t wheel, float rate )
 {
 	return g_sim.track_valid && g_sim.world_valid && wheel < SIM_WHEEL_COUNT ? tyre2_leak( &g_sim.vehicle, (int)wheel, rate ) : 0;
@@ -1503,7 +1519,8 @@ void sim_set_wear( float rate )
 {
 	if ( g_sim.world_valid )
 	{
-		g_sim.vehicle.wear_rate = rate > 0.0f ? b3MinFloat( 20.0f, rate ) : 0.0f;
+		g_sim.vehicle.wear_rate = tyre2_life_on( &g_sim.vehicle ) ? tyre2_life_factor( &g_sim.vehicle, rate )
+																   : rate > 0.0f ? b3MinFloat( 20.0f, rate ) : 0.0f;
 	}
 }
 

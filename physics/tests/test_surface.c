@@ -528,6 +528,34 @@ static void test_contact( void )
 	v2 = road_dry_grip( &q ) * road_wet_grip( &q, 27.8f, 1.0f );
 	printf( "   wet paint at 100 km/h: the map %.4f, version 2 %.4f\n", c.mu, v2 );
 	CHECK( fabsf( c.mu / v2 - 1.0f ) < 0.06f, "wet paint: within 6 % of version 2" );
+	// Package 7: wear follows the texture. The same sliding takes less rubber
+	// off paint (texture 0.198: 0.81) than off bedded-in asphalt (1), and
+	// ground without a texture wears as asphalt does.
+	{
+		SurfaceContact plain;
+		surface_plain( &plain );
+		printf( "   abrasion: paint %.3f, plain asphalt %.3f\n", c.abrasion, plain.abrasion );
+		CHECK( plain.abrasion == 1.0f && c.abrasion > 0.80f && c.abrasion < 0.86f, "abrasion by texture: 0.81 on paint (here with an edge of the tread on asphalt), 1 on plain asphalt" );
+		float coarse = 1.0f + 3.6f * ( kRow[SURFACE_MAT_ASPHALT_COARSE].texture - 0.25f );
+		CHECK( fabsf( coarse - 1.072f ) < 0.001f, "old, open asphalt wears 7 % more" );
+		// Loose ground gives way under a sliding tyre: a fifth [E]. Firm
+		// ground without a texture figure wears as asphalt does [C].
+		int loose = 0, firm = 0;
+		for ( int m = 0; m < SURFACE_MATERIAL_COUNT; ++m )
+		{
+			float a = surface_material_abrasion( (uint32_t)m );
+			if ( m == SURFACE_MAT_GRASS || m == SURFACE_MAT_GRAVEL || m == SURFACE_MAT_SAND || m == SURFACE_MAT_DIRT )
+			{
+				loose += a == 0.2f;
+			}
+			else if ( !( kRow[m].texture > 0.0f ) )
+			{
+				firm += a == 1.0f;
+			}
+		}
+		CHECK( loose == 4, "grass, gravel, sand and dirt wear a fifth of what asphalt does" );
+		CHECK( firm == 4, "turf, grass grid, cobbles and metal wear as asphalt does" );
+	}
 	q.lateral = 5.5f;
 	surface_contact( &road, &q, 0, 27.8f, 1.0f, &c );
 	CHECK( fabsf( c.mu - 0.55f * 0.62f ) < 1e-4f, "wet grass: 0.55 times 0.62, as today" );
