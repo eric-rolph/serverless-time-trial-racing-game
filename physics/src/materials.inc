@@ -55,6 +55,13 @@
 // set by that braked figure (0.48; it was 0.60 [E]). Sand slows a rolling
 // car less than gravel. `drive`, and the grip of sand, have no source.
 //
+// Grass (question 20). Until the first release of version 3 it kept the
+// kernel's old 0.55, 9.5 % and 12 N per m/s and wheel, none of which had a
+// source, and a car stopped sooner on the lawn than in the gravel trap beside
+// it. Now a locked tyre holds clearly less than in gravel and rolling drags
+// with the load only [C: the order gravel, sand, grass is a trap's purpose;
+// 0.45 and 0.05 are estimates E].
+//
 // paint-road is plain road paint with glass beads, as on a street circuit,
 // a crossing or an old line: wet it holds 0.53 of the wet asphalt beside it
 // [S: University of Minnesota for MnDOT, report 2025-30, tables 6.2 and
@@ -82,7 +89,7 @@ MAT( RUNOFF,           "run-off",           0.202f, 1,  0.940f, 0.95f, 0.0135f, 
 	 "run-off", 0, "pavedRunoff", 0 )
 MAT( RUNOFF_ABRASIVE,  "run-off-abrasive",  0.400f, 0,  0.950f, 1.00f, 0.0300f, 0.0f,  0.00f, 0.000f, 1.00f, 1.00f, 2.0f, MAT_HARD,
 	 "run-off", 1, "abrasiveRunoff", 0 )
-MAT( GRASS,            "grass",             0.000f, 0,  0.550f, 0.62f, 0.0950f, 12.0f, 0.00f, 0.000f, 1.00f, 0.82f, 1.0f, MAT_LOOSE,
+MAT( GRASS,            "grass",             0.000f, 0,  0.450f, 0.62f, 0.0500f, 0.0f,  0.00f, 0.000f, 1.00f, 0.82f, 1.0f, MAT_LOOSE,
 	 "grass", 0, "grass", 0 )
 MAT( GRAVEL,           "gravel",            0.000f, 0,  0.480f, 0.90f, 0.0135f, 0.0f,  0.250f, 0.000f, 0.30f, 0.80f, 1.0f, MAT_LOOSE,
 	 "gravel", 0, "gravel", 0 )
