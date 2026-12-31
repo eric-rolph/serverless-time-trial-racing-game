@@ -441,7 +441,7 @@ void nearVertex(out vec3 oPos, out vec3 oNrm) {
         float d = radius - x, span = radius * 0.31;
         float r = d >= span ? d : span / (2.0 - d / span);
         float sn = sin(angle * t), cs = cos(angle * t);
-        vec2 folded = h > 0.0 ? vec2(-side * (rig.x + radius - r * cs), -rig.y - r * sn) : rest;
+        vec2 folded = vec2(-side * (rig.x + radius - r * cs), -rig.y - min(0.0, h) - r * sn);
         // Use the longest blend that still lets the tips pass around
         // the palm instead of taking a shortcut through it.
         float closed = coarse ? 0.70 : body == ${BODY.man} ? 0.82 : 0.92;
