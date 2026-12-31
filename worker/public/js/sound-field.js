@@ -3,6 +3,10 @@
 import {cuts} from "./sound-cuts.js";
 
 const unit = x => x > 0 ? Math.min(1,x) : 0;
+function grain(index,corner) {
+  const key = Math.imul(index+17+4621*corner, 0x45d9f3b);
+  return Math.imul(key ^ key>>>16, 0x45d9f3b)/2147483648;
+}
 const files = {
   contact:"/sound-controls/contact.mp3", ground:"/sound-controls/ground.mp3",
   stands:"/sound-controls/stands.mp3", storm:"/sound-controls/storm.mp3"
@@ -174,7 +178,7 @@ export class Field {
       this.blipTail = this.blipPeak;
       this.blipPeak = 0;
     } else if (this.blipTail) {
-      this.blipTail *= Math.exp(-dt/(.055+.088*this.blipHeat));
+      this.blipTail *= Math.exp(-dt/(.052+.164*this.blipHeat));
       if (this.blipTail < .001) this.blipTail = 0;
     }
     this.tapOpen = load > .05;
@@ -282,7 +286,7 @@ export class Field {
       // load history, separate from the fast pressure release.
       if (a._prevSpeed<3) this.stationary(load,rpm/rate,dt*rate);
       else this.resetBlip();
-      const bark = this.blipPeak*(1-.78*this.blipHeat);
+      const bark = this.blipPeak*(1-.92*this.blipHeat);
       const tail = this.blipTail;
       const still = unit((3100-rpm/rate)/1540);
       // Chassis microphone. This lighter rattle has a different
@@ -291,10 +295,10 @@ export class Field {
       // pipe settles. Keep the same source and crank clock through it.
       const settling = unit(coast*3)*unit(1-a._prevSpeed/8);
       const mount = still*unit(1-a._prevSpeed/8)*(1-.33*load+.82*settling);
-      if (mount) this.loop("mount","mount",t,(1.7555+7.1*tail+1.9*bark)*idle*mount,
+      if (mount) this.loop("mount","mount",t,(1.7555+(5+18*this.blipHeat)*tail+2.6*bark)*idle*mount,
         .71*rate+.29*rpm/900,.31,a.channels.gears,.073);
       this.loop("rest","rest",t,idle*still*(5.37-3.68*unit(a._prevSpeed/12))*
-        (1-.51*load-.42*settling+3.95*bark+1.07*tail),
+        (1-.51*load-.42*settling+4.8*bark+(.67+2.9*this.blipHeat)*tail),
         rpm/760,0,a.channels.exhaust,bark>.03 ? .016 : .048);
     } else {
       this.resetBlip();
@@ -303,7 +307,7 @@ export class Field {
     // Cutting ignition does not stop the crank. The lower firing order
     // also comes through the crankcase while the pipe goes quiet.
     const carried = rotating*(a._cutting ? .36*(1-.44*this.cutFlow) : .43*gap*(1-.74*held));
-    this.loop("power","power",t,idle+carried+flow*(tv ? 1.29+1.34*away : cabin ? 1.81-.27*loaded+pumping*(.51+1.17*(1-coast)**2*(1-level)) : 1.14)*(1-.47*level)*(1-(.83-.74*held)*shift),
+    this.loop("power","power",t,idle+carried+flow*(tv ? 1.29+1.34*away : cabin ? 1.81-.27*loaded-.49*hard+pumping*(.51+1.17*(1-coast)**2*(1-level)) : 1.14)*(1-.47*level)*(1-(.83-.74*held)*shift),
       rpm/6000,0,a.channels.exhaust);
     // Structure-borne strain persists while the shafts spin. The
     // donor's pitched lines were removed before the loop was cut.
@@ -318,7 +322,7 @@ export class Field {
       // through the gears bus, independent of the exhaust duck.
       const driven = unit((a._prevSpeed-7)/22);
       const caseLevel = awake*balance*(.17+.18*this.charge+.13*push+.18*pumping+
-        driven*(.49+.06*(1-load))+.92*movement)*
+        driven*(.49+.21*(1-load))+.92*movement)*
         (1-.46*impact)*(1-.24*gap)*(a._misfireMul ?? 1);
       const side = -.12+.59*movement*(right-left)/(left+right+.02);
       this.loop("case","case",t,caseLevel,rate*(.51+.10*level+.41*unit(a._prevSpeed/60)),side,a.channels.gears,movement>.23 ? .021 : .095);
@@ -345,7 +349,7 @@ export class Field {
     else if (attack) this.locked |= bit;
     return attack && !!scuff;
   }
-  // Two road wavelengths at different phases under the two fronts.
+  // Each front wheel follows its own path across the same road.
   // Advance once per frame from speed, with no pedal or RPM input.
   texture(c,t,speed,rate) {
     if (this.roadAt !== t) {
@@ -353,8 +357,12 @@ export class Field {
       this.roadAt = t;
       if (dt>0 && dt<.2) this.distance += dt*speed*rate;
     }
-    const d = this.distance;
-    return 1 + .085*Math.sin(d*.133+c*1.3) + .079*Math.sin(d*.217-c*.82);
+    // Interpolate patches of changing aggregate down each wheel path.
+    // Adjacent contact patches agree at the seam. The wheels can cross
+    // it while torque is cut, or coast through it with the pedal shut.
+    const x = this.distance/13 + .47*c, k = Math.floor(x), u = x-k;
+    const a = grain(k,c), b = grain(k+1,c);
+    return 1 + .39*(a+(b-a)*u*u*(3-2*u));
   }
   contact(c,x,t,rate,mix,scuff) {
     const a = this.a, v = unit(x.speed/75), side = x.side;
@@ -366,7 +374,7 @@ export class Field {
       const pressure = unit(x.load/1900)*unit(x.speed/7)*(1+unit(1-rate)*2);
       // Keep a rolling floor underneath a slide or rear wheelspin.
       const asphalt = x.material === "freshAsphalt";
-      const rolling = asphalt ? (1.42+1.85*v+.31*unit(x.slip-.7)) *
+      const rolling = asphalt ? (1.42+2.65*v+.31*unit(x.slip-.7)) *
         (c<2 ? this.texture(c,t,x.speed,rate) : 1) : 1;
       this.loop(c,road[0],t,pressure * mix * road[1] * (.5+v) * rolling,
         (.48+.94*v)*rate*road[2]*(1+c*.021),side,a.channels.road);

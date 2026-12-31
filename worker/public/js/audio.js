@@ -5030,7 +5030,7 @@ export class EngineAudio {
           const tap = taps[i];
           const sideProx = (tap.pan < 0 ? proxL : proxR) * wallGainScale;
           const topProx = proxTop * wallGainScale;
-          const lvl = tap.baseLevel * (1 + (cockpit ? 1.4 : 0.35) * sideProx + 0.25 * topProx);
+          const lvl = tap.baseLevel * (1 + (cockpit ? 2.58 : 0.35) * sideProx + 0.25 * topProx);
           target(tap.gain, lvl, t, 0.04);
         }
         const slapTaps = this.wallRefl.slapTaps;
@@ -5046,7 +5046,7 @@ export class EngineAudio {
       }
     }
     if (this.wallAir && (proxL || proxR || proxTop || this.wallBranch.on)) {
-      const wSp = idle || camera === "tv" ? 0 : Math.pow(fade(speed, 16, 68), 1.65) * (cockpit ? .56 : 0.36);
+      const wSp = idle || camera === "tv" ? 0 : Math.pow(fade(speed, 16, 68), 1.65) * (cockpit ? 1.32 : 0.36);
       const wHz = clampHz((340 + speed * 11.5) * (proxTop > 0.05 ? proxTopDop : 1), 260, 1850, nyq);
       if (wSp > 0.002 && proxL + proxR + proxTop > 0.02) this.wallBranch.wake(t);
       target(this.wallAir[0].level, wSp * clamp(proxL + 0.65 * proxTop, 0, 1), t, 0.03);

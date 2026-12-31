@@ -254,7 +254,7 @@ export class EngineVoice {
             s *= 1 - open*(1-this.charge);
           }
           if (!dead) this.cutRpm = 0;
-          const split = this.even ? 0 : this.bankPressure*(1.03*open+.86*idle);
+          const split = this.even ? 0 : this.bankPressure*((.45+.51*smooth(6500,11000,rpm))*open+.86*idle);
           s *= STRONG[k]*(1+(k & 1 ? split : -split)); this.tap = Math.max(this.tap, luck * luck * 1.4 + 0.15);
           this.hit[k] += s * Math.pow(this.kd[k], late); this.hitFast[k] += s * Math.pow(this.ka, late);
           // The reaction at the mounts changes direction with the bank.

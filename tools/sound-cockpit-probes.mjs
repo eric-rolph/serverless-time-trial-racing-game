@@ -85,3 +85,46 @@ for (const [i,row] of stretch.trace.entries()) {
   dz += s.speed/60;
 }
 await writeFile(join(out,"stretch.trace.json"),JSON.stringify(stretch));
+
+// Optional local OpenF1 car_data export for driver 63, 2026 Monaco
+// qualifying. Sample 15:06:35.106 is the observed session peak. Keep
+// its actual brake/throttle overlap and the adjacent gear samples.
+// This reconstructs controls only, with no onboard audio or map data.
+if (process.argv[5]) {
+  const data = await load(process.argv[5]);
+  const start = Date.parse("2026-06-06T15:06:31.106Z");
+  const rows = data.filter(r => r.driver_number === 63 && r.session_key === 11295)
+    .map(r=>({...r,t:(Date.parse(r.date)-start)/1000})).sort((a,b)=>a.t-b.t);
+  assert(rows.some(r=>r.t===4 && r.rpm===13098 && r.n_gear===2));
+  const probe = await load(join(out,"walls.trace.json"));
+  probe.mode = "monaco26";
+  probe.redline = 13500;
+  for (let gear=1;gear<=8;gear++) {
+    const rates = rows.filter(r=>r.n_gear===gear && r.throttle>=85 && r.speed>30 && !r.brake)
+      .map(r=>r.rpm/r.speed).sort((a,b)=>a-b);
+    if (rates.length>3) probe.ratios[gear] = rates[rates.length>>1]*Math.PI*2*.33*3.6/60;
+  }
+  let z=0, k=0;
+  for (const [i,row] of probe.trace.entries()) {
+    const t=i/60, s=row.state;
+    while (rows[k+1].t<t) k++;
+    const a=rows[k], b=rows[k+1];
+    assert(a.t<=t && t<=b.t && b.t-a.t<.65);
+    const mix=(t-a.t)/(b.t-a.t);
+    const value=key=>a[key]+mix*(b[key]-a[key]);
+    delete row.wallProx;
+    row.gas=Math.min(1,value("throttle")/100);
+    row.brake=value("brake")/100;
+    row.gear=(mix<.5?a:b).n_gear;
+    row.rpm=value("rpm");
+    s.linVel[2]=s.speed=value("speed")/3.6;
+    s.pos[2]=first+z;
+    for (const [corner,w] of s.wheels.entries()) w.pos[2]=moving.state.wheels[corner].pos[2]+z;
+    s.tick=row.rotors.tick=moving.state.tick+Math.round(400*t);
+    row.rotors.pressure=row.brake;
+    row.rotors.omega.fill(s.speed/.33);
+    z+=s.speed/60;
+  }
+  assert.equal(probe.trace[240].rpm,13098);
+  await writeFile(join(out,"monaco26.trace.json"),JSON.stringify(probe));
+}

@@ -865,3 +865,24 @@ it("never rings the mount when the pedal moves without a crank response",()=>{
   for(let i=0;i<30;i++) f.stationary(i<12 ? .24 : 0,900,1/60);
   expect(f.blipTail+f.blipPeak).toBe(0);
 });
+
+it("keeps the rolling bed continuous and repeatable across asphalt seams",()=>{
+  const {f}=rig();
+  const at=(d,c)=>{
+    f.distance=d;
+    return f.texture(c,1,60,1);
+  };
+  for(const c of [0,1]){
+    const samples=new Set();
+    for(let k=1;k<35;k++){
+      const seam=(k-.47*c)*13;
+      const a=at(seam-1e-5,c), b=at(seam+1e-5,c);
+      expect(a).toBeCloseTo(b,8);
+      expect(b).toBeGreaterThanOrEqual(.61);
+      expect(b).toBeLessThanOrEqual(1.39);
+      expect(at(seam-1e-5,c)).toBe(a);
+      samples.add(a);
+    }
+    expect(samples.size).toBe(34);
+  }
+});
