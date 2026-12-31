@@ -923,6 +923,12 @@
       <div class="row"><label for="lightPick">Light and weather<small>A look only: the road stays as dry or as wet as it is</small></label><select id="lightPick"></select></div>
       <div class="row"><label for="units">Units</label><select id="units"><option value="km/h">km/h</option><option value="mph">mph</option></select><span class="sub" id="conditionNote"></span></div>
       <div class="row"><label for="injuries">Serious injuries<small>After a very hard crash</small></label><select id="injuries"><option value="shown">Shown</option><option value="hidden">Not shown</option></select></div>
+      <h3>In the driver's seat</h3>
+      <div id="seatFeel" class="choice" role="group" aria-label="How the driver's seat feels">
+        <button type="button" data-seat="calm">Calm<small>The view stays still. Good if games make you queasy</small></button>
+        <button type="button" data-seat="natural">Natural<small>What a driver notices: load, road, kerbs, wind</small></button>
+        <button type="button" data-seat="raw">Raw<small>More of it, and a view that rocks with the car</small></button>
+      </div>
       <details class="moreRows" data-tab="display"><summary>More</summary>
         <h3>Picture</h3>
         <div class="row"><label for="resolution">Resolution<small>Lower is faster</small></label><input id="resolution" type="range" min="50" max="150" step="10" value="100"><output id="scaleText">100%</output></div>

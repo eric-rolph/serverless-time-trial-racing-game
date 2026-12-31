@@ -12319,7 +12319,7 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
       // (its time already counts parts of a tick)
       _carTelParams.rimAngle = steadyRim(_replayRim, _carTelParams.rimAngle, viewer.recording.tape.time * DT_MS * 0.001);
     }
-    _carTelParams.rackKick = feel.rackKick;
+    _carTelParams.rackKick = headMotionVal > 0 ? feel.rackKick : 0; // calm: not even the drawn wheel shudders
     _carTelParams.rpm = rpmNow ?? (900 + curr.speed * 260);
     _carTelParams.brake = lastBrake;
     _carTelParams.throttle = lastThrottle;
@@ -12548,11 +12548,8 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
       ? camera.userData.tvChroma
       : 0;
     const isHelmetNow = started && !photo.active && cameraMode === "helmet";
-    _helmetLagVec.set(
-      stable ? 0 : (feel.headX || 0) * 1.4,
-      stable ? 0 : ((feel.headY || 0) * 1.2 + (feel.pitchOffset || 0) * 0.4),
-      stable ? 0 : ((feel.rollOffset || 0) + (feel.kerbRollShock || 0) * 0.6),
-    );
+    const body = cockpitFeel.body; // the helmet slides on the head by a part of what the body moves
+    _helmetLagVec.set(-0.0006 * body.out.x, -0.0009 * body.out.z, 0);
     _postFxParams.exposure = exposure;
     _postFxParams.capture = photo.capturing;
     _postFxParams.focusDistance = photo.active ? photo.focusDistance : camera.position.distanceTo(focusTargetObj.position);
@@ -12572,8 +12569,7 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
     _postFxParams.cockpit = started && !photo.active && isCockpitLike(cameraMode);
     _postFxParams.helmetCam = isHelmetNow ? 1 : 0;
     _postFxParams.helmetLag = _helmetLagVec;
-    const body = cockpitFeel.body; // the helmet slides on the head by a part of what the body moves
-    _postFxParams.seat.set(visorEdgeEl.checked && cameraMode === "cockpit" ? 0.4 + 0.6 * body.visor : 0, body.focus, -0.0006 * body.out.x, -0.0009 * body.out.z);
+    _postFxParams.seat.set(visorEdgeEl.checked && cameraMode === "cockpit" ? 0.4 + 0.6 * body.visor : 0, body.focus, _helmetLagVec.x, _helmetLagVec.y);
     _postFxParams.shiftGlowCol = car.userData.shiftGlowCol ?? null;
     _postFxParams.impactChroma = (!started || photo.active) ? 0 : _impactChroma;
     _postFxParams.latG = liveLatG;
