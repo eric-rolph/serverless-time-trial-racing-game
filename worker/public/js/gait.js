@@ -645,7 +645,8 @@ export class Gait {
    * Both legs from the pelvis as it is drawn (columns x, y, z and the place, at `o` in `f`) to the feet. For each side: turned out, spread,
    * hip, knee, foot against the shin, foot tilted. `P` with its indices: the angles of the pose, for those who sit or lie.
    */
-  legs(f, o, P, HL, KL, HR, KR, HA) {
+  // Extra clearance and toe angle apply only to a standing spectator's jump.
+  legs(f, o, P, HL, KL, HR, KR, HA, air = 0, toe = 0) {
     // no leg jumps, whatever it was told; only after a cut it may be somewhere else at once
     const was = this.was, keep = !this.cut && this.dt > 0 && this.dt < 0.25 && Math.hypot(f[o + 9] - was[12], f[o + 11] - was[13]) < 0.4 + 8 * this.dt; was.set(this.leg.subarray(0, 12)); was[12] = f[o + 9]; was[13] = f[o + 11]; this.cut = false;
     const out = this.leg, blend = out[12] = this.blend * this.blend * (3 - 2 * this.blend), s = this.s;
@@ -677,11 +678,11 @@ export class Gait {
       if (b <= 0) { out[31 + i] = 0; out[q] = 0; out[q + 1] = pa; out[q + 2] = ph; out[q + 3] = pk; out[q + 4] = 0; out[q + 5] = 0; continue; }
       const jx = f[o + 9] + f[o] * g * HIP_X - f[o + 3] * HIP_H, jy = f[o + 10] + f[o + 1] * g * HIP_X - f[o + 4] * HIP_H, jz = f[o + 11] + f[o + 2] * g * HIP_X - f[o + 5] * HIP_H;
       const w = this.W[i], sw = Math.sin(w), cw = Math.cos(w), lie = this.LIE[i];
-      let lift = this.P[i], x = 0, y = 0, z = 0, D = 0, raise = 0;
+      let lift = toe > 0 ? toe : this.P[i], x = 0, y = 0, z = 0, D = 0, raise = 0;
       const up = this.TILT[i], cu = Math.cos(up), su = Math.sin(up);
       // The instep can still be turning after a late change of target.
       // Finish the roll in the air before lowering the boot into stance.
-      const clear = Math.max(this.C[i], .032 * smooth(.001, .075, Math.min(lie, 1 - lie)));
+      const clear = air + Math.max(this.C[i], .032 * smooth(.001, .075, Math.min(lie, 1 - lie)));
       // Choose the support point from the foot anchor. When boarding
       // from an incline, push up over the toe of the last boot on the road.
       let rollForward = this.held && Math.hypot(up, this.SIDE[i]) > .015 || sw * (this.X[i] - jx) + cw * (this.Z[i] - jz) < 0;
@@ -750,7 +751,7 @@ export class Gait {
         D = LONGEST - .5 * (margin + Math.sqrt(margin * margin + flex * flex));
       }
       if (D > LONGEST) { if (this.U[i] < 0 && D > LONGEST + 0.012) this.miss++; D = LONGEST; }
-      if (this.U[i] < 0 && lift !== this.P[i]) this.P[i] = lift;
+      if (!(toe > 0) && this.U[i] < 0 && lift !== this.P[i]) this.P[i] = lift;
       // into the frame of the pelvis
       const dx = (f[o] * x + f[o + 1] * y + f[o + 2] * z), dy = (f[o + 3] * x + f[o + 4] * y + f[o + 5] * z), dz = (f[o + 6] * x + f[o + 7] * y + f[o + 8] * z), l = Math.sqrt(dx * dx + dy * dy + dz * dz) || 1;
       if (this.sill !== null && !this.held && b > 0.95) {

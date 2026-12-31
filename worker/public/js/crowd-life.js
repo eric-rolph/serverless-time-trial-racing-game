@@ -57,6 +57,7 @@ const GLAD_R = 170; // so far away they still see that he waves [m]
 // and what is heavy and hangs goes a little too far before it settles. For each kind of joint: how fast it follows, and how much it is damped (1: no overshoot).
 const JOINTS = [2, 2, 2, 3, 3, 4, 4, 5, 4, 4, 5, 1, 1, 1, 1, 1, 1, 1, 5, 5]; // of the 20 channels: 1 legs and hips, 2 trunk, 3 head, 4 upper arms, 5 forearms
 const CHAIN = [null, null, [1.10, 0.82], [1.25, 0.76], [1.00, 0.62], [0.82, 0.56]], CHAIN_CREW = [null, null, [1.05, 0.90], [1.20, 0.82], [0.98, 0.76], [0.86, 0.72]]; // gloves full of tools swing less
+const CHAIN_SPECTATOR = [null, null, CHAIN[2], CHAIN[3], [1, .79], [.9, .76]];
 const EASY = 0.82; // how much more calmly than their own rate says
 const CHAIN_WORK = [null, null, [1.05, 0.97], [1.20, 0.85], [1.00, 0.99], [1.00, 0.99]]; // and at a wreck an arm goes where it has to and no farther, also when it lets go
 const QUICK = [7, 5, 7, 8, 8, 14, 14, 16, 14, 14, 16, 12, 15, 12, 15, 2.5, 6, 8, 12, 12]; // how fast people turn each joint at most [rad/s], in the order of the pose
@@ -396,6 +397,123 @@ function smooth01(t) {
 }
 
 // ---------------------------------------------------------------- pooled records
+function resetSpectator(a) {
+  a.gestureMemory.fill(0);
+  a.gestureWrist = a.lastGesture = a.previousAct = -1;
+  a.raised = 0;
+  a.applause = a.clapRelease = a.armTravel = 0;
+  a.ramp = 1;
+  a.takeoff = a.balance = a.pump = a.rebound = 0;
+  a.hop = -1; a.landBy = 0; a.cancelHop = false;
+  a.spring = a.clearance = a.point = 0;
+}
+
+// A stationary celebration. The pose chooses the effort, while the
+// two planted boots keep their world contacts through compression and
+// push-off. Express time in units of sqrt(scale), so gravity is the
+// same for a child and an adult. One complete landing per takeoff.
+function celebrate(a, dt, requested) {
+  const g = a.tread;
+  a.spring = a.clearance = a.point = a.balance = 0;
+  if (a.own || a.cast || a.taken || a.set || a.exact || a.brace || a.zeroed ||
+      a.attachTo >= 0 || a.lift > .01 || dt > .25) {
+    a.hop = -1;
+    a.landBy = 0;
+    return 0;
+  }
+  const s = a.seed, scale = Math.sqrt(a.scale);
+  if (a.hop < 0) {
+    if (!requested || g.U[0] >= 0 || g.U[1] >= 0) return 0;
+    a.hop = 0;
+    a.rebound = 0;
+    // Let a raised hand come down before the next upswing.
+    a.pump = smooth01((Math.max(a.was[LR], a.was[RR]) - .9) / 1.5);
+    a.cancelHop = false;
+  } else a.hop += dt / scale;
+  // Keep one effort through landing. A second push can be smaller
+  // without retiming the previous jump or using the wall clock.
+  const relax = a.rebound;
+  const dip = .19 + .036 * s + .083 * a.pump - .03 * relax, up = .17;
+  const air = (.255 + .06 * s) * (1 - .18 * relax), absorb = .18 - .016 * relax;
+  const leave = dip + up, land = leave + air, rise = land + absorb;
+  const end = rise + .25, cycle = end + .24 * (1 - s), t = a.hop;
+  if (t >= end) {
+    if (!requested) a.hop = -1;
+    else if (t >= cycle) {
+      a.hop -= cycle;
+      a.pump = 0;
+      a.rebound = .51 + .45 * Math.sin(relax * 6.17 + s * 17);
+    }
+    return 0;
+  }
+  const depth = (.09 + .023 * s) * (1 - .24 * relax), extension = .031, v = 4.905 * air;
+  if (t < dip && !requested) a.cancelHop = true;
+  if (a.cancelHop && t >= dip) {
+    const u = (t - dip) / .24;
+    a.spring = -depth * (1 - smooth01(u));
+    if (u >= 1) a.hop = -1;
+    return 0;
+  }
+  if (!a.cancelHop && t >= dip && t < land) {
+    a.landBy = a.time + (land - t + .105) * scale;
+  }
+  if (!a.moving || t < land) g.calm = .08;
+  a.balance = smooth01((t - dip) / up) * (1 - smooth01((t - land) / .105));
+  if (t < dip) a.spring = -depth * smooth01(t / dip);
+  else if (t < leave || t >= land && t < rise) {
+    // Start and end at the velocity of the free flight. Load the
+    // hips first, then leave the floor over the balls of the feet.
+    const push = t < leave, d = push ? up : absorb;
+    const u = push ? (t - dip) / d : (rise - t) / d;
+    a.spring = mix(-depth, extension, smooth01(u)) - v * d * u * u * (1 - u);
+    a.point = .39 * smooth01((u - .54) / .46);
+  } else if (t < land) {
+    const f = t - leave, tuck = Math.sin(Math.PI * f / air);
+    const y = 4.905 * f * (air - f);
+    a.spring = extension + y;
+    a.clearance = y + .026 * tuck * tuck;
+    a.point = .39 - (.08 + .10 * relax) * tuck * tuck;
+  } else a.spring = -depth * (1 - smooth01((t - rise) / (end - rise)));
+  // The arms begin the upswing before the knees straighten.
+  return smooth01((t - dip + .115) / .265) * (1 - smooth01((t - land) / .425));
+}
+
+// Bring both palms to the centre of the chest. Use the actual upper
+// arm and elbow pose so the timing of a wave ending cannot carry
+// the hands through each other on the first clap.
+function prepareClap(a, p, weight) {
+  const t = a.applause, seed = a.seed, vary = seed * 13;
+  const f = (t - .49) * (7.2 + 2.1 * seed) + .14 * Math.sin(t * 3.4 + vary);
+  const release = Math.abs(Math.sin(f)), amp = .092 + .034 * Math.sin(t * 3.7 + vary);
+  const gap = Math.max(0, (release - .17) / .83);
+  const sep = .0368 + amp * gap * gap * (2 - gap);
+  // The palms close on one plane. Free the leading shoulder again
+  // as the arms spring apart.
+  const meet = weight * (1 - smooth01((release - .17) / .48));
+  const level = (p[RR] - p[LR]) * .5 * meet;
+  const flex = (p[RE] - p[LE]) * .5 * meet;
+  p[RE] -= flex; p[LE] += flex;
+  p[RR] -= level; p[LR] += level;
+  return sep;
+}
+
+// A front-row elbow may have tucked in to clear the pane. Use the
+// solved lengths and preserve those elbow and shoulder adjustments.
+function closeClap(p, sep, weight) {
+  for (let i = 0; i < 2; i++) {
+    const k = i ? RR : LR, j = i ? RT : LT;
+    const abd = p[k + 1], e = p[k + 2];
+    const span = SH_X + (UARM + .236 * Math.cos(e)) * Math.sin(abd);
+    const reach = .236 * Math.cos(abd) * Math.sin(e);
+    if (reach <= .06) continue;
+    // While a raised arm is still folding, the target can lie beyond
+    // its reach. Approach the outer limit without hitting a hard stop.
+    const u = (span - sep) / reach;
+    const x = u > .60 ? .85 - .0625 / (u - .35) : Math.max(u, -.22);
+    p[j] = mix(p[j], Math.asin(x), weight * smooth01((reach - .06) / .12));
+  }
+}
+
 class Actor {
   constructor(i, THREE) {
     this.i = i;
@@ -447,6 +565,9 @@ class Actor {
     this.pose = new Float32Array(NPOSE); this.speeds = new Float32Array(NPOSE); this.aim = new Float32Array(NPOSE); this.eased = false; this.wasV = this.wasYaw = this.wasSpun = 0; this.wasDt = 0; this.worked = -9;
     this.tgt = new Float32Array(NPOSE);
     this.fin = new Float32Array(NPOSE); this.was = new Float32Array(NPOSE);
+    // Joint rates, both wrists and the six arm angles before a pane correction.
+    this.gestureMemory = new Float32Array(NPOSE + 4 + 6);
+    resetSpectator(this);
     this.fr = new Float64Array(108);
     this.tread = new Gait();  // where the feet stand and how the hips move over them
     this.brace = false;       // the hands are on something: the body stays where the pose has it
@@ -3294,6 +3415,7 @@ export class CrowdLife {
     a.pose.fill(0); a.speeds.fill(0); a.tgt.fill(0); a.fin.fill(0);
     a.pose[LA] = 0.1; a.pose[RA] = 0.1; a.pose[LE] = 0.15; a.pose[RE] = 0.15;
     a.lodAcc = 0; a.posed = false; a.zeroed = false; a.waveLift = 0;
+    resetSpectator(a);
     a.feetLow = 0; a.feetWant = 0; a.own = false;
     a.vig = v ? v.i : -1;
     if (v) this._vigAdd(v, a.i);
@@ -7488,6 +7610,8 @@ export class CrowdLife {
     const walk = a.tread && !a.cast && !a.own && !a.dodge && !a.panicStage &&
       !sale && !scene?.response && !isRescueRole(a.role) && scene?.type !== V_SECURITY_RUN &&
       a.stand < 0 && a.faceMode === FM_MOVE && a.speed > 0 && a.routeD >= 0;
+    // A standing fan finishes a committed jump before taking the first ordinary step.
+    if (walk && a.landBy > a.time && a.inView && !a.zeroed) return;
     if (walk) a.moveD = this._walkSegment(a, a.speed * dt);
     else if (sale && !a.dodge && !a.panicStage) {
       // Come to rest before reaching across the counter or turning with a
@@ -7712,6 +7836,22 @@ export class CrowdLife {
     const rail = a.railSlot >= 0 && this._vigs[a.vig]?.type === V_PIT_HIGHFIVE ? this._vigs[a.vig] : null;
     G.sideStep = rail?.phase === 3 && !a.panicStage && !a.dodge;
     G.clock(a.x, a.z, a.yaw, a.scale, dt);
+    // Only standing spectators with their hands free. Seated, working,
+    // scripted and emergency poses keep their own timing and contacts.
+    const standing = a.role <= R_PARENT && a.act !== A_CARRY_KID && !a.cast && !a.own && !a.taken && !a.set &&
+      !a.hands && !a.dodge && !a.panicStage && !a.sale && !a.exact && !a.brace &&
+      a.propL < 0 && a.propR < 0 && a.attachTo < 0 && a.railSlot < 0 &&
+      !a.moving && !G.flight && !G.sits && G.walk < .1;
+    const stand = standing && a.stand >= 0 ? this._stands[a.stand] : null;
+    const close = stand && (a.x - stand.ox) * stand.fx + (a.z - stand.oz) * stand.fz < .5;
+    const jump = standing && act === A_JUMP;
+    const thrust = jump || a.hop >= 0 ? celebrate(a, dt, jump) : 0;
+    if (jump && a.hop < 0) act = A_CHEER;
+    const folded = standing && act === A_IDLE && s < .25 && !this._vigs[a.vig]?.response;
+    if (folded) act = A_ARMS_CROSSED;
+    const gesture = standing && (act === A_IDLE || act === A_CLAP || act === A_WAVE ||
+      act === A_POINT || act === A_CHEER || act === A_JUMP || act === A_FIST || act === A_JOY || act === A_ARMS_CROSSED);
+    a.applause = gesture && act === A_CLAP ? a.applause + dt : 0;
     if (G.flight) G.ph = G.flight.phase + (G.flight.step + G.flight.first) * .5;
     let freeArms = false, legsSet = false, rate = a.fast ? 14 : 7;
     a.feetWant = 0;
@@ -7747,11 +7887,31 @@ export class CrowdLife {
           const f = t * (6.1 + 1.8 * s) + s * 5, g = 0.62 + 0.38 * Math.sin(t * 0.83 + s * 17), up = Math.sin(f), slow = Math.sin(f * 0.5 + s * 9);
           osc[LR] = 0.26 * g * Math.sin(f - 0.7); osc[RR] = 0.26 * g * Math.sin(f - 0.2 + s); osc[LE] = 0.24 * g * (1 + Math.sin(f - 1.8)); osc[RE] = 0.24 * g * (1 + Math.sin(f - 1.3 + s));
           osc[LA] = 0.12 * slow; osc[RA] = -0.12 * slow; osc[SY] = 0.11 * g * slow; osc[SR] = 0.05 * Math.sin(f * 0.5 + 0.9); osc[SB] = 0.05 * g * Math.sin(f - 0.5); osc[HP] = 0.05 * g * Math.sin(f - 1.2);
+          if (gesture) {
+            tg[LR] -= .06 + .12 * s; tg[LE] += .09;
+            tg[RR] -= .04; tg[RA] += .08 * s;
+          }
           osc[BOB] = 0.035 * g * Math.max(0, up);
           if (!legsSet && !a.moving) { osc[KL] = osc[KR] = 0.2 * g * Math.max(0, -up); osc[HL] = osc[HR] = 0.1 * g * Math.max(0, -up); }
         }
         break;
       case A_CLAP: {
+        if (gesture) {
+          const f = t * 1.2 + s * 17;
+          tg[LR] = .96 + .12 * s; tg[RR] = tg[LR] + .042 * (s < .5 ? 1 : -1);
+          tg[LA] = tg[RA] = -.12;
+          tg[LE] = tg[RE] = 1.33 + .16 * s; tg[LT] = tg[RT] = .19;
+          if (close) {
+            // Shorten the reach at the front of the stand.
+            tg[LR] = tg[RR] = .86 + .04 * s;
+            tg[LA] = tg[RA] = -.23;
+            tg[LE] = tg[RE] = 1.92 + .06 * s;
+          }
+          osc[LR] = osc[RR] = .048 * Math.sin(f);
+          osc[HP] = .027 * Math.sin(f * 1.6); osc[SY] = .05 * Math.sin(f * .9);
+          rate = 9;
+          break;
+        }
         tg[LR] = 1.0; tg[RR] = 1.0; tg[LE] = 1.55; tg[RE] = 1.55; tg[LT] = 0.85; tg[RT] = 0.85;
         const f = t * (8.6 + 1.9 * s) + s * 7, c = 0.5 + 0.5 * Math.sin(f), g = 0.75 + 0.25 * Math.sin(t * 0.7 + s * 23);
         osc[LT] = 0.28 * g * c; osc[RT] = (0.22 + 0.1 * s) * g * c;
@@ -7789,6 +7949,13 @@ export class CrowdLife {
           tg[RR] = .24 + 1.19 * wave; tg[RA] = .12 + .27 * wave;
           tg[RT] = .1 * wave; tg[RE] = .4 + (.74 + .18 * Math.sin(a.actT * 8)) * wave;
           tg[LE] = .35; tg[SB] = -.04 * wave;
+          break;
+        }
+        if (gesture) {
+          // The shoulder comes forward, then the forearm opens out.
+          tg[RR] = 1.55 + .11 * s; tg[RA] = .075 + .07 * s;
+          tg[RE] = .12; tg[SY] = .09; tg[SB] = .04; tg[LE] = .39;
+          osc[RR] = .035 * Math.sin(3 * t + 7 * s);
           break;
         }
         tg[RR] = 1.75; tg[RA] = 0.1; tg[RE] = 0.08; tg[SB] = -0.03;
@@ -7903,6 +8070,10 @@ export class CrowdLife {
       }
       case A_WAVE:
         tg[RR] = 2.8; tg[RA] = 0.5; tg[RE] = 0.4; tg[SB] = -0.06;
+        if (gesture) {
+          tg[RR] = 2.61 + .15 * s;
+          tg[RE] = .51 - .08 * s;
+        }
         { // Sweep from the shoulder. The elbow changes direction a little later.
           const beat = t * 8 + s * 3, reach = 0.72 + 0.28 * Math.sin(t * 2.1 + s * 13);
           osc[RA] = 0.4 * reach * Math.sin(beat); osc[RE] = 0.26 * reach * Math.sin(beat - 0.45);
@@ -8037,6 +8208,23 @@ export class CrowdLife {
         }
         break;
       case A_JUMP: {
+        if (gesture) {
+          const tuck = Math.max(0, -a.spring * 9);
+          tg[LR] = .65 - .67 * tuck + (2.04 - .35 * a.rebound) * thrust;
+          tg[RR] = .76 - .63 * tuck + (1.94 - .14 * a.rebound) * thrust;
+          tg[LA] = tg[RA] = .22 + .21 * thrust;
+          tg[LE] = .73 - .49 * thrust; tg[RE] = .88 - .57 * thrust;
+          if (close) {
+            tg[LR] = .02 + (2.62 - .30 * a.rebound) * thrust - .19 * tuck;
+            tg[RR] = .05 + (2.59 - .19 * a.rebound) * thrust - .16 * tuck;
+            tg[LE] = 1.62 - 1.19 * thrust; tg[RE] = 1.72 - 1.20 * thrust;
+          }
+          tg[SB] = .29 * tuck - .085 * thrust;
+          tg[HP] = -.19 * thrust - .11 * tuck;
+          tg[SY] = (s - .5 + a.rebound * .65) * .17 * thrust;
+          rate = 9.8;
+          break;
+        }
         tg[LR] = 2.75; tg[RR] = 2.75; tg[LA] = 0.4; tg[RA] = 0.4; tg[LE] = 0.25; tg[RE] = 0.25; tg[HP] = -0.25;
         const f = t * (5.7 + 1.0 * s) + s * 5, j = Math.sin(f), late = Math.max(0, -Math.sin(f - 0.55)), low = Math.max(0, -j);
         osc[BOB] = 0.16 * Math.max(0, j);
@@ -8056,6 +8244,14 @@ export class CrowdLife {
         osc[HY] = 0.2 * Math.sin(t * 3);
         break;
       case A_ARMS_CROSSED:
+        if (gesture) {
+          // Stack the forearms vertically. One sleeve has to pass under
+          // the other before the two hands can rest on opposite biceps.
+          tg[LR] = .818; tg[LA] = -.139; tg[LE] = 1.725; tg[LT] = 1.337;
+          tg[RR] = .48; tg[RA] = -.023; tg[RE] = 1.337; tg[RT] = 1.394; tg[SB] = -.05;
+          osc[HY] = 0.12 * Math.sin(t * 0.9 + s * 5);
+          break;
+        }
         tg[RR] = 0.46; tg[RA] = -0.13; tg[RE] = 1.66; tg[RT] = 1.42; tg[LR] = 0.51; tg[LA] = -0.08; tg[LE] = 1.54; tg[LT] = 1.42; tg[SB] = -0.05;
         osc[HY] = 0.12 * Math.sin(t * 0.9 + s * 5);
         break;
@@ -8361,7 +8557,7 @@ export class CrowdLife {
     const assigned = crew && a.cast && a.lookMode === L_POINT && !a.dodge && !a.panicStage;
     const gaze = a.gazeT > 0 && !(a.gazeWait > 0) && !a.panicStage && !a.dodge && !assigned && !a.sale?.ready;
     const hasLook = act !== A_TURN_AWAY && act !== A_HUDDLE && act !== A_LIE && act !== A_LEAP
-      && ((gaze && this._gazeAt(a, this._v3)) || this._lookTarget(a, this._v3) || (a.lookMode === L_NONE && act === A_IDLE && !a.cast && this._idleCarLook(a)));
+      && ((gaze && this._gazeAt(a, this._v3)) || this._lookTarget(a, this._v3) || (a.lookMode === L_NONE && (act === A_IDLE || folded) && !a.cast && this._idleCarLook(a)));
     // The angular lead below vanishes when the head settles. Give the eye
     // shader the same world point, including the height of a crouching driver.
     a.tracking = crew && hasLook && !a.taken && !a.exact && !a.panicStage && !a.dodge;
@@ -8406,6 +8602,12 @@ export class CrowdLife {
       const lift = this._waveActive * Math.exp(-d * d);
       if (lift > 0.02) {
         a.waveLift = lift;
+        if (gesture) {
+          // Open the folded or clapping arms before the wave lifts them.
+          const open = smooth01((lift - .02) / .32);
+          tg[LA] = mix(tg[LA], .34, open); tg[RA] = mix(tg[RA], .34, open);
+          tg[LT] *= 1 - open; tg[RT] *= 1 - open;
+        }
         tg[LR] += (2.8 - tg[LR]) * lift; tg[RR] += (2.8 - tg[RR]) * lift;
         tg[LE] *= 1 - lift; tg[RE] *= 1 - lift;
         osc[BOB] += 0.08 * lift;
@@ -8419,7 +8621,7 @@ export class CrowdLife {
     a.effort += (effort - a.effort) * (1 - Math.exp(-(effort > a.effort ? 1.25 : 0.31) * dt));
     a.breath = (a.breath + dt * (1.37 + 0.46 * s + 1.72 * a.effort)) % TAU;
     if (!a.exact && !a.own && !a.brace && !a.taken && !a.set && a.attachTo < 0 &&
-        (freeArms || act === A_IDLE || act === A_TALK || act === A_WAVE || act === A_RADIO)) {
+        (freeArms || folded || act === A_IDLE || act === A_TALK || act === A_WAVE || act === A_RADIO)) {
       const inhale = Math.sin(a.breath), rise = (0.019 + 0.034 * a.effort) * (1 - 0.60 * G.walk) * (1 - 0.65 * a.calm);
       osc[SB] -= rise * inhale; osc[HP] += 0.8 * rise * Math.sin(a.breath - 0.18);
       if (freeArms) {
@@ -8493,10 +8695,49 @@ export class CrowdLife {
     const ps = a.pose, fin = a.fin, sp = a.speeds, aim = a.aim;
     a.feetLow += (a.feetWant - a.feetLow) * k;
     // Hands that rest on something, and limbs somebody else has laid out, come to it straight
-    const loose = !a.exact && !a.brace && !a.taken && !a.set && rate < 100 && dt < 0.12, chain = !isCrew(a.role) ? CHAIN : a.own || a.time - a.worked < 1.5 ? CHAIN_WORK : CHAIN_CREW;
+    const loose = !a.exact && !a.brace && !a.taken && !a.set && rate < 100 && dt < 0.12;
+    const chain = gesture ? CHAIN_SPECTATOR : !isCrew(a.role) ? CHAIN : a.own || a.time - a.worked < 1.5 ? CHAIN_WORK : CHAIN_CREW;
+    // The new gesture can begin anywhere on its cycle. Inherit the
+    // outgoing motion, then bring in the pulse of the new gesture.
+    // A prop grip, a rescue cue or a hazard owns its original timing.
+    const free = gesture && loose && a.posed && !a.zeroed && dt > .001;
+    const transfer = free && a.previousAct >= 0 && a.previousAct !== act;
+    if (transfer) {
+      a.lastGesture = a.previousAct;
+      a.clapRelease = Math.max(0, a.gestureWrist);
+      a.raised = (a.was[LR] > 1.45 ? 1 : 0) | (a.was[RR] > 1.45 ? 2 : 0);
+      const distance = Math.max(Math.abs(tg[LR] - a.was[LR]), Math.abs(tg[RR] - a.was[RR]),
+        Math.abs(tg[LE] - a.was[LE]), Math.abs(tg[RE] - a.was[RE]));
+      a.armTravel = smooth01((distance - .55) / 1.8);
+    }
+    a.previousAct = free ? act : -1;
+    a.ramp = !free ? 1 : Math.min(1, (transfer ? 0 : a.ramp) + dt / (a.fast ? .25 : .38));
+    if (free && close && a.ramp < .95 && act !== A_JUMP) {
+      // Raise a hand past the pane with the elbow bent. The elbow
+      // can open out once the forearm has cleared the top edge.
+      const lift = smooth01((a.ramp - .24) / .52);
+      for (let q = LR; q <= RR; q += RR - LR) {
+        if (tg[q] > 2.2 && a.was[q] < 1.42) {
+          tg[q] = mix(-.09, tg[q], lift);
+          tg[q + 2] = mix(2.22, tg[q + 2], lift);
+        } else if (tg[q] < .4 && (a.raised & (q === LR ? 1 : 2))) {
+          tg[q + 2] = mix(1.98, tg[q + 2], smooth01((a.ramp - .39) / .56));
+        }
+      }
+    }
+    if (free && act === A_ARMS_CROSSED && a.ramp < 1) {
+      // When only one arm was raised, bring that elbow below its
+      // partner before either hand sweeps across the chest.
+      const fold = smooth01((a.ramp - .52) / .48);
+      tg[LT] = mix(.22, tg[LT], fold);
+      tg[RT] = mix(.24, tg[RT], fold);
+    }
+    const amount = smooth01(a.ramp);
+    const large = a.armTravel * (1 - smooth01((a.ramp - .5) * 2));
+    const arms = free ? mix(w, Math.min(w, act === A_JUMP ? 14.4 : a.fast ? 13.2 : 11.4), large) : w;
     if (a.own) a.worked = a.time; else if (a.worked > a.time) a.worked = -9;
     if (loose) {
-      for (let j = 2; j < 6; j++) { const W = w * (a.fast ? 1 : EASY) * chain[j][0], z = chain[j][1], D = W * Math.sqrt(1 - z * z); this._cw[j] = W; this._ce[j] = Math.exp(-z * W * dt); this._cc[j] = Math.cos(D * dt); this._cs[j] = Math.sin(D * dt) / D; }
+      for (let j = 2; j < 6; j++) { const W = (j > 3 ? arms : w) * (a.fast ? 1 : EASY) * chain[j][0], z = chain[j][1], D = W * Math.sqrt(1 - z * z); this._cw[j] = W; this._ce[j] = Math.exp(-z * W * dt); this._cc[j] = Math.cos(D * dt); this._cs[j] = Math.sin(D * dt) / D; }
       // What stops or turns under the shoulders does not stop them: arms and back swing on
       const v = G.v, y = a.yaw;
       if (a.posed && !a.zeroed && dt > 0.002) {
@@ -8509,6 +8750,19 @@ export class CrowdLife {
     } else { a.wasV = G.v; a.wasYaw = a.yaw; a.wasSpun = 0; }
     for (let c = 0; c < NPOSE; c++) {
       const j = loose ? JOINTS[c] : 1;
+      if (amount < 1 && (j > 1 || c >= HL && c <= BOB)) {
+        if (transfer) {
+          // Undo the raised shoulder's soft stop before applying it again.
+          // Without this, a hand at full extension drops on the first tick.
+          const raw = close && c >= LR && c <= RE;
+          const old = raw ? a.gestureMemory[NPOSE + 4 + c - LR] : a.was[c];
+          const high = !raw && (c === LR || c === RR) && old > 2.8;
+          const slope = high ? Math.max(.35, (3.1 - old) / .30) : 1;
+          ps[c] = aim[c] = high ? 2.8 - .30 * Math.log(slope) : old;
+          sp[c] = a.gestureMemory[c] / slope;
+        }
+        osc[c] *= amount;
+      }
       // Muscles build up their force: the goal itself comes on softly, so that no movement begins with a kick
       if (j > 1 && a.eased) aim[c] += (tg[c] - aim[c]) * (1 - Math.exp(-1.15 * this._cw[j] * dt)); else aim[c] = tg[c];
       const d = ps[c] - aim[c];
@@ -8520,6 +8774,31 @@ export class CrowdLife {
     }
     a.eased = loose && a.posed && !a.zeroed;
     if (loose) { if (fin[LE] < 0.04) fin[LE] = 0.04; if (fin[RE] < 0.04) fin[RE] = 0.04; } // an elbow stops when it is straight
+    if (free && a.ramp < 1) {
+      // Clear the lower forearm before lifting the upper one.
+      const last = a.lastGesture, u = a.ramp;
+      if (last === A_ARMS_CROSSED || act === A_ARMS_CROSSED) {
+        const open = Math.sin(u * Math.PI), k = open * open;
+        fin[LE] += k * .13; fin[RE] -= k * .25;
+        if (last === A_POINT) fin[LT] -= .16 * k;
+      }
+      if (last === A_ARMS_CROSSED || act === A_CLAP) {
+        const out = .155 * smooth01(u * 3.5) * smooth01((1 - u) * 3.2);
+        fin[LA] += out; fin[RA] += out;
+      }
+      if (last === A_CLAP) {
+        const unwind = (act === A_ARMS_CROSSED ? .14 : .21) * smooth01(u * 4) * (1 - smooth01(u));
+        fin[LT] -= unwind; fin[RT] -= unwind;
+      }
+    }
+    const waveFree = gesture ? 1 - smooth01((a.waveLift - .04) / .30) : 0;
+    const meeting = a.applause > .15 ? waveFree * smooth01((a.applause - .15) / .26) : 0;
+    const gap = meeting > 0 ? prepareClap(a, fin, meeting) : 0;
+    if (free && close) {
+      // Seed the next gesture with the uncorrected pose. Passing an
+      // already folded arm through the pane guard twice causes a jump.
+      for (let c = LR; c <= RE; c++) a.gestureMemory[NPOSE + 4 + c - LR] = fin[c];
+    }
     if (!a.set) this._limits(fin, act !== A_LIE && Math.abs(fin[RP]) < 0.3, !a.own || isCrew(a.role) && !a.brace && !a.exact);
     if (a.stand >= 0 && a.attachTo < 0) {
       const st = this._stands[a.stand], back = (a.x - st.ox) * st.fx + (a.z - st.oz) * st.fz;
@@ -8530,6 +8809,7 @@ export class CrowdLife {
         this._foldIn(a, fin, (back + .1) / a.scale, -sn * st.fx - cs * st.fz, sn * st.fz - cs * st.fx, dt);
       }
     }
+    if (gap > 0) closeClap(fin, gap, meeting);
     // A roadside bearer holds the same grips as the scripted rescue crew.
     // Solve in the actor frame after the torso settles, before limiting joint speed.
     if (act === A_SCREEN && !a.exact && !a.set) {
@@ -8548,7 +8828,12 @@ export class CrowdLife {
       const most = (tucked ? RAIL_RATE[c] : QUICK[c]) * dt, d = c === LR || c === RR || c === LT || c === RT ? wrapPi(fin[c] - was[c]) : fin[c] - was[c];
       if (d > most) fin[c] = was[c] + most; else if (d < -most) fin[c] = was[c] - most;
     }
+    a.gestureWrist = free ? Math.max(smooth01((a.applause - .13) / .23),
+      a.clapRelease * (1 - smooth01((a.ramp - .08) / .30))) * waveFree : -1;
     this._hands(a, act, dt);
+    if (free) for (let c = 0; c < NPOSE; c++) if (JOINTS[c] > 1 || c >= HL && c <= BOB) {
+      a.gestureMemory[c] = clamp((fin[c] - was[c]) / dt, -8, 8);
+    }
     was.set(fin);
   }
 
@@ -8607,7 +8892,15 @@ export class CrowdLife {
     const fixed = a.set || a.exact || a.brace || a.taken || a.hands?.[side];
     const base = shape || HANDS.LOOSE;
     let turn = base[0], bend = base[1], curl = base[2], tip = base[3], thumb = base[4];
-    if (!fixed && !shape) {
+    if (a.gestureWrist >= 0 && !fixed) {
+      const ease = smooth01(a.ramp * 2.9);
+      wrist = (1 - Math.exp(-12 * dt)) * ease; fingers *= ease;
+    }
+    if (!fixed && a.gestureWrist >= 0 && act === A_POINT && side && shape === HANDS.OPEN) {
+      turn = .51; bend = -.085; thumb = -.10;
+    } else if (!fixed && a.gestureWrist >= 0 && act === A_ARMS_CROSSED && shape === HANDS.TUCK) {
+      turn = side ? -.51 : -.617; bend = side ? -.225 : -.294;
+    } else if (!fixed && !shape) {
       const G = a.tread, t = a.time, seed = a.seed;
       // The wrist trails the swing of this forearm. When the elbow stops, there is
       // no independent ticking clock to keep the hand swinging.
@@ -8628,16 +8921,44 @@ export class CrowdLife {
       }
     } else if (!fixed && shape === HANDS.OPEN && act === A_WAVE) {
       const beat = a.time * 8 + a.seed * 3 + (side ? 0 : 1.2);
-      turn += 1.06 + 0.17 * Math.sin(beat - 0.4);
-      bend += 0.35 * Math.sin(beat - 0.8);
-      curl += 0.13 * (1 - Math.cos(beat)); tip += 0.14 * (1 - Math.cos(beat - 0.4));
+      if (a.gestureWrist >= 0) {
+        turn += .86 + .13 * Math.sin(beat - .4);
+        bend += .17 * Math.sin(beat - .8);
+        curl += .055 * (1 - Math.cos(beat)); tip += .06 * (1 - Math.cos(beat - .4));
+      } else {
+        turn += 1.06 + 0.17 * Math.sin(beat - 0.4);
+        bend += 0.35 * Math.sin(beat - 0.8);
+        curl += 0.13 * (1 - Math.cos(beat)); tip += 0.14 * (1 - Math.cos(beat - 0.4));
+      }
     } else if (!fixed && shape === HANDS.PALM && act === A_WAVE_BACK) {
       bend += 0.54 + 0.19 * Math.sin(a.time * 3.6 + a.seed * 4 - 0.4);
+    }
+    if (!fixed && a.gestureWrist > 0) {
+      // Point the palm normal across the chest. The hinge of this
+      // hand mesh is 236 mm from the elbow, just below the cuff.
+      const abd = a.fin[arm + 1], flex = a.fin[arm + 2], twist = a.fin[side ? RT : LT];
+      const sa = Math.sin(abd), ca = Math.cos(abd), sf = Math.sin(flex), cf = Math.cos(flex);
+      const lateral = ca * Math.sin(twist);
+      const meet = a.gestureWrist;
+      turn = mix(turn, Math.atan2(-sa * sf - lateral * cf, ca * Math.cos(twist)), meet);
+      bend = mix(bend, Math.asin(clamp(lateral * sf - sa * cf, -.8, .8)) - .245, meet);
+      if (a.applause > 0) wrist = mix(wrist, 1, meet);
+      curl = mix(curl, -.176, meet); tip = mix(tip, -.16, meet); thumb = mix(thumb, -.27, meet);
     }
     // Curl from the knuckles out. Do not let a grip trail the tool on contact.
     const lock = shape === HANDS.GRIP || shape === HANDS.UPRIGHT || shape === HANDS.RADIO || fixed && shape || side && a.sale;
     const w = lock ? 1 : wrist, k = lock ? 1 : fingers;
-    h[0] += (turn - h[0]) * w; h[1] += (bend - h[1]) * w;
+    const roll = h[0], pitch = h[1];
+    h[0] += (turn - roll) * w; h[1] += (bend - pitch) * w;
+    if (a.gestureWrist >= 0 && !lock) {
+      const i = NPOSE + side * 2, m = a.gestureMemory;
+      if (a.ramp < .35) {
+        const carry = dt * Math.exp(-15 * dt) * (1 - smooth01(a.ramp * 2.9));
+        h[0] += carry * m[i]; h[1] += carry * m[i + 1];
+      }
+      m[i] = clamp((h[0] - roll) / dt, -10, 10);
+      m[i + 1] = clamp((h[1] - pitch) / dt, -10, 10);
+    }
     h[2] += (curl - h[2]) * k; h[3] += (tip - h[3]) * k * (0.75 + 0.25 * k); h[4] += (thumb - h[4]) * w;
     const p = this._palm.array, i = (a.mi * 2 + side) * 4;
     p[i] = h[0]; p[i + 1] = h[1]; p[i + 2] = h[2] + 0.32 * h[3]; p[i + 3] = sign * (1 + h[4]);
@@ -8766,13 +9087,19 @@ export class CrowdLife {
     }
     // The back hangs on the hips as they stand, not on how they tilt and swing under it
     fCopy(fr, F_BASE, fr, F_ROOT);
-    fTrans(fr, F_BASE, over, pelvisH, 0);
+    // On a slope the stance solver can lower the pelvis to fit a
+    // planted ankle. Keep the same launch height during free flight.
+    if (a.balance > 0) {
+      if (!a.takeoff) a.takeoff = pelvisH;
+      pelvisH = mix(pelvisH, a.takeoff, a.balance);
+    } else a.takeoff = 0;
+    fTrans(fr, F_BASE, over, pelvisH + a.spring, 0);
     if (G.held) G.doorSupport(fr, F_BASE);
     fCopy(fr, F_PELV, fr, F_BASE);
     fRotY(fr, F_PELV, turn);
     fRotZ(fr, F_PELV, roll);
     fWrite(fr, F_PELV, this._bodyArr[M_PELVIS], i * 16);
-    G.legs(fr, F_PELV, P, HL, KL, HR, KR, HA);
+    G.legs(fr, F_PELV, P, HL, KL, HR, KR, HA, a.clearance, a.point);
     // torso
     fCopy(fr, F_TORSO, fr, F_BASE);
     fTrans(fr, F_TORSO, 0, WAIST, 0);
