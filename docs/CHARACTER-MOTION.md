@@ -125,3 +125,15 @@ Check [the drawn knees, shins and shoes](../worker/test/pit-legs.test.js) as wel
 At frames 290 through 295 of the urgent front-left pickup, follow the left fingertips. Keeping the lead boot planted brings the knee towards the wrist. Once the knee is in place, the free hand sweeps around the outside of the pad and comes back as the torso straightens. Its offset fades before the next grasp. Compare both suit sizes, both sides of the garage and all four guns. The [glove check](../worker/test/pit-gloves.test.js) uses the fingers of the skinned hand. Contact while resting a hand on the knee, the trigger hand and the other seven seats still need separate review.
 
 Use the same two-track sweep as above with the Club test first. Repeat the second half with `--from 60`. For collision evidence, run `tools/crew_clip.mjs` on the same layouts, seeds and frame rates. The rig tests cover the planted foot, the free ankle, the shoe geometry and the hand targets. They do not establish sight lines through a full team or performance on a minimum-spec GPU.
+
+## A driver crosses a working area
+
+The driver brakes for a standing person before planting the last foot. A moving driver can pass a little closer by turning the shoulder. During glove removal the stationary driver draws both hands back with the chest when someone passes in front. The empty glove follows the solved fingertips, which can be several centimetres away from the requested hand target.
+
+Use the [driver crossing tests](../worker/test/driver-passing.test.js) at 24, 30, 60, 90 and 120 Hz. Repeat the ordered `crew_clip` sweep on Club and GP, running cases 0–59 and then 60–119. Reinitialise the layouts between halves. A single case without its predecessors can produce different bystanders.
+
+* In GP 41, watch the toe and the medic’s shoe between 36.13 and 38.50 seconds. Verify that a planted foot stays put and that the driver has room to turn. Look at the other person’s balance as well.
+* In GP 77, watch the moving driver's right arm near 49.33 seconds. Inspect the glove, fingers and sleeve from above as the first glove changes hands. Count contact with a passer separately from contact with the hand that holds the glove.
+* On the bank, compare the lowest point on both skinned boots with the road beneath each vertex. Check the height of the pelvis relative to the road. Clean contact alone can hide an abrupt change in height.
+
+The first combined comparison on `a2ec70b6` and `8bfa3459` removed both person-to-person contacts in 120 incidents. The 30 Hz mesh replays removed 38 intersecting poses in GP 41 and eight in GP 77. They also exposed four frames of the bare hand intersecting its own loose glove, two handovers with a large gap to the new holder and a downhill step with a 164 mm dip. Keep these cases in the retest.
