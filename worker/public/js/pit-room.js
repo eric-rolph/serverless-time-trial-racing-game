@@ -25,6 +25,7 @@ export const THICK = [0.335, 0.415];            // a front and a rear wheel in i
 const PLACE = { far: { rear: [1, 2, 0], front: [3, 4, 5] }, near: { rear: [6, 7, -1], front: [8, 9, 10] } };
 const DELAY = { far: { rear: [0, 0.10, 0.15], front: [0.35, 0.45, 0.55] }, near: { rear: [0.70, 0.85, 0.70], front: [1.0, 1.15, 1.1] } };
 const DOOR = [2.45, 1.95];
+const STEP_WIDTH = 0.17;                        // between the two boots through the operator's turn
 export const DOOR_AT = 2.15;                    // the front of the building, from the middle of the box
 
 export class PitRoom {
@@ -116,6 +117,7 @@ export class PitRoom {
         b.hipTo[1] += 0.32 * stand;
         b.leanTo = b.leanTo * (1 - stand) + 0.17 * stand + 0.38 * Math.sin(Math.PI * stand);
       }
+      if (gun) b.stepWidth = STEP_WIDTH;
       const n = (b.clock / 6.5 + i * 0.37) % 3, side = i % 2 ? 1 : -1, c = Math.cos(w.yaw), s = Math.sin(w.yaw), to0 = n < 1.6 ? 0.2 : n < 2.4 ? side * 1.4 : -0.6; // most watch the lane, now and then one speaks to his neighbour
       b.look[0] = p[0] + s * 3 + c * to0 * 2; b.look[1] = n < 1.6 ? 1.35 : 1.15; b.look[2] = p[1] + c * 3 - s * to0 * 2; if (w.stool && w.yaw === 0) { b.look[0] -= this.side * 3; }
       if (w.stool && !(gun && w.sit < 0.55)) { b.rest(0, "knee"); b.rest(1, "knee"); } else { b.rest(0); b.rest(1); }
@@ -151,6 +153,7 @@ export class PitRoom {
     }
     if (bends) { const q = STACKS[i < 6 ? 0 : 1]; yaw = Math.atan2(this.side * q[0] - x, q[1] - z); }
     b.place(x, z, yaw, bends ? STOOP : w.load && w.held > 0 ? LOAD : fast ? RUN : WALK);
+    if (gun) b.stepWidth = STEP_WIDTH;
     b.look[0] = x + Math.sin(yaw) * 4; b.look[1] = bends ? 0.4 : 1.2; b.look[2] = z + Math.cos(yaw) * 4;
     if (w.load && (w.held > 0 || bends)) { /* the hands are on the wheel: see carry() */ } else if (fast) for (let k = 0; k < 2; k++) this._swing(b, k); else { b.rest(0); b.rest(1); }
     return true;

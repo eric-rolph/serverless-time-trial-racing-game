@@ -53,25 +53,85 @@ describe("wheel gun handoff", () => {
     });
   }
 
-  it("finishes the last walking step before bracing against the gun", () => {
-    const crew = new PitCrew(1, 1, true), car = start(), b = crew.people[6], foot = b.feet[0];
-    crew.room.open = true;
-    let sample = 0, peak = 0, last = 0;
-    for (let n = 0; n <= 511; n++) {
-      car.home = n < 60;
-      car.hurry = !car.home;
-      const x = foot.x, z = foot.z;
-      crew.update(1 / 120, car);
-      if (n >= 506 && b.hands[1].key === "gun") {
-        sample++;
-        last = Math.hypot(foot.x - x, foot.z - z) * 120;
-        peak = Math.max(peak, last);
+  for (const [side, operator, leg, startFrame] of [[1, 6, 0, 506], [-1, 3, 1, 524]]) {
+    it(`keeps the walking step smooth as operator ${operator} takes the gun`, () => {
+      const crew = new PitCrew(1, side, true), car = start(), b = crew.people[operator], foot = b.feet[leg];
+      crew.room.open = true;
+      let sample = 0, peak = 0, landing = Infinity, lastSwing = 0;
+      for (let n = 0; n <= startFrame + 5; n++) {
+        car.home = n < 60;
+        car.hurry = !car.home;
+        const x = foot.x, z = foot.z, t = foot.t;
+        crew.update(1 / 120, car);
+        const speed = Math.hypot(foot.x - x, foot.z - z) * 120;
+        // A wider turn can bring the stance change forward. Find the
+        // actual contact in the six frames on either side of the grasp.
+        if (n >= startFrame - 6 && t < 1 && (foot.t === 1 || foot.t < t)) landing = speed;
+        if (n >= startFrame && b.hands[1].key === "gun") {
+          if (!sample) lastSwing = t;
+          sample++;
+          peak = Math.max(peak, speed);
+        }
       }
-    }
-    expect(sample).toBe(6);
-    expect(peak).toBeLessThan(1.5);
-    expect(last).toBeLessThan(0.05);
-  });
+      expect(sample).toBe(6);
+      if (side < 0) expect(lastSwing).toBeGreaterThan(0.9);
+      expect(peak).toBeLessThan(1.5);
+      expect(landing).toBeLessThan(0.05);
+    });
+  }
+
+  for (const [side, hz, hurry] of [[1, 60, true], [1, 24, false], [-1, 50, true], [-1, 25, false]]) {
+    it(`keeps the knees and ankles apart through the turns at ${hz} Hz`, () => {
+      const crew = new PitCrew(1, side, true), car = start(), dt = 1 / hz;
+      crew.room.open = true;
+      let knees = Infinity, ankles = Infinity;
+      for (let i = 0; i < 25 * hz; i++) {
+        car.home = i < hz * 0.5 || i >= 14 * hz;
+        car.hurry = hurry && !car.home;
+        crew.update(dt, car);
+        for (let k = 0; k < 12; k += 3) {
+          const f = crew.people[k].f;
+          const separation = j => {
+            const u = (BONE.LEG + j) * 12 + 9, v = u + 12 * BONE.SIDE;
+            return Math.hypot(f[u] - f[v], f[u + 1] - f[v + 1], f[u + 2] - f[v + 2]);
+          };
+          knees = Math.min(knees, separation(3));
+          ankles = Math.min(ankles, separation(4));
+        }
+      }
+      expect(knees).toBeGreaterThan(0.12);
+      expect(ankles).toBeGreaterThan(0.11);
+    });
+  }
+
+  for (const [side, recall, again] of [[1, 6.2, 6.44], [-1, 6.62, 6.8]]) {
+    it(`turns the moving knee with the hips on a recall at ${recall}s`, () => {
+      const crew = new PitCrew(1, side, true), car = start(), prev = [];
+      crew.room.open = true;
+      let peak = 0, twist = 0, spacing = 1;
+      for (let i = 0; i < 9 * 60; i++) {
+        const t = i / 60;
+        car.home = t < 0.5 || (t >= recall && t < again);
+        crew.update(1 / 60, car);
+        if (t < 6) continue;
+        for (let k = 0; k < 4; k++) {
+          const b = crew.people[k * 3];
+          const boot = j => point(b.f, BONE.LEG + j * BONE.SIDE + 4, 0, 0);
+          spacing = Math.min(spacing, distance(boot(0), boot(1)));
+          for (const [leg, foot] of b.feet.entries()) {
+            const id = k * 2 + leg, p = point(b.f, BONE.LEG + leg * BONE.SIDE + 3, 0, 0);
+            if (prev[id]) peak = Math.max(peak, distance(prev[id], p) * 60);
+            prev[id] = p;
+            const a = foot.yaw - b.yaw;
+            if (foot.t === 1) twist = Math.max(twist, Math.abs(Math.atan2(Math.sin(a), Math.cos(a))));
+          }
+        }
+      }
+      expect(peak).toBeLessThan(10.5);
+      expect(twist).toBeLessThan(1.4);
+      expect(spacing).toBeGreaterThan(0.1);
+    });
+  }
 
   it("can reverse a pickup, freeze, then take the handle again", () => {
     const crew = new PitCrew(1, 1, true), car = start(), q = crew.corners[0], body = crew.people[0];
