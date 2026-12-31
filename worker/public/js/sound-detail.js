@@ -32,7 +32,7 @@ const travel = speed => Math.min(125, Math.abs(speed || 0));
 const aliases = {
   road:"freshAsphalt", 0:"freshAsphalt", 1:"rumbleKerb", 2:"grass",
   asphalt:"oldAsphalt", "asphalt-new":"freshAsphalt", "asphalt-coarse":"coarseAsphalt",
-  "asphalt-polished":"polishedAsphalt", turf:"artificialTurf", "grass-grid":"grassGrid",
+  "asphalt-polished":"polishedAsphalt", "paint-road":"paint", turf:"artificialTurf", "grass-grid":"grassGrid",
   "run-off":"pavedRunoff", "run-off-abrasive":"abrasiveRunoff", kerb:"rumbleKerb",
   "kerb-flat":"flatKerb", "kerb-ramped":"rampedKerb", "kerb-rumble":"rumbleKerb", "kerb-sausage":"sausageKerb",
 };
