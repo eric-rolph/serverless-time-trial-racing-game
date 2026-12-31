@@ -725,9 +725,12 @@ class Sky {
     // in still weather. Keep both ears on the same playback clock.
     if (cabin && v > 7 && !(a.quality >= 2)) {
       if (!this.field.wait.ground) this.field.warm("ground");
-      const rush = unit((v-7)/49), cross = .24*s.wind*s.pan;
-      const level = mix*rush*(.79-.14*rush)*(1-.43*unit(input.draftLevel))*(1-.28*s.rain);
-      const pitch = rate*(.83+.33*rush);
+      // Preserve speed cues beyond 200 km/h. The same pressure wave
+      // reaches both ears, but the wake buffets one side first.
+      const rush = unit((v-7)/84), tow = unit(input.draftLevel);
+      const cross = .31*s.wind*s.pan + .24*tow*Math.max(-1,Math.min(1,input.draftPan || 0));
+      const level = mix*rush*(1.12-.51*rush)*(1-.43*tow)*(1-.28*s.rain);
+      const pitch = rate*(.72+.67*rush);
       this.field.loop("windL","windL",t,level*(1-cross),pitch,-.83,a.channels.road,.085);
       this.field.loop("windR","windR",t,level*(1+cross),pitch,.83,a.channels.road,.085);
     }

@@ -487,6 +487,16 @@ it("keeps the two visor channels together through a calm-weather shift and relea
   frame(2.12,52,{wind:{right:12,forward:0}});
   expect(l.level._field).toBeLessThan(r.level._field);
   expect(l.src.playbackRate._field).toBe(r.src.playbackRate._field);
+  frame(2.16,61);
+  const pace = l.src.playbackRate._field, air = l.level._field;
+  frame(2.20,84);
+  expect(l.src.playbackRate._field).toBeGreaterThan(pace*1.12);
+  expect(l.level._field).toBeGreaterThan(air);
+  frame(2.24,84,{draftLevel:.7,draftPan:.8});
+  expect(l.level._field).toBeLessThan(r.level._field);
+  frame(2.28,84,{draftLevel:.7,draftPan:-.8});
+  expect(l.level._field).toBeGreaterThan(r.level._field);
+  expect(l.src.playbackRate._field).toBe(r.src.playbackRate._field);
   frame(2.4,52,{},false);
   expect(d.field.loops.size).toBe(0);
   a.quality=2;

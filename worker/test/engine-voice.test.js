@@ -332,6 +332,18 @@ describe("Crank motion and ignition overlap",()=>{
     }
   });
 
+  it("clears a lifted shift without a delayed relight on the next pedal application",()=>{
+    const engine = new EngineVoice(SR);
+    run(.15,()=>({rpm:6350,gear:4,load:1}),{engine});
+    run(.065,()=>({rpm:6100,gear:4,load:1,upshift:1}),{engine});
+    expect(engine.unburnt).toBeGreaterThan(.3);
+    run(.12,()=>({rpm:5500,gear:5,load:0,engineBrake:.4,upshift:1}),{engine});
+    run(.03,()=>({rpm:5400,gear:5,load:0,engineBrake:.4}),{engine});
+    expect(engine.unburnt).toBe(0);
+    run(.02,()=>({rpm:5400,gear:5,load:.6}),{engine});
+    expect(engine.unburnt).toBe(0);
+  });
+
   it("retains the driven orders after the inlet empties, without a free-rev drone",()=>{
     function level(gear,speed) {
       const aux = run(.7,()=>({load:0,gear,speed,rpm:5700,deploy:0,recover:0,engineBrake:.35}))[2];

@@ -193,6 +193,9 @@ export class EngineVoice {
             s *= 1 - .10 * running * smooth(0, .06, open) * (1 - smooth(.11, .25, open));
             let lit = true;
             if (open < .12 && idle < .4) {
+              // An aborted cut vents through the open valves on overrun.
+              // Do not save fuel for a later, unrelated throttle opening.
+              this.unburnt = 0;
               // A feathered pedal sustains combustion. Uneven strokes return as
               // the throttle shuts, strongest just after a lift or under braking.
               const release = Math.max(smooth(.04, .32, this.recentLoad - open), smooth(.36, .8, back));
@@ -352,6 +355,9 @@ export class EngineVoice {
         small += strain * (secondary * (.48 + .26*this.rock + .22*push + .12*driven)
           + lift*(.18+.06*open+.12*back+.17*this.lash+.07*secondary+.11*driven)
           + (.32+.36*this.lash)*hard + 1.68*knock);
+        // The first returning pressure pulse also travels through
+        // the engine mounts, ahead of the filtered exhaust note.
+        small += open*crack*(1-this.charge)*1.65;
       }
       this.hp[2] += this.kHp * (small - this.hp[2]); aux[i] = tanh((small - this.hp[2]) * 1.4) * 0.88;
     }
