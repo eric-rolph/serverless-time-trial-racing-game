@@ -123,7 +123,7 @@ it("draws the kerbs of a version 3 circuit as those of its version 2 twin, which
     return buildTrackMeshes(parseTrack(bytes.buffer)).getObjectByName("Kerbs").geometry.attributes.position.array;
   };
   // 15: a map, but no living road, which has kerbs of its own (living-road.test.js)
-  const old = kerbs(version2("rot-916939")), now = kerbs(storedTwin("rot-916939", 15));
+  const old = kerbs(readFileSync(version2("rot-916939"))), now = kerbs(storedTwin("rot-916939", 15));
   expect(now.length).toBe(old.length);
   let far = 0;
   for (let i = 0; i < now.length; i++) far = Math.max(far, Math.abs(now[i] - old[i]));
