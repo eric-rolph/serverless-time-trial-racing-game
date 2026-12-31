@@ -252,7 +252,7 @@ function sleeves() {
   return points;
 }
 
-function sleeveClearance(points, a, tray) {
+function sleeveClearance(points, a, tray, distance = trayDistance) {
   const c = Math.cos(tray.ry), s = Math.sin(tray.ry), frames = [];
   frames[1] = a.fr.subarray(24, 36);
   // The rendered hand frame is at the wrist. Work back to the elbow,
@@ -278,7 +278,7 @@ function sleeveClearance(points, a, tray) {
       y += w / pt.sum * (m[10] + m[1] * dx + m[4] * h + m[7] * dz);
       v += w / pt.sum * (m[11] + m[2] * dx + m[5] * h + m[8] * dz);
     }
-    const gap = trayDistance(u * c - v * s, y, u * s + v * c);
+    const gap = distance(u * c - v * s, y, u * s + v * c);
     if (gap < min) { min = gap; body = pt.body; }
   }
   assert.ok(min > 0.003, `${body} sleeve clearance ${min} m`);
@@ -536,6 +536,90 @@ it("keeps merchandise, blocked approaches and damaged counters out of food sales
   assert.equal(approachWindow(booth, () => 0, { walk: () => false }, () => true), false);
   assert.equal(approachWindow(booth, () => 0, { walk: () => true }, () => false), false);
   assert.equal(pickupWindow({ tag: "booth", variant: 1, opt: {} }), null);
+  cl.dispose();
+});
+
+// An interruption drops the order, but the server may still have a tray.
+// Include the tick when the handoff loses its arm and wrist targets.
+it.each([["aisle", 24], ["food_truck", 60], ["booth", 120]])(
+  "withdraws both hands from an interrupted %s order at %i Hz", (kind, hz) => {
+    const { cl, tick, dt, booth } = fixture(kind, 7, 0.3, 0, 2, 1 / hz);
+    assert.ok(cl.triggerVignette("vendor", new THREE.Vector3()));
+    const v = cl._vigs.find(v => v.active), sale = v.sale;
+    const { staff, buyer, item, tray } = sale;
+    for (let i = 0; i < 20 * hz && (!v.phase || (v.t - sale.wait) * sale.pace < 2.15); i++) tick();
+    assert.ok(v.phase === 1 && sale.close === 1 && !sale.release);
+    const wrists = () => [staff, buyer].flatMap(a => [a.fr.slice(57, 60), a.fr.slice(69, 72)]);
+    let arms = wrists(), board = tray && xyz(tray);
+    cl._scare(buyer, buyer.x - 1, buyer.y, buyer.z, 1);
+    for (let n = 0; n < hz; n++) {
+      tick();
+      const now = wrists();
+      // The buyer runs for cover after the initial withdrawal.
+      for (let i = 0; i < (n ? 2 : 4); i++) {
+        const speed = norm(now[i], arms[i]) / dt;
+        assert.ok(speed < 7, `wrist ${i} at ${n} moved at ${speed} m/s`);
+      }
+      if (tray) {
+        assert.equal(tray.owner, staff.i);
+        assert.ok(norm(xyz(tray), board) / dt < 2.5);
+        if (n % 4 === 0) checkTray(staff, tray, n * dt > .8);
+        board = xyz(tray);
+      } else if (n % 4 === 0) checkShelf(staff, booth, true);
+      arms = now;
+    }
+    assert.ok(!v.active && !staff.sale && !buyer.sale && buyer.panicStage);
+    assert.equal(item.owner, -1);
+    cl.dispose();
+  });
+
+// Check the buyer as well as the server. The ordinary duck leans into
+// the counter just as the reaching arm crosses the edge on its way down.
+it.each(["booth", "food_truck"])("pulls the buyer clear of the %s ledge on an alarm", kind => {
+  const seed = 7;
+  const { cl, tick, dt, booth } = fixture(kind, seed, seed * 1.237, Math.sin(seed * 0.743) * 0.127);
+  cl.externalRescue = true;
+  assert.ok(cl.triggerVignette("vendor", new THREE.Vector3()));
+  const v = cl._vigs.find(v => v.active), sale = v.sale, { buyer } = sale;
+  for (let n = 0; n < 900 && (!v.phase || (v.t - sale.wait) * sale.pace < 2.15); n++) tick();
+  assert.ok(v.phase === 1 && sale.close === 1 && !sale.release);
+  const start = xyz(buyer);
+  const points = booth.truck && sleeves();
+  const edge = { x: booth.staff[0], y: booth.shelf[1], z: booth.staff[2], ry: booth.yaw };
+  const steel = (_, y, z) => Math.max(y, -y - .04, Math.abs(z - .40) - .19);
+  if (booth.truck) cl.notify("fire", { id: 3, pos: new THREE.Vector3(buyer.x, buyer.y, buyer.z), radius: 2 });
+  else cl._scare(buyer, buyer.x - 1, buyer.y, buyer.z, 1);
+  for (let n = 0; n < 54; n++) {
+    if (booth.truck) { cl._stepFires(dt); cl._keepBack(); }
+    tick();
+    checkShelf(buyer, booth);
+    if (points && n < 12) sleeveClearance(points, buyer, edge, steel);
+  }
+  assert.ok(!v.active && buyer.panicStage && norm(xyz(buyer), start) > .20);
+  cl.dispose();
+});
+
+it.each([0.75, 2.15])("keeps the tray supported when fire interrupts the galley order at %f seconds", t => {
+  const { cl, tick, dt, booth } = fixture("food_truck", 7);
+  cl.externalRescue = true;
+  assert.ok(cl.triggerVignette("vendor", new THREE.Vector3()));
+  const v = cl._vigs.find(v => v.active), sale = v.sale;
+  const { staff, buyer, tray } = sale;
+  for (let n = 0; n < 900 && (!v.phase || (v.t - sale.wait) * sale.pace < t); n++) tick();
+  assert.equal(v.phase, 1);
+  cl.notify("fire", { id: 3, pos: new THREE.Vector3(buyer.x, buyer.y, buyer.z), radius: 2 });
+  const points = sleeves();
+  let board = xyz(tray);
+  for (let n = 0; n < 60; n++) {
+    cl._stepFires(dt); cl._keepBack(); tick();
+    assert.equal(tray.owner, staff.i);
+    assert.ok(norm(board, xyz(tray)) / dt < 6);
+    checkTray(staff, tray, n * dt > .8);
+    checkShelf(staff, booth);
+    if (n % 4 === 0) sleeveClearance(points, staff, tray);
+    board = xyz(tray);
+  }
+  assert.ok(!v.active && staff.react && buyer.panicStage);
   cl.dispose();
 });
 
