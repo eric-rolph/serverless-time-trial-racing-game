@@ -68,6 +68,7 @@ class Breath {
   }
 }
 
+const ASIDE = 5; // 1/s: the seat holds the body from both sides, so a quick flick from left to right hardly moves it
 const IN = 13, OUT = 4.5; // 1/s: the belts hold after 0.25 s, the body comes back in 0.7 s
 const GAZE = 4.4, LEAN = 3.4, LEVEL = 4.5; // 1/s
 const DEG = 180 / Math.PI;
@@ -137,7 +138,7 @@ export class SeatBody {
     const fore = -this.push.step(lonG, dt), side = this.press.step(latG, dt);
     const z = this.fore.step(12 * Math.tanh(fore / 3), IN, OUT, dt);
     // Corners: pressed to the outside and held. When the rear lets go, so does the seat: that is the first sign of a slide
-    const x = this.side.step(-9 * Math.tanh(side / 2.2), IN, OUT, dt) * (1 - 0.5 * this.loose.step(clamp(num(slide), 0, 1), 14, 6, dt));
+    const x = this.side.step(-7 * Math.tanh(side / 2.2), ASIDE, OUT, dt) * (1 - 0.5 * this.loose.step(clamp(num(slide), 0, 1), 14, 6, dt));
     // Speed. The hum of the road in the seat: a fraction of a millimetre, 11 and 14 times a second, growing with speed and with
     // the roughness of the road. It stops while the car floats over a crest, and it is quieter in a fast corner, where the air
     // holds the car down: drivers say that it feels best there.

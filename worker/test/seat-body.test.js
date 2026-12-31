@@ -38,11 +38,20 @@ describe("the driver's body in the seat", () => {
 
   it("is pressed to the outside of a corner and back into the seat on the gas", () => {
     const left = at(ride(() => ({ latG: 3 }), 3), 3), right = at(ride(() => ({ latG: -3 }), 3), 3), gas = at(ride(() => ({ lonG: 1.3 }), 3), 3);
-    expect(left.x).toBeLessThan(-6); // left turn: to the right
+    expect(left.x).toBeLessThan(-5); // left turn: to the right
     expect(right.x).toBeCloseTo(-left.x, 9);
     expect(gas.z).toBeLessThan(-2.5);
     expect(left.roll).toBeGreaterThan(0.7);
     expect(left.roll).toBeLessThan(1.2); // deg: felt, hardly seen
+  });
+
+  it("is hardly moved by a quick flick from left to right", () => {
+    const held = Math.abs(at(ride(() => ({ latG: 2.8 }), 3), 3).x);
+    for (const f of [0.6, 0.9]) {
+      const rows = ride((t) => ({ latG: 2.8 * Math.sin(2 * Math.PI * f * t) }), 8).slice(240);
+      expect(Math.max(...rows.map((r) => Math.abs(r.x)))).toBeLessThan(held * (f < 0.7 ? 0.8 : 0.6));
+      expect(Math.max(...rows.map((r) => Math.abs(r.roll)))).toBeLessThan(0.6); // deg
+    }
   });
 
   it("never goes beyond its aim, whatever the load does", () => {
@@ -53,7 +62,7 @@ describe("the driver's body in the seat", () => {
       const now = (t) => jumps.findLast((j) => j[0] <= t) ?? [0, 0, 0];
       const rows = ride((t) => ({ latG: now(t)[1], lonG: now(t)[2] }), 9);
       const most = (i, f) => Math.max(...jumps.map((j) => Math.abs(f(j[i]))));
-      expect(Math.max(...rows.map((r) => Math.abs(r.x)))).toBeLessThanOrEqual(9 * Math.tanh(most(1, (g) => g) / 2.2) + 1e-9);
+      expect(Math.max(...rows.map((r) => Math.abs(r.x)))).toBeLessThanOrEqual(7 * Math.tanh(most(1, (g) => g) / 2.2) + 1e-9);
       expect(Math.max(...rows.map((r) => Math.abs(r.z)))).toBeLessThanOrEqual(12 * Math.tanh(most(2, (g) => g) / 3) + 1e-9);
     }
   });
