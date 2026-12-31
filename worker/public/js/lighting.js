@@ -2452,12 +2452,12 @@ export class Lighting {
     const m = new THREE.Matrix4();
     faces.updateWorldMatrix(true, false);
     const mat = new THREE.ShaderMaterial({
-      uniforms: { strength: { value:0 }, panelNormal: { value:panelNormal } },
+      uniforms: { strength: { value:0 }, moist: { value:0 }, panelNormal: { value:panelNormal } },
       vertexShader: /* glsl */ `
         uniform vec3 panelNormal;
         varying vec2 vUV;
         varying vec3 vLamp;
-        varying vec2 vShine; // glare of the panel itself, light in the air round it
+        varying vec3 vShine; // glare of the panel itself, light in the air round it, and how much larger than life it is drawn
         void main() {
           vec4 p = modelViewMatrix * instanceMatrix * vec4(0.,0.,0.,1.);
           vUV = uv * 2.0 - 1.0;
@@ -2468,20 +2468,35 @@ export class Lighting {
           vLamp = instanceColor * (1.0 - smoothstep(180., 600., -p.z));
           // Whoever looks into the lamp is dazzled, whoever sees it from the side only sees the air shine
           float look = max(facing, 0.0);
-          vShine = vec2(look * look * look * 1.15, smoothstep(-.12, .55, facing) * (.30 + .70 * look));
-          p.xy += position.xy * length(instanceMatrix[0].xyz);
+          // A lens draws its star as large for a far lamp as for a near one: far away the sheet grows with the distance
+          float size = length(instanceMatrix[0].xyz), wide = max(1.0, -p.z * 0.0032 / sqrt(size));
+          vShine = vec3(look * look * look * 1.15, smoothstep(-.12, .55, facing) * (.30 + .70 * look), wide);
+          p.xy += position.xy * (size * wide);
           gl_Position = projectionMatrix * p;
         }`,
       fragmentShader: /* glsl */ `
         uniform float strength;
+        uniform float moist;
         varying vec2 vUV;
         varying vec3 vLamp;
-        varying vec2 vShine;
+        varying vec3 vShine;
+        // as thin as a ray is, but never thinner than a pixel can show without flicker
+        float ray(vec2 q, float thin) { return exp(-abs(q.y) / thin) * exp(-abs(q.x) * 5.5) * (.006 / thin); }
         void main() {
-          // The lit air hangs below the lamp, where its light goes
-          vec2 hang = vUV * vec2(1.0, vUV.y > 0. ? 1.45 : .82);
-          float falloff = (exp(-dot(hang,hang) * 6.5) - .0015) * .085 * vShine.y + exp(-dot(vUV,vUV) * 60.) * .46 * vShine.x;
-          gl_FragColor = vec4(vLamp * strength * falloff,1.);
+          vec2 real = vUV * vShine.z; // in the lamp's own size
+          // The lit air hangs below the lamp, where its light goes: wide and soft in damp air, next to nothing in clear air
+          vec2 hang = real * vec2(1.0, real.y > 0. ? 1.45 : .82);
+          float air = (exp(-dot(hang,hang) * 6.5) - .0015) * .085 * vShine.y * (.45 + 1.9 * moist);
+          // The lamp itself: small and hard when the air is clear
+          float core = exp(-dot(real,real) * mix(130., 52., moist)) * .46 * vShine.x;
+          // The star a lens makes of a lamp it looks into: four long rays and four short ones, lost in haze. Below the
+          // lamp of a far mast they are cut short, where the road and its braking points are
+          vec2 turned = vec2(vUV.x * .966 - vUV.y * .259, vUV.x * .259 + vUV.y * .966), cross = vec2(turned.x + turned.y, turned.x - turned.y) * 1.3;
+          float thin = max(.006, 1.4 * fwidth(vUV.x));
+          float star = ray(turned, thin) + ray(turned.yx, thin) + .35 * (ray(cross, thin) + ray(cross.yx, thin));
+          star *= .055 * vShine.x * (1. - .75 * moist) * (1. - smoothstep(.55, 1., length(vUV)));
+          star *= 1. - (1. - 1. / vShine.z) * smoothstep(-.08, -.45, vUV.y);
+          gl_FragColor = vec4(vLamp * strength * (air + core + star),1.);
           #include <tonemapping_fragment>
           #include <colorspace_fragment>
         }`,
@@ -2731,6 +2746,8 @@ export class Lighting {
     this._followLamps();
     this.poleHeadMat.emissiveIntensity = brightness * 6.8;
     this.halos.material.uniforms.strength.value = brightness;
+    // Damp air: rain, or the haze of a warm night
+    this.halos.material.uniforms.moist.value = THREE.MathUtils.clamp(0.8 * this.wetness + 1.5 * Math.max(0, WORLD_ATMO.uHazeBoost.value - 0.3), 0, 1);
     this.halos.visible = brightness > .02;
     if (this.floodCones) this.floodCones.material.opacity = brightness * (0.02 + 0.135 * this.wetness); // clear air shows next to no beam, and never one that ends halfway down
     // Keep all pooled PointLights permanently visible (constant NUM_POINT_LIGHTS
