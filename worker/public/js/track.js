@@ -3528,7 +3528,7 @@ varying float vMarkFraction;`,
         for (const [d, h, v, stands = 1] of PROFILE) {
           const p = sampleShoulderFrac(s, frac, sign, d <= 0.07 ? d : d * wide, d < 0 ? 0.35 : 0.85), ground = d < 0 ? p.roadY : fileKerbs ? Math.max(p.terrY, p.roadY - SHOULDER_FALL * d) : Math.max(p.terrY, p.roadY * (1 - 0.5 * d) + p.terrY * 0.5 * d);
           const share = kinds ? stands * kerbShare(kinds, s, frac, 0, 2) : 1; // how far it has come out of the ground
-          kerbPos.push(p.x, kinds ? p.terrY + (ground + h - p.terrY) * share - 0.012 * (1 - share) : ground + h, p.z);
+          kerbPos.push(p.x, kinds ? p.terrY + (ground + h - p.terrY) * share - 0.012 * (1 - share) ** 4 : ground + h, p.z);
           kerbUv.push(u, v);
           if (kinds) kerbKind.push(0, kerbShare(kinds, s, frac, 2), along / RIB_PERIOD - first); else kerbKind.push(1, 0, 0);
         }

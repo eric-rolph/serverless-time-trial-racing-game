@@ -315,7 +315,7 @@ const roadMap = (() => { try { return parseSurfaceMap(track.bytes); } catch { re
 const livingRoad = !!roadMap?.stations && (roadMap.features & 16) !== 0;
 const roadWatch = livingRoad ? new RoadWatch(track, roadMap) : null;
 const roadThingCue = (thing, wheel, left, speed) =>
-  audio.detail?.thing?.(thing.kind, Math.min(1, Math.abs(thing.height) / 0.008) * Math.min(1, speed / 35), left);
+  audio.detail?.thing?.(thing.kind, Math.min(1, Math.abs(thing.height) / 0.014) * Math.min(1, speed / 35), left);
 let roadGrain = 0; // mean of the two front tyres, from the last tick
 early?.roots(trackGroup);
 // Plan the circuit while its pictures are arriving and before the car's
