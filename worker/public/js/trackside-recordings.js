@@ -349,7 +349,7 @@ export class TracksideRecordings {
         this.shots.splice(i, 1);
       }
     }
-    const v = this.play(clip, false, { delay, rate, highpass: pa ? 320 : words ? 145 : 110, stereo: win || salute });
+    const v = this.play(clip, false, { delay, rate, highpass: pa ? 460 : words ? 145 : 110, stereo: win || salute });
     Object.assign(v, { x: p.x, y: p.y, z: p.z, words, pa, danger, strength, win, salute });
     this.shots.push(v);
     this.place(v, t);
@@ -366,7 +366,9 @@ export class TracksideRecordings {
     // off more slowly than a point source, with a smooth exit at the end.
     const drop = Math.min(1, ref / Math.max(1, d));
     const gain = v.win ? Math.sqrt(drop) * clamp((far - d) / 60) : drop * clamp((far - d) / 22);
-    let scale = v.pa ? 1.65 : v.words ? 1.4 : .96;
+    // Keep the PA outside the driver's headset even beside the start line.
+    // This affects announcements only. The grandstand cheer has its own mix.
+    let scale = v.pa ? .82 : v.words ? 1.4 : .96;
     let pan = side(ear, v.x, v.y, v.z, d);
     if (v.win || v.salute) {
       // The moving mic hears a short swell before the stand falls behind.
@@ -378,7 +380,7 @@ export class TracksideRecordings {
       pan *= .72 + .28 * clamp(d / 100);
     }
     const level = v.strength * gain * (cockpit ? .55 : 1) * scale;
-    const hz = (v.pa ? 4200 : v.win ? 7800 : 10400) / (1 + d / 65) * (cockpit ? .58 : 1);
+    const hz = (v.pa ? 3600 : v.win ? 7800 : 10400) / (1 + d / 65) * (cockpit ? .58 : 1);
     v.place(t, level, pan, hz);
   }
 

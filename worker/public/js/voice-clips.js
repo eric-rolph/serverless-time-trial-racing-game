@@ -5,7 +5,7 @@ import { shortLoudness } from "./ui-audio.js";
 
 /** Offline clients without a voice library still have the cue synthesizer. */
 export const RADIO_MODES = Object.freeze([
-  ["full", "Full voice"], ["spotter", "Spotter only"], ["text", "Text only"], ["off", "Off"],
+  ["full", "Spotter + engineer"], ["spotter", "Spotter only"], ["text", "Text only"], ["off", "Off"],
 ]);
 export const LATE_S = 1.5; // a warning older than this is wrong by now
 const LOUDNESS = -13; // LUFS in 400 ms before the radio, which takes off 8 dB. All within 1 LU
@@ -24,7 +24,7 @@ const CUES = Object.freeze({
 });
 const RULES = [
   [/clear|gone|past/, "clear"], [/three|both|middle/, "both"], [/still|hold/, "still"],
-  [/crash|spin|stopp|debris|danger|avoid|brake/, "danger"], [/yellow|caution|safety|red_|incident|slow|limit|track/, "caution"],
+  [/crash|wheel_lost|spin|stopp|debris|danger|avoid|brake/, "danger"], [/yellow|caution|safety|red_|incident|slow|limit|track/, "caution"],
   [/blue|green|last|final|flag|white/, "flag"], [/box|pit|lane/, "pit"], [/left|right|inside|outside|alongside|car|look/, "car"],
 ];
 
