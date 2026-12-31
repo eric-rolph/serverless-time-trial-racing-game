@@ -295,7 +295,8 @@ export const WORLD_ATMO = {
 // Colours of light as a camera balanced for the 5,700 K of the race lamps sees them: floodlights of 3,000 K on the stands,
 // the mixed white of a big screen
 const STAND_GLOW = [1.0, 0.74, 0.49], SCREEN_GLOW = [0.55, 0.72, 1.0];
-const LAMP_NIGHT = 1.0; // how much more the lamps give in the full night than in the dusk, where the sky still helps: television exposes for the lit road, which sits in the middle greys under a black sky
+const FLOODLIT_OPEN = 0.28; // how much further the camera opens under the lamps of a full night
+const LAMP_NIGHT = 1.3; // how much more the lamps give in the full night than in the dusk, where the sky still helps: television exposes for the lit road, which sits in the middle greys under a black sky
 const LAMP_KEY = 0.55; // share of the lamp light that comes from one side and casts shadows
 
 const DIR_SHADOW_RE =
@@ -3057,7 +3058,8 @@ export class Lighting {
     this.flash = bolts > 0 ? lightningAt(bolts, skyT, this._skyLight.seed, this._bolt).flash : 0;
     this.storm = bolts > 0 ? this._bolt : null;
     this.stormTime = skyT;
-    this.currentExposure = this._f("exposure");
+    // Television exposes a floodlit night for the lit road, not for the black round it. The dusk keeps its own exposure
+    this.currentExposure = this._f("exposure") * (1 + (this.halos ? FLOODLIT_OPEN : 0) * this._f("pole") * THREE.MathUtils.smoothstep(this._f("dark"), 0.76, 1));
     this.bloomStrength = this._f("bloomStrength");
     this.bloomThreshold = this._f("bloomThreshold");
 
