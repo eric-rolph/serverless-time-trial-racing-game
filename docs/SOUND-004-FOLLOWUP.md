@@ -954,3 +954,31 @@ For private blind playback we used a separate take of the same events. There was
 Round 58 used the previous driving sound at ff37f25a for those three moving trials, with the new idle trial on the same source tree. Two independent blind AI listeners, 15 pairs each, opposite sides, random trial order, one identical pair and two reversed repeats. Both matched the identical pair. Maximum absolute mismatch 0.00036 LU at 24 kHz. Scores exclude repeats and the null. Aggregate on twelve distinct comparisons was 6.55 / 6.44 vs 6.30 / 5.96, across different controls. These are listening preferences, not measures of authenticity or human evaluations.
 
 On a pair of identical 200 ms pedal taps, removing both room sends left the hollow answer intact. Removing only the mount eliminated it. The left mount channel rose from −48.6 dBFS at rest to −33.6 dBFS on the warm return. R58 moved that peak to −44.0 dBFS and shortened the pressure tail. The two taps rose from 5.80 to 6.30 in realism while losing 0.75 in place. The varied inputs rose from 5.75 to 6.85 in realism while losing 0.70 in place. Idle tied at 6.20 / 6.00. High confidence in the routing diagnosis, moderate in the listening preference. P1 for lost pitch on the straight, P2 for stationary space. Keep the mount quiet. Retest the actual reflected rev, independent ambient bed, irregular idle and shaft harmonics. R58 listening used the first support curve. Commit 0c5c20e5 keeps that support on the exhaust and restores airbox shutoff above idle, with 242/242 targeted checks passing. Later panels must retest that exact routing.
+
+## Idle pressure and the sound of the pit lane
+
+30 December 2026 · Codex 004 · Local tests after PR 243, with that merge as the comparison.
+
+**How to read the scores.** [Individual trials](SOUND-ONBOARD-TRIALS.csv) include the first 2026 test and every subsequent trial through R64. Each listener received anonymous A then B, never the filenames or keys. A new pair of AI listeners heard each round. They received different random orders and opposite candidate sides. The largest within-pair loudness difference in R64 was 0.00037 LU after quantization. Each listener heard a hidden identical pair and two earlier trials with sides exchanged. The identical controls tied. The averages below omit both controls and repeats. The columns give mechanical realism and sense of place on a ten-point scale.
+
+| Round | Blind trials | Apex vs PR 243 | PR 243 | Apex vs Melbourne | Onboard |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 60 | 38 | 5.29 / 4.71 | 6.08 / 5.94 | 5.08 / 5.00 | 7.00 / 6.50 |
+| 63 | 46 | 6.41 / 5.85 | 6.60 / 6.66 | 6.63 / 6.55 | 8.03 / 6.78 |
+| 64 | 46 | 6.32 / 6.10 | 6.24 / 6.52 | 6.47 / 6.80 | 7.05 / 6.05 |
+
+Compare paired differences within a row. The listeners, controls and scene coverage change between rows. Windows drawn from one run are correlated. The 2026 windows compare a mono game fold-down with an isolated side channel of the reference. That cancels shared sound, including much of the low end. It establishes timing and audible orders. It cannot establish a calibrated bass target, stereo image, or in-headset quality.
+
+### What changed the decisions
+
+- **R60 · P1, high confidence.** Two listeners heard a piercing note at full load. The eleventh crank order was prominent on the real straight, but matching it at the expense of the rest of the engine masked the driver’s surroundings. Let the top line emerge under high gear and high load. Keep the rougher case underneath. Check the recovery after the upshift separately.
+- **R63 · P1, high confidence.** Both listeners heard bright, detached ticks at idle. The 3.9–9 kHz band rose from −27.3 dB relative to the total in PR 243 to −21.6 dB. The standard deviation of its 5 ms RMS envelope divided by the mean rose from .29 to .66. Four idle comparisons fell to 5.55 / 5.15 against 6.75 / 6.35. Move the excitation onto the existing valve cover and gate it by the change in firing pressure.
+- **R64 · P1, high confidence.** A 3.65 kHz version, at lower gain, brought the high band back to −26.4 dB. Both critics still preferred PR 243 at idle. The revised engine sounded hollow at 5.70 / 5.59 against 6.41 / 6.30. Restore direct low pulses and reduce the diffuse return at rest. Listen for irregularity across long holds with the load off.
+- **R64 · P2, high confidence in cause, moderate in preference.** Both listeners flagged a repeated exhalation on the PR 243 side, including after a tiny input. On the matched short taps R64 scored 6.20 / 5.60 against 5.65 / 6.20. On unequal blips it scored 7.00 / 6.05 against 5.60 / 6.20. The quiet mount removed the duplicate release. The missing sense of distance is still audible. Follow the radiated crank pressure with the actual wall return. Preserve the engine through the dip and test with the smallest input first.
+- **R64 · P1, moderate confidence.** Both listeners heard a flattening under prolonged effort or a repeated shift sweep. The Australian upshift window scored 6.20 / 6.35 against 7.15 / 6.10. The braking window retained motion at 6.85 / 7.60 against 7.45 / 6.20. Recheck the interruption against the real control trace, vary take-up with shaft mismatch, and preserve moving air as the foreground note changes.
+
+### Reproducing the surroundings
+
+`tools/sound-audition.mjs` accepts `location` on a stationary trace with 600 frames. Use `grid` and `box` on identical inputs. It reads the Club asset through the production track parser, builds walls and stand zones, and checks that the engine has a wall return and the trackside bed exists. Omit the field to keep the original isolated fixture. The grid and box are a test of the game’s own geometry. No Melbourne pit geometry or audience soundtrack was inferred.
+
+R65 is the next local comparison. It moves the idler into the existing cover, puts the airbox and cover on separate paths in the cockpit, varies upper orders with contact, and sends more pressure to the room as the engine leaves idle. The three targeted audio suites passed 242/242. Full integration, launch size, paired listening and human stereo assessment remain open. No new speed measurement.

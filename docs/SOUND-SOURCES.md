@@ -74,3 +74,13 @@ These four recordings total 975,588 bytes on disk. At 48 kHz their combined mono
 | [OpenF1 qualifying lap](https://api.openf1.org/v1/laps?session_key=11230&driver_number=63&lap_number=21) and [car data](https://api.openf1.org/v1/car_data?session_key=11230&driver_number=63) · session 11230, car 63 | Original timing source. Keep local input outside the repo. | Car data export `0687e2e066c8d041d08553b7977adfa192ba845c6f6dc7faf72a3f14af5ca283` | Controls only. Lap 21 lasted 78.518 s, matching the official video. Interpolated RPM, gear, speed, throttle and brake are diagnostic inputs. No location or tyre telemetry. |
 | OpenAI Sound · fast stationary V6 · 8 s | Generated study on 30 December 2026. Private audition. | `676625c16117a280bb45cb6768b73794a3a2a335b9b12fef942ad4178c0f7e51` | Listen to grouping and airbox texture only. The dominant approximately 64 Hz component does not establish idle RPM. No bank. |
 | OpenAI Sound · throttle and wall · 8 s | Generated study on 30 December 2026. Private audition. | `7177d9603a5c875b30dde70d6383351b28353251514ee94ae8dd4dadd987ddd1` | Unequal rev envelopes, onset and air hiss. The long second hold differed from the requested short blip. Do not use it as a timing or spatial reference. No bank. |
+
+## Additional private timing studies, 30 December 2026, Mountain time
+
+| OpenAI Sound study | Local observation | WAV SHA-256 | Decision |
+|---|---|---|---|
+| Gearbox under drive and coast · 8 s · 22:49 | `music-8s-4f6e838e78d1.wav` | `d1abdea379e0ee5def2e2883dec0eed415779502fe4be1a9683ef5af8eff5535` | The audible onset grows into one long whine. It misses the two distinct gear changes. Reject as a timing reference. |
+| Timing cover at idle · 10 s · 23:02 | `music-10s-95e2eddefe67.wav` | `135aeb2ad6ac4682774f87a5e32229473edea95ed78fc04823a613fa5f235019` | Listen for changing strength in groups of valve ticks. Compare firing-locked excitation with an independent resonator. |
+| Garage side of pit lane · 10 s · 23:31 | `music-10s-bca2da40e127.wav` | `7d8c8dc0f3ad897893123d677806e9e2c710efb97adfce35af4914963a72af55` | Useful contrast between the low pulses and mechanical rattle. Weakly defined revs. Keep measured lane geometry and real pedal traces for the timing. |
+
+All three are original sound effects generated for internal listening. The filenames are supplied by the tool. No study audio or latent data is in the game or the review exports. These studies cannot validate the sound of a real car.
