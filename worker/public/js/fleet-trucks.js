@@ -89,7 +89,7 @@ export function ambulance(M, S) {
     // The feet of the frame stand at 0.955 on the deck, between two guides; a stop at the head end, a lock lever at the foot.
     M.box(-0.20, 0.915, -1.60, 0.68, 0.050, 2.36, C.aluDull, { ch: 0.012 }); M.box(-0.20, 0.766, -1.60, 0.42, 0.250, 1.96, C.sheet, { ch: 0.02 });
     both((s) => { M.box(-0.20 + s * 0.328, 0.958, -1.60, 0.018, 0.050, 2.36, C.alu, { ch: 0.005 }); for (const z of [-2.52, -0.68]) M.box(-0.20 + s * 0.27, 0.766, z, 0.06, 0.250, 0.06, C.aluDull, { ch: 0.008 }); });
-    M.box(-0.20, 0.972, -0.40, 0.60, 0.075, 0.034, C.ink, { ch: 0.010 }); M.smooth(); M.cyl(-0.20, 0.925, -2.795, 0.024, 0.60, "x", C.ink, 12, { ch: 0.004 }); M.flat(); M.box(0.115, 0.895, -2.80, 0.05, 0.03, 0.10, C.stretcher, { ch: 0.008 });
+    M.box(-0.20, 0.972, -0.40, 0.60, 0.075, 0.034, C.ink, { ch: 0.010 }); M.smooth(); M.cyl(-0.20, 0.925, -2.772, 0.024, 0.60, "x", C.ink, 12, { ch: 0.004 }); M.flat(); M.box(0.115, 0.880, -2.735, 0.05, 0.03, 0.10, C.stretcher, { ch: 0.008 });
   }
   sides((f, d, s) => {
     shut(M, f, [[d * 2.02, 1.42], [d * 2.02, 0.842], [d * (S.axF - 0.45), 0.842], [d * (S.axF - 0.45), 0.585], [d * 0.98, 0.585], [d * 0.98, 2.165], [d * 1.47, 2.165]]); grip(M, f, d * 1.14, 1.13, 0.22);
