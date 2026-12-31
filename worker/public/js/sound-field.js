@@ -232,9 +232,14 @@ export class Field {
     // The high edge is most exposed at sustained full load. Hold
     // back that band once the rate of climb settles.
     const hard = cabin ? loaded*unit(1-push)*unit(level*3) : 0;
-    const grit = this.loop("rasp","rasp",t,edge*(.52+1.03*chest+.34*slow+.39*push+.14*shift+.36*pumping+.73*impact)*(tv ? 2.4 : cabin ? .69+.13*loaded+.17*level+.11*inletTail-.16*hard : 1.46),
+    const grit = this.loop("rasp","rasp",t,edge*(.52+1.03*chest+.34*slow+.39*push+.14*shift+.36*pumping+.73*impact)*(tv ? 2.4 : cabin ? .69+.13*loaded+.17*level+.11*inletTail-.16*hard+.31*pumping : 1.46),
       rpm/6000,.05,a.channels.exhaust,inletTail > .07 ? .105 : .026);
-    if (grit?.tone) set(grit.tone,(cabin ? 990 : 1250)+810*chest+550*push-530*impact-185*pumping+390*inletTail-260*hard,t,.055);
+    // Exhaust pressure falls on lift. The rotating assembly still
+    // excites the upper wall modes as the motor brakes the car.
+    if (grit?.tone) {
+      const wall = cabin ? 990+1830*pumping : 1250-185*pumping;
+      set(grit.tone,wall+810*chest+550*push-530*impact+390*inletTail-260*hard,t,.055);
+    }
     // The neutral V6 has a broad pair near 76 and 152 Hz. Follow
     // the crank's sixth order at idle, fading into the running motor
     // before the measured rise would pitch the rattle out of range.
@@ -269,7 +274,7 @@ export class Field {
       // through the gears bus, independent of the exhaust duck.
       const driven = unit((a._prevSpeed-7)/22);
       const caseLevel = awake*balance*(.17+.18*this.charge+.13*push+.18*pumping+
-        driven*(.16+.35*(1-load))+.52*movement)*
+        driven*(.42+.22*(1-load))+.69*movement)*
         (1-.46*impact)*(1-.24*gap)*(a._misfireMul ?? 1);
       const side = -.12+.59*movement*(right-left)/(left+right+.02);
       this.loop("case","case",t,caseLevel,rate*(.51+.10*level+.41*unit(a._prevSpeed/60)),side,a.channels.gears,movement>.23 ? .021 : .095);

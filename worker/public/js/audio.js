@@ -5124,11 +5124,11 @@ export class EngineAudio {
     target(this.drive, Math.max(0.2, 0.42 + 0.34 * load + 0.12 * rev + 0.22 * overrun + 0.12 * idleBoost + camDriveOff), t);
     if (this.pipeBodyFreq && this.pipeBodyGain) {
       target(this.pipeBodyFreq, clampHz((148 + 16 * load + 58 * overrun) * pitch, 55, 360, nyq), t, 0.03);
-      target(this.pipeBodyGain, 1.2 + 1.4 * load + 3.6 * overrun + camBodyGainOff, t, 0.03);
+      target(this.pipeBodyGain, 1.2 + 1.4 * load + (cockpit ? .7 : 3.6) * overrun + camBodyGainOff, t, 0.03);
     }
     if (this.pipePresenceFreq && this.pipePresenceGain) {
       target(this.pipePresenceFreq, clampHz((920 + 260 * load) * pitch, 280, 4400, nyq), t, 0.03);
-      target(this.pipePresenceGain, 1.0 + 2.4 * load + 0.9 * rev - 0.4 * overrun + camPresGainOff, t, 0.03);
+      target(this.pipePresenceGain, 1.0 + 2.4 * load + 0.9 * rev + (cockpit ? 3.6 : -.4) * overrun + camPresGainOff, t, 0.03);
     }
     target(this.cutoff, clamp((2450 + 3850 * load + 4150 * rev * (0.58 + 0.42 * load) + 1500 * overrun) * camCutoffMul, 40, nyq), t);
     // The loops that stand in for the engine are even in level: idle and overrun need less help, full load more

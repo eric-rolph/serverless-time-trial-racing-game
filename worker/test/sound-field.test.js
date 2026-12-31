@@ -754,3 +754,25 @@ it("leaves distinct upper-gear recoveries at full pedal on the practice ratios",
   const lift=ratios.map(([start,end],i)=>after(i+1,start,end));
   for(let i=1;i<4;i++) expect(lift[i]).toBeGreaterThan(lift[i-1]+.025);
 });
+
+it("keeps upper mechanical detail as exhaust pressure drops under engine braking",()=>{
+  const {a,f}=rig();
+  a.ctx.createBiquadFilter=()=>({
+    connect:n=>n, Q:{}, frequency:{setTargetAtTime(v){this.value=v;}},
+  });
+  a.channels.intake={};
+  a.prevGear=5;
+  a._prevSpeed=52;
+  a.revTarget=6100;
+  f.buffers.contact={};
+  f.motor(1,1,1,true,false,1);
+  const v=f.loops.get("rasp"),full=v.level.value;
+  f.motor(1.04,0,1,true,false,1,.04);
+  f.motor(1.6,0,1,true,false,1,.56);
+  expect(v.tone.value).toBeGreaterThan(2200);
+  expect(v.level.value).toBeLessThan(full);
+  expect(f.loops.get("rasp")).toBe(v);
+  a.revTarget=3100;
+  f.motor(2.2,0,1,true,false,1,.6);
+  expect(v.tone.value).toBeLessThan(1500);
+});
