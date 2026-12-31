@@ -599,9 +599,9 @@ function getCockpitConsoleTextures() {
       // Few and thick bars: finer ones turn into changing zigzags at the distance of the eye
       for (const w of [1.6, 3.2, 1.6, 4.4, 1.6, 3.2, 1.6, 1.6, 4.4, 3.2]) { p.box(x + w / 2, 0.5, w, 11); x += w + 2.4; }
     }
-    p.ink("#a0a4aa", "#3a3a3a"); p.text(-26, 19, 12, "FR 1.52  RE 1.38", "left", 800);
-    p.ink("#6e737b", "#202020"); p.text(-26, 5, 8.5, "BAR, TYRES COLD");
-    p.ink("#9c7b2c", "#6a4a10"); p.box(43, -16, 138, 17);
+    p.ink("#a0a4aa", "#5c5c5c"); p.text(-26, 19, 12, "FR 1.52  RE 1.38", "left", 800);
+    p.ink("#6e737b", "#3a3a3a"); p.text(-26, 5, 8.5, "BAR, TYRES COLD");
+    p.ink("#9c7b2c", "#3a2a0c"); p.box(43, -16, 138, 17);
     p.ink("#111214", "#000000"); p.text(43, -16.5, 11, "WHEEL NUT 500 NM", "center", 900);
   };
 
@@ -629,13 +629,13 @@ function getCockpitConsoleTextures() {
     const p = platePen(ctx, isEmissive);
     // The two signs every marshal looks for: extinguisher (red E in a circle) and master switch (spark in a blue triangle).
     const disc = (r) => (c) => c.arc(0, 0, r, 0, Math.PI * 2);
-    p.ink("#9e2a23", "#5c1410"); p.path(-82, 3, disc(24));
+    p.ink("#9e2a23", "#3c1210"); p.path(-82, 3, disc(24));
     p.ink("#bdbab1", "#000000"); p.path(-82, 3, disc(19));
-    p.ink("#9e2a23", "#8a2018"); p.text(-82, 1.5, 31, "E", "center", 900);
-    p.ink("#a0a4aa", "#404040"); p.text(-56, 5, 13, "FIRE", "left", 900);
+    p.ink("#9e2a23", "#5a1a14"); p.text(-82, 1.5, 31, "E", "center", 900);
+    p.ink("#a0a4aa", "#5c5c5c"); p.text(-56, 5, 13, "FIRE", "left", 900);
     p.ink("#254a82", "#0c2a5c"); p.path(28, 3, (c) => { c.moveTo(0, -27); c.lineTo(27, 20); c.lineTo(-27, 20); c.closePath(); });
-    p.ink("#a4332b", "#8a2018"); p.path(28, 3, (c) => { for (const [i, [x, y]] of [[4, -16], [-7, 5], [0, 5], [-4, 17], [8, -2], [1, -2]].entries()) i ? c.lineTo(x, y) : c.moveTo(x, y); c.closePath(); });
-    p.ink("#a0a4aa", "#404040"); p.text(52, 5, 13, "MASTER", "left", 900);
+    p.ink("#a4332b", "#5a1a14"); p.path(28, 3, (c) => { for (const [i, [x, y]] of [[4, -16], [-7, 5], [0, 5], [-4, 17], [8, -2], [1, -2]].entries()) i ? c.lineTo(x, y) : c.moveTo(x, y); c.closePath(); });
+    p.ink("#a0a4aa", "#5c5c5c"); p.text(52, 5, 13, "MASTER", "left", 900);
   };
 
   // 2. RIGHT CONSOLE LEGEND FACEPLATE & NIGHT BACKLIGHT EMISSIVE MAP (512×256)

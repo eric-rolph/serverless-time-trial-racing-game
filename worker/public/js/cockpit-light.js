@@ -13,6 +13,11 @@ export const OVER_LAP = Object.freeze([[0, 0.365, 0.460, 0.110], [0.185, 0.325, 
 /** What the tub gives back of the light that falls in: black carbon, a red overall. Share of the open sky. */
 const BOUNCE = Object.freeze([0.075, 0.066, 0.062]);
 
+/** The sun also comes in beside the driver's head: so far back (m) the rim is open for it. */
+const BESIDE_HEAD = -0.24;
+/** Depth below the rim (m) at which half of the circuit lamps' light is left. */
+const LAMP_REACH = 0.12;
+
 const f = (v) => v.toFixed(4);
 const GLSL = `
 uniform mat4 uSeatFromWorld;
@@ -58,6 +63,15 @@ vec2 seatSky(vec3 p, vec3 n, vec3 r, float rough) {
   float open = smoothstep(-soft, soft, ${f(OPENING.x)} - abs(hit.x)) * smoothstep(-soft, soft, ${f(OPENING.front)} - hit.y) * smoothstep(-soft, soft, hit.y - ${f(OPENING.back)}) * smoothstep(-.05 - rough * .4, .12 + rough * .3, r.y);
   return min(free, mix(vec2(1.), vec2(seen, mix(open, seen, rough * rough)), inside));
 }
+// Whether a ray of the sun or the lamp that throws the shadows can come in here through the opening. The shadow
+// picture alone lets it through the thin nose and lit the wall under the dash.
+float seatRay(vec3 p, vec3 to) {
+  float deep = ${f(OPENING.y)} - p.y, h = max(deep, .02);
+  vec2 hit = p.xz + to.xz * (h / max(to.y, .02));
+  float soft = .02 + .06 * h;
+  float open = smoothstep(-soft, soft, ${f(OPENING.x)} - abs(hit.x)) * smoothstep(-soft, soft, ${f(OPENING.front)} - hit.y) * smoothstep(-soft, soft, hit.y - ${f(BESIDE_HEAD)}) * step(0., to.y);
+  return mix(1., open, smoothstep(.0, .06, deep));
+}
 `;
 /** `tub`: the material carries, as the fourth number of its colours, how much sky its place sees (cockpit-interior.js). */
 const use = (tub) => `#include <aomap_fragment>
@@ -75,10 +89,21 @@ const use = (tub) => `#include <aomap_fragment>
   #ifdef USE_CLEARCOAT
     clearcoatSpecularIndirect *= .04 + .96 * seatS.y;
   #endif
+  #if NUM_DIR_LIGHTS > 0
+    float seatSun = seatRay(seatP, normalize(mat3(uSeatFromWorld) * (directionalLights[0].direction * mat3(viewMatrix))));
+    reflectedLight.directDiffuse *= seatSun;
+    reflectedLight.directSpecular *= seatSun;
+    #ifdef USE_CLEARCOAT
+      clearcoatSpecularDirect *= seatSun;
+    #endif
+  #endif
   // The lamps stand all round and high: their light comes in through the opening as the sky's does, and fades the
   // same way from the rim down to the lap, on cloth, carbon and gloves alike
   float seatDeep = 1.;
   ${tub ? "#ifdef USE_COLOR_ALPHA\n  seatDeep = vColor.a;\n  #endif" : ""}
+  // They stand lower than the sky, though: what they send over the rim meets the far wall soon and hardly the lap
+  float seatLow = max(0., ${f(OPENING.y)} - seatP.y) / ${f(LAMP_REACH)};
+  seatDeep /= 1. + seatLow * seatLow;
   reflectedLight.directDiffuse += seatLampD * ((seatB + (1. - seatB) * seatS.x) * seatDeep);
   reflectedLight.directSpecular += seatLampS * ((.04 + .96 * seatS.y) * seatDeep * seatDeep);
 }`;
@@ -101,7 +126,7 @@ export function lightThroughOpening(car, roots) {
     m.userData.seatLight = true;
     // three.js tells programs apart by the text of the hook: here that is the text of the hook before this one
     const before = m.onBeforeCompile, own = m.customProgramCacheKey, plain = own === THREE.Material.prototype.customProgramCacheKey;
-    m.customProgramCacheKey = () => (plain ? before.toString() : own.call(m)) + (m.userData.apexTubDark === true ? "|seat4tub" : "|seat4");
+    m.customProgramCacheKey = () => (plain ? before.toString() : own.call(m)) + (m.userData.apexTubDark === true ? "|seat6tub" : "|seat6");
     m.onBeforeCompile = function (shader, renderer) {
       before?.call(this, shader, renderer);
       if (!shader.fragmentShader.includes("#include <aomap_fragment>")) return;

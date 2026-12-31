@@ -44,6 +44,16 @@ describe("sky light in the cockpit", () => {
     }
   });
 
+  it("lets the light that throws the shadows in by its own ray, not through the nose", () => {
+    const [material] = mats.keys(), shader = { uniforms: {}, vertexShader: "", fragmentShader: "#include <aomap_fragment>" };
+    material.onBeforeCompile(shader, null);
+    const text = shader.fragmentShader, sun = text.indexOf("reflectedLight.directDiffuse *= seatSun"), lamps = text.indexOf("reflectedLight.directDiffuse += seatLampD");
+    expect(text).toContain("float seatRay(vec3 p, vec3 to)");
+    // First the sun is cut, then the lamps are added: they come in by their own rule
+    expect(sun).toBeGreaterThan(0); expect(lamps).toBeGreaterThan(sun);
+    expect(text).not.toMatch(/NaN|undefined/);
+  });
+
   it("counts the wheel and the forearms as standing between the sky and the lap", () => {
     expect(OVER_LAP).toHaveLength(3);
     for (const [x, y, z, r] of OVER_LAP) {
