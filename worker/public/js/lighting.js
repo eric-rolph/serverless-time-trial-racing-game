@@ -2779,12 +2779,13 @@ export class Lighting {
     const version = this.car.userData.bodyMeshes?.[0]?.geometry.attributes.position.version;
     if (changed || version !== this._shadowVersion || shadow.autoUpdate || !shadow.map ||
         this._shadowHalf !== this._lastShadowHalf ||
-        !this._shadowDir.equals(this._dir) || !this._shadowView.equals(view) ||
+        // By night the lamps' side still settles for a moment after the car has stopped
+        this._shadowDir.distanceToSquared(this._castDir) > 1e-9 || !this._shadowView.equals(view) ||
         !this._shadowCar.equals(this.car.position) || !this._shadowPose.equals(this.car.quaternion)) {
       shadow.needsUpdate = true;
       this._shadowVersion = version;
       this._lastShadowHalf = this._shadowHalf;
-      this._shadowDir.copy(this._dir);
+      this._shadowDir.copy(this._castDir);
       this._shadowView.copy(view);
       this._shadowCar.copy(this.car.position);
       this._shadowPose.copy(this.car.quaternion);
