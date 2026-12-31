@@ -63,3 +63,25 @@ for (const row of gallery.trace) {
   row.wallProx = {left:near(90,360),right:near(255,495),overhead:near(260,360)};
 }
 await writeFile(join(out,"gallery.trace.json"),JSON.stringify(gallery));
+
+// A controlled top-end pull, held load and coast. The production car
+// still supplies its own ratios, speed, pedal, limiter and shift point.
+const stretch = await load(join(out,"walls.trace.json"));
+stretch.mode = "stretch";
+stretch.redline = 13500;
+let dz = 0;
+for (const [i,row] of stretch.trace.entries()) {
+  const t = i/60, s = row.state;
+  delete row.wallProx;
+  row.gas = t<6 ? 1 : 0;
+  row.rpm = 9600 + 3400*Math.min(1,t/4) - 850*Math.max(0,t-6);
+  const scale = row.rpm/moving.rpm;
+  s.linVel[2] = s.speed = moving.state.speed*scale;
+  s.pos[2] = first+dz;
+  for (const [k,w] of s.wheels.entries()) {
+    w.pos[2] = moving.state.wheels[k].pos[2]+dz;
+    if (row.rotors?.omega) row.rotors.omega[k] *= scale;
+  }
+  dz += s.speed/60;
+}
+await writeFile(join(out,"stretch.trace.json"),JSON.stringify(stretch));

@@ -1266,43 +1266,20 @@ export class EngineAudio {
     const gearLevel = gain(ctx);
     gearAmMod.connect(gearShaper).connect(gearBody).connect(gearCasePeak).connect(gearWarmLp).connect(gearLevel).connect(ch.gears);
 
-    const gear1 = ctx.createOscillator();
-    gear1.type = "triangle";
-    gear1.frequency.value = 260;
-    gear1.start(t);
-    if (gear1.detune) gearRunOut.connect(gear1.detune);
-    const gear1Gain = gain(ctx, 0.66);
-    gear1.connect(gear1Gain).connect(gearAmMod);
-
-    const gear2 = ctx.createOscillator();
-    gear2.type = "sine";
-    gear2.frequency.value = 520;
-    gear2.start(t);
-    if (gear2.detune) gearRunOut.connect(gear2.detune);
-    const gear2Gain = gain(ctx, 0.22);
-    gear2.connect(gear2Gain).connect(gearAmMod);
-
-    const gear3 = ctx.createOscillator();
-    gear3.type = "sine";
-    gear3.frequency.value = 780;
-    gear3.start(t);
-    const gear3Gain = gain(ctx, 0.05);
-    gear3.connect(gear3Gain).connect(gearAmMod);
-
-    const gearPinion = ctx.createOscillator();
-    gearPinion.type = "triangle";
-    gearPinion.frequency.value = 130;
-    gearPinion.start(t);
-    const gearPinionGain = gain(ctx, .68);
-    gearPinion.connect(gearPinionGain).connect(gearAmMod);
-
-    this.gearPitch = gear1.frequency;
-    this.gear2Pitch = gear2.frequency;
-    this.gear2Level = gear2Gain.gain;
-    this.gear3Pitch = gear3.frequency;
-    this.gear3Level = gear3Gain.gain;
+    const gearOrder = (type, hz, amplitude, runOut) => {
+      const osc = ctx.createOscillator(), volume = gain(ctx, amplitude);
+      osc.type = type;
+      osc.frequency.value = hz;
+      osc.start(t);
+      if (runOut && osc.detune) gearRunOut.connect(osc.detune);
+      osc.connect(volume).connect(gearAmMod);
+      return [osc.frequency, volume.gain];
+    };
+    [this.gearPitch] = gearOrder("triangle", 260, .66, true);
+    [this.gear2Pitch, this.gear2Level] = gearOrder("sine", 520, .22, true);
+    [this.gear3Pitch, this.gear3Level] = gearOrder("sine", 780, .05);
+    [this.gearPinionPitch] = gearOrder("triangle", 130, .68);
     this.gearShaftFreq = gearShaftLfo.frequency;
-    this.gearPinionPitch = gearPinion.frequency;
     this.gearBodyFreq = gearBody.frequency;
     this.gearLevel = gearLevel.gain;
 
@@ -5033,7 +5010,7 @@ export class EngineAudio {
     // return. Match the receding tail, keeping direct level and delay intact.
     if (this.echo && this._profile && hasTvGeom && this._light < 2) this.echo.pass(this._profile, state.pos, eye, extras?.camRight, 2.28, t);
     else if (this.echo && this._profile) {
-      const p = this._pose, vx = finite(state.linVel?.[0]), vz = finite(state.linVel?.[2]), level = tv || this._light > 1 || (idle && !allowRevOnGrid) ? 0 : cockpit ? 1.04 : tcam ? 0.8 : 1;
+      const p = this._pose, vx = finite(state.linVel?.[0]), vz = finite(state.linVel?.[2]), level = tv || this._light > 1 || (idle && !allowRevOnGrid) ? 0 : cockpit ? .72 : tcam ? 0.8 : 1;
       proxTop = Math.max(proxTop, 0.8 * this.echo.update(this._profile, state.pos, p.set ? p.fx : vx, p.set ? p.fz : vz, level, t));
       closed = this.echo.closed;
     }
@@ -5069,7 +5046,7 @@ export class EngineAudio {
       }
     }
     if (this.wallAir && (proxL || proxR || proxTop || this.wallBranch.on)) {
-      const wSp = idle || camera === "tv" ? 0 : Math.pow(fade(speed, 16, 68), 1.65) * (cockpit ? 0.28 : 0.36);
+      const wSp = idle || camera === "tv" ? 0 : Math.pow(fade(speed, 16, 68), 1.65) * (cockpit ? .56 : 0.36);
       const wHz = clampHz((340 + speed * 11.5) * (proxTop > 0.05 ? proxTopDop : 1), 260, 1850, nyq);
       if (wSp > 0.002 && proxL + proxR + proxTop > 0.02) this.wallBranch.wake(t);
       target(this.wallAir[0].level, wSp * clamp(proxL + 0.65 * proxTop, 0, 1), t, 0.03);

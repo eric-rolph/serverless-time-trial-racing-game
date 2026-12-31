@@ -282,7 +282,7 @@ export class Field {
       // load history, separate from the fast pressure release.
       if (a._prevSpeed<3) this.stationary(load,rpm/rate,dt*rate);
       else this.resetBlip();
-      const bark = this.blipPeak*(1-.55*this.blipHeat);
+      const bark = this.blipPeak*(1-.78*this.blipHeat);
       const tail = this.blipTail;
       const still = unit((3100-rpm/rate)/1540);
       // Chassis microphone. This lighter rattle has a different
@@ -291,10 +291,10 @@ export class Field {
       // pipe settles. Keep the same source and crank clock through it.
       const settling = unit(coast*3)*unit(1-a._prevSpeed/8);
       const mount = still*unit(1-a._prevSpeed/8)*(1-.33*load+.82*settling);
-      if (mount) this.loop("mount","mount",t,(1.7555+4.6*tail+1.55*bark)*idle*mount,
+      if (mount) this.loop("mount","mount",t,(1.7555+7.1*tail+1.9*bark)*idle*mount,
         .71*rate+.29*rpm/900,.31,a.channels.gears,.073);
       this.loop("rest","rest",t,idle*still*(5.37-3.68*unit(a._prevSpeed/12))*
-        (1-.51*load-.42*settling+1.62*bark+.92*tail),
+        (1-.51*load-.42*settling+3.95*bark+1.07*tail),
         rpm/760,0,a.channels.exhaust,bark>.03 ? .016 : .048);
     } else {
       this.resetBlip();
