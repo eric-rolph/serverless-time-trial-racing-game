@@ -2514,7 +2514,8 @@ export class Lighting {
           vec2 real = vUV * vShine.z; // in the lamp's own size
           // The lit air hangs below the lamp, where its light goes: wide and soft in damp air, next to nothing in clear air
           vec2 hang = real * vec2(1.0, real.y > 0. ? 1.45 : .82);
-          float air = (exp(-dot(hang,hang) * 6.5) - .0015) * .085 * vShine.y * (.45 + 1.9 * moist);
+          // and damp air shines round a lamp whichever way that looks
+          float air = (exp(-dot(hang,hang) * 6.5) - .0015) * .085 * (vShine.y + .5 * moist) * (.45 + 1.9 * moist);
           // The lamp itself: small and hard when the air is clear
           float core = exp(-dot(real,real) * mix(130., 52., moist)) * .46 * vShine.x;
           // The star a lens makes of a lamp it looks into: four long rays and four short ones, lost in haze. Below the
