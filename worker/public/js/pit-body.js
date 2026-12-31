@@ -68,7 +68,7 @@ export class Body {
     this.feet = [0, 1].map(() => ({ x: 0, z: 0, yaw: 0, heel: 0, y: 0, tx: 0, tz: 0, tyaw: 0, theel: 0, fx: 0, fz: 0, vx: 0, vz: 0, fyaw: 0, t: 1, walking: false, width: 0, dur: 0.3, high: 0.08 }));
     this.hands = [0, 1].map(() => ({ key: "", t: 1, dur: 0.2, now: new Float64Array(9), from: new Float64Array(9), to: new Float64Array(9), roll: 0, curl: new Float64Array(3), curlFrom: new Float64Array(3), curlTo: GRIP.LOOSE, miss: 0, free: true }));
     this.look = new Float64Array([0, 1.4, 4]); this.hy = 0; this.hp = 0;
-    this.freeSide = 0; this.freeRate = 0; this.padLoad = 0; this.frontPlant = false;
+    this.openSide = 0; this.freeSide = 0; this.freeRate = 0; this.padLoad = 0; this.frontPlant = false;
     this.seatBack = 0; this.seatDepth = 0; this.seatBend = 0;
     this.kneeOut = 0; this.stepWidth = 0; this.seatHeight = 0; this.lastSeat = 0; this.floor = 0; this.stride = 0.75; this.slid = 0; this.fresh = true; this.swing = 0;
   }
@@ -77,7 +77,7 @@ export class Body {
   place(x, z, yaw, stance) {
     const c = Math.cos(yaw), s = Math.sin(yaw);
     this.hipTo[0] = x + c * (stance.sx || 0) + s * stance.back; this.hipTo[1] = stance.hip; this.hipTo[2] = z - s * (stance.sx || 0) + c * stance.back;
-    this.stepWidth = 0; this.seatHeight = 0;
+    this.stepWidth = 0; this.seatHeight = 0; this.openSide = 0;
     this.yawTo = yaw + (stance.turn || 0); this.leanTo = stance.lean; this.sideTo = stance.tilt || 0; this.twistTo = stance.twist || 0;
     for (let k = 0; k < 2; k++) {
       const p = k ? stance.right : stance.left, f = this.feet[k];
@@ -137,7 +137,14 @@ export class Body {
         // Let the supporting boot finish its last walking plant. Tipping
         // it up here can put its heel through the other knee on arrival.
         const close = reaching && f.walking && f.theel > 1 && Math.hypot(f.tx - f.x, f.tz - f.z) > 0.12;
-        const tilt = close ? f.theel * smooth((Math.hypot(a.x - b.x, a.z - b.z) - 0.24) / 0.12) : f.theel;
+        let tilt = f.theel;
+        if (close) {
+          // A long stride can still put the heel directly below
+          // the other knee. Make room across the stance first.
+          const dx = a.x - b.x, dz = a.z - b.z, c = Math.cos(this.yaw), s = Math.sin(this.yaw);
+          const gap = Math.hypot(dx * c - dz * s, (dx * s + dz * c) * .25);
+          tilt *= smooth((gap - .24) / .12);
+        }
         f.y = this.floor;
         f.heel += clamp((tilt - f.heel) * (1 - Math.exp(-14 * dt)), -9 * dt, 9 * dt);
         continue;
@@ -188,7 +195,9 @@ export class Body {
       if (!tool && dt > 0) {
         const dvx = gx / dt - f.vx, dvz = gz / dt - f.vz, delta = Math.hypot(dvx, dvz), amount = delta > 0 ? Math.min(1, 95 * dt / delta) : 1;
         f.vx += amount * dvx; f.vz += amount * dvz;
-        const land = smooth((1 - start) / 0.19);
+        // Take the remaining speed out of a walking step as the
+        // operator reaches for the tool and loads the front shoe.
+        const land = smooth((1 - start) / (reaching ? .27 : .19));
         gx = f.vx * dt * land; gz = f.vz * dt * land;
       }
       f.x += gx; f.z += gz;
@@ -383,7 +392,7 @@ export class Body {
       const clear = k ? reach : Math.max(reach, brace);
       for (let c = 0; c < 3; c++) w[c] += clear * (shift * f[24 + c] + ahead * f[30 + c]);
     }
-    if (trigger.key === "gun" || this.freeSide > 0.000001 || this.padLoad > 0) this._freeGlove(step, cy, sy);
+    if (this.openSide || trigger.key === "gun" || this.freeSide > 0.000001 || this.padLoad > 0) this._freeGlove(step, cy, sy);
     // A rising thigh can overtake a palm left at the seated mark.
     // Follow the upper face of the thigh, then open over the knee.
     if (this.lastSeat && this.seatDepth) for (let k = 0; k < 2; k++) {
@@ -466,7 +475,7 @@ export class Body {
   _freeGlove(step, cy, sy) {
     const f = this.f, idle = this.hands[0], wrist = _w[0], trigger = this.hands[1];
     const carrying = trigger.key === "gun";
-    const sideArm = carrying && idle.key === "rest side";
+    const sideArm = carrying && idle.key === "rest side" ? 1 : this.openSide;
     const onKnee = carrying && idle.key === "rest knee" && this.frontPlant;
     const fade = idle.free ? 1 : smooth(1 - 1.5 * idle.t);
     if (sideArm || this.freeSide > 0.000001) {
@@ -475,7 +484,7 @@ export class Body {
       // Take the fingertips around the outside of the pad. Draw the arm
       // back to the body once the operator has the gun and sits upright.
       const settle = smooth((0.85 - this.lean) / 0.50) * smooth((trigger.t - 0.65) / 0.35);
-      const target = sideArm ? clamp(across + 0.245 - 0.060 * settle, 0, 0.32) : 0;
+      const target = sideArm * clamp(across + .245 - .060 * settle, 0, .32);
       if (this.fresh) { this.freeSide = target; this.freeRate = 0; }
       else {
         // Critically damp the opening as the leading knee comes forward.

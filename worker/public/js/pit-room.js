@@ -37,25 +37,35 @@ export class PitRoom {
   constructor(side, kinds = []) {
     this.side = side; this.open = false;         // whether the building has the second garage
     this.base = 0;                               // height of its floor at the door above the box
-    this.ways = []; this.p = new Float64Array(3);
+    this.ways = []; this.loads = []; this.p = new Float64Array(3);
     for (let k = 0; k < 4; k++) {
       const near = (k % 2 ? -1 : 1) === side ? "near" : "far", end = k < 2 ? "front" : "rear";
       for (let job = 0; job < 3; job++) {
         const at = PLACE[near][end][job], stool = STOOLS[at], from = stool ?? [3.35, 1.75, 0], n = [[from[0], from[1]]], stack = STACKS[k < 2 ? 0 : 1];
         if (stool?.[2]) n.push([5.4, 1.75 + 0.12 * job]);
         if (job === 2) n.push([stack[0] + (near === "far" ? (k < 2 ? -0.20 : -0.37) : k < 2 ? 0.24 : 0.10), stack[1] + 0.64]); // to the wheels first, each from his side
-        const pick = job === 2 ? n.length - 1 : -1; n.push([DOOR[0], DOOR[1] + (end === "front" ? 0.35 : -0.25)]);
+        const pick = job === 2 ? n.length - 1 : -1;
+        // Carry the far front through the middle of the doorway.
+        // The mechanic taking off the old front needs the outer lane.
+        const lane = end === "rear" ? -.25 : job === 2 && near === "far" ? 0 : .35;
+        n.push([DOOR[0], DOOR[1] + lane]);
         if (near === "far") n.push(end === "front" ? [0.2, 2.15 - 0.45 * job] : [0.2, 0.75 - 0.5 * job]); else if (end === "rear") n.push([1.62 - 0.1 * job, 0.1]);
         this.ways.push(this._way(n, { thick: kinds[k * 3 + job] === 1, stool: !!stool, yaw: !stool ? -side * 1.9 : stool[2] ? -side * Math.PI / 2 : 0, wait: DELAY[near][end][job], pick, load: job === 2 }));
       }
+      // The far mechanic arrives first and needs the top tyre. Both
+      // pairs use the same doorway, with the rear pair going first.
+      const carrier = this.ways[k * 3 + 2];
+      carrier.onTop = near === "far";
+      carrier.order = (end === "rear" ? 0 : 2) + (carrier.onTop ? 0 : 1);
+      this.loads[carrier.order] = carrier;
     }
     this.ways[14] = this._way([[2.55, 3.05]], { yaw: -side * 1.75, wait: 0.5 });
   }
 
-  _way(nodes, o) { return { n: nodes, m: nodes.length + 1, s: 1e9, v: 0, t: 0, held: 1, down: 1, there: true, len: 0, sit: 1, avoidX: 0, avoidZ: 0, at: new Float64Array(3), ...o }; }
+  _way(nodes, o) { return { n: nodes, m: nodes.length + 1, s: 1e9, v: 0, t: 0, queue: 0, frame: 0, held: 1, down: 1, there: true, len: 0, sit: 1, avoidX: 0, avoidZ: 0, at: new Float64Array(3), ...o }; }
 
   /** Everybody at once on his stool, or at his mark. */
-  settle(home) { for (const w of this.ways) if (w) { w.s = home ? 0 : 1e9; w.v = 0; w.t = 0; w.held = w.down = home ? 0 : 1; w.there = !home; w.sit = 1; w.avoidX = w.avoidZ = 0; } }
+  settle(home) { for (const w of this.ways) if (w) { w.s = home ? 0 : 1e9; w.frame = w.queue = 0; w.v = 0; w.t = 0; w.held = w.down = home ? 0 : 1; w.clear = w.offStack = !home; w.toStack = home ? 0 : Infinity; w.there = !home; w.sit = 1; w.avoidX = w.avoidZ = 0; } }
 
   /** Height of the ground at x: the floor of the garages lies a little higher than the lane and rises towards the rear. */
   floor(x) { const d = x * this.side - DOOR_AT; return !this.open || d < -0.12 ? 0 : (this.base + 0.036) * Math.min(1, (d + 0.12) / 0.16) + 0.024 * Math.max(0, Math.min(1, (d - 2.75) / 1.45)) + 0.016 * Math.max(0, Math.min(1, (d - 4.2) / 1.45)); }
@@ -89,19 +99,55 @@ export class PitRoom {
    */
   guide(i, b, dt, home, hurry, px, pz, people = null) {
     const w = this.ways[i]; if (!w || (w.there && !home)) { if (w) w.back = false; return false; }
+    if (home && w.there && w.load && w.down === 1) {
+      // Bring the bottom wheel back first. Wait at the mark instead
+      // of blocking the door with four upright wheels. A carrier on
+      // the far side needs a little more time to cross the box.
+      const lead = this.loads[w.order + 1];
+      if (lead && lead.held > 0 && (lead.there || lead.toStack > (w.onTop ? 1.8 : 1.2))) return false;
+    }
     if (w.there && w.load && w.down > 0) { w.back = true; w.down = Math.max(0, w.down - dt / 0.7); return false; } // first the wheel comes up from the ground
     let len = 0, stop = -1; const p = this.p, m = w.m; { let x = 0, z = 0; for (let k = 0; k < m; k++) { this._spot(w, k, px, pz); if (k) len += Math.hypot(p[0] - x, p[1] - z); if (k === w.pick) stop = len; x = p[0]; z = p[1]; } } w.len = len;
     w.there = false; if (w.s > len) w.s = len; w.t = home ? 0 : w.t + dt;
-    const delay = w.wait * (hurry ? 0.75 : 1.9);
+    // Stagger the departures from the stools. A carrier still in the
+    // aisle has already stood up when the call changes again.
+    const delay = hurry && w.load && w.s > 0 ? 0 : w.wait * (hurry ? 0.75 : 1.9);
     let to = home ? -1.35 : w.t < delay ? 0 : (hurry ? 3.7 : 1.7) * (w.load && w.held > 0 ? 0.88 : 1);
     // Brake on the way into the kneel, and again on the way back to the stool.
     const gun = i < 12 && i % 3 === 0;
     if (gun && home) to = Math.max(to, -Math.max(0.22, Math.sqrt(5 * w.s)));
     if (gun && !home) to = Math.min(to, Math.max(0.46, Math.sqrt(Math.max(0, 15 * (len - w.s)))));
+    if (home && w.load && w.held === 1 && !w.there) {
+      // A call can be cancelled mid-stride. Walk past the doorway
+      // before turning back if another wheel still has to go in.
+      const next = this.loads[w.order + 1];
+      if (next?.held && (next.there || next.toStack > (w.onTop ? 1.8 : 1.2)))
+        to = Math.min(1.55, Math.max(0, ((w.onTop ? 2.6 : 2.2) - (w.s - stop)) * 2.6));
+      else if (w.onTop && next?.held > .4) {
+        // The lower tyre is still upright. Brake into the turn while
+        // the other carrier lowers it, then walk the last step in.
+        to = Math.max(to, -Math.max(.15, (w.s - stop - 1.48) * 3));
+      }
+    }
     to *= w.slow ?? 1; if (home && w.s <= 0) to = 0;
     if (stop >= 0) { // at the stack: he bends, takes his wheel and goes on; or he puts it back
+      w.toStack = w.s - stop;
       const by = Math.abs(w.s - stop) < 0.05;
-      if (by && !home && w.held < 1) { w.held = Math.min(1, w.held + dt / (hurry ? 0.40 : 0.75)); to = 0; } else if (by && home && w.held > 0) { w.held = Math.max(0, w.held - dt / 0.8); to = 0; }
+      if (by && !home && w.held < 1) {
+        // Resume a partial lift directly if the order changes again.
+        const lead = this.loads[w.order - 1];
+        // A stalled carrier can still be standing in the doorway
+        // with the wheel held out. Allow for the next half-step.
+        const through = w.order === 2
+          ? lead.offStack && lead.toStack > .52
+          : lead?.clear && lead.toStack + .3 * lead.v > 1.30;
+        if (w.held > 0 || !lead || lead.there || through) w.held = Math.min(1, w.held + dt / (hurry ? .4 : .75));
+        to = 0;
+      } else if (by && home && w.held > 0) {
+        const after = this.loads[w.order + 1];
+        if (!after?.held) w.held = Math.max(0, w.held - dt / .8);
+        to = 0;
+      }
       if (by && to === 0) w.s = stop;
     }
     w.v += Math.max(-9 * dt, Math.min(7 * dt, to - w.v)); if (to === 0) w.v = 0; const was = w.s; w.s = Math.max(0, Math.min(len, w.s + w.v * dt));
@@ -154,12 +200,19 @@ export class PitRoom {
     }
     let x = 0, z = 0, dx = 0, dz = 1, left = w.s;
     for (let k = 0; k < m; k++) { this._spot(w, k, px, pz); if (k) { const l = Math.hypot(p[0] - x, p[1] - z) || 1e-6; dx = (p[0] - x) / l; dz = (p[1] - z) / l; if (left <= l || k === m - 1) { x += dx * Math.min(left, l); z += dz * Math.min(left, l); break; } left -= l; } x = p[0]; z = p[1]; }
-    if (home) { dx = -dx; dz = -dz; }
+    if (home && (!w.load || to < 0)) { dx = -dx; dz = -dz; }
     let aside = 0; w.slow = 1; if (people && w.v !== 0) for (let j = 0; j < people.length; j++) { // nobody walks through a colleague: behind one who walks he slows down, round one who stands he steps aside
       if (j === i) continue; const o = people[j].at, rx = o[0] - x, rz = o[2] - z, d = Math.hypot(rx, rz), front = rx * dx + rz * dz; if (d > 0.72 || front < -0.12) continue;
       const u = this.ways[j], goes = u && !u.there && Math.abs(u.v) > 0.4 && Math.sin(people[j].yaw) * dx + Math.cos(people[j].yaw) * dz > 0.3;
-      if (goes) { if (front > 0.08 || j < i) w.slow = Math.min(w.slow, Math.max(0.12, (d - 0.34) / 0.38)); } else aside += (rx * dz - rz * dx >= 0 ? -1 : 1) * (0.72 - d) * 1.1;
+      if (goes) {
+        if (front > .08 || j < i && (w.queue < .25 || front >= -.04))
+          w.slow = Math.min(w.slow, Math.max(.12, (d - .34) / .38));
+      } else aside += (rx * dz - rz * dx >= 0 ? -1 : 1) * (0.72 - d) * 1.1;
     }
+    // Resolve a queue where the leader also yields to somebody
+    // slightly behind them. Keep priority until clear of the knot.
+    if (home || !hurry || w.v > 2.2) w.queue = 0;
+    else if (w.slow < .35) w.queue += dt;
     const dodge = Math.max(-0.55, Math.min(0.55, aside)) * Math.min(1, w.s / 0.5);
     if (gun) {
       // The avoidance offset belongs to the floor. Rotating an old lateral
@@ -170,7 +223,11 @@ export class PitRoom {
     } else {
       w.off = (w.off || 0) + (dodge - (w.off || 0)) * (1 - Math.exp(-7 * dt)); x += dz * w.off; z -= dx * w.off;
     }
-    const fast = Math.abs(w.v) > 2.4, bends = stop >= 0 && Math.abs(w.s - stop) < 0.05 && w.held < 1; let yaw = Math.atan2(dx, dz);
+    const fast = Math.abs(w.v) > 2.4;
+    const atStack = stop >= 0 && Math.abs(w.s - stop) < .05 && w.held < 1;
+    const lead = atStack && this.loads[w.order - 1];
+    const bends = atStack && (home || w.held > 0 || !lead || lead.there || lead.offStack);
+    let yaw = Math.atan2(dx, dz);
     if (gun && (home || w.stool)) {
       // Arrive and depart in front of the stool, facing away from it.
       const turn = smooth(1 - w.s / (home ? 1.75 : 1.25));
@@ -178,12 +235,31 @@ export class PitRoom {
       x += Math.sin(w.yaw) * 0.37 * turn; z += Math.cos(w.yaw) * 0.37 * turn;
     }
     if (gun && !home) {
+      // The outside operator has to turn across the box before kneeling.
+      const near = (i % 2 ? -1 : 1) === this.side;
+      // The far rear has to come round the axle as well.
+      const rear = !near && i >= 6;
+      const turnIn = hurry ? (near ? 1.2 : rear ? 1.9 : 1.56) : rear ? .95 : .82;
       const finalYaw = (i % 2 ? 1 : -1) * Math.PI / 2;
-      yaw += Math.atan2(Math.sin(finalYaw - yaw), Math.cos(finalYaw - yaw)) * smooth(1 - (len - w.s) / (hurry ? 1.36 : 0.82));
+      yaw += Math.atan2(Math.sin(finalYaw - yaw), Math.cos(finalYaw - yaw)) * smooth(1 - (len - w.s) / turnIn);
     }
-    if (bends) { const q = STACKS[i < 6 ? 0 : 1]; yaw = Math.atan2(this.side * q[0] - x, q[1] - z); }
+    // Face the stack before tipping the wheel. Turning as it goes
+    // down sweeps the tread through the neighbouring stack.
+    if (atStack || (home && w.load && w.held > 0 && w.s - stop < .82)) {
+      const q = STACKS[i < 6 ? 0 : 1];
+      const facing = Math.atan2(this.side * q[0] - x, q[1] - z);
+      const turn = atStack ? 1 : smooth(1 - (w.s - stop) / .82);
+      yaw += Math.atan2(Math.sin(facing - yaw), Math.cos(facing - yaw)) * turn;
+    }
     b.place(x, z, yaw, bends ? STOOP : w.load && w.held > 0 ? LOAD : fast ? RUN : WALK);
-    if (gun) b.stepWidth = STEP_WIDTH;
+    if (gun) {
+      // On return the last turn through the doorway puts the
+      // swinging toe under a knee. Allow for the outside of the boot.
+      b.stepWidth = home ? .20 : STEP_WIDTH;
+      // The free glove is already beside the leading thigh on the
+      // last stride, before the other hand starts reaching for the gun.
+      if (!home && (i === 0 || i === 9)) b.openSide = smooth(1 - (len - w.s) / .65);
+    }
     // With no warning the route can start on the first tick. Pitch the
     // shoulders over the boots as the hips move forward off the cushion.
     if (gun && !home && w.stool && delay < 0.20 && w.s < 0.42) {
@@ -205,12 +281,27 @@ export class PitRoom {
 
   /** The wheel of corner k while it is not at its mark: `wheel` is filled with its place. Only for those who carry. */
   carry(k, b, wheel, dt) {
-    const w = this.ways[k * 3 + 2], rear = k > 1 ? 1 : 0, stack = STACKS[rear], top = (k % 2 ? -1 : 1) === this.side ? 1 : 0, h = THICK[rear], a = smooth(w.held);
+    const w = this.ways[k * 3 + 2], rear = k > 1 ? 1 : 0, stack = STACKS[rear], top = w.onTop ? 1 : 0, h = THICK[rear], a = smooth(w.held);
     if (w.there && !w.back) { w.down = Math.min(1, w.down + dt / 0.55); if (w.down >= 1) { wheel.flat = 0; return; } }
-    const s = Math.sin(b.yaw), c = Math.cos(b.yaw), up = 0.93, inward = (k % 2 ? 1 : -1) * Math.PI / 2; // the way the axle looks when it stands at its mark
-    let x = b.at[0] + s * 0.36, y = up, z = b.at[2] + c * 0.36, yaw = b.yaw - inward, flat = 1 - a;
+    // The hands need their target before the body is solved. Predict
+    // this tick of hip travel so the tread need not repeat the previous
+    // tick's distance when long and short frames alternate.
+    const frame = Math.min(.05, dt);
+    if (frame && !w.frame) w.frame = frame;
+    w.frame += (frame - w.frame) * (1 - Math.exp(-8 * frame));
+    const tick = frame ? frame - w.frame : 0, face = b.yaw + b.yawV * tick;
+    const lead = tick * Math.min(1, 4.2 / (Math.hypot(b.hipV[0], b.hipV[2]) || 1));
+    const s = Math.sin(face), c = Math.cos(face), inward = (k % 2 ? 1 : -1) * Math.PI / 2;
+    let x = b.at[0] + b.hipV[0] * lead + s * .36, z = b.at[2] + b.hipV[2] * lead + c * .36;
+    let y = .93, yaw = face - inward, flat = 1 - a;
     if (a < 1) { const sx = this.side * stack[0], sy = h * (0.5 + top) + this.floor(this.side * stack[0]), sz = stack[1]; x = sx + (x - sx) * a; y = sy + (y - sy) * a + 0.10 * Math.sin(Math.PI * a); z = sz + (z - sz) * a; }
     if (w.there) { const d = smooth(w.down); x += (wheel.x - x) * d; y += (wheel.y - y) * d; z += (wheel.z - z) * d; yaw += Math.atan2(Math.sin(wheel.yaw - yaw), Math.cos(wheel.yaw - yaw)) * d; flat = 0; }
+    // Wait for the tyre itself to leave the bend, even if the
+    // carrier has already accelerated towards the door.
+    const distance = a * Math.hypot(b.at[0] + .36 * Math.sin(b.yaw) - this.side * stack[0],
+      b.at[2] + .36 * Math.cos(b.yaw) - stack[1]);
+    w.offStack = distance > .58;
+    w.clear = distance > 1.12;
     wheel.x = x; wheel.y = y; wheel.z = z; wheel.yaw = yaw; wheel.flat = flat; if (w.there) return;
     if (w.held > 0 || (Math.abs(b.leanTo - STOOP.lean) < 0.01)) for (let n = 0; n < 2; n++) { const g = n ? -1 : 1, r = 0.355; b.hold(n, "carry", x + c * g * r, y - 0.04, z - s * g * r, -g * c, 0.12, g * s, s, 0.05, c, GRIP.WHEEL, 0.22); }
   }
