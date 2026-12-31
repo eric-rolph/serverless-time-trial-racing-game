@@ -55,13 +55,13 @@ def design(style, sections, speeds, ds, width, bank, guide_k, rng):
             offer("switchback", 1.7, following["s1"])
         if lead - slow > 17 and a["deg"] >= 60:
             offer("fan", 1.35 + min(.6, (lead - slow) / 60))
-        if a["deg"] >= 90 and slow < 36:
+        if a["deg"] >= 90 and slow < 31:
             offer("cutback", 1.55)
         if a["kind"] == "opening" or a["r"] > 80 and a["deg"] > 56:
             offer("unwind", 1.3)
         if style != "street" and a["deg"] > 76 and end - start > 105 and 34 < a["r"] < 150:
             offer("bowl", 2.2)
-        if style != "street" and entry > 40 and a["deg"] > 25 and start > 340:
+        if style != "street" and entry > 35 and a["deg"] > 25 and start > 340:
             offer("compression", 1.55)
         if style != "street" and 32 < a["deg"] < 116 and 40 < a["r"] < 120:
             offer("fallaway", 1.25)

@@ -16,6 +16,7 @@ import circuit_quality as Q
 
 HERE = Path(__file__).resolve().parent
 TRACKS = HERE.parent / "assets" / "tracks"
+QUICKEST_916939 = 80.5                        # seconds: tools/crest-check.mjs assets/tracks/rot-916939/track.bin
 
 
 def stadium_oval(straight=700.0, radius=60.0, step=2.5):
@@ -70,11 +71,29 @@ class Quality(unittest.TestCase):
         self.assertEqual(Q.swings((np.roll(z, -1) - z) / slope, 5.), 0)            # a swing of 1 % is not felt
         z = 12 * np.sin(8 * s)
         self.assertAlmostEqual(Q.swings((np.roll(z, -1) - z) / slope, 5.), 16, delta=1)
+        self.assertAlmostEqual(Q.waves(z), 16, delta=1)                            # eight hills of 24 m
+        self.assertLessEqual(Q.waves(20 * np.sin(s) + 1.2 * np.sin(20 * s)), 2)       # small waves on a hillside are not counted
         crest = 8 * np.exp(-((np.arange(800) - 400) * 5. / 60) ** 2)               # a brow of 8 m hides what lies behind it
         hidden = Q.unseen(crest, 5.)
         self.assertGreater(hidden[380:396].max(), 60)
         self.assertEqual(hidden[:350].max(), 0)
         self.assertEqual(hidden[420:].max(), 0)
+
+    def test_a_stop_behind_a_crest_is_noticed(self):
+        """Of the first two heavy stops only: that is where a full field arrives side by side."""
+        q, corners = stadium_oval()
+        n = len(q)
+        flat = Q.measure(q, np.zeros(n), np.full(n, 13.), corners)
+        self.assertEqual(Q.blind_stops(flat), 0)
+        at = 2 * flat["zones"][0]["at"]
+        brow = 7 * np.exp(-(((np.arange(n) - at + n // 2) % n - n // 2) * 2.5 / 55) ** 2)
+        self.assertGreaterEqual(Q.blind_stops(Q.measure(q, brow, np.full(n, 13.), corners)), 1)
+
+    def test_the_judge_is_as_quick_as_the_quickest_lap_in_the_game(self):
+        """tools/crest-check.mjs drove the live circuit of the 2026 car as hard as the controller can hold it on the
+        road. The judge's lap is within 5 % of that, so its speeds are speeds that a player meets."""
+        m = Q.judge(TRACKS / "rot-916939" / "track.bin")[0]
+        self.assertAlmostEqual(m["lap"] / QUICKEST_916939, 1., delta=.05)
 
     def test_speeds_follow_the_car(self):
         q, corners = stadium_oval()
@@ -127,7 +146,7 @@ class Quality(unittest.TestCase):
         self.assertEqual(sh["flip"], 0)
         for c in sh["cs"]:
             self.assertAlmostEqual(c["deg"], 190, delta=12)      # the line turns in a little early and unwinds late
-            self.assertTrue(110 < c["v"] < 140 and .55 < c["even"] < .75)
+            self.assertTrue(95 < c["v"] < 122 and .55 < c["even"] < .75)
 
     def test_a_pass_and_an_answer(self):
         """Two heavy stops in a row count as a pair when the second comes 5 to 13 s after the first."""

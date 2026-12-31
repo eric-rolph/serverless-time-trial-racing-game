@@ -71,20 +71,20 @@ def _gauss(y, sigma, ds):
 
 
 def vertical_limits(v):
-    """Largest crest and dip curvature for a lap that is 6% faster than the estimate. The wings press
+    """Largest crest and dip curvature for a lap that is 15% faster than the estimate, which nobody has driven yet. The wings press
     the car down, so a crest may take a third of its weight and half of that downforce away; a dip
     may add four fifths of its weight. The caps keep slow hills round enough for the mesh."""
-    f = 1.06 * np.maximum(v, 12.); wing = np.interp(f, np.arange(len(Q.LATERAL)) * 5., Q.LATERAL) / Q.LATERAL[0] - 1
+    f = 1.15 * np.maximum(v, 12.); wing = np.interp(f, np.arange(len(Q.LATERAL)) * 5., Q.LATERAL) / Q.LATERAL[0] - 1
     return np.minimum(.0052, (.34 + .50 * wing) * Q.G / f ** 2), np.minimum(.0062, .80 * Q.G / f ** 2)
 
 
-def road_profile(f, v, ds, gmax, flat):
-    """Road height from land height f along the lap: smooth each place just enough for its speed.
-    `flat` is (mask, height) of the level start area."""
+def road_profile(f, v, ds, gmax, flat, calm=0.):
+    """Road height from land height f along the lap: smooth each place just enough for its speed, and more where
+    `calm` asks for it. `flat` is (mask, height) of the level start area."""
     n = len(f); levels = np.stack([_gauss(f, s, ds) for s in _SIGMAS]); j = np.arange(n); m = 41
     crest, dip = vertical_limits(v); mask, y0 = flat; top = len(_SIGMAS) - 1.001
     for base in (0., .8, 1.6, 2.4, 3.2, 4.2):       # start smoother when local smoothing is not enough
-        lev = np.full(n, base)
+        lev = np.minimum(np.full(n, base) + calm, top)
         for _ in range(24):
             i = lev.astype(int); t = lev - i
             y = levels[i, j] * (1 - t) + levels[i + 1, j] * t
@@ -176,8 +176,8 @@ class Land:
                 add("falling", s["s1"] / ds, -1, 125.)
             elif s["tag"] in ("ess", "sweep") and secs[k - 1]["tag"] != s["tag"] or s["deg"] > 25 and s["r"] > 85:
                 add("hollow", i0 - 10 / ds, 1, 78.)
-            if s["deg"] > 28 and near > 34 and s["tag"] != "flick":
-                add("brow", i0 - 26 / ds, 1, float(np.clip(1.25 * near, 48, 74)))
+            if s["deg"] > 28 and near > 30 and s["tag"] != "flick":
+                add("brow", i0 - 26 / ds, 1, float(np.clip(1.4 * near, 48, 74)))
         return out
 
     def _felt(self, site, y, v, climb):
@@ -185,7 +185,7 @@ class Land:
         kind, i, _, _ = site; n, ds = self.n, self.ds
         if kind in ("hollow", "brow"):
             cu = (np.roll(y, -6) - 2 * y + np.roll(y, 6)) / (6 * ds) ** 2; j = (i + np.arange(-24, 25)) % n
-            x = float((cu[j] * v[j] ** 2).max()) / (.50 * Q.G) if kind == "hollow" else float((-cu[j] * v[j] ** 2).max()) / (.45 * Q.G)
+            x = float((cu[j] * v[j] ** 2).max()) / (.42 * Q.G) if kind == "hollow" else float((-cu[j] * v[j] ** 2).max()) / (.38 * Q.G)
         else:
             g = (np.roll(y, -8) - np.roll(y, 8)) / (16 * ds)
             x = float(g[(i + np.arange(-16, 17)) % n].mean()) * (1 if kind == "uphill braking" else -1) / (.85 * climb)
@@ -219,6 +219,8 @@ class Land:
                 continue
             small.append(x); kind_, i, _, width = x
             self.spurs.append((self.q[i], self.t[i], (.60 if kind_ == "brow" else -.52) * climb * width, width))
+        if self.rise is not None:                  # the bridge of a street circuit: up and over in 150 m, just before a corner
+            self.spurs.append((self.q[self.rise], self.t[self.rise], rng.uniform(4.4, 5.4), rng.uniform(52, 64)))
         return used + [x for x in small if x not in used]
 
     def _hills(self, c, C, rng):
@@ -227,31 +229,43 @@ class Land:
         mask = 1 - smootherstep((np.abs(s) - START_HALF) / 75.)
         rows = np.concatenate([self.q + self.side * d for d in (-45, 0, 45)]); lap = self.n * self.ds / 1000
         lon0, lat0 = self._start_frame(rows); climb = C["climb"]; low, high = C["relief"]
-        best = None; sites = self._hill_sites(c, climb) if climb else []; mark = next((m for m in c.get("marks", ()) if m in MARK_SITES), None) if climb else None
+        best = None; sites = self._hill_sites(c, climb) if climb else []; self.rise = c.get("rise")
+        most = 3 if "crest" in c.get("marks", ()) else 2 if climb else 1        # a crest stays special where the lap is known for it
+        mark = next((m for m in c.get("marks", ()) if m in MARK_SITES), None) if climb else None
         for trial in range(44):
             if trial > 31 and best[6]:
                 break
             relief = rng.uniform(low, high) * (1 if trial < 32 else .8); plan = self._shape(rng, C, relief, sites, mark)
             lam = rng.uniform(*C["wave"]); axis = rng.uniform(0, math.pi)
             spread = rng.uniform(.5, 1.6); d, k, ph, a = [], [], [], []
-            for octave, amp, m in ((1., 1., 5), (.52, .40, 6), (.27, .13, 7)):
+            for octave, amp, m in ((1., 1., 5), (.52, .30, 6), (.27, .07, 7)):
                 th = axis + rng.normal(0, spread, m) + math.pi * rng.integers(0, 2, m)
                 d.append(np.column_stack([np.cos(th), np.sin(th)])); k.append(2 * math.pi / (lam * octave * rng.uniform(.8, 1.3, m)))
                 ph.append(rng.uniform(0, 2 * math.pi, m)); a.append(amp * rng.uniform(.5, 1., m) / math.sqrt(m))
             W = (np.vstack(d), np.concatenate(k), np.concatenate(ph), np.concatenate(a))
-            h = self._raw(rows, W); lo, hi = np.percentile(h, [1, 99]); gain = max(rng.uniform(.12, .28) * relief, 1.2) / (hi - lo)
+            h = self._raw(rows, W); lo, hi = np.percentile(h, [1, 99]); gain = max(rng.uniform(.15, .42 if climb else .28) * relief, 1.2) / (hi - lo)
             self.W, self.gain, self.off = W, gain, 0.; self.off = -float((h * gain + self._large(rows) + self._spurs(rows))[self.n:2 * self.n].min())
             self.y0 = 0.; self.level = False
             h = self.hills(rows[(np.abs(lon0) < START_HALF) & (np.abs(lat0) < 60)])
             self.y0 = float(np.median(h)); self.levelling = float(np.ptp(h)); self.level = True
-            f = self.hills(self.q); y, ok = road_profile(f, c["v"], self.ds, C["grade"], (mask, self.y0))
+            f = self.hills(self.q); y, ok = road_profile(f, c["v"], self.ds, C["grade"], (mask, self.y0)); known = [p[1] for p in plan if p[0] == "brow" and mark == "crest"] + [self.rise] * (self.rise is not None); calm = np.zeros(self.n)
+            for _ in range(5):                     # too many crests that hide the road: cut through the smallest, as a road builder would
+                blind, hollows = self._surprises(y, c["v"])
+                if not ok or len(blind) <= most:
+                    break
+                again, sure = road_profile(f, c["v"], self.ds, C["grade"], (mask, self.y0), self._calm(y, blind, most, known, calm))
+                if not sure:
+                    break
+                y = again
             cut = np.abs(y - f); rough = float(np.percentile(cut, 95)); span = float(np.ptp(y)); slope = (np.roll(y, -1) - y) / self.ds; g = np.abs(slope)
-            blind, hollows, _ = Q.surprises(Q.unseen(y[::2], 2 * self.ds), (np.roll(y, -4) - 2 * y + np.roll(y, 4))[::2] / (4 * self.ds) ** 2, c["v"][::2], 2 * self.ds)
+            blind, hollows = self._surprises(y, c["v"])
             one, turns = Q.one_shape(y), Q.swings(slope, self.ds) / lap
             cost = rough + .6 * float(cut.max()) + 100 * (not ok) + .08 * self.levelling
-            cost += 32 * max(0., low - span) / low + 16 * max(0., span - high) / high
+            cost += 130 * max(0., low - span) / low + 16 * max(0., span - high) / high
             # One large shape with small things on top, few surprises: a driver remembers three, not ten.
-            cost += 24 * max(0., .84 - one) + 5 * max(0., turns - 1.9) + 8 * max(0, len(blind) - 3) + 3 * max(0, len(hollows) - 4)
+            # But the road goes up and down on it, as on real circuits, only never so that it hides what comes.
+            cost += 24 * max(0., .80 - one) + 5 * max(0., turns - 3.) + 30 * max(0, len(blind) - most) + 1.5 * (len(blind) if most < 3 else 0) + 3 * max(0, len(hollows) - 4)
+            cost += 9 * max(0., (1. if climb else 0.) - Q.waves(y) / lap)
             if c["steep"]:                         # a banked corner needs its low side clear of the ground plane
                 i0, i1 = int(c["steep"]["s0"] / self.ds), int(c["steep"]["s1"] / self.ds)
                 cost += 8 * max(0., 2. - float(y[np.arange(i0, i1 + 1) % self.n].min() - y.min()))
@@ -260,7 +274,7 @@ class Land:
             felt = [self._felt(x, y, c["v"], climb) for x in plan]
             if climb:                              # a hill that is really there beats a long gentle one
                 cost -= 5. * min(float((g > .85 * climb).sum()) * self.ds, 170.) / 170.
-                cost -= 1.5 * sum(felt) + 9. * max([x for p, x in zip(plan, felt) if p[0] in MARK_SITES.get(mark, ())] or [0.])
+                cost -= 1.5 * sum(felt) + 15. * max([x for p, x in zip(plan, felt) if p[0] in MARK_SITES.get(mark, ())] or [0.])
             if best is None or cost < best[0]:
                 at = next((p[1] for p in plan if p[0] in MARK_SITES.get(mark, ())), None)
                 best = (cost, W, gain, self.off, self.y0, y, ok, self.form, self.spurs, at,
@@ -268,6 +282,21 @@ class Land:
         cost, self.W, self.gain, self.off, self.y0, y, self.ok, self.form, self.spurs, self.mark_at, self.stats = best
         shift = float(y.min()); self.off -= shift; self.y0 -= shift; self.y = y - shift
         self.ground = -GROUND_DROP
+
+    def _surprises(self, y, v):
+        """Blind places and hollows of a road: Q.surprises() on every second sample."""
+        self.hidden = Q.unseen(y[::2], 2 * self.ds)
+        return Q.surprises(self.hidden, (np.roll(y, -4) - 2 * y + np.roll(y, 4))[::2] / (4 * self.ds) ** 2, v[::2], 2 * self.ds)[:2]
+
+    def _calm(self, y, blind, most, known, calm):
+        """More smoothing over the crests that hide the least, all but `most` of them. Those in `known` stay: the lap
+        is remembered for them."""
+        n = self.n; near = lambda i: any(abs((i - k + n // 2) % n - n // 2) * self.ds < 170 for k in known); bow = np.roll(y, -6) - 2 * y + np.roll(y, 6)
+        order = sorted(blind, key=lambda r: (near(2 * r[0]), self.hidden[(r[0] + np.arange(r[1])) % len(self.hidden)].max()))
+        for a, m in order[:len(blind) - most]:
+            j = (2 * a + np.arange(2 * m + int(90 / self.ds))) % n; top = j[int(np.argmin(bow[j]))]
+            calm += 2.4 * np.exp(-(((np.arange(n) - top + n // 2) % n - n // 2) * self.ds / 75) ** 2)
+        return calm
 
     def _start_frame(self, P):
         r = P - self.q[0]

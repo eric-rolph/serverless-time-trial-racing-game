@@ -11,9 +11,11 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 import numpy as np
 
+import circuit_build as B
 import circuit_designer as D
 import circuit_quality as Q
 from check_apron import check_grid
@@ -208,7 +210,7 @@ class DesignerCircuits(unittest.TestCase):
             with self.subTest(seed=seed):
                 g = t["circuit"]["gates"]
                 self.assertTrue(3400 <= t["length_m"] <= 5250)
-                self.assertTrue(55 <= g["lap_s"] <= 102)
+                self.assertTrue(55 <= g["lap_s"] <= D.LAP_MAX + 2)
                 pos, width = np.array(t["centerline"]["pos"]), np.array(t["centerline"]["width"])
                 step = np.roll(pos, -1, 0) - pos
                 flat = np.hypot(step[:, 0], step[:, 2])
@@ -218,6 +220,8 @@ class DesignerCircuits(unittest.TestCase):
                 self.assertAlmostEqual(abs(turns.sum()), 2 * math.pi, places=6)
                 self.assertLess(np.abs(turns).max(), math.radians(9))
                 self.assertLess(np.abs(np.roll(width, -1) - width).max() / 2.5, .0501)
+                least = D.NARROW if t["circuit"]["street"] == "narrows" else D.LEAST.get(t["character"], 12.)
+                self.assertGreaterEqual(width.min(), least - 1e-4)       # the rules: 12 m, except on old and on street circuits
                 grade = step[:, 1] / flat
                 self.assertLess(np.abs(grade).max(), 1.011 * D.CHARACTERS[t["character"]]["grade"])
                 n = len(pos)
@@ -245,22 +249,38 @@ class DesignerCircuits(unittest.TestCase):
                     self.assertGreaterEqual(max(turned, default=0), 44.5, z)
 
     def test_two_or_three_real_straights(self):
-        """Measured on the road itself: stretches that leave their chord by less than 4 mm per metre."""
+        """Measured on the road itself, like the laps of real circuits: stretches that bend by less than 1/900 per metre."""
         second = []
         for seed, t in self.tracks.items():
             with self.subTest(seed=seed):
-                pos, n, cs = np.array(t["centerline"]["pos"])[:, [0, 2]], t["sample_count"], t["ext"]["corners"]
-                dead = []
-                for a, b in zip(cs, cs[1:] + cs[:1]):
-                    m = (b["i0"] - a["i1"]) % n
-                    p = pos[(a["i1"] + np.arange(m + 1)) % n] - pos[a["i1"]]
-                    if m * 2.5 >= 100 and np.abs(p[:, 0] * p[-1, 1] - p[:, 1] * p[-1, 0]).max() < .004 * (p[-1] @ p[-1]):
-                        dead.append(m * 2.5)
-                dead.sort()
+                pos = np.array(t["centerline"]["pos"])[:, [0, 2]]
+                dead = sorted(m * 2.5 for _, m in Q.runs(np.abs(Q.soft(Q.bending(pos), 7)) < 1 / 900.))
                 self.assertGreaterEqual(len(dead), 2)
                 self.assertGreater(dead[-2], 250)
                 second.append(dead[-2])
         self.assertGreater(np.median(second), 350)
+
+    def test_links_are_not_drawn_with_a_ruler(self):
+        """On laps of real circuits a fifth of the road bends too gently to be called a corner."""
+        gentle = []
+        for t in self.tracks.values():
+            k = np.abs(Q.soft(Q.bending(np.array(t["centerline"]["pos"])[:, [0, 2]]), 7))
+            gentle.append(np.mean((k > 1 / 2500.) & (k < 1 / 500.)))
+        self.assertGreater(np.median(gentle), .12)
+
+    def test_no_fast_corner_leans_the_wrong_way(self):
+        """Measured on the finished road with its hills: cars arrive at 125 km/h or less where the road leans out."""
+        for seed, t in self.tracks.items():
+            with self.subTest(seed=seed):
+                line, n, cs = t["centerline"], t["sample_count"], t["ext"]["corners"]
+                pos, up, tan = (np.array(line[k]) for k in ("pos", "up", "tangent"))
+                v = Q.measure(pos[:, [0, 2]], pos[:, 1], np.array(line["width"]), cs)["trace"]["v"] * 3.6
+                fall = np.cross(up, tan)[:, 1]
+                for a, c in zip(cs[-1:] + cs[:-1], cs):
+                    j = (c["i0"] + np.arange((c["i1"] - c["i0"]) % n + 1)) % n
+                    if np.median(fall[j]) * c["dir"] > .005 and c["deg"] > 20:
+                        before = (c["i0"] - np.arange(np.clip((c["i0"] - a["i1"]) % n, 10, 60) + 1)) % n
+                        self.assertLessEqual(v[np.minimum(before // 2, len(v) - 1)].max(), 126, (c["i0"], c["deg"]))
 
     def test_the_road_drains_and_banks_by_the_rules(self):
         """Straights fall 1.5 to 3 % to one side, except near the lap's lowest ground and across the start
@@ -323,7 +343,7 @@ class DesignerCircuits(unittest.TestCase):
             self.assertLessEqual(set(c["signature"]), set(c["marks"]))
             made.append(len(c["signature"]))
         self.assertGreaterEqual(min(made), 1)
-        self.assertGreaterEqual(np.mean(made), 1.5)
+        self.assertGreaterEqual(made.count(2), 11)              # a circuit without both is the last resort
 
     def test_hills_can_be_felt(self):
         for seed, t in self.tracks.items():
@@ -342,7 +362,7 @@ class DesignerCircuits(unittest.TestCase):
                 e, line = t["ext"], t["centerline"]
                 pos = np.array(line["pos"])
                 m = Q.measure(pos[:, [0, 2]], pos[:, 1], np.array(line["width"]), e["corners"])
-                self.assertTrue(any(c["v"] >= 175 for c in m["corners"]))     # a fast bend, also one that is flat out
+                self.assertTrue(any(c["v"] >= Q.FAST for c in m["corners"]))     # a fast bend, also one that is flat out
                 self.assertLess(m["slow"], .67 * (m["slow"] + m["medium"] + m["fast"]))
                 self.assertGreaterEqual(len(m["passing"]), 2)
                 self.assertGreater(m["shape"]["st2"], 200)                    # also on the line that is driven
@@ -373,9 +393,10 @@ class DesignerCircuits(unittest.TestCase):
             share.append(m["shape1"]); blind.append(m["blind"])
             seen += t["circuit"]["landmarks"][0]; crests += t["circuit"]["landmarks"][1]
             self.assertLessEqual(m["blind"], 7)
+            self.assertLessEqual(Q.blind_stops(m), 1)
         self.assertGreater(np.median(share), .80)
         self.assertGreater(min(share), .55)
-        self.assertLessEqual(np.median(blind), 3)
+        self.assertLessEqual(np.median(blind), 2)
         self.assertGreater(seen, .6 * crests)                   # a bank of people shows where the road goes on
 
     def test_vertical_loads(self):
@@ -500,6 +521,25 @@ class DesignerCircuits(unittest.TestCase):
         t.pop("ext")
         self.assertTrue(whole.startswith(pack(t)))
         self.assertEqual(len(pack(t)), 28 + 40 * t["sample_count"] + 12 + 36 + 12 + 12 + 4 + 36 * len(t["props"]))
+
+    def test_a_circuit_that_lacks_something_is_the_last_resort(self):
+        """Candidates with both principles are built first, those that the game's own check rejects are passed over, and
+        only after SEARCH batches without success comes one that lacks a principle."""
+        def search(whole, faults):
+            asked = []
+            plan = lambda batch, t: dict(batch=batch, whole=True, score=0., **{"try": t})
+            both = lambda cand: cand["try"] in whole.get(cand["batch"], ())
+            with mock.patch.multiple(
+                    B, lay=lambda cand, *rest: (dict(signature=["mark"] * (1 + both(cand))),) if rest[-1] == 0 else None,
+                    _worth=lambda laid, cand, wanted: (float(cand["try"]), both(cand)),
+                    build=lambda laid, cand, *rest: ((cand["batch"], cand["try"]), [], {}), export=lambda built, *rest: built), \
+                    mock.patch.object(D, "ranked", lambda seed, variant, name, batch: ([plan(batch, t) for t in range(3)], {})):
+                got = B.generate_designer(1, 0, "flowing", check=lambda t: asked.append(t) or faults.get(t, []))
+            return got, asked
+        self.assertEqual(search({0: (0, 1)}, {}), ((0, 1), [(0, 1)]))
+        self.assertEqual(search({0: (0, 1)}, {(0, 1): ["a post in a board"]}), ((0, 0), [(0, 1), (0, 0)]))
+        self.assertEqual(search({2: (0,)}, {})[0], (2, 0))
+        self.assertEqual(search({}, {})[0], (0, 2))
 
     def test_older_modes_are_unchanged(self):
         self.assertEqual(self.old, OLD)
