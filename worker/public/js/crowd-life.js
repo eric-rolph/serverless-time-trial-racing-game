@@ -400,7 +400,7 @@ function smooth01(t) {
 function resetSpectator(a) {
   a.gestureMemory.fill(0);
   a.gestureWrist = a.lastGesture = a.previousAct = -1;
-  a.raised = 0;
+  a.raised = a.fistRelease = 0;
   a.applause = a.clapRelease = a.armTravel = 0;
   a.ramp = 1;
   a.takeoff = a.jumpSupport = a.pump = a.rebound = 0;
@@ -7840,10 +7840,10 @@ export class CrowdLife {
     G.clock(a.x, a.z, a.yaw, a.scale, dt);
     // Only standing spectators with their hands free. Seated, working,
     // scripted and emergency poses keep their own timing and contacts.
-    const standing = a.role <= R_PARENT && a.act !== A_CARRY_KID && !a.cast && !a.own && !a.taken && !a.set &&
+    const ordinaryFan = a.role <= R_PARENT && a.act !== A_CARRY_KID && !a.cast && !a.own && !a.taken && !a.set &&
       !a.hands && !a.dodge && !a.panicStage && !a.sale && !a.exact && !a.brace &&
-      a.propL < 0 && a.propR < 0 && a.attachTo < 0 && a.railSlot < 0 &&
-      !a.moving && !G.flight && !G.sits && G.walk < .1;
+      a.propL < 0 && a.propR < 0 && a.attachTo < 0 && a.railSlot < 0;
+    const standing = ordinaryFan && !a.moving && !G.flight && !G.sits && G.walk < .1;
     const stand = standing && a.stand >= 0 ? this._stands[a.stand] : null;
     const close = stand && (a.x - stand.ox) * stand.fx + (a.z - stand.oz) * stand.fz < .5;
     const jump = standing && act === A_JUMP;
@@ -8843,6 +8843,11 @@ export class CrowdLife {
     a.gestureWrist = free ? Math.max(smooth01((a.applause - .13) / .23),
       a.clapRelease * (1 - smooth01((a.ramp - .08) / .30))) * waveFree : -1;
     this._hands(a, act, dt);
+    // The knuckles stay curled as a fan takes the first step. Let the
+    // detailed fingers open without changing either wrist or the stride.
+    if (free && act === A_FIST) a.fistRelease = 1;
+    else if (a.fistRelease) a.fistRelease = ordinaryFan && loose && !G.sits && a.rightHand[2] > .50 &&
+      (act === A_IDLE || act === A_WALK || act === A_FIST) ? Math.max(0, a.fistRelease - 5 * dt) : 0;
     if (free) for (let c = 0; c < NPOSE; c++) if (JOINTS[c] > 1 || c >= HL && c <= BOB) {
       a.gestureMemory[c] = clamp((fin[c] - was[c]) / dt, -8, 8);
     }

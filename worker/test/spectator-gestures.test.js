@@ -329,6 +329,23 @@ describe("movement between reactions", () => {
     expect(report.below).toBeLessThan(.005);
   });
 
+  it("opens a raised fist through the first step and clears it on reassignment", () => {
+    const { act, walk, a, cl } = spectator(120);
+    act(FIST, .8);
+    walk();
+    act(IDLE, 1 / 120);
+    expect(a.gestureWrist).toBe(-1);
+    expect(a.fistRelease).toBeGreaterThan(.9);
+    act(IDLE, .21);
+    expect(a.fistRelease).toBe(0);
+    cl._arrive(a);
+    act(FIST, 1.5);
+    expect(a.fistRelease).toBe(1);
+    cl._freeActor(a);
+    expect(cl._spawn(1, 0, 0, 0, 0, null)).toBe(a.i);
+    expect(a.fistRelease).toBe(0);
+  });
+
   it("does not carry an airborne pose to the next wearer of the slot", () => {
     const { act, a, cl, feet } = spectator(60);
     act(JUMP, .5);

@@ -378,6 +378,7 @@ void nearVertex(out vec3 oPos, out vec3 oNrm) {
     vec3 bindNormal = ln;
     // The gesture wrist stores palm contact above the normal grip range.
     // The negative right-hand channel belongs to the pit wall.
+    bool releasing = nFrom == 1 && nWrist.y >= 11.0;
     float clap = nFrom == 1 && nWrist.y > 6.5 ? max(0.0, nCurl - 1.0) : 0.0;
     if (nFrom == 0 && k == 6 && ((fl & ${F.CUP}) != 0 || nCurl > 1.0) && arm > 1.91) {
       // A seated patron keeps the serving in hand from rest to the lips.
@@ -404,7 +405,7 @@ void nearVertex(out vec3 oPos, out vec3 oNrm) {
       mat2 flex = mat2(c, -s, s, c);
       vec2 knuckle = vec2(-0.018 * side, body == ${BODY.heavy} ? -0.362 : -0.317);
       vec2 rest = l.xy, restNormal = ln.xy;
-      if (nFrom == 1 && nCurl > 0.88 && all(equal(nWrist, vec2(0.0)))) {
+      if (nFrom == 1 && nCurl > 0.88 && (releasing || all(equal(nWrist, vec2(0.0))))) {
         vec2 joint = knuckle - vec2(0.010 * side, 0.058);
         float close = 1.50 * smoothstep(0.88, 0.975, nCurl);
         float bend = side * close * smoothstep(-0.014, 0.023, joint.y - l.y);
@@ -416,7 +417,7 @@ void nearVertex(out vec3 oPos, out vec3 oNrm) {
       l.xy = knuckle + flex * (l.xy - knuckle);
       ln.xy = flex * ln.xy;
       if (nFrom == 1 && nWrist.y > 6.5 && clap == 0.0 && nCurl > 0.48) {
-        // Only a standing spectator's fist. Each bind hand has a different
+        // Only a spectator's raised fist. Each bind hand has a different
         // knuckle centre (xy), finger length (z) and relaxed curl (w).
         vec4 rig;
         if (body == ${BODY.man}) rig = vec4(0.003, 0.341, 0.088, 0.043);
@@ -441,7 +442,11 @@ void nearVertex(out vec3 oPos, out vec3 oNrm) {
         float r = d >= span ? d : span / (2.0 - d / span);
         float sn = sin(angle * t), cs = cos(angle * t);
         vec2 folded = h > 0.0 ? vec2(-side * (rig.x + radius - r * cs), -rig.y - r * sn) : rest;
-        float amount = smoothstep(0.48, 0.70, nCurl) * smoothstep(-0.038, 0.0, h);
+        // Use the longest blend that still lets the tips pass around
+        // the palm instead of taking a shortcut through it.
+        float closed = coarse ? 0.70 : body == ${BODY.man} ? 0.82 : 0.92;
+        float amount = smoothstep(0.48, closed, nCurl) * smoothstep(-0.038, 0.0, h);
+        if (releasing) amount *= nWrist.y - 11.0;
         l.xy = mix(l.xy, folded, amount);
         ln.xy = mix(ln.xy, mat2(cs, -side * sn, side * sn, cs) * restNormal, amount);
       }
@@ -454,7 +459,7 @@ void nearVertex(out vec3 oPos, out vec3 oNrm) {
       l.yz = turn * l.yz; l.xy = pitch * l.xy;
       ln.yz = turn * ln.yz; ln.xy = pitch * ln.xy;
       l.y -= 0.241;
-    } else if (nFrom == 1 && (k == 4 || k == 6) && arm > 1.27 && any(notEqual(nWrist, vec2(0.0)))) {
+    } else if (nFrom == 1 && (k == 4 || k == 6) && arm > 1.27 && !releasing && any(notEqual(nWrist, vec2(0.0)))) {
       // Pronation comes from the forearm. Spreading the roll back
       // towards the elbow keeps the wrist from pinching on a steep sip.
       float pronation = smoothstep(1.27, 2.13, arm);
@@ -1274,7 +1279,7 @@ export function createNearPeople({ atmosphere, crowdVertex, uniforms: crowd, poo
   };
   const pose = poseLife.image.data, pair = [0, 0], used = new Uint8Array(FACES.length);
   /** Point k of bone b in row r: matrix m of `kept`, moved by y in its own frame */
-  function writeBone(r, b, m, y, hand = null, wrist = null, side = 0, gesture = -1) {
+  function writeBone(r, b, m, y, hand = null, wrist = null, side = 0, gesture = -1, release = 0) {
     const e = life.kept, i = (r * 12 + m) * 16, o = (r * POINTS + b * 3) * 4;
     const x0 = e[i + 12] + e[i + 4] * y, y0 = e[i + 13] + e[i + 5] * y, z0 = e[i + 14] + e[i + 6] * y;
     pose[o] = x0; pose[o + 1] = y0; pose[o + 2] = z0;
@@ -1286,7 +1291,8 @@ export function createNearPeople({ atmosphere, crowdVertex, uniforms: crowd, poo
     // The coarse spectator skin bends across the cuff, then turns
     // the palm. The detailed skin measures roll the opposite way.
     // Cup and tray grips already have a solved wrist of their own.
-    if (gesture >= 0 && hand && !(wrist?.[side * 2] || wrist?.[side * 2 + 1] || wrist?.[4] || wrist?.[5])) {
+    const free = hand && !(wrist?.[side * 2] || wrist?.[side * 2 + 1] || wrist?.[4] || wrist?.[5]);
+    if (gesture >= 0 && free) {
       const dir = side ? -1 : 1;
       const open = 1 - ramp(.45, .84, hand[2]);
       if (gesture > 0 && hand[2] < 0) {
@@ -1295,6 +1301,10 @@ export function createNearPeople({ atmosphere, crowdVertex, uniforms: crowd, poo
       }
       pose[o + 7] = -dir * hand[0] * open;
       pose[o + 11] = 8 + dir * (hand[1] + .474 * gesture) * open;
+    } else if (release > 0 && free) {
+      // Above the standing wrist range, only the finger bend remains.
+      pose[o + 7] = 0;
+      pose[o + 11] = 11 + ramp(0, 1, release);
     } else {
       pose[o + 7] = wrist ? wrist[side * 2] : 0;
       pose[o + 11] = wrist ? wrist[side * 2 + 1] + (wrist[4] & (1 << side) ? 4 : 0) : 0;
@@ -1375,7 +1385,7 @@ export function createNearPeople({ atmosphere, crowdVertex, uniforms: crowd, poo
         writeBone(i, 0, 0, -0.05); writeBone(i, 1, 1, 0); writeBone(i, 2, 2, 0);
         faceCue(a, L._props?.[a.propR], pose, (i * POINTS + 6) * 4);
         writeBone(i, 3, 3, 0); writeBone(i, 4, 5, 0, a.leftHand, a.cupWrist, 0, a.gestureWrist);
-        writeBone(i, 5, 4, 0); writeBone(i, 6, 6, 0, a.rightHand, a.cupWrist, 1, a.gestureWrist);
+        writeBone(i, 5, 4, 0); writeBone(i, 6, 6, 0, a.rightHand, a.cupWrist, 1, a.gestureWrist, a.fistRelease);
         writeBone(i, 7, 7, 0); writeBone(i, 8, 9, 0); if (a.fr) { writeFoot(i, 9, a.fr, 72); writeFoot(i, 12, a.fr, 84); } else { writeBone(i, 9, 9, -0.38); writeBone(i, 12, 10, -0.38); } writeBone(i, 10, 8, 0); writeBone(i, 11, 10, 0);
       } else if (!mine) continue;
       if (!mine) { life.key[i] = id; life.face[i] = -1; }
