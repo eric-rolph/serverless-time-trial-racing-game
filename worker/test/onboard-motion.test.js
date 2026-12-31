@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { heldRim, headLean, headLook, rimDeg, steadyRim, thumbAt, wheelForBend } from "../public/js/onboard-motion.js";
+import { heldRim, headLean, headLook, rimDeg, steadyRim, thumbRest, wheelForBend } from "../public/js/onboard-motion.js";
 import { CockpitFeel } from "../public/js/cockpit-feel.js";
 
 const DEG = 180 / Math.PI;
@@ -44,16 +44,22 @@ describe("head and hands of a real driver", () => {
     expect(steadyRim(state, -0.3, 8)).toBe(-0.3);
   });
 
-  it("let the thumbs wander a few millimetres and reach for a button every few seconds", () => {
+  it("let the thumbs lie still and settle a millimetre or two every few seconds, each at its own moment", () => {
     for (const side of [1, -1]) {
-      const out = [0, 0], mm = [], reach = [];
-      for (let t = 0; t < 120; t += 0.02) { thumbAt(t, side, out); mm.push(out[0] * 50 - 14 * out[1]); reach.push(out[1]); }
-      const rms = Math.sqrt(mm.reduce((a, x) => a + x * x, 0) / mm.length), times = reach.filter((x, i) => i && x > 0.7 && reach[i - 1] <= 0.7).length;
-      expect(rms).toBeGreaterThan(3.5); expect(rms).toBeLessThan(5.5);
-      expect(120 / times).toBeGreaterThan(2); expect(120 / times).toBeLessThan(4);
-      expect(Math.max(...mm.slice(1).map((x, i) => Math.abs(x - mm[i])))).toBeLessThan(0.8); // no jerk from picture to picture
+      let still = 0, n = 0, most = 0, step = 0, before = thumbRest(0, side);
+      for (let t = 0.02; t < 120; t += 0.02, n++) {
+        const now = thumbRest(t, side), d = Math.abs(now - before) * 50; // mm at the tip
+        if (d < 1e-6) still++;
+        step = Math.max(step, d); most = Math.max(most, Math.abs(now) * 50); before = now;
+      }
+      expect(still / n).toBeGreaterThan(0.9);
+      expect(most).toBeGreaterThan(0.5);
+      expect(most).toBeLessThan(1.6);
+      expect(step).toBeLessThan(0.4); // no jump
     }
+    expect(thumbRest(40, 1)).not.toBeCloseTo(thumbRest(40, -1), 4);
   });
+
 
   const run = (over, seconds = 1.2) => {
     const feel = new CockpitFeel(), wheels = Array.from({ length: 4 }, () => ({ compression: 0.04, slip_angle: 0, slip_ratio: 0 }));

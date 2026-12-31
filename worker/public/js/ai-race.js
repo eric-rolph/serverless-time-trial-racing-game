@@ -7,6 +7,7 @@ import * as THREE from "../vendor/three.module.js";
 import { circuitGuide, smoothedCurvature } from "./track.js";
 import { buildCar } from "./car.js";
 import { HUB_F, HUB_X } from "./car-size.js";
+import { RivalWheels } from "./rival-wheels.js";
 import { DEFAULT_TEAM_ID, getRivalTeamLiveries, resolveTeamLivery } from "./liveries.js";
 import { boxTeams, pitRepairs } from "./pit-lane.js";
 import { pitLoss, replacementTyres, RIVAL_STOP_SEC, stopSavings } from "./pit-strategy.js";
@@ -863,6 +864,9 @@ export class AIRaceManager {
     };
     // The place a car is in, for everything that looks at its neighbours
     this._env = { line: 0, idx: 0, maxLat: 4, agg: 0.5, caution: 0.8, gapLat: 2.5, toCorner: 0, turn: 0, cornerNear: false, lap1: false, kappa: 0, slipSide: 1 };
+    // Bends added up, for the mean bend over a piece of road
+    this._bends = new Float64Array(this.geom.S + 1);
+    for (let i = 0; i < this.geom.S; i++) this._bends[i + 1] = this._bends[i] + this.geom.kappa[i];
     this._straightsDry = straightsAhead(this.geom, racingLine(track, this.geom));
     this._straightsWet = straightsAhead(this.geom, racingLine(track, this.geom, true));
     this._telBuf = {
@@ -1046,6 +1050,7 @@ export class AIRaceManager {
         mesh.userData.tagSprite = tag;
       }
       this.scene.add(mesh);
+      if (this.scene.isScene) (this._fleetWheels ??= new RivalWheels(this.scene)).add(mesh);
       this._meshPool.set(key, mesh);
     }
   }
@@ -1204,7 +1209,7 @@ export class AIRaceManager {
         rpm: 3800,
         throttle: 0,
         prevThrottle: 0,
-        brake: 1,
+        onIt: 1, brake: 1, braking: 1, // the pedal, and the share of what the tyres hold just now
         brakeGlow: 0,
         overrunPop: 0,
         draftLevel: 0,
@@ -1884,7 +1889,7 @@ export class AIRaceManager {
     if (c.wreck === WRECK_REMOVED) return;
     c.wreckClock += dt;
     c.throttle = 0;
-    c.brake = 0;
+    c.brake = c.braking = 0;
     c.brakeGlow = Math.max(0, c.brakeGlow - dt * 0.4);
     c.rpm = Math.max(0, c.rpm - 5200 * dt);
     c.draftLevel = c.dirtyAirLevel = 0;
@@ -2315,7 +2320,7 @@ export class AIRaceManager {
         gear: 1,
         rpm: 1200,
         throttle: 0,
-        brake: 0,
+        onIt: 1, brake: 0, braking: 0,
         brakeGlow: 0,
         overrunPop: 0,
         draftLevel: 0,
@@ -3450,8 +3455,9 @@ export class AIRaceManager {
       c.noisePhase += dt * (0.28 + (1 - prof.smoothness) * 0.35);
       const wander = (1 - prof.consistency) * 0.9 * Math.sin(c.noisePhase) + (1 - prof.smoothness) * 0.2 * Math.sin(c.noisePhase * 2.7);
       const absKNow = Math.abs(sample.kappa);
-      const lineIdx = (sample.idx + Math.round((style.shift + 1 + c.v * 0.06) / this.geom.avgStep) + S) % S;
-      const baseLine = line.off[lineIdx];
+      const at = sample.idx + clamp((c.s - this.geom.cumS[sample.idx]) / this.geom.segLen[sample.idx], 0, 1);
+      const lineAt = at + (style.shift + 1 + c.v * 0.06) / this.geom.avgStep, lineIdx = (Math.floor(lineAt) + S) % S, lineF = lineAt - Math.floor(lineAt);
+      const baseLine = line.off[lineIdx] + (line.off[(lineIdx + 1) % S] - line.off[lineIdx]) * lineF;
       let desiredLat = clamp(baseLine + wander, -maxLat, maxLat);
       let onLine = true; // still the racing line, or already something else (a pass, a defence, room for a neighbour)?
 
@@ -3482,7 +3488,7 @@ export class AIRaceManager {
       env.lap1 = lap1Pack;
       env.kappa = sample.kappa;
       const brakeIdx = (sample.idx + Math.round((10 + c.v) / this.geom.avgStep)) % S;
-      const braking = c.brake > 0.2 || (c.v > 24 && c.v - c.plan[brakeIdx] * c.paceMul > 5);
+      const braking = c.braking > 0.2 || (c.v > 24 && c.v - c.plan[brakeIdx] * c.paceMul > 5);
 
       const obs = this._obsScratch;
       obs.speedCap = Infinity;
@@ -3703,7 +3709,7 @@ export class AIRaceManager {
         const coolTo = this.wet ? 54 : 62;
         if (c.tireTempC > coolTo) c.tireTempC = Math.max(coolTo, c.tireTempC - 1.1 * dt);
       } else if (c.v > 4) {
-        const loadWork = clamp(c.v / 55, 0, 1) * (0.65 + 0.55 * clamp(absKNow * 45 + c.brake, 0, 1.4));
+        const loadWork = clamp(c.v / 55, 0, 1) * (0.65 + 0.55 * clamp(absKNow * 45 + c.braking, 0, 1.4));
         const heatCap = targetTemp + Math.min(16, c.dirtyAirLevel * 10 + (slip !== 0 ? 8 : 0));
         if (c.tireTempC < heatCap) {
           c.tireTempC = Math.min(heatCap, c.tireTempC + (1.65 + 1.2 * loadWork) * dt);
@@ -3805,7 +3811,7 @@ export class AIRaceManager {
       else if (runout > halfW && outwards > 3) targetV = Math.min(targetV, Math.max(12, c.v - 1.5));
 
       const drsZone = !this.wet && !neutral ? this._findActiveDrsZone(c.s) : null;
-      c.drs = drsZone !== null && c.v > 38 && absKNow < 0.0065 && c.brake < 0.1 && targetV > c.v;
+      c.drs = drsZone !== null && c.v > 38 && absKNow < 0.0065 && c.braking < 0.1 && targetV > c.v;
       const launch = 1 + (c.launchBite - 1) * (1 - clamp(c.v / 28, 0, 1));
       const motor = neutral ? 0 : c.boostOn ? 1 : c.deploy;
       const demand = (targetV - c.v) / CONTROL_SEC;
@@ -3813,21 +3819,24 @@ export class AIRaceManager {
       // 5. Aim for the lane. Tyre slip, yaw inertia and brake demand decide
       // whether the car makes it. A change of lane is a calmer move.
       const latErr = c.targetLat - c.lat;
-      const ffV = onLine ? line.slope[lineIdx] * c.v : 0;
-      const stiff = onLine ? 9 : 3.6 + (1 - prof.smoothness) * 1.8, damp = onLine ? 6 : 3.7 + prof.smoothness * 0.8;
-      const next = (sample.idx + Math.round(c.v * 0.13 / this.geom.avgStep)) % S;
-      const turnIn = c.v * c.v * (sample.kappa - this.geom.kappa[next]);
+      // His hands change over from one to the other in a quarter of a second
+      c.onIt += clamp((onLine ? 1 : 0) - c.onIt, -4 * dt, 4 * dt);
+      const ffV = (line.slope[lineIdx] + (line.slope[(lineIdx + 1) % S] - line.slope[lineIdx]) * lineF) * c.v * c.onIt;
+      const calm = 3.6 + (1 - prof.smoothness) * 1.8, stiff = calm + (9 - calm) * c.onIt;
+      const soft = 3.7 + prof.smoothness * 0.8, damp = soft + (6 - soft) * c.onIt;
+      // He turns for the mean of the road from here to a good half second ahead: early and slowly, as people do
+      const step = c.v / this.geom.avgStep, turnIn = c.v * c.v * (sample.kappa - this._bend(at - 0.1 * step, at + 0.6 * step + 0.5));
       const laneAx = clamp(latErr * stiff + (ffV - c.vLat) * damp + turnIn, -16, 16);
       c.draftLevel = slipstream;
       driveRival(c, dt, this.wet, sample, demand, laneAx, grip, launch, motor);
-      c.lightSec = c.brake > 0.1 ? 0.15 : c.lightSec - dt;
+      c.lightSec = c.braking > 0.1 ? 0.15 : c.lightSec - dt;
       if (!c.lapDirty && (obs.speedCap < c.v + 0.5 || !onLine)) c.lapDirty = true;
       rollWheels(c, dt);
       c.pitch += (clamp(-c.ax * 0.0032, -0.042, 0.042) - c.pitch) * Math.min(1, 10 * dt);
       c.roll += (clamp(c.ay * 0.0028, -0.055, 0.055) - c.roll) * Math.min(1, 10 * dt);
       // Kinetic carbon-ceramic disc thermal model (heating ~ brake * v^2, convective airflow + rain cooling)
       const vNormSq = clamp((c.v * c.v) / (60 * 60), 0, 1.45);
-      const heatRate = (c.brake > 0.15 && c.v > 10) ? c.brake * vNormSq * 3.4 : 0;
+      const heatRate = (c.braking > 0.15 && c.v > 10) ? c.braking * vNormSq * 3.4 : 0;
       const coolRate = (0.28 + c.v * 0.011 + (this.wet ? 0.32 : 0)) * c.brakeGlow;
       c.brakeGlow = clamp(c.brakeGlow + (heatRate - coolRate) * dt, 0, 1);
 
@@ -4056,7 +4065,7 @@ export class AIRaceManager {
         const inside = env.turn > 0 ? -1 : 1, weInside = (c.lat - oLat) * inside > 0;
         let yieldV = Infinity;
         if (weInside) {
-          if (ds > 3.6 && !(c.late > 0 && c.brake > 0.2)) yieldV = oV * 0.955;
+          if (ds > 3.6 && !(c.late > 0 && c.braking > 0.2)) yieldV = oV * 0.955;
         } else if (ds > (isPlayer || env.lap1 ? -2.0 - 1.6 * env.caution : -2.6 + 1.8 * c.nerve)) {
           yieldV = Math.max(8, oV * 0.97 - (ds > 0 ? 0.6 : 0));
         }
@@ -4209,7 +4218,7 @@ export class AIRaceManager {
     }
     const inCorner = Math.abs(env.kappa) > 0.0085, closing = c.v - oV;
     // How far apart they will be at the slowest point: metres shrink as both slow down for it
-    const slow = c.plan[c.apex[env.idx]] * c.paceMul, there = ds * Math.min(1, slow / Math.max(5, c.v)), brakes = c.brake > 0.2 && c.v > slow + 1.5;
+    const slow = c.plan[c.apex[env.idx]] * c.paceMul, there = ds * Math.min(1, slow / Math.max(5, c.v)), brakes = c.braking > 0.2 && c.v > slow + 1.5;
     if (neutral || c.atkT > 24 || ds > 60 || c.shy > 0 || (!player && (o.pitPhase !== "track" || o.retired))
       || (c.atkPhase === ATK_OUT && inCorner && (brakes ? there > (player ? 4.2 : 5.5) : ds > (player ? 4.2 : 5)))) {
       c.atkOn = false;
@@ -4241,6 +4250,13 @@ export class AIRaceManager {
     return c.atkSide > 0 ? Math.max(lane, env.line) : Math.min(lane, env.line);
   }
 
+  /** Mean bend of the road from place `a` to `b`, counted in samples; both may lie beyond the line. */
+  _bend(a, b) {
+    const S = this.geom.S, sum = this._bends;
+    const upTo = (x) => { const n = Math.floor(x), i = ((n % S) + S) % S; return Math.floor(n / S) * sum[S] + sum[i] + (sum[i + 1] - sum[i]) * (x - n); };
+    return (upTo(b) - upTo(a)) / (b - a);
+  }
+
   /** Is there a lane at `lat`, on the road and with nobody in it? */
   _laneFree(c, env, lat, ds) {
     if (Math.abs(lat) > env.maxLat) return false;
@@ -4270,7 +4286,7 @@ export class AIRaceManager {
     // Somebody in his mirrors for a while: once in a few laps he brakes a little too late, and the door is open
     const next = c.apex[env.idx];
     let forced = c.rolled === -2 - next;
-    if (c.rolled !== next && !forced && c.brake > 0.4) {
+    if (c.rolled !== next && !forced && c.braking > 0.4) {
       c.rolled = next;
       if (c.pressure > 0.6 && c.v > 1.3 * c.plan[next] && this._rand() < 0.055 * (1.5 - c.profile.consistency) * c.pressure) {
         c.rolled = -2 - next;

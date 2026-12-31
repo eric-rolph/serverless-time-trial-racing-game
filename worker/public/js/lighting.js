@@ -1345,7 +1345,7 @@ class PaintProbe {
       const ud = ch.userData;
       if (!ud || ud.updateSurface || ud.updateAmbience || ud.skipProbe) continue;
       if (ud.flex && !ud.isAICar) this._selfWheels.push(ch);
-      if (ud.bodyMeshes || ud.updateTelemetry || ud.setHeadlights || ud.setBrakeGlow || ud.flex || ud.isAICar) {
+      if (ud.bodyMeshes || ud.updateTelemetry || ud.setHeadlights || ud.setBrakeGlow || ud.flex || ud.isAICar || ud.carParts) {
         this.collectReceivers(ch);
       }
     }

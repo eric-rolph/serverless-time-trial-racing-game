@@ -19,7 +19,7 @@
 // Zero per-frame heap allocations!
 
 import * as THREE from "../vendor/three.module.js";
-import { thumbAt } from "./onboard-motion.js";
+import { thumbRest } from "./onboard-motion.js";
 import { buildGlove, GLOVE_HOLD, THUMB_REACHES } from "./cockpit-glove.js";
 
 // Pre-allocated scratch math objects (strictly zero GC during live frames)
@@ -100,6 +100,26 @@ function smoothstep3(t) {
   const c = THREE.MathUtils.clamp(t, 0, 1);
   return c * c * (3 - 2 * c);
 }
+
+const minJerk = (u) => (u <= 0 ? 0 : u >= 1 ? 1 : u * u * u * (10 - 15 * u + 6 * u * u));
+
+// A press of a button: the thumb leans over, is on the cap, and lies down on the grip again. A driver does that once
+// for a function that stays on; the hand itself does not leave the grip.
+const PRESS_REACH = 0.14, PRESS_HOLD = 0.10, PRESS_BACK = 0.24;
+const pressAt = (t) => (t < 0 ? 0 : t < PRESS_REACH ? minJerk(t / PRESS_REACH) : t < PRESS_REACH + PRESS_HOLD ? 1 : 1 - minJerk((t - PRESS_REACH - PRESS_HOLD) / PRESS_BACK));
+
+// The hands away from the wheel, as filmed in crashes: a driver lets go before the blow, one hand 0.1 s after the other,
+// and has both at his chest 0.2 s later, loosely shut, one over the other. There they stay while the car slides. The way
+// back to the wheel takes half a second, from below, the thumb upright and ahead of the fingers.
+// `at`: middle of the fist in the car (m; x outwards), `fingers` and `back`: where they point (x inwards is negative),
+// `open`: how far the fist is open, `sec`: how long the way takes, `wait`: how long the second hand waits.
+const HAND_PLACES = {
+  chest: { at: [[0.060, 0.448, 0.172], [0.048, 0.402, 0.158]], fingers: [-0.88, 0.40, 0.16], back: [0.15, 0.62, 0.78], open: 0, fist: 0.9, sec: 0.20, wait: 0.09 },
+  lap: { at: [[0.098, 0.290, 0.285], [0.106, 0.288, 0.262]], fingers: [-0.32, -0.16, 1], back: [0.15, 1, 0.12], open: 0.75, fist: 0, sec: 0.55, wait: 0.12 },
+  wheel: { sec: 0.48, wait: 0.10 },
+};
+/** Which hands hold the wheel in a phase of the crash scene (driver-scene.js): [right, left]. */
+const PHASES = { wheel: ["wheel", "wheel"], chest: ["chest", "chest"], lap: ["lap", "lap"], radio: ["lap", "wheel"], off: ["wheel", "wheel"] };
 
 /** Rotate a true physical wheel-local point (physLx, physLy, lz) by steerWheel.rotation.z = -fullAngle into wheelRig space. */
 function setPhysicalWheelPos(out, physLx, physLy, lz, fullAngle) {
@@ -216,7 +236,7 @@ function closestSegmentPoints(p1, q1, p2, q2, c1, c2) {
 function buildSkinnedArmGeometry(sideSign) {
   const L1 = HUMERUS_LEN;
   const L2 = FOREARM_LEN;
-  const radialSegs = 28;
+  const radialSegs = 40;
   const cols = radialSegs + 1;
 
   // Athletic 3-layer aramid cross-sections:
@@ -256,12 +276,12 @@ function buildSkinnedArmGeometry(sideSign) {
     [L1 + L2 + 0.000,0,  0.000, 0.0185, 0.0270, 0.0260, 2.7, 2.7, 0.985, 0.0], // wrist pivot bridge
     [L1 + L2 + 0.012,0,  0.000, 0.0164, 0.0262, 0.0252, 2.8, 2.8, 1.00, 0.0], // tapers seamlessly into handBack heel!
   ];
-  // The folds of the sleeve move its surface: a ring every 16 mm along the upper arm, every 10 mm along the forearm
+  // The folds of the sleeve move its surface: a ring every 10 mm along the upper arm, every 7 mm along the forearm
   // and every 5 mm above the cuff, where the cloth gathers.
   for (let i = profile.length - 1; i > 0; i--) {
     const a = profile[i - 1], b = profile[i];
     if (a[0] < 0 || b[8] > 0.84) continue;
-    const parts = Math.ceil((b[0] - a[0]) / (a[0] > L1 + L2 * 0.6 ? 0.005 : a[0] > L1 ? 0.010 : 0.016) - 1e-6);
+    const parts = Math.ceil((b[0] - a[0]) / (a[0] > L1 + L2 * 0.6 ? 0.005 : a[0] > L1 ? 0.007 : 0.010) - 1e-6);
     for (let n = parts - 1; n > 0; n--) profile.splice(i, 0, a.map((v, k) => v + (b[k] - v) * n / parts));
   }
   const sleeveEndIdx = profile.findIndex((p) => p[8] === 0.84);
@@ -340,8 +360,8 @@ function buildSkinnedArmGeometry(sideSign) {
       let lx = Math.sign(ca) * Math.pow(Math.abs(ca), p) * rx;
       let ly = Math.sign(sa) * Math.pow(Math.abs(sa), p) * ry;
 
-      // Sleek anatomical aramid cloth drape creases (+/-1.4 mm max — zero puffy caterpillar rings!)
-      if (creaseAmp > 0) {
+      // The glove's cuff is never quite smooth. The sleeve's folds come from the simulated cloth (suit-folds.js).
+      if (creaseAmp > 0 && vCoord > 0.84) {
         const ripple =
           (Math.sin(z * 48.0 + aU * 2.0 + seedPhase) * 0.00075
             + Math.cos(z * 76.0 - aU * 3.0 + seedPhase * 1.4) * 0.00040
@@ -546,6 +566,20 @@ export function createAnatomicalDriverRig({
       fingerOpen: 0,
       press: 0,
       pressRow: 1,
+      pressT: -1, // s since the thumb set out, -1: at rest
+      nextRow: -1,
+      askRow: -1,
+      hold: 0,
+      place: "wheel", // where the hand is or goes to
+      away: false, // not solved from the wheel alone
+      wayT: 0,
+      fromPos: new THREE.Vector3(),
+      fromQuat: new THREE.Quaternion(),
+      fromOpen: 0,
+      nowOpen: 0,
+      fist: 0, // an empty hand that is shut
+      fromFist: 0,
+      freeQuat: new THREE.Quaternion(),
       handRoll: 0,
       phase: "planted",
       _wristQuat: new THREE.Quaternion(),
@@ -946,7 +980,48 @@ export function createAnatomicalDriverRig({
    * radioulnar pronation/supination + live biomechanical telemetry (zero allocs!).
    */
   let livingT = 0;
-  const thumb = [0, 0];
+  const _to = new THREE.Vector3(), _toQuat = new THREE.Quaternion(), _wInv = new THREE.Quaternion(), _f = new THREE.Vector3(), _b = new THREE.Vector3(), _side = new THREE.Vector3();
+  const _own = new THREE.Matrix4(), _want = new THREE.Matrix4();
+  /** Position (rig.handPosWheel) and turn (_handWheelQuat) of a hand that is not simply on the wheel. Returns how far it is open. */
+  function freeHand(rig, place, dt) {
+    const { s } = rig, k = s === 1 ? 0 : 1, P = HAND_PLACES[place];
+    if (place !== rig.place) {
+      if (!rig.away) { rig.fromPos.copy(rig.handPosWheel); rig.fromQuat.copy(_handWheelQuat); rig.fromOpen = 0; }
+      else { rig.fromPos.copy(rig.freePos ??= new THREE.Vector3()); rig.fromQuat.copy(rig.freeQuat); rig.fromOpen = rig.nowOpen; }
+      rig.place = place; rig.away = true; rig.fromFist = rig.fist;
+      rig.wayT = dt > 0 ? -P.wait * k : P.sec;
+    } else rig.wayT += dt;
+    const u = Math.min(1, Math.max(0, rig.wayT / P.sec)), e = minJerk(u), arc = Math.sin(Math.PI * u);
+    if (place === "wheel") {
+      if (u >= 1) { rig.away = false; rig.fist = 0; return rig.fingerOpen; }
+      _to.copy(rig.handPosWheel); _toQuat.copy(_handWheelQuat);
+      rig.handPosWheel.lerpVectors(rig.fromPos, _to, e);
+      rig.handPosWheel.x += s * 0.030 * arc; rig.handPosWheel.y -= 0.018 * arc; rig.handPosWheel.z -= 0.030 * arc;
+      // The thumb side turns up first, the fingers shut at the very end
+      _handWheelQuat.slerpQuaternions(rig.fromQuat, _toQuat, minJerk(u * 1.25));
+      rig.fist = rig.fromFist * (1 - minJerk(u * 2.2));
+      rig.nowOpen = u < 0.72 ? THREE.MathUtils.lerp(rig.fromOpen, 0.85, minJerk(u / 0.4)) : 0.85 * (1 - minJerk((u - 0.72) / 0.28));
+    } else {
+      const at = P.at[k];
+      _wInv.copy(wheelRig.quaternion).invert();
+      _to.set(s * at[0], at[1], at[2]).sub(wheelRig.position).applyQuaternion(_wInv).divideScalar(wheelRig.scale.x);
+      // The hand's own axes against the ones it should have
+      const frame = (m, fx, fy, fz, bx, by, bz) => {
+        _f.set(s * fx, fy, fz).normalize(); _b.set(s * bx, by, bz); _b.addScaledVector(_f, -_b.dot(_f)).normalize(); _side.crossVectors(_f, _b);
+        return m.makeBasis(_side, _f, _b);
+      };
+      frame(_own, ...GLOVE_HOLD.fingers, ...GLOVE_HOLD.back); frame(_want, ...P.fingers, ...P.back);
+      _toQuat.setFromRotationMatrix(_want.multiply(_own.transpose())).premultiply(_wInv);
+      rig.handPosWheel.lerpVectors(rig.fromPos, _to, e);
+      rig.handPosWheel.z -= 0.020 * arc;
+      _handWheelQuat.slerpQuaternions(rig.fromQuat, _toQuat, e);
+      // The hand springs open to get off the grip and shuts loosely on its way
+      rig.nowOpen = Math.max(THREE.MathUtils.lerp(rig.fromOpen, P.open, e), rig.fromFist < 0.2 ? minJerk(u * 5) * (1 - e) : 0);
+      rig.fist = THREE.MathUtils.lerp(rig.fromFist, P.fist, e);
+    }
+    (rig.freePos ??= new THREE.Vector3()).copy(rig.handPosWheel); rig.freeQuat.copy(_handWheelQuat);
+    return rig.nowOpen;
+  }
   function update({
     visible = true,
     rimAngle,
@@ -958,6 +1033,7 @@ export function createAnatomicalDriverRig({
     thumbLeft = -1, // row of the cap the thumb presses, -1: none
     thumbRight = -1,
     clutch = 0,
+    hands = "wheel", // phase of the crash scene, see PHASES
     dt = 0,
   } = {}) {
     armsGroup.visible = visible;
@@ -1022,27 +1098,32 @@ export function createAnatomicalDriverRig({
       _pitchQuat.setFromAxisAngle(_X_AXIS, ergPitch);
       _yawQuat.setFromAxisAngle(_Y_AXIS, ergYaw);
       _handWheelQuat.multiplyQuaternions(_yawQuat, _pitchQuat).multiply(_rollQuat);
+      const place = (PHASES[hands] ?? PHASES.wheel)[s === 1 ? 1 : 0];
+      const fOpen = rig.away || place !== rig.place ? freeHand(rig, place, tDt) : rig.fingerOpen;
 
       // Place articulated handPivot cleanly inside steerWheel (undoing steerWheel.quaternion!)
       handPivot.position.copy(rig.handPosWheel).applyQuaternion(_invSteerQuat);
       handPivot.quaternion.multiplyQuaternions(_invSteerQuat, _handWheelQuat);
 
       // Fingers let go one after another while the hand is in the air; a paddle is pulled only by a planted hand.
-      // The thumb is never quite still, as measured, and lies on its button while that function is on.
-      const fOpen = rig.fingerOpen;
-      // The thumb wanders only on the straight, by a third of what was measured (thumbAt without its reach): with
-      // the hand shut more reads as slipping. It goes to a button when that button is used, not in between.
-      const calm = livingT > 0 ? (1 - Math.min(1, fOpen * 4)) * THREE.MathUtils.clamp(1.5 - Math.abs(signedRimAngle) * 6, 0, 1) : 0;
-      if (calm > 0) thumbAt(livingT, s, thumb); else thumb[0] = 0;
-      const planted = rig.lift < 0.15 ? 1 : 0;
-      const row = s === 1 ? thumbLeft : thumbRight, wantPress = row >= 0 ? planted : 0;
-      if (row >= 0) rig.pressRow = row;
-      rig.press = tDt > 0 ? rig.press + (wantPress - rig.press) * (1 - Math.exp(-18 * tDt)) : wantPress;
+      // The thumb rests still and goes to a button once, when that button is used.
+      const calm = livingT > 0 ? 1 - Math.min(1, fOpen * 4) : 0;
+      const planted = rig.lift < 0.15 && !rig.away ? 1 : 0;
+      const row = s === 1 ? thumbLeft : thumbRight;
+      if (row !== rig.askRow) { if (row >= 0) rig.nextRow = row; rig.askRow = row; }
+      if (!planted) { rig.pressT = -1; rig.nextRow = -1; }
+      else if (tDt <= 0) { rig.pressT = row >= 0 ? PRESS_REACH : -1; if (row >= 0) rig.pressRow = row; rig.nextRow = -1; }
+      else if (rig.pressT < 0 && rig.nextRow >= 0) { rig.pressT = 0; rig.pressRow = rig.nextRow; rig.nextRow = -1; }
+      else if (rig.pressT >= 0) { rig.pressT += tDt; if (rig.pressT > PRESS_REACH + PRESS_HOLD + PRESS_BACK) rig.pressT = -1; }
+      rig.press = pressAt(rig.pressT);
       // The hand clenches with what it has to hold: before braking, with the load of the corner (the outer hand
       // works harder) and for a moment when a kerb kicks the rack
       const cornerHold = THREE.MathUtils.clamp(Math.abs(smoothLatG) / 3.2, 0, 1) * (s * signedRimAngle < 0 ? 1 : .55);
-      const hold = Math.min(1, Math.max(brakeBrace, cornerHold) + Math.min(.5, Math.abs(tKick - smoothKick) * 12));
-      glove.pose(fOpen, s === shiftPullSide ? shiftPullEnv * planted : 0, (thumb[0] - .28 * thumb[1]) * calm * .35, rig.press, clutch * planted, hold, rig.pressRow);
+      const grasp = Math.min(1, Math.max(brakeBrace, cornerHold) + Math.min(.5, Math.abs(tKick - smoothKick) * 12));
+      // Muscles, not springs: the hand tightens in a tenth of a second and gives way more slowly
+      rig.hold = tDt > 0 ? rig.hold + (grasp - rig.hold) * (1 - Math.exp(-(grasp > rig.hold ? 14 : 4) * tDt)) : grasp;
+      const hold = rig.hold * planted;
+      glove.pose(fOpen, s === shiftPullSide ? shiftPullEnv * planted : 0, thumbRest(livingT, s) * calm, rig.press, clutch * planted, hold, rig.pressRow, rig.fist);
 
       // 1c. Exact car-space wrist socket position & orientation locked 0.00 mm to handPivot heel!
       _pTmp.set(s * wristRelX, wristRelY, wristRelZ).applyQuaternion(_handWheelQuat).add(rig.handPosWheel);
@@ -1085,7 +1166,7 @@ export function createAnatomicalDriverRig({
       computeCircle(rig);
       const lowHand = THREE.MathUtils.clamp((0.305 - _wristPos.y) / 0.09, 0, 1);
       const highHand = THREE.MathUtils.clamp((_wristPos.y - 0.345) / 0.135, 0, 1);
-      const droop = smoothstep3((0.356 - _wristPos.y) / 0.06); // the lower hand takes its elbow out beside the thigh, bit by bit
+      const droop = smoothstep3((0.370 - _wristPos.y) / 0.06); // the lower hand takes its elbow out beside the thigh, bit by bit
       _pole.set(
         // Tucked in front of the body: in a real cockpit the forearms point almost straight down (onboard-motion.js)
         s * (-0.26 + 0.26 * highHand + (0.20 - 0.42 * droop) * across - 0.08 * lowHand + 0.58 * droop - rig.lift * 0.14 - brakeBrace * 0.075),
