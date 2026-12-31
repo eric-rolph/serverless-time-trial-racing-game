@@ -62,6 +62,40 @@ A locked hand can cross the signed angle boundary while the elbow turns. The sle
 
 The stand collar rises gradually at each side of the neck. The fit pass rounds the edge in the mesh before distribution. To check the adjustment on an existing fitted mesh, run `python tools/fit-suits.py --collar-only out` from the repository root. The command needs NumPy. A second pass on the rounded mesh should leave the bytes unchanged. Inspect the edge from both sides when the driver takes off the balaclava.
 
+## Walking through turns and handing off a wheel gun
+
+Start with a spectator walking up to a right turn. The gaze leads into the turn, the torso follows and the feet gather before a tight pivot. A shallow bend keeps some momentum. A straight waypoint leaves walking speed unchanged. The route still ends on the original mark. The first sight of a hazard takes precedence over the ordinary walk. Stairs, counter service, timed rescue paths and the security run keep their own clocks.
+
+To test the same turn at four frame rates, run these checks from the repository root.
+
+```sh
+node tools/walk-turns.mjs
+node tools/arm_check.mjs
+node tools/gait_check.mjs --runs 60 --tracks club,gp
+node tools/gait_check.mjs --runs 60 --from 60 --tracks club,gp
+node tools/pit-transitions.mjs
+node tools/pit-transitions.mjs --reserve
+node tools/pit-transitions.mjs --interrupted
+node tools/pit-contact-check.mjs
+```
+
+The [walk survey](../tools/walk-turns.mjs) records the largest accumulated slide during one supporting step on each of 1,080 flat paths. It uses three roles, three seeds, three speeds, ten angles and 24, 30, 60 and 120 Hz. Use `--json observations.json` for individual results or `--root other-checkout --observe` to measure a previous build. The [route tests](../worker/test/gait-route.test.js) also repeat a waypoint and interrupt the walk.
+
+| Measurement | PR 243 | First contact revision |
+| --- | ---: | ---: |
+| Walking routes with a slide over 30 mm | 111 | 0 |
+| Largest walk slide | 1,087.5 mm | 26.3 mm |
+| Fastest combined head yaw | 10.09 rad/s | 6.58 rad/s |
+| Peak knee rotation | 30 rad/s | 30 rad/s |
+| Supporting steps over 30 mm in 120 Club and GP rescues | 21 of 156,775 | 0 of 157,114 |
+| Peak slide during those rescues | 2,364 mm | 28 mm |
+
+The rescue survey used Club first and GP second with seeds 5 and 6. At Club incident 6 from 19 to 26 seconds, watch the firefighter turn with the extinguisher. The outside leg used to overextend. It now takes a step before that happens. Cut away while the responder moves and return during the last step. The carried object and stride should stay together. Four visible road support gaps at vehicle doors in incidents 78, 102 and 107 remain open on this revision.
+
+In the garage, follow the gun from rest to the glove, then check the final walking step, kneeling pad, rear toe and return. The contact correction uses the existing arm and equipment timings and projects the drawn feet onto the garage surface. At all three detail levels on the flat test garage, the worst moving gap between the glove and handle in the 80 calls was 4 mm. Check displaced buildings, oblique cameras and the other side of the car separately. The numerical checks cannot show whether the shoulders look relaxed or knees pass through one another.
+
+[Anticipatory gaze](https://pubmed.ncbi.nlm.nih.gov/9774163/), [coordination of the head and trunk](https://pubmed.ncbi.nlm.nih.gov/18688604/) and [speed through a bend](https://arxiv.org/abs/2001.02287) informed the sequence of movements. The timings and thresholds above are game measurements. The game uses its own poses and contact logic. There is no external motion model or example clip in the player.
+
 ## Capture priorities
 
 [walk_fit](https://github.com/syrma0001-ui/walk_fit#what-it-cannot-do) can fit a straight walk on flat ground to a different body offline. Its solver covers leg movement and hip height. Apex already has captured gait curves. This pass uses those curves and the current game rigs. It adds no clip downloads, inference service, model training or new runtime library.

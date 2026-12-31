@@ -66,7 +66,7 @@ export class PitCrew {
     this.rows = null; this.guns = null; this.jacks = null;
     // corners as the pit lane counts them: front left, front right, rear left, rear right
     this.corners = [0, 1, 2, 3].map((k) => ({ g: k % 2 ? -1 : 1, e: k < 2 ? 1 : -1, x: 0, y: REST, z: 0, p: 0, sx: 0, sz: 0, keep: 1,
-      gun: new Float64Array(12), old: { x: 0, y: 0, z: 0, yaw: 0, shift: 0 }, fresh: { x: 0, y: 0, z: 0, yaw: 0, flat: 0 }, fire: 0, warm: 1, taken: 1, cover: { x: 0, y: 0, z: 0, yaw: 0, flat: 0 } }));
+      gun: new Float64Array(12), old: { x: 0, y: 0, z: 0, yaw: 0, shift: 0 }, fresh: { x: 0, y: 0, z: 0, yaw: 0, flat: 0 }, fire: 0, warm: 1, taken: 1, carry: 1, letGo: 0, cover: { x: 0, y: 0, z: 0, yaw: 0, flat: 0 } }));
     this.jack = [new Float64Array(12), new Float64Array(12)]; this.pads = [new Float64Array(12), new Float64Array(12)]; this.pull = [0, 0]; // how far down the handles are
     this.mode = "wait"; this.t = 0; this.ax = this.gx = 0; this.az = this.gz = 0; this.ayaw = this.gyaw = 0; this.v = 0; this.near = false;
     this.brakes = 8.5; this.serve = -1; this.gone = -1; this.dur = 2.4; this.prog = 0; this.lift = 0; this.under = 0; this.behind = 0; this.fresh = true; this.hoses = new Float64Array(4 * 6);
@@ -189,26 +189,53 @@ export class PitCrew {
 
     // ---- the gun: on the nut, loosen, back, on the nut again, tighten, back
     const inn = Math.max(early, after(p, 0.06, 0.08)), out = after(p, BACK_OFF, 0.10) * (1 - after(p, 0.655, 0.08)) + after(p, 0.90, 0.10), far = clamp(1 - inn + out, 0, 1);
-    const fire = q.met && ((p >= LOOSEN && p < BACK_OFF) || (p >= TIGHTEN && p < RELEASE)) ? 1 : 0; q.fire = fire; q.pull = far;
+    const fire = q.met && q.carry === 1 && ((p >= LOOSEN && p < BACK_OFF) || (p >= TIGHTEN && p < RELEASE)) ? 1 : 0; q.fire = fire; q.pull = far;
     const sh = fire * 0.0025, a = this.t * 190 + k * 2, dn = 0.05 + (wait ? 0.55 : 0) * far;
     const G = this.people[k * 3 + GUNNER], up = go ? after(this.gone, 0.1, 0.5) : p > 0.97 ? after(p, 0.97, 0.03) * 0.4 : 0;
     let gx, gy, gz, zx = -ox, zy, zz = -oz;
-    const gi = k * 3 + GUNNER; q.taken = !this.home && this.room.ways[gi].there ? 1 : 0; // until somebody holds it the gun lies beside the mark
-    if (!q.taken) { gx = X(0.98, 0.10 * e); gy = 0.062; gz = Z(0.98, 0.10 * e); zy = 0; } else if (wait) { gx = X(NUT + GUN_OUT, 0.02); gy = q.y - 0.02; gz = Z(NUT + GUN_OUT, 0.02); zy = -0.42; } else {
+    // The gun stays on the floor until the right glove closes on the handle.
+    // Reverse the same lift on recall and let the hand clear before walking.
+    const gi = k * 3 + GUNNER, there = this.room.ways[gi].there, hand = G.hands[1];
+    if (this.fresh) { q.carry = this.home ? 0 : 1; q.letGo = 0; }
+    const lowering = there && this.home && (q.carry > 0 || q.letGo > 0);
+    if (lowering) {
+      if (q.carry > 0) { q.carry = Math.max(0, q.carry - dt / 0.56); q.letGo = 0.46; }
+      else q.letGo -= dt;
+    } else if (there && !this.home && (q.carry > 0 || (hand.key === "gun" && hand.t === 1 && hand.miss < 0.004))) {
+      q.carry = Math.min(1, q.carry + dt / (this.hot ? 0.36 : 0.56));
+    }
+    const close = smooth(q.carry);
+    q.taken = q.carry > 0 ? 1 : 0;
+    if (wait) { gx = X(NUT + GUN_OUT, 0.02); gy = q.y - 0.02; gz = Z(NUT + GUN_OUT, 0.02); zy = -0.42; } else {
       gx = X(NUT + GUN_OUT * far + sh * Math.sin(a), 0.02 * far) + gX; gy = q.y + 0.06 * far + sh * Math.cos(a * 1.3) + up * 0.12; gz = Z(NUT + GUN_OUT * far, 0.02 * far) + gZ; zy = -0.16 * far + up * 0.35;
     }
-    const f = q.gun, m = this.fresh ? 1 : 1 - Math.exp(-(serve ? 60 : wait ? 12 : 26) * dt);
+    if (close < 1) {
+      // Inside reach of the kneeling operator, trigger facing the right hand.
+      // A late car can miss the marks. An unattended gun belongs to the box.
+      gx = mix(g * (HUB_X + 0.66), gx, close);
+      gz = mix(e * HUB_Z - 0.08 * g, gz, close);
+      zx = mix(-g, zx, close); zz *= close;
+      gy = mix(0.065, gy, close) + 0.105 * Math.sin(Math.PI * close);
+      zy *= close;
+    }
+    const f = q.gun, m = this.fresh || close < 1 ? 1 : 1 - Math.exp(-(serve ? 60 : wait ? 12 : 26) * dt);
     let vx = (gx - (q.tx ?? gx)) * m, vy = (gy - (q.ty ?? gy)) * m, vz = (gz - (q.tz ?? gz)) * m; const go1 = Math.hypot(vx, vy, vz);
-    if (!serve) q.met = false; else if (Math.hypot(gx - (q.tx ?? gx), gy - (q.ty ?? gy), gz - (q.tz ?? gz)) < 0.05) q.met = true; // from here on the gun follows the nut
+    if (!serve || q.carry < 1) q.met = false; else if (Math.hypot(gx - (q.tx ?? gx), gy - (q.ty ?? gy), gz - (q.tz ?? gz)) < 0.05) q.met = true; // from here on the gun follows the nut
     const most = ((q.met && this.serve > 0.55) || go ? 9 : SOFT) * dt; if (go1 > most && !this.fresh) { vx *= most / go1; vy *= most / go1; vz *= most / go1; }
     q.tx = (q.tx ?? gx) + vx; q.ty = (q.ty ?? gy) + vy; q.tz = (q.tz ?? gz) + vz; const tip = most > 0.1 || this.fresh ? 9 : 0.8 * dt; q.zy = (q.zy ?? zy) + clamp((zy - (q.zy ?? zy)) * m, -tip, tip);
-    q.roll = this.fresh ? 1 - q.taken : clamp((q.roll ?? 0) + (q.taken ? -dt / 0.35 : dt / 0.35), 0, 1);
-    frame(f, q.tx, q.ty, q.tz, zx, q.zy, zz); if (q.roll > 0) spin(f, 1.48 * smooth(q.roll)); if (fire) spin(f, 0.045 * Math.sin(a * 0.7));
+    q.roll = 1 - close;
+    frame(f, q.tx, q.ty, q.tz, zx, q.zy, zz); if (q.roll > 0) spin(f, -1.48 * q.roll); if (fire) spin(f, 0.045 * Math.sin(a * 0.7));
     G.haste = haste;
-    if (this.room.guide(gi, G, dt, this.home, this.hot, X(1.25, 0.02), Z(1.25, 0.02), this.people)) G.solve(dt); else {
+    if (!lowering && this.room.guide(gi, G, dt, this.home, this.hot, X(1.25, 0.02), Z(1.25, 0.02), this.people)) G.solve(dt); else {
     if (wait) { G.place(X(1.25, 0.02), Z(1.25, 0.02), inward + 0.10 * e, KNEEL); this._aim(G, this.driver[0], 1.0, this.driver[2]); }
     else { G.place(X(1.25, 0.02) + sX, Z(1.25, 0.02) + sZ, inward, KNEEL); this._aim(G, serve ? q.x : mix(q.x, this.driver[0], this.v > 5 ? 0.7 : 0), serve ? q.y : 0.6, serve ? q.z : mix(q.z, this.driver[2], this.v > 5 ? 0.7 : 0)); if (go) this._aim(G, this.driver[0], 0.8, this.driver[2]); }
-    this._tool(G, 1, f, "gun", -0.022, -0.115, -0.205, 0.85, 0, 0.5, 0, -0.25, 1);
+    if (close < 1) {
+      const reach = (1 - close) * (lowering && q.carry === 0 ? smooth(q.letGo / 0.40) : 1);
+      G.leanTo += reach * 1.04;
+      this._aim(G, q.tx, q.ty, q.tz);
+    }
+    if (lowering && q.carry === 0 && q.letGo < 0.4) G.rest(1);
+    else this._tool(G, 1, f, "gun", -0.022, -0.115, -0.205, 0.85, 0, 0.5, 0, -0.25, 1);
     if (wait) G.rest(0, k % 3 ? "knee" : "side");
     else if (!go && p <= 0.985) this._tool(G, 0, f, "gun", 0, 0.146, -0.166, 0, -1, 0, -1, 0, 0.25);
     else if (!wait && (go ? this.gone < 1.3 : true)) G.hold(0, "up", G.hip[0] - ox * 0.12 + lx * 0.05 + (-oz) * 0.30, 1.42, G.hip[2] - oz * 0.12 + lz * 0.05 + ox * 0.30, -ox, 0, -oz, 0, 1, 0, GRIP.OPEN, 0.36);
@@ -414,7 +441,19 @@ export class PitCrew {
   /** Hand everything over to the common draw. */
   draw(figures, x = 0, z = 0, y = 0) {
     const r = this.rows; if (!r) return;
-    const n = this.people.length; for (let i = 0; i < n; i++) figures.body(r[i], this.people[i].f, x, y + this.room.floor(this.people[i].at[0]), z);
+    const n = this.people.length;
+    for (let i = 0; i < n; i++) {
+      const b = this.people[i], gunner = i < 12 && i % 3 === 0;
+      let height = this.room.floor(b.at[0]);
+      if (gunner) {
+        // Use the same height as the gun before reaching for it. Its owner
+        // can be straddling the threshold even when both hands are at work.
+        const w = this.room.ways[i];
+        if (w.there) height = 0;
+        else if (w.len > 0) height *= smooth((w.len - w.s) / 0.45);
+      }
+      figures.body(r[i], b.f, x, y + height, z, gunner ? b : null, this.room, y);
+    }
     for (let k = 0; k < 4; k++) figures.tool(r[n + k], this.corners[k].gun, x, y, z);
     for (let k = 0; k < 2; k++) figures.tool(r[n + 4 + k], this.jack[k], x, y, z, this.pads[k]);
   }
