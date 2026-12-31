@@ -28,6 +28,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { gunzipSync, gzipSync } from "node:zlib";
+import { version2 } from "./v3-twin.mjs";
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 export const DIR = join(ROOT, "tools/fixtures/golden-laps");
@@ -172,7 +173,7 @@ async function record(wasmPath) {
   const runs = [];
   for (const [k, name] of TRACKS.entries()) {
     const path = `assets/tracks/${name}/track.bin`;
-    const bytes = new Uint8Array(readFileSync(join(ROOT, path)));
+    const bytes = new Uint8Array(readFileSync(version2(name)));
     const track = parseTrack(bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength));
     track.bytes ??= bytes;
     const colliders = buildWorldColliders(track);
@@ -194,7 +195,7 @@ async function record(wasmPath) {
   }
   const e = kernel(wasmPath);
   for (const r of runs) {
-    const trackBytes = new Uint8Array(readFileSync(join(ROOT, r.track)));
+    const trackBytes = new Uint8Array(readFileSync(version2(r.track.split("/").at(-2))));
     const track = parseTrack(trackBytes.buffer.slice(trackBytes.byteOffset, trackBytes.byteOffset + trackBytes.byteLength));
     const packed = packWorldColliders(buildWorldColliders(track));
     const got = run(e, trackBytes, packed, r, r.inputs);
@@ -233,7 +234,7 @@ async function check(wasmPath, only, asV3 = false) {
   let bad = 0, ticks = 0;
   for (const f of files) {
     const r = JSON.parse(readFileSync(join(DIR, f), "utf8"));
-    const trackBytes = new Uint8Array(readFileSync(join(ROOT, r.track)));
+    const trackBytes = new Uint8Array(readFileSync(version2(r.track.split("/").at(-2))));
     if (hex(fnv(0xcbf29ce484222325n, trackBytes)) !== r.trackHash) { console.log(`${r.name}: the track file has changed`); ++bad; continue; }
     const track = parseTrack(trackBytes.buffer.slice(trackBytes.byteOffset, trackBytes.byteOffset + trackBytes.byteLength));
     const packed = packWorldColliders(buildWorldColliders(track));

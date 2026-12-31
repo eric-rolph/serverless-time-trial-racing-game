@@ -5,7 +5,7 @@
 // version 2 file had none (trackgen/test_surface_map.py fails when the generator no longer writes exactly these bytes). So the tools and tests of the game can drive a version 3 circuit without running the generator.
 //
 //   node tools/v3-twin.mjs <name> <out.bin> [--controls] [--car2]
-import { readFileSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { gunzipSync } from "node:zlib";
@@ -13,6 +13,12 @@ import { gunzipSync } from "node:zlib";
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 export const STORED = ["club", "gp", "rot-916936", "rot-916937", "rot-916938", "rot-916939"];
 export const FEATURE_CONTROLS = 1, FEATURE_SURFACE = 2, FEATURE_CAR2 = 4;
+
+/** Path of the version 2 file of a circuit. One that has gone over to version 3 since keeps its old file among the fixtures. */
+export function version2(name) {
+  const kept = join(ROOT, "tools/fixtures/tracks", name, "track.bin");
+  return existsSync(kept) ? kept : join(ROOT, "assets/tracks", name, "track.bin");
+}
 
 /** The stored chunks of a circuit, as they follow its version 2 bytes. */
 export const surfaceChunk = (name) => new Uint8Array(gunzipSync(readFileSync(join(ROOT, "tools/fixtures/surface", `${name}.srf1.gz`))));
@@ -33,7 +39,7 @@ export function v3Twin(v2, chunk, features = FEATURE_SURFACE) {
 
 /** The stored circuit of that name as version 3. */
 export const storedTwin = (name, features = FEATURE_SURFACE) =>
-  v3Twin(new Uint8Array(readFileSync(join(ROOT, "assets/tracks", name, "track.bin"))), surfaceChunk(name), features);
+  v3Twin(new Uint8Array(readFileSync(version2(name))), surfaceChunk(name), features);
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const [name, out, ...flags] = process.argv.slice(2);

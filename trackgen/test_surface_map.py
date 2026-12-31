@@ -53,13 +53,13 @@ class Chunks(unittest.TestCase):
     def test_the_stored_chunks_are_what_the_generator_writes(self):
         for name in STORED:
             with self.subTest(name=name):
-                raw = (TRACKS / name / "track.bin").read_bytes()
+                raw = S.version2(name).read_bytes()
                 self.assertEqual(S.upgrade(raw)[len(raw):], stored(name))
 
     def test_every_map_is_one_the_kernel_takes(self):
         for name in STORED:
             with self.subTest(name=name):
-                raw = (TRACKS / name / "track.bin").read_bytes()
+                raw = S.version2(name).read_bytes()
                 width = S.read_track(raw)["track"]["centerline"]["width"]
                 m = S.decode(S.read_track(S.upgrade(raw))["chunks"][S.SRF1_MAGIC])
                 self.assertEqual(m["features"], S.FEATURE_SURFACE)
@@ -86,7 +86,7 @@ class Chunks(unittest.TestCase):
     def test_bands_of_eight_metres_never_fold_on_the_stored_circuits(self):
         for name in ("rot-916936", "rot-916939"):
             with self.subTest(name=name):
-                cl = S.read_track((TRACKS / name / "track.bin").read_bytes())["track"]["centerline"]
+                cl = S.read_track(S.version2(name).read_bytes())["track"]["centerline"]
                 g = S.geometry(cl["pos"], cl["up"], cl["tangent"], cl["width"])
                 self.assertEqual(float(S.fold_depth(g, S.SHOULDER, 0.5).min()), S.SHOULDER)
                 self.assertLess(float(S.fold_depth(g, 30.0, 1.0).min()), 20.0)      # deeper bands would
@@ -94,7 +94,7 @@ class Chunks(unittest.TestCase):
 
 class Files(unittest.TestCase):
     def test_upgrade_keeps_every_byte_of_version_2(self):
-        raw = (TRACKS / "rot-916939" / "track.bin").read_bytes()
+        raw = S.version2("rot-916939").read_bytes()
         v3 = S.upgrade(raw, S.FEATURE_SURFACE | S.FEATURE_CONTROLS)
         self.assertEqual(v3[:4] + v3[6:len(raw)], raw[:4] + raw[6:])
         self.assertEqual(struct.unpack_from("<H", v3, 4)[0], 3)
@@ -106,7 +106,7 @@ class Files(unittest.TestCase):
             S.upgrade(v3)
 
     def test_a_track_with_the_tyre_of_version_3_names_its_tyres(self):
-        raw = (TRACKS / "rot-916939" / "track.bin").read_bytes()
+        raw = S.version2("rot-916939").read_bytes()
         every = S.FEATURE_SURFACE | S.FEATURE_CONTROLS | S.FEATURE_CAR2 | S.FEATURE_TYRE2
         r = S.read_track(S.upgrade(raw, every))
         self.assertEqual(list(r["chunks"]), [S.TRX1_MAGIC, S.SRF1_MAGIC, S.TYR1_MAGIC])
@@ -139,21 +139,21 @@ class Files(unittest.TestCase):
         self.assertEqual(r["track"]["ext"], {"v": 1, "biome": S.landscape(raw, r["samples"])})
         self.assertIn(r["track"]["ext"]["biome"], S.BIOMES)
 
-    def test_the_generator_writes_version_3_when_asked(self):
+    def test_the_generator_writes_version_3(self):
         # The practice generator, from nothing to bytes. (Its club is no longer the committed club file, which
         # test_practice.py reports; the chunk of the committed file is held by the stored chunks above.)
         track = generate("club")
         v2 = pack(track)
         self.assertEqual(struct.unpack_from("<H", v2, 4)[0], 2)
-        self.assertEqual(S.request(), {})                                          # live circuits stay version 2
-        os.environ["APEX_TRACK_VERSION"] = "3"
+        os.environ["APEX_TRACK_VERSION"] = "2"
         try:
-            asked = S.request()
+            self.assertEqual(S.request(), {})
         finally:
             del os.environ["APEX_TRACK_VERSION"]
-        self.assertEqual(asked, {"surface": {"features": ["surface"]}})
-        v3 = pack({**track, **asked})
-        self.assertEqual(v3, S.upgrade(v2))
+        names = ["surface", "controls", "car2", "tyre2"]
+        self.assertEqual(S.request(), {"surface": {"features": names}})            # every new circuit
+        v3 = pack({**track, **S.request()})
+        self.assertEqual(v3, S.upgrade(v2, S.feature_bits(names)))
         m = S.decode(S.read_track(v3)["chunks"][S.SRF1_MAGIC])
         self.assertEqual(len(m["stations"]), track["sample_count"])
 

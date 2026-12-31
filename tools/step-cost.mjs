@@ -22,6 +22,7 @@
 import { existsSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { DIR, kernel, run, unpack } from "./golden-laps.mjs";
+import { version2 } from "./v3-twin.mjs";
 
 const args = process.argv.slice(2);
 const opt = (name, fallback = null) => { const i = args.indexOf(`--${name}`); return i < 0 ? fallback : args[i + 1]; };
@@ -67,7 +68,7 @@ let slow = false;
 console.log(`best of ${repeat}, microseconds per step` + (wasmB ? `: ${opt("wasm", "physics/out/sim.wasm")} against ${opt("against")}` : ""));
 for (const name of names) {
   const r = JSON.parse(readFileSync(join(DIR, `${name}.json`), "utf8"));
-  const trackBytes = new Uint8Array(readFileSync(join(ROOT, r.track)));
+  const trackBytes = new Uint8Array(readFileSync(version2(r.track.split("/").at(-2))));
   const track = parseTrack(trackBytes.buffer.slice(trackBytes.byteOffset, trackBytes.byteOffset + trackBytes.byteLength));
   const packed = packWorldColliders(buildWorldColliders(track));
   const inputs = unpack(r.inputs);

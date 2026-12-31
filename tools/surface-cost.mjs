@@ -15,7 +15,7 @@
 import { readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { DIR, kernel, run, unpack } from "./golden-laps.mjs";
-import { FEATURE_CAR2, FEATURE_CONTROLS, FEATURE_SURFACE, storedTwin } from "./v3-twin.mjs";
+import { FEATURE_CAR2, FEATURE_CONTROLS, FEATURE_SURFACE, storedTwin, version2 } from "./v3-twin.mjs";
 
 const args = process.argv.slice(2);
 const opt = (name, fallback = null) => { const i = args.indexOf(`--${name}`); return i < 0 ? fallback : args[i + 1]; };
@@ -81,7 +81,7 @@ console.log(`${circuit}${tyre2 ? ", with the car of package 2 and the tyre of pa
 console.log(`lap     this kernel, version 3 with its map | this kernel, version 2 | ${wasmB ? "older kernel, version 2 | map against older" : ""}`);
 for (const [name, wet, lap] of laps) {
   const r = { wet }, stored = JSON.parse(readFileSync(join(DIR, `${circuit}-${name}.json`), "utf8"));
-  const v2 = new Uint8Array(readFileSync(join(ROOT, stored.track)));
+  const v2 = new Uint8Array(readFileSync(version2(circuit)));
   const t2 = parseTrack(v2.buffer.slice(v2.byteOffset, v2.byteOffset + v2.byteLength));
   const packed2 = packWorldColliders(buildWorldColliders(t2)), old = unpack(stored.inputs);
   const time2 = (wasm) => {

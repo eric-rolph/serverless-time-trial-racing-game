@@ -11,7 +11,7 @@ import { circuitGuide, parseTrack } from "../public/js/track.js";
 import { buildWorldColliders, buildWorldLayout, inferCircuitBiome, packWorldColliders, parseTrackBytes } from "../public/js/world-colliders.js";
 import { parseLapLog } from "../src/protocol";
 import { replayLap, resetReplayCache } from "../src/replay";
-import { STORED, storedTwin, surfaceChunk, v3Twin } from "../../tools/v3-twin.mjs";
+import { STORED, storedTwin, surfaceChunk, v3Twin, version2 } from "../../tools/v3-twin.mjs";
 
 const bytes = path => Uint8Array.from(readFileSync(new URL("../../assets/" + path, import.meta.url)));
 const module = new WebAssembly.Module(bytes("practice/ar01.wasm"));
@@ -67,7 +67,7 @@ describe("a version 3 circuit in the game", () => {
     expect(packWorldColliders(buildWorldLayout(raw).worldColliders)).toEqual(packWorldColliders(colliders3()));
     // A rotation circuit carries its TRX1 chunk in front of the map.
     const rot = parseTrack(buffer(storedTwin("rot-916939")));
-    expect(rot.ext).toEqual(parseTrack(buffer(bytes("tracks/rot-916939/track.bin"))).ext);
+    expect(rot.ext).toEqual(parseTrack(buffer(Uint8Array.from(readFileSync(version2("rot-916939"))))).ext);
     expect(rot.ext.biome).toBe("moab");
   });
 
@@ -104,10 +104,10 @@ describe("a version 3 circuit in the game", () => {
   it("has a stored chunk for six circuits", () => {
     for (const name of STORED) {
       const chunk = surfaceChunk(name);
-      const twin = v3Twin(bytes(`tracks/${name}/track.bin`), chunk);
+      const twin = v3Twin(Uint8Array.from(readFileSync(version2(name))), chunk);
       expect(chunkOffset(twin, SRF1_MAGIC)).toBeGreaterThan(0);
       expect(parseSurfaceMap(twin).stations.length).toBeGreaterThan(600);
-      expect(parseSurfaceMap(v3Twin(bytes(`tracks/${name}/track.bin`), chunk, 3)).features).toBe(3);
+      expect(parseSurfaceMap(v3Twin(Uint8Array.from(readFileSync(version2(name))), chunk, 3)).features).toBe(3);
     }
   });
 });

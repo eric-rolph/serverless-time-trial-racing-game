@@ -501,11 +501,17 @@ def chunk(track, features=FEATURE_SURFACE):
     return made
 
 
-def request(features=("surface",)):
-    """What circuit_build.export puts into track.json so that pack_track writes version 3. Empty unless the
-    environment asks: APEX_TRACK_VERSION=3. Live circuits stay version 2 until the kernel release."""
+def version2(name):
+    """The version 2 file of a stored circuit. One that has gone over to version 3 keeps its old file among the fixtures."""
+    kept = ROOT / "tools" / "fixtures" / "tracks" / name / "track.bin"
+    return kept if kept.exists() else ROOT / "assets" / "tracks" / name / "track.bin"
+
+
+def request(features=("surface", "controls", "car2", "tyre2")):
+    """What circuit_build.export puts into track.json so that pack_track writes version 3: every circuit made from now on
+    has the surfaces, the controls on the wheel, the car and the tyre of 2026. APEX_TRACK_VERSION=2 makes an old one."""
     import os
-    return {"surface": {"features": list(features)}} if os.environ.get("APEX_TRACK_VERSION") == "3" else {}
+    return {} if os.environ.get("APEX_TRACK_VERSION") == "2" else {"surface": {"features": list(features)}}
 
 
 def feature_bits(names):
@@ -597,7 +603,7 @@ def main():
     if a.cmd == "fixture":
         FIXTURES.mkdir(parents=True, exist_ok=True)
         for name in a.names:
-            raw = (ROOT / "assets" / "tracks" / name / "track.bin").read_bytes()
+            raw = version2(name).read_bytes()
             made = upgrade(raw)[len(raw):]                    # every chunk the version 3 file has behind the version 2 bytes
             (FIXTURES / f"{name}.srf1.gz").write_bytes(gzip.compress(made, 9, mtime=0))
             print(f"{name}: chunks of {len(made)} bytes, stored as {(FIXTURES / (name + '.srf1.gz')).stat().st_size}")
