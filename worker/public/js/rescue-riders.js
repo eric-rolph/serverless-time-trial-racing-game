@@ -43,7 +43,7 @@ export class RescueRiders {
     this.cast = cast; this.rows = new Int16Array(count * 2).fill(-1);
     this.ease = new Float32Array(count); this.lean = new Float32Array(count); this.nod = new Float32Array(count);
     this._f = new Float64Array(24); this._p = new Float64Array(20); this._q = new Float64Array(20); this._o = new Float64Array(5);
-    this._flat = () => 0;
+    this._y = 0; this._flat = () => this._y; // the ground is where the vehicle stands
   }
 
   update(v, inside, parked, role, seed, camPos, time, dt) {
@@ -56,7 +56,7 @@ export class RescueRiders {
       if (this.rows[j + s] < 0) { this.leave(v); return false; } // everybody is taken
     }
     // hands off the wheel once it stands, so that whoever gets out goes on from here
-    const k0 = this.ease[i] = clamp(this.ease[i] + (parked ? dt : -dt) / 0.55, 0, 1), k = k0 * k0 * (3 - 2 * k0), e = v.body.elements, f = this._f, P = this._p, Q = this._q, soft = Math.min(1, dt * 4);
+    this._y = v.body.elements[13]; const k0 = this.ease[i] = clamp(this.ease[i] + (parked ? dt : -dt) / 0.55, 0, 1), k = k0 * k0 * (3 - 2 * k0), e = v.body.elements, f = this._f, P = this._p, Q = this._q, soft = Math.min(1, dt * 4);
     this.lean[i] += (clamp(v.v * v.yawRate * 0.016, -0.10, 0.10) - this.lean[i]) * soft; this.nod[i] += (clamp(-v.a * 0.013, -0.05, 0.08) - this.nod[i]) * soft;
     for (let s = 0; s < 2; s++) {
       const R = T[s], hip = v.spec.entry.doors[0].hip, g = s ? -1 : 1, t = time + seed * 7 + s * 11.3;
@@ -93,7 +93,7 @@ export class RescueRiders {
     if (!v.state || v.fade > 0.4 || dx * dx + dz * dz > FAR * FAR) { if (g.row >= 0) F.drop(g.row, false); g.row = -1; return; }
     if (g.row < 0) g.row = F.wear(crewLook(g.role, g.seed, -1, F.rows));
     const w = boardWay(v.kind, g.door), hip = v.spec.entry.doors[1]?.hip; if (g.row < 0 || !w || !hip) return;
-    const e = v.body.elements, f = this._f, P = this._p, s = g.door & 1 ? -1 : 1, x = s * w.V[0], y = w.V[1], z = w.V[2], fl = v.spec.entry.doors[1].floor.y;
+    this._y = v.body.elements[13]; const e = v.body.elements, f = this._f, P = this._p, s = g.door & 1 ? -1 : 1, x = s * w.V[0], y = w.V[1], z = w.V[2], fl = v.spec.entry.doors[1].floor.y;
     boardAt(w, v.body, v.yaw, g.door, 0, 1, this._flat, P, this._o); P[HY] = -s * (0.45 + 0.2 * Math.sin((this.t = (this.t || 0) + dt) * 0.4)); P[SR] += clamp(v.v * v.yawRate * 0.016, -0.10, 0.10); // he looks at the one beside him
     for (let n = 0; n < 3; n++) { f[n] = e[n]; f[3 + n] = f[15 + n] = e[4 + n]; f[6 + n] = e[8 + n]; f[9 + n] = e[n] * x + e[4 + n] * y + e[8 + n] * z + e[12 + n]; f[21 + n] = e[4 + n] * fl + e[12 + n]; }
     F.pose(g.row, f, 0, 12, P, HANDS.LOOSE, HANDS.LOOSE, 0, 0, dt); F.boneTex.needsUpdate = F.mesh.visible = true;
