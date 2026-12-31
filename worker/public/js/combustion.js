@@ -4,8 +4,8 @@
  *
  * Acoustic architecture of a modern single-seater power unit (raw exhaust + 350 kW electric motor):
  *   1. 6-Cylinder 90° V6 Slider-Crank & Wiebe Heat-Release Core (1-4-3-6-2-5):
- *      The indicated 900 to 7600 RPM gives 45 to 380 exhaust pulses per
- *      second. The collectors have a small ±1.6° stagger.
+ *      Three exhaust pulses per crank turn give 600 Hz at 12,000 RPM.
+ *      The collectors have a small ±1.6° stagger.
  *   2. 6 Unequal 3-into-1 Titanium/Inconel Primaries -> Turbine Volute -> Center Tailpipe:
  *      6 individual primary runners (Bank A: 0.295..0.312 m, Bank B: 0.318..0.336 m) ->
  *      twin 3-into-1 log banks -> pressurized turbine scroll/volute -> center tailpipe.
@@ -18,7 +18,7 @@
  *   4. 2026 350 kW MGU-K Electric Powertrain & SiC Inverter (Output 2 `aux`):
  *      - Deployment whine + SiC PWM inverter carrier under acceleration with 2026 top-speed
  *        super-clipping taper above ~240–310 km/h.
- *      - Dramatic descending rear-axle regenerative braking howl under braking/engine-brake.
+ *      - Recovery follows the same crankshaft through downshifts.
  *   5. Off-Throttle 3-of-6 Cylinder Deactivation (deactivated-cylinder Decel Growl) & 2026 Anti-Lag:
  *      Asymmetric 3-of-6 retarded firing on closed-throttle deceleration excites guttural
  *      0.5x/1.0x/1.5x half-order chest rumble + anti-lag exhaust pops that keep turbo spooled.
@@ -403,7 +403,7 @@ export class Combustion {
     this.cutSeed = 0x51a7c3d9;
     this.overrunSeed = 0x37a25b91;
 
-    // Windowed ignition-cut rev-limiter state (strictly gated on rpm > 7420 && load > 0.25)
+    // Windowed ignition cut within 80 RPM of the configured redline.
     this.unburned = 0;
     this.popEnergy = 0;
     this.popDecay = Math.exp(-1 / (sr * 0.0028));
@@ -484,10 +484,6 @@ export class Combustion {
     // 2026 350 kW MGU-K Electric Powertrain & SiC Inverter State (Deploy + Super-Clipping + Rear-Axle Regen)
     this.mgukPh1 = 0;
     this.mgukPh2 = 0;
-    this.mgukCarPh = 0;
-    this.regenPh1 = 0;
-    this.regenPh2 = 0;
-    this.regenCarPh = 0;
     this.deploySmooth = 0;
     this.regenSmooth = 0;
     this.superClipSmooth = 0;
@@ -664,8 +660,6 @@ export class Combustion {
     this.compHz2 = 1800;
     this.mgukHz = 600;
     this.mgukCarHz = 5400;
-    this.regenHz = 500;
-    this.regenCarHz = 5800;
   }
 
   noise() {
@@ -768,11 +762,10 @@ export class Combustion {
     if (this.turbSpool < 1e-12) this.turbSpool = 0;
   }
 
-  _updateControl(revs, pedal, spin, lash, engBrk, brk, spd, dop, deploy=-1, recover=-1, manifold=-1, vent=-1) {
+  _updateControl(revs, redline, aboveIdle, tb, pedal, spin, lash, engBrk, brk, spd, dop, deploy=-1, recover=-1, manifold=-1, vent=-1) {
     const dtC = this.ctlStride * this.invSr;
-    const tb = clamp((revs - 900) / 6700, 0, 1.15);
     const effPedal = Math.max(pedal, this.blipSmooth * 0.96);
-    const idleW = (1 - smoothstep(0.02, 0.45, effPedal)) * (1 - smoothstep(950, 1700, revs));
+    const idleW = (1 - smoothstep(0.02, 0.45, effPedal)) * (1 - smoothstep(50, 800, aboveIdle));
     const dopC = clamp(dop, PITCH_MIN, PITCH_MAX); // Doppler and playback speed, already combined
 
     // 1. Pressurized V6 Plenum MAP Filling & Throttle Plate Opening
@@ -780,7 +773,7 @@ export class Combustion {
       const a = clamp(thr, 0, 1) * Math.PI * 0.5;
       return 0.44 * Math.sin(a) + 0.56 * (1 - Math.cos(a)) + 0.018;
     };
-    const kDem = 0.64 * Math.pow(revs / 7600, 0.85);
+    const kDem = 0.64 * Math.pow(revs / (redline + 100), 0.85);
     const mapAt = (thr) => {
       const x = kDem / plate(thr);
       return 1 / Math.sqrt(1 + x * x);
@@ -812,7 +805,7 @@ export class Combustion {
     const gearBoostCap = isNeutralState
       ? 0.28
       : clamp(0.54 + 0.14 * Math.min(gCur - 1, 1) + 0.085 * Math.max(0, gCur - 2), 0.50, 1.0);
-    const antiLagActive = isNeutralState ? 0 : clamp((1 - effPedal) * engBrk * smoothstep(2000, 4600, revs), 0, 1);
+    const antiLagActive = isNeutralState ? 0 : clamp((1 - effPedal) * engBrk * smoothstep(1100, 3700, aboveIdle), 0, 1);
     const turbTarget = 24000 + 101000 * gearBoostCap * clamp(
       0.11 * tb + 0.89 * Math.pow(effLoad, 0.72) * (0.38 + 0.62 * tb) + 0.26 * this.tipIn + 0.26 * antiLagActive + 0.24 * this.blipSmooth,
       0, 1.05
@@ -843,7 +836,7 @@ export class Combustion {
 
     // 3. ECU Overrun Lift-Off, 3-of-6 deactivated-cylinder Cylinder Deactivation & Anti-Lag Chain
     const closedPedal = effPedal < 0.09;
-    const wantCut = closedPedal && revs > (this.overrunCutting ? 1550 : 2050);
+    const wantCut = closedPedal && aboveIdle > (this.overrunCutting ? 650 : 1150);
     this.overrunCutT = wantCut ? this.overrunCutT + dtC : 0;
     this.overrunCutting = wantCut && this.overrunCutT > 0.036;
     const fuelTarget = this.overrunCutting ? 0.04 : 1.0;
@@ -852,7 +845,7 @@ export class Combustion {
 
     // Smooth blend into 3-of-6 cylinder-deactivation growl during off-throttle decel/braking
     // 62 ms attack lets the initial lift-off wastegate crack & compressor surge flutter punch cleanly before growl locks in!
-    const wantDeact = (this.overrunCutting || (closedPedal && engBrk > 0.10)) && revs > 1850 && this.blipSmooth < 0.14;
+    const wantDeact = (this.overrunCutting || (closedPedal && engBrk > 0.10)) && aboveIdle > 950 && this.blipSmooth < 0.14;
     const deactTgt = wantDeact ? clamp(0.45 + 0.55 * Math.max(engBrk, brk), 0, 1) : 0;
     this.deactBlend += (deactTgt - this.deactBlend) * (1 - Math.exp(-dtC / (deactTgt > this.deactBlend ? 0.062 : 0.045)));
 
@@ -903,7 +896,6 @@ export class Combustion {
     }
 
     // 6. Physical crank rate before observer motion
-    const f1Rpm = revs;
     const fCycle = cycleHz(revs);
     const kneeHz = clamp(fCycle * (56 + 52 * effLoad + 26 * this.tipIn + 14 * spin + 10 * this.boostBar), 1500, Math.min(10000, this.rate * 0.39));
     this.gradLpK = 1 - Math.exp(-TWO_PI * kneeHz / this.rate);
@@ -974,13 +966,11 @@ export class Combustion {
     const gIdxAux = clamp(Math.round(gCur), 0, GEAR_TEETH.length - 1);
     this.gearMeshHz = gIdxAux === 0 ? 0 : clamp((revs / 60) * GEAR_TEETH[gIdxAux] * dopC, 60, nyqAux);
 
-    this.mgukHz = clamp((f1Rpm / 60) * 7.8 * dopC, 390 * lowC, Math.min(2100 * hiC, nyqAux * 0.86));
-    this.mgukCarHz = clamp((4200 + (f1Rpm / 60) * 2.2) * dopC, 2600 * lowC, nyqAux * 0.86);
-    // Positive speed slope so MGU-K regen motor & SiC inverter sweep smoothly DOWNWARD during braking!
-    this.regenHz = clamp((spd * 20.5 + f1Rpm * 0.036) * dopC, 250 * lowC, Math.min(2050 * hiC, nyqAux * 0.86));
-    this.regenCarHz = clamp((3800 + spd * 22.0) * dopC, 3000 * lowC, nyqAux * 0.86);
+    // The motor stays coupled to the crank in both directions of power flow.
+    this.mgukHz = Math.min(fCycle * 15.6 * dopC, nyqAux * 0.86);
+    this.mgukCarHz = clamp((4200 + fCycle * 4.4) * dopC, 2600 * lowC, nyqAux * 0.86);
     this.mgukResF.tune(clamp(1320 * dopC, 820 * lowC, 2200 * hiC), 1.05);
-    this.regenStatorF.tune(clamp(this.regenHz * 1.42, 680 * lowC, Math.min(3200 * hiC, nyqAux * 0.9)), 2.4);
+    this.regenStatorF.tune(clamp(this.mgukHz * 1.42, 680 * lowC, Math.min(3200 * hiC, nyqAux * 0.9)), 2.4);
 
     this.gdiTickLoF.tune(clamp(3150 * dopC, 1650 * lowC, Math.min(4800 * hiC, nyqAux * 0.90)), 2.6);
     this.gdiTickHiF.tune(clamp(5100 * dopC, 2700 * lowC, nyqAux * 0.90), 2.2);
@@ -992,7 +982,7 @@ export class Combustion {
   /**
    * Render one audio block (zero allocations, bit-exact across any chunk size).
    * Backward-compatible 4-arg signature: render(pipe, inlet, rpm, load)
-   * Optional 5th `extras`: { wheelSpin, drivetrainLash, engineBrake, pitLimiter, shiftBlip,
+   * Optional 5th `extras`: { redline, wheelSpin, drivetrainLash, engineBrake, pitLimiter, shiftBlip,
    *                          brake, speed, gear, upshift, pitchFactor (or doppler), camMode, tvRecede }
    * `rpm` is always the true engine speed: the limiter, idle and boost follow it. `pitchFactor` is what the
    * listener hears of it (Doppler x playback speed) and scales every pitch exactly once.
@@ -1014,9 +1004,14 @@ export class Combustion {
     const upshiftA = extras?.upshift;
     const dopA = extras?.pitchFactor ?? extras?.doppler;
     const tvRecA = extras?.tvRecede;
+    // Match engine-voice for race telemetry and retain the 900/7500 standalone defaults.
+    const redline = clamp(finite(extras?.redline?.[0], 7500), 5000, 14000);
+    const idle = redline >= 10000 ? 3600 : 900;
+    const launchRpm = 0.56 * redline;
+    const cutRpm = redline - 80;
 
     for (let i = 0; i < n; i++) {
-      const rawRpm = clamp(finite(rpm.length === 1 ? rpm[0] : rpm[i], 900), 500, 12000);
+      const rawRpm = clamp(finite(rpm.length === 1 ? rpm[0] : rpm[i], idle), 500, 15000);
       const rawLoad = clamp(finite(load.length === 1 ? load[0] : load[i], 0), 0, 1);
       const rawSpin = clamp(finite(spinA ? (spinA.length === 1 ? spinA[0] : spinA[i]) : 0, 0), 0, 1);
       const rawLash = clamp(finite(lashA ? (lashA.length === 1 ? lashA[0] : lashA[i]) : 0, 0), 0, 1);
@@ -1101,18 +1096,19 @@ export class Combustion {
         this.lashOscEnv = Math.max(this.lashOscEnv, this.lashSmooth * 0.52);
       }
 
+      const aboveIdle = rawRpm - idle;
+      const idleFrac = clamp(1 - aboveIdle / 850, 0, 1);
+      const tb = clamp(aboveIdle / (redline - idle + 100), 0, 1.15);
       if (++this.ctlCtr >= this.ctlStride) {
         this.ctlCtr = 0;
         this._updateControl(
-          rawRpm, rawLoad, this.spinSmooth, this.lashSmooth, this.engBrkSmooth,
+          rawRpm, redline, aboveIdle, tb, rawLoad, this.spinSmooth, this.lashSmooth, this.engBrkSmooth,
           this.brakeSmooth, this.speedSmooth, this.dopplerSmooth,
           finite(extras?.deploy?.[0],-1),finite(extras?.recover?.[0],-1),
           finite(extras?.manifold?.[0],-1),finite(extras?.vent?.[0],-1)
         );
       }
 
-      const idleFrac = clamp(1 - (rawRpm - 900) / 850, 0, 1);
-      const tb = clamp((rawRpm - 900) / 6700, 0, 1.15);
       const blip = this.blipSmooth;
       const spin = this.spinSmooth;
       const engBrk = this.engBrkSmooth;
@@ -1123,11 +1119,10 @@ export class Combustion {
       const tipIn = blip > 1e-4 ? clamp(this.tipIn + 0.95 * blip, 0, 1.25) : this.tipIn;
       const combActive = Math.max(this.overrunComb, blip * 0.96, pitLim > 0.70 ? 0.42 * pitLim : 0);
 
-      // --- STRICT WINDOWED IGNITION-CUT REV-LIMITER (rpm > 7420 && load > 0.25, cutRand() ONLY!) ---
-      if (rawRpm > 7420 && rawLoad > 0.25) {
+      if (rawRpm > cutRpm && rawLoad > 0.25) {
         if (this.limCutState === 0) {
           this.limCutState = 1;
-          const rT = Math.min(1, (rawRpm - 7420) / 80);
+          const rT = Math.min(1, (rawRpm - cutRpm) / 80);
           // Fast initial entry (22–28 ms) guarantees first relight pop < 35 ms even at 96 kHz;
           // subsequent windows run at fierce 28–36 ms CUT / 24–30 ms FIRE redline cadence!
           this.limBurstRem = 0.022 + 0.004 * rT + 0.002 * this.cutRand();
@@ -1178,7 +1173,7 @@ export class Combustion {
       }
 
       // Standing-start launch-control micro-retard chatter (22–28 Hz irregular torque/spark modulation, overrunRand() ONLY!)
-      const launchGate = this.speedSmooth < 1.2 && effLoad > 0.50 && rawRpm > 4200 && !pitChopGate && this.limCutState === 0;
+      const launchGate = this.speedSmooth < 1.2 && effLoad > 0.50 && rawRpm > launchRpm && !pitChopGate && this.limCutState === 0;
       let launchAmpMod = 1.0;
       let launchPipeMod = 1.0;
       let launchSparkRetard = 0;
@@ -1191,7 +1186,7 @@ export class Combustion {
           this.launchDepth = 0.72 + 0.28 * this.overrunRand();
         }
         if (prevLPh < 0.44 && this.launchPh >= 0.44 && this.overrunRand() < 0.72) {
-          const lStr = clamp((rawRpm - 4200) / 1400, 0.35, 1.0);
+          const lStr = clamp((rawRpm - launchRpm) / (launchRpm / 3), 0.35, 1.0);
           this.launchBarkEnv = Math.min(0.65, this.launchBarkEnv + (0.20 + 0.26 * this.overrunRand()) * lStr);
         }
         const lWave = this.launchPh < 0.44
@@ -1299,7 +1294,7 @@ export class Combustion {
           let ignited = true;
           let isDeactFire = false;
 
-          // 1. Windowed redline ignition-cut (strictly gated on rawRpm > 7420 && rawLoad > 0.25, cutRand() ONLY)
+          // 1. Windowed redline ignition cut
           if (this.limCutState === 1) {
             const loadGate = Math.min(1, (rawLoad - 0.25) / 0.35);
             if (loadGate >= 0.99 || this.cutRand() < loadGate) {
@@ -1406,7 +1401,7 @@ export class Combustion {
           }
 
           // 2026 Anti-lag & overrun exhaust collector crackles (isolated from cutSeed!)
-          if (rawLoad < 0.10 && blip < 0.12 && rawRpm > 2100 && hotPipe > 0.08 && (this.overrunFuelAcc > 0.028 || engBrk > 0.14)) {
+          if (rawLoad < 0.10 && blip < 0.12 && aboveIdle > 1200 && hotPipe > 0.08 && (this.overrunFuelAcc > 0.028 || engBrk > 0.14)) {
             const crackleProb = clamp(
               hotPipe * (0.018 + 0.068 * this.overrunFuelAcc + 0.055 * engBrk) * (1 + 1.15 * this.overrunPopChain),
               0, 0.30
@@ -1707,7 +1702,7 @@ export class Combustion {
 
       // ---------------------------------------------------------------------
       // Output 2 (`aux`): Always-Alive Aerodynamic Turbo Whistle + Surge Flutter +
-      // 2026 350 kW MGU-K (Deploy + Super-Clipping + Downward-Sweeping Regen) +
+      // 2026 350 kW MGU-K (Deploy + Super-Clipping + Regen) +
       // Cockpit/T-Cam 3-of-6 Deactivation Tub Throb + 500-Bar GDI + Pneumatic Valves
       // ---------------------------------------------------------------------
       this.gdiEnv *= this.gdiDec;
@@ -1749,13 +1744,13 @@ export class Combustion {
           + this.compAirF.ic1 * 0.36) * this.surgeEnv * pulse * 2.45;
       }
 
-      // 3. 2026 350 kW MGU-K Electric Deployment Whine (sings organically under WOT + super-clipping!)
+      // 3. Keep motor and inverter phase continuous as torque changes sign.
+      this.mgukPh1 += this.mgukHz * invSr;
+      if (this.mgukPh1 >= 1) this.mgukPh1 -= Math.floor(this.mgukPh1);
+      this.mgukPh2 += this.mgukCarHz * invSr;
+      if (this.mgukPh2 >= 1) this.mgukPh2 -= Math.floor(this.mgukPh2);
       let mgukDeploySig = 0;
       if (this.deploySmooth > 0.002 || this.superClipSmooth > 0.002) {
-        this.mgukPh1 += this.mgukHz * invSr;
-        if (this.mgukPh1 >= 1) this.mgukPh1 -= Math.floor(this.mgukPh1);
-        this.mgukPh2 += this.mgukCarHz * invSr;
-        if (this.mgukPh2 >= 1) this.mgukPh2 -= Math.floor(this.mgukPh2);
         const mP1 = TWO_PI * this.mgukPh1;
         const mCar = TWO_PI * this.mgukPh2;
         const mRaw = sin(mP1) * 0.54 + sin(2 * mP1 + 0.4) * 0.28 + sin(3 * mP1 + 0.8) * 0.14 + sin(4 * mP1 + 1.1) * 0.06;
@@ -1769,12 +1764,8 @@ export class Combustion {
       // 4. 2026 350 kW MGU-K Rear-Axle Regenerative Braking Howl (integrated inside powertrain with 6-pulse SiC sidebands & stator texture!)
       let mgukRegenSig = 0;
       if (this.regenSmooth > 0.002) {
-        this.regenPh1 += this.regenHz * invSr;
-        if (this.regenPh1 >= 1) this.regenPh1 -= Math.floor(this.regenPh1);
-        this.regenPh2 += this.regenCarHz * invSr;
-        if (this.regenPh2 >= 1) this.regenPh2 -= Math.floor(this.regenPh2);
-        const rP1 = TWO_PI * this.regenPh1;
-        const rCar = TWO_PI * this.regenPh2;
+        const rP1 = TWO_PI * this.mgukPh1;
+        const rCar = TWO_PI * this.mgukPh2;
         const rRaw = sin(rP1) * 0.56 + sin(1.5 * rP1 + 0.3) * 0.20 + sin(2 * rP1 + 0.6) * 0.24;
         const rSic = (sin(rCar) * 0.38
           + sin(rCar + rP1 * 0.50) * 0.22 + sin(rCar - rP1 * 0.50) * 0.22
@@ -1915,7 +1906,8 @@ if (typeof registerProcessor === "function") {
   registerProcessor("ar01-four", class extends AudioWorkletProcessor {
     static get parameterDescriptors() {
       return [
-        { name: "rpm", defaultValue: 900, minValue: 600, maxValue: 11500 },
+        { name: "rpm", defaultValue: 900, minValue: 600, maxValue: 15000 },
+        { name: "redline", defaultValue: 7500, minValue: 5000, maxValue: 14000, automationRate: "k-rate" },
         { name: "load", defaultValue: 0, minValue: 0, maxValue: 1, automationRate: "k-rate" },
         { name: "wheelSpin", defaultValue: 0, minValue: 0, maxValue: 1, automationRate: "k-rate" },
         { name: "drivetrainLash", defaultValue: 0, minValue: 0, maxValue: 1, automationRate: "k-rate" },

@@ -9,7 +9,8 @@ import { MusicSynth, PIECES } from "../public/js/music.js";
 import { renderUiSound, shortLoudness, soundFor, UI_SOUNDS } from "../public/js/ui-audio.js";
 import { cueFor, LATE_S, renderCue, sideOf, VoiceClips } from "../public/js/voice-clips.js";
 import { URGENT_LINES } from "../public/js/race-engineer.js";
-import { airCutoff, renderRivalLoops, RivalField, rivalGain, RivalSynth, RIVAL_HEAR_M } from "../public/js/rival-loops.js";
+import { airCutoff, CAR_FIELDS, LOOP_RPM, renderRivalLoops, RivalField, rivalGain, RivalSynth, RIVAL_HEAR_M } from "../public/js/rival-loops.js";
+import { soundRpm } from "../public/js/sound-rpm.js";
 import { gearTeeth, GEAR_RATIOS } from "../public/js/combustion.js";
 import { EngineVoice } from "../public/js/engine-voice.js";
 import { CAR } from "../public/js/car-data.js";
@@ -285,6 +286,10 @@ describe("the way to the audio thread", () => {
         expect(url, f).toBeTruthy();
         expect(page).toContain(url);
         const code = readFileSync(join(dir, "out", url), "utf8").replace(/export\{[^}]*\};?/, "").replaceAll("import.meta.url", '""');
+        if (f === "rival-loops.js") {
+          expect(code).toContain(made.addresses.get("engine-voice.js"));
+          expect(code).not.toContain("./engine-voice.js");
+        }
         new Function("registerProcessor", "AudioWorkletProcessor", "sampleRate", "currentTime", code)(register, AudioWorkletProcessor, 48000, 0);
       }
       expect(known.sort()).toEqual(["ar01-brakes", "ar01-crash", "ar01-crowd", "ar01-crowd-places", "ar01-four", "ar01-music", "ar01-rivals", "ar01-tires-road", "ar01-trackside"]);
@@ -310,11 +315,43 @@ describe("one car, one gearbox", () => {
     expect(airCutoff(300)).toBeLessThan(3000);
   });
 
-  it("neither pulses with its loop nor jumps in level, passing by or joining the distant field", () => {
-    const job = renderRivalLoops(EngineVoice);
+  it("keeps both rivals on the player's crank clock at idle, through shifts and in replay", () => {
+    const rate = 48000, L = new Float32Array(128), R = new Float32Array(128);
+    // Silence isolates clock advance from the timbre of the two loaded loops.
+    const loops = [L.slice(), R.slice()];
+    for (const [rpm, physical] of [[900, 3600], [4300, 6880], [6000, 9600], [6950, 11120], [7500, 12000], [8125, 13000]]) {
+      for (const playback of [1, .5, 2]) {
+        const field = new RivalField(), synth = new RivalSynth(rate), player = new EngineVoice(rate);
+        const cars = ["A", "B"].map(id => ({ id, dist: 4, rpm, gear: 4, speed: 50, throttle: 1, doppler: 1, rate: playback }));
+        field.update(cars, "chase", {}, 1);
+        expect(field.data[2 + CAR_FIELDS.rpm]).toBe(physical);
+        expect(field.data[2 + CAR_FIELDS.pitch]).toBe(playback);
+        synth.setLoops({ rpm: [3600, 11840], cycles: [1, 1], power: loops, coast: loops });
+        synth.setCars(field.data.subarray(2));
+        const starts = synth.cars.slice(0, 2).map(v => v.cycle);
+        expect(starts[0]).not.toBe(starts[1]);
+        synth.render(L, R);
+        player.even = true;
+        player.dop = playback; // steady replay, after the speed transition
+        player.render(L, R, [soundRpm(rpm)], [1], { gear: [4], redline: [12000], pitchFactor: [playback] });
+        const hz = 6 * (player.cycles + player.phase) * rate / L.length;
+        expect(hz).toBeCloseTo(physical / 20 * playback, 6);
+        for (const [i, start] of starts.entries())
+          expect(6 * (synth.cars[i].cycle - start) * rate / L.length).toBeCloseTo(hz, 6);
+      }
+    }
+  });
+
+  it.each([44100, 48000])("neither pulses with its loop nor jumps in level, passing by or joining the distant field at %i Hz", rate => {
+    const job = renderRivalLoops(EngineVoice, rate);
     let step = job.next();
     while (!step.done) step = job.next();
-    const bank = step.value, rate = 48000, w = rate / 20;
+    const bank = step.value, w = rate / 20;
+    expect(LOOP_RPM).toEqual([900, 1900, 2900, 3900, 4700, 5400, 6000, 6600, 7000, 7400].map(soundRpm));
+    for (const [j, rpm] of LOOP_RPM.entries()) {
+      expect(bank.rpm[j]).toBe(rpm);
+      expect(bank.cycles[j] * rate / bank.power[j].length).toBeCloseTo(rpm / 120, 2);
+    }
     const levels = (power) => power.map((e) => 10 * Math.log10(e / w + 1e-12));
     for (const loop of bank.power.slice(2)) {
       const e = [];
