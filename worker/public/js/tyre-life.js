@@ -3,7 +3,7 @@
 // On a circuit with the tyre-life bit the kernel wears, grains and blisters the tyres at real rates times this
 // factor (Sim.setWear). 1 is real life: time trial, ranked laps and practice. In a race the tyres' life is matched
 // to the race distance, so that a short race asks for tyre strategy as a full Grand Prix does (decided by the user
-// on 30 December 2026): 305 km over the race distance, never below 1 and never above 8. Heat and pressure stay
+// on 30 December 2026): 305 km over the race distance, never below 1 and never above 6. Heat and pressure stay
 // real. The same number goes to the player's kernel, the rivals, the engineer, the pit strategy and the replay.
 
 /** Feature bit of a circuit whose tyres have a life (physics/include/sim/sim.h, SIM_FEATURE_TYRELIFE). */
@@ -11,7 +11,7 @@ export const TYRE_LIFE_BIT = 64;
 /** A Grand Prix (m). */
 export const FULL_RACE_M = 305_000;
 /** The kernel takes no more (physics/src/tyre2_life.c, T2L_FACTOR_MAX). */
-export const LIFE_FACTOR_MAX = 8;
+export const LIFE_FACTOR_MAX = 6;
 
 /** Does the loaded circuit give its tyres a life? */
 export const hasTyreLife = (sim) => ((sim?.features?.() ?? 0) & TYRE_LIFE_BIT) !== 0;

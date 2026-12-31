@@ -538,6 +538,23 @@ static void test_contact( void )
 		CHECK( plain.abrasion == 1.0f && c.abrasion > 0.80f && c.abrasion < 0.86f, "abrasion by texture: 0.81 on paint (here with an edge of the tread on asphalt), 1 on plain asphalt" );
 		float coarse = 1.0f + 3.6f * ( kRow[SURFACE_MAT_ASPHALT_COARSE].texture - 0.25f );
 		CHECK( fabsf( coarse - 1.072f ) < 0.001f, "old, open asphalt wears 7 % more" );
+		// Loose ground gives way under a sliding tyre: a fifth [E]. Firm
+		// ground without a texture figure wears as asphalt does [C].
+		int loose = 0, firm = 0;
+		for ( int m = 0; m < SURFACE_MATERIAL_COUNT; ++m )
+		{
+			float a = surface_material_abrasion( (uint32_t)m );
+			if ( m == SURFACE_MAT_GRASS || m == SURFACE_MAT_GRAVEL || m == SURFACE_MAT_SAND || m == SURFACE_MAT_DIRT )
+			{
+				loose += a == 0.2f;
+			}
+			else if ( !( kRow[m].texture > 0.0f ) )
+			{
+				firm += a == 1.0f;
+			}
+		}
+		CHECK( loose == 4, "grass, gravel, sand and dirt wear a fifth of what asphalt does" );
+		CHECK( firm == 4, "turf, grass grid, cobbles and metal wear as asphalt does" );
 	}
 	q.lateral = 5.5f;
 	surface_contact( &road, &q, 0, 27.8f, 1.0f, &c );

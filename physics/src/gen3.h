@@ -178,6 +178,9 @@ float surface_drag( const SurfaceContact* s, int wheel, float load, float speed,
 float surface_drive( const SurfaceContact* s, float speed );
 // SIM_SURFACE_ROAD, _KERB or _GRASS for the older output sim_tire_surface.
 uint32_t surface_old_kind( const SurfaceContact* s );
+// Times the rubber the same sliding wears off on this material (1 = bedded-in
+// asphalt), for the tests.
+float surface_material_abrasion( uint32_t material );
 // Session values of the file: 0 air and 1 road temperature (deg C), 2 rubber
 // and 3 dust level 0..1. Nothing reads them before packages 3, 6 and 9.
 float surface_session( const Road* r, uint32_t which );
@@ -234,7 +237,7 @@ void tyre2_tick( Vehicle* v, int wheel, int in_contact, float load, float slide_
 // The compound that is fitted, for tyre2_life.c: tread life against C3, how
 // readily it grains, the turning point of the wear by heat (the middle of
 // its window, deg C) and the blister limit of its table (deg C).
-void tyre2_compound_life( const Vehicle* v, float* life, float* graining, float* turn, float* blister_from );
+void tyre2_compound_life( const Vehicle* v, float* life, float* graining, float* turn, float* hot_turn, float* blister_from );
 
 // ---------------------------------------------------------------------------
 // tyre2_life.c — wear by zone, graining, blistering, flat spots, the carcass
@@ -242,7 +245,7 @@ void tyre2_compound_life( const Vehicle* v, float* life, float* graining, float*
 // ---------------------------------------------------------------------------
 
 int tyre2_life_on( const Vehicle* v );
-// What sim_set_wear makes of a rate on such a track: 0, or up to 8.
+// What sim_set_wear makes of a rate on such a track: 0, or up to 6.
 float tyre2_life_factor( const Vehicle* v, float rate );
 // A new set: nothing worn, nothing held.
 void tyre2_life_new_set( Vehicle* v );

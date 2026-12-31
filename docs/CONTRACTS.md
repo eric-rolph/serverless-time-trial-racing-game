@@ -125,7 +125,7 @@ sim_set_compound(c: u32)                  // 0 soft, 1 medium, 2 hard: on a trac
                                           // compounds the circuit names (sim_compound_name)
 sim_set_wear(rate: f32)                   // 0 none, 1 normal, 2 twice that. On a track with feature bit 6
                                           // (§8) it is the one factor of tyre life: 1 real life, what a
-                                          // loaded track starts with and what ranked laps use; up to 8
+                                          // loaded track starts with and what ranked laps use; up to 6
                                           // in a short race; 0 switches the life off. Hashed there
 sim_tire_wear(wheel: u32) -> f32          // 0 new .. 1 worn out (bit 6: the zone that is furthest gone)
 sim_tire_flat(wheel: u32) -> f32          // flat spot, 0..1 (bit 6: its depth against 4 mm)
@@ -134,7 +134,8 @@ sim_tire_life(wheel: u32, which: u32) -> f32 // ABI 1.15: what a stint has done 
                                           // the inner, middle and outer zone; 3..5 graining and 6..8
                                           // blistering of those zones (0..1); 9 graining and 10 blistering
                                           // of the tyre (mean of the zones); 11 depth of the flat spot (mm);
-                                          // 12 damage to the carcass (1 = it has come apart); 13 share of
+                                          // 12 damage to the carcass by heat, by running without air or by a
+                                          // tread worn through (1 = it has come apart); 13 share of
                                           // the grip that graining and blistering hold back; 14 grip left by
                                           // the tread that is left; 15 the life factor of the session;
                                           // 16 tread worn off (mm). Output only, outside the state hash
@@ -160,7 +161,7 @@ them after loading a track. Reset keeps them, loading a track restores medium
 tires without wear. The referee never calls either, so a ranked lap is always
 driven on medium tires that do not wear. On a track with feature bit 6 (§8)
 loading restores the life factor 1 instead: there a ranked lap is driven on
-medium tires at real tyre life, and a race may set a factor up to 8.
+medium tires at real tyre life, and a race may set a factor up to 6.
 
 Set the practice condition after loading a track and before the first tick.
 Reset and replay preserve the setting. Loading any track restores dry

@@ -161,23 +161,46 @@ static void zones_and_factor( void )
 	CHECK( near( l->wear[2] / l->wear[0], powf( 2.5f, 1.6f ), 0.02f ), "by the same power law: %.3f", l->wear[2] / l->wear[0] );
 	CHECK( near( g_v.wheels[1].wear, l->wear[2] / TREAD_MM, 0.001f ), "sim_tire_wear is the zone furthest gone: %.4f", g_v.wheels[1].wear );
 
-	// Each softer compound wears a quarter faster.
-	float worn[SIM_COMPOUND_COUNT];
+	// Each softer compound wears a quarter faster: by rubbing, and by heat
+	// at the same temperature. The wear by heat turns at 91 C for every
+	// compound (the reference compound's turning point); a turning point per
+	// window made the steps 1.5 and 2.3 on a circuit, where the stints of
+	// 2025 and 2026 say a quarter.
+	float worn[SIM_COMPOUND_COUNT], heat[SIM_COMPOUND_COUNT], just[SIM_COMPOUND_COUNT];
 	for ( uint32_t c = 0; c < SIM_COMPOUND_COUNT; ++c )
 	{
+		// Rubbing: at the compound's own turning point or the common one,
+		// whichever is hotter, so nothing is torn off cold; what the heat
+		// adds there is taken off again.
+		float at = c == SIM_COMPOUND_HARD ? 97.5f : TURN_C3, life = c == SIM_COMPOUND_SOFT ? 0.8f : c == SIM_COMPOUND_HARD ? 1.25f : 1.0f;
 		v = fresh( c, 1.0f );
-		temps( v, 91.0f, 91.0f ); // rubbing only on C3; the others add a little by temperature
-		v->t2[1].zone[1] = c == SIM_COMPOUND_SOFT ? 88.0f : c == SIM_COMPOUND_HARD ? 97.5f : 91.0f; // each at its own turning point
+		temps( v, at, at );
 		slide( v, 10.0f, 60000.0f, 1.0f, 0 );
-		worn[c] = v->t2l[1].wear[1];
+		worn[c] = v->t2l[1].wear[1] - 10.0f * 0.8e-5f * ( at - TURN_C3 ) * ( at - TURN_C3 ) / life;
+		// Heat alone: 30 K above the common turning point, rolling.
+		v = fresh( c, 1.0f );
+		temps( v, TURN_C3 + 30.0f, TURN_C3 );
+		slide( v, 10.0f, 0.0f, 1.0f, 0 );
+		heat[c] = v->t2l[1].wear[1];
+		// And just above it, where a turning point per window would give the
+		// hard nothing at all.
+		v = fresh( c, 1.0f );
+		temps( v, TURN_C3 + 5.0f, TURN_C3 );
+		slide( v, 10.0f, 0.0f, 1.0f, 0 );
+		just[c] = v->t2l[1].wear[1];
 	}
-	printf( "   10 s at 60 kW: soft (C4) %.4f, medium (C3) %.4f, hard (C2) %.4f mm\n", worn[0], worn[1], worn[2] );
-	CHECK( near( worn[0] / worn[1], 1.25f, 0.01f ) && near( worn[1] / worn[2], 1.25f, 0.01f ), "a quarter per step: %.3f and %.3f",
+	printf( "   10 s at 60 kW: soft (C4) %.4f, medium (C3) %.4f, hard (C2) %.4f mm; 10 s at 121 C: %.4f, %.4f, %.4f mm\n", worn[0], worn[1],
+			worn[2], heat[0], heat[1], heat[2] );
+	CHECK( near( worn[0] / worn[1], 1.25f, 0.01f ) && near( worn[1] / worn[2], 1.25f, 0.01f ), "a quarter per step by rubbing: %.3f and %.3f",
 		   worn[0] / worn[1], worn[1] / worn[2] );
+	CHECK( near( heat[0] / heat[1], 1.25f, 0.01f ) && near( heat[1] / heat[2], 1.25f, 0.01f ) && near( heat[1], 0.072f, 0.01f ),
+		   "and a quarter per step by heat, from one turning point: %.3f and %.3f", heat[0] / heat[1], heat[1] / heat[2] );
+	CHECK( near( just[0] / just[1], 1.25f, 0.01f ) && near( just[1] / just[2], 1.25f, 0.01f ) && just[2] > 0.0f,
+		   "also 5 K above it, inside the hard's own window: %.5f, %.5f, %.5f mm", just[0], just[1], just[2] );
 
 	// The factor scales wear, graining, blistering and the clearing together.
 	float wear[3], grain[3], blister[3];
-	const float factor[3] = { 1.0f, 4.0f, 8.0f };
+	const float factor[3] = { 1.0f, 3.0f, 6.0f };
 	for ( int k = 0; k < 3; ++k )
 	{
 		v = fresh( SIM_COMPOUND_MEDIUM, tyre2_life_factor( &g_v, factor[k] ) );
@@ -187,11 +210,11 @@ static void zones_and_factor( void )
 		grain[k] = v->t2l[1].grain[1];
 		blister[k] = v->t2l[1].blister[1];
 	}
-	printf( "   3 s cold on top and hot inside at factor 1, 4, 8: wear %.4f %.4f %.4f mm, layer %.4f %.4f %.4f, holes %.4f %.4f %.4f\n", wear[0],
+	printf( "   3 s cold on top and hot inside at factor 1, 3, 6: wear %.4f %.4f %.4f mm, layer %.4f %.4f %.4f, holes %.4f %.4f %.4f\n", wear[0],
 			wear[1], wear[2], grain[0], grain[1], grain[2], blister[0], blister[1], blister[2] );
-	CHECK( near( wear[2] / wear[0], 8.0f, 0.002f ) && near( wear[1] / wear[0], 4.0f, 0.002f ), "wear by the factor" );
-	CHECK( near( blister[2] / blister[0], 8.0f, 0.002f ), "blistering by the factor: %.3f", blister[2] / blister[0] );
-	CHECK( grain[2] > 5.5f * grain[0] && grain[2] < 8.0f * grain[0], "graining by the factor, less what it clears meanwhile: %.3f",
+	CHECK( near( wear[2] / wear[0], 6.0f, 0.002f ) && near( wear[1] / wear[0], 3.0f, 0.002f ), "wear by the factor" );
+	CHECK( near( blister[2] / blister[0], 6.0f, 0.002f ), "blistering by the factor: %.3f", blister[2] / blister[0] );
+	CHECK( grain[2] > 4.2f * grain[0] && grain[2] < 6.0f * grain[0], "graining by the factor, less what it clears meanwhile: %.3f",
 		   grain[2] / grain[0] );
 	// The clearing: a layer at 0.5 in a warm tyre, the same number of steps.
 	float left[2];
@@ -205,8 +228,8 @@ static void zones_and_factor( void )
 	}
 	CHECK( near( left[1], left[0], 0.01f ) && left[0] < 0.4f, "the layer clears 8 times as fast at factor 8: %.4f after 8 s, %.4f after 1 s",
 		   left[0], left[1] );
-	CHECK( tyre2_life_factor( &g_v, 12.0f ) == 8.0f && tyre2_life_factor( &g_v, -1.0f ) == 0.0f && tyre2_life_factor( &g_v, 2.5f ) == 2.5f,
-		   "the factor is 0 or up to 8" );
+	CHECK( tyre2_life_factor( &g_v, 12.0f ) == 6.0f && tyre2_life_factor( &g_v, -1.0f ) == 0.0f && tyre2_life_factor( &g_v, 2.5f ) == 2.5f,
+		   "the factor is 0 or up to 6" );
 
 	// Factor 0: nothing moves, whatever is done to the tyre.
 	v = fresh( SIM_COMPOUND_MEDIUM, 0.0f );
@@ -483,6 +506,11 @@ static void flat_spots( void )
 	v = fresh( SIM_COMPOUND_MEDIUM, 8.0f );
 	slide( v, 0.5f, 100000.0f, 1.0f, 1 );
 	CHECK( near( v->t2l[1].spot, wet, 0.001f ), "a lock-up is the same at every factor: %.3f", v->t2l[1].spot );
+	// Loose ground gives way: a fifth of the abrasion, a fifth of the spot.
+	v = fresh( SIM_COMPOUND_MEDIUM, 1.0f );
+	temps( v, TURN_C3, TURN_C3 );
+	slide( v, 0.5f, 100000.0f, 0.2f, 1 );
+	CHECK( near( v->t2l[1].spot, 0.2f * wet, 0.001f ), "the spot follows the abrasion of the ground: %.3f mm", v->t2l[1].spot );
 	// A new set has none.
 	tyre2_new_set( v );
 	CHECK( v->t2l[1].spot == 0.0f && v->wheels[1].flat == 0.0f && v->wheels[1].wear == 0.0f, "a new set is round" );
@@ -548,6 +576,41 @@ static void carcass( void )
 	v->t2p[3].flat = 0.0f;
 	slide( v, 600.0f, 0.0f, 1.0f, 0 );
 	CHECK( v->t2l[3].ruin == 0.0f, "a tyre on its air is not hurt by rolling" );
+
+	// Worn through: the wear a zone on the cords would still take goes into
+	// the carcass, 1 mm as the mean of the three zones [E]. At 150 kW a zone
+	// loses 0.09 mm/s.
+	v = fresh( SIM_COMPOUND_MEDIUM, 1.0f );
+	temps( v, TURN_C3, TURN_C3 );
+	for ( int z = 0; z < 3; ++z )
+	{
+		v->t2l[3].wear[z] = 0.99f * TREAD_MM;
+	}
+	slide( v, 0.5f, 150000.0f, 1.0f, 0 );
+	CHECK( v->t2l[3].ruin == 0.0f && v->t2l[3].wear[1] < TREAD_MM, "a tread at 99 %% and above does not hurt the carcass: %.3f", v->t2l[3].ruin );
+	float through = 0.0f;
+	while ( v->t2l[3].ruin < 1.0f && through < 60.0f )
+	{
+		slide( v, 0.05f, 150000.0f, 1.0f, 0 );
+		through += 0.05f;
+	}
+	// 0.5 s were spent on the last 0.05 mm of tread.
+	printf( "   worn through at 150 kW: it comes apart %.2f s after the cords show\n", through - 0.05f );
+	CHECK( near( through - 0.05f, 1.0f / 0.09f, 0.03f ) && v->t2l[3].wear[1] == TREAD_MM && v->t2[3].leak == 0.5f,
+		   "a tyre worn through comes apart after 1 mm more: %.2f s at 0.09 mm/s", through - 0.05f );
+	// One shoulder on the cords counts a third.
+	v = fresh( SIM_COMPOUND_MEDIUM, 1.0f );
+	temps( v, TURN_C3, TURN_C3 );
+	v->t2l[3].wear[2] = TREAD_MM;
+	slide( v, 5.0f, 150000.0f, 1.0f, 0 );
+	CHECK( near( v->t2l[3].ruin, 5.0f * 0.09f / 3.0f, 0.02f ) && v->t2l[1].ruin == 0.0f, "one zone on the cords counts a third: %.4f",
+		   v->t2l[3].ruin );
+	// It is wear: the life factor scales it, and factor 0 stops it.
+	v = fresh( SIM_COMPOUND_MEDIUM, 8.0f );
+	temps( v, TURN_C3, TURN_C3 );
+	v->t2l[3].wear[2] = TREAD_MM;
+	slide( v, 0.5f, 150000.0f, 1.0f, 0 );
+	CHECK( near( v->t2l[3].ruin, 8.0f * 0.5f * 0.09f / 3.0f, 0.02f ), "eight times as fast at factor 8: %.4f", v->t2l[3].ruin );
 }
 
 // ---------------------------------------------------------------------------
@@ -662,7 +725,7 @@ static void gate( void )
 	CHECK( pad_load( LIFE, 3 ) == 0, "pad with the tyre and its life" );
 	CHECK( sim_tire_life( 0, SIM_LIFE_FACTOR ) == 1.0f, "a new track starts at real life: factor %.1f", sim_tire_life( 0, SIM_LIFE_FACTOR ) );
 	sim_set_wear( 20.0f );
-	CHECK( sim_tire_life( 0, SIM_LIFE_FACTOR ) == 8.0f, "the factor stops at 8" );
+	CHECK( sim_tire_life( 0, SIM_LIFE_FACTOR ) == 6.0f, "the factor stops at 6" );
 	sim_set_wear( 0.0f );
 	pad_start( 0u, 0 );
 	g_shift_wait = 0;
@@ -960,7 +1023,7 @@ static float circles_then_stop( float factor, int ticks[2], float worn[2], float
 	{
 		yaw += s->ang_vel[1] / 400.0f;
 		yaw = yaw > 3.14159265f ? yaw - 6.2831853f : ( yaw < -3.14159265f ? yaw + 6.2831853f : yaw );
-		int enough = factor > 0.0f ? sim_tire_wear( side > 0 ? 0u : 1u ) >= 0.45f : since >= ticks[side > 0 ? 0 : 1];
+		int enough = factor > 0.0f ? sim_tire_wear( side > 0 ? 0u : 1u ) >= 0.55f : since >= ticks[side > 0 ? 0 : 1];
 		if ( enough && fabsf( yaw ) < 0.03f )
 		{
 			if ( factor > 0.0f )
@@ -999,7 +1062,7 @@ static void worn_in_the_car( void )
 	// so that both sets of tyres are equally warm.
 	int ticks[2] = { 0, 0 };
 	float worn[2], none[2], state_worn, state_new;
-	float hold_worn = circles_then_stop( 8.0f, ticks, worn, &state_worn );
+	float hold_worn = circles_then_stop( 6.0f, ticks, worn, &state_worn );
 	float hold_new = circles_then_stop( 0.0f, ticks, none, &state_new );
 	sim_set_wear( 1.0f );
 	float got = hold_worn / hold_new, want = state_worn / state_new;

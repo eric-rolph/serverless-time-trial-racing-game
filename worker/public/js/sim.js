@@ -355,7 +355,7 @@ export class Sim {
 
   /** Tyre wear for the session: false or 0 = none (ranked laps), true or 1 =
    *  real, above 1 = faster. On a circuit with the tyre-life bit (64) this is the one factor of tyre life:
-   *  1 is real and what a loaded circuit starts with, so what ranked laps use there; up to 8 in a short race
+   *  1 is real and what a loaded circuit starts with, so what ranked laps use there; up to 6 in a short race
    *  (tyre-life.js). It is part of the state hash. */
   setWear(on) { this.e.sim_set_wear?.(Number(on)); }
   /** What a stint has done to tyre 0..3 on a circuit with the tyre-life bit, 0 without it. `which` 0..2: share of

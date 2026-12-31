@@ -214,12 +214,17 @@ uint32_t tyre2_compound( const Vehicle* v, uint32_t slot )
 	return slot < SIM_COMPOUND_COUNT ? (uint32_t)v->t2_trio[slot] + 1u : 0u;
 }
 
-void tyre2_compound_life( const Vehicle* v, float* life, float* graining, float* turn, float* blister_from )
+void tyre2_compound_life( const Vehicle* v, float* life, float* graining, float* turn, float* hot_turn, float* blister_from )
 {
 	const Compound* c = sCompound( v );
 	*life = c->life;
 	*graining = c->graining;
 	*turn = 0.5f * ( c->lo + c->hi );
+	// Wear by heat turns at one temperature for every compound, the middle
+	// of the reference compound's window: how much longer a harder compound
+	// lasts is its life column, which is the measured figure, and a second
+	// step from its estimated window would count the same thing twice.
+	*hot_turn = 0.5f * ( kCompound[2].lo + kCompound[2].hi );
 	*blister_from = c->blister;
 }
 

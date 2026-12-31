@@ -557,7 +557,7 @@ int32_t sim_tire_leak( uint32_t wheel, float rate );
 // docs/DRIVING-NEXT.md §8, package 7): wear by zone, graining, blistering,
 // flat spots, a carcass that fails. On such a track sim_set_wear sets the
 // life factor of the session: 1 is real life and what a new track starts
-// with, so what ranked laps use; a short race may run up to 8 (wear,
+// with, so what ranked laps use; a short race may run up to 6 (wear,
 // graining, blistering and the clearing of graining that much faster; heat
 // and pressure stay real); 0 switches all of it off. The factor is part of
 // the state hash. sim_tire_wear is then the zone that is furthest gone and

@@ -31,13 +31,19 @@ typedef struct Material
 
 // Wear follows the texture: in the tyre lab the same sliding wore 0.35, 1.0
 // and 1.8 times as much rubber off at texture 0.05, 0.25 and 0.45 (row B16 at
-// 8 degrees) [lab], a slope of 3.6. Ground without a texture wears as
-// bedded-in asphalt does.
-#define SURFACE_ABRASION( texture ) ( ( texture ) > 0.0f ? 1.0f + 3.6f * ( ( texture ) - 0.25f ) : 1.0f )
+// 8 degrees) [lab], a slope of 3.6. Loose ground (grass, gravel, sand, dirt)
+// gives way under a sliding tyre instead of rubbing it: a fifth of bedded-in
+// asphalt [E, no measurement; below the 0.35 of the smoothest paved surface
+// of the lab]. Firm ground without a texture figure (artificial turf, the
+// grass grid, cobbles, metal) wears as bedded-in asphalt does [C].
+#define SURFACE_ABRASION_LOOSE 0.2f
+#define SURFACE_ABRASION( texture, flags )                                                                             \
+	( ( ( flags ) & MAT_LOOSE ) != 0u ? SURFACE_ABRASION_LOOSE                                                         \
+									  : ( ( texture ) > 0.0f ? 1.0f + 3.6f * ( ( texture ) - 0.25f ) : 1.0f ) )
 
 #define MAT( ident, name, texture, law, grip, wet, rolling, roll_v, dig, dig_v, drive, soft, heat, flags, pic, pic_s,   \
 			 snd, snd_s )                                                                                              \
-	{ grip, wet, rolling, roll_v, dig, dig_v, drive, soft, heat, flags, SURFACE_ABRASION( texture ) },
+	{ grip, wet, rolling, roll_v, dig, dig_v, drive, soft, heat, flags, SURFACE_ABRASION( texture, flags ) },
 static const Material kMaterial[SURFACE_MATERIAL_COUNT] = {
 #include "materials.inc"
 };
@@ -269,6 +275,11 @@ void surface_free( Road* r )
 		free( r->surface );
 	}
 	r->surface = NULL;
+}
+
+float surface_material_abrasion( uint32_t material )
+{
+	return material < SURFACE_MATERIAL_COUNT ? kMaterial[material].abrasion : 1.0f;
 }
 
 // One material into the blend.

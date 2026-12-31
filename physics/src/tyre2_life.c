@@ -84,8 +84,9 @@
 #define T2L_SPOT_FOCUS 15.0f
 #define T2L_SPOT_MM 4.0f
 // The carcass [E, no measurement]. It is hurt by heat above 150 deg C (a
-// sound one runs at 105 to 126), fully in 10 s at 200 deg C; and by running
-// without air: 6 km at walking pace, a quarter of that at 250 km/h. A
+// sound one runs at 105 to 126), fully in 10 s at 200 deg C; by running
+// without air: 6 km at walking pace, a quarter of that at 250 km/h; and by a
+// tread that is worn through (T2L_CORD_MM below). A
 // carcass that has come apart lets its air go, grips half as well and drags
 // with a quarter of its load.
 #define T2L_CARCASS_C 150.0f
@@ -94,10 +95,21 @@
 #define T2L_RIM_M 6000.0f
 #define T2L_RIM_V 40.0f
 #define T2L_RUIN_GRIP 0.5f
+// A zone worn to the cords: the wear it would still take goes into what lies
+// between the tread and a carcass that lets go, this much of it (mm) as the
+// mean of the three zones [E, no measurement; that a tyre run past its tread
+// fails is known from the ends of long stints, the size is not]. One shoulder
+// on the cords counts a third, so the cliff is felt across the tread before
+// the tyre goes. It is wear, so the life factor scales it like the tread.
+#define T2L_CORD_MM 1.0f
 #define T2L_RUIN_ROLLING 0.25f
 #define T2L_RUIN_LEAK 0.5f
 // The life factor of a session: 1 is real life, a short race up to this [C].
-#define T2L_FACTOR_MAX 8.0f
+// It began at 8. Since a tyre that is worn through comes apart, 8 left no
+// compound that lasts a pushed race of five laps on `gp`, and the soft came
+// apart in the last of five steady ones; at 6 every compound lasts five
+// steady laps and the hard five pushed ones (docs/DRIVING-NEXT.md, section 8).
+#define T2L_FACTOR_MAX 6.0f
 
 #define T2L_TICK ( 1.0f / 400.0f )
 #define T2L_STEP ( 4.0f / 400.0f )
@@ -250,8 +262,8 @@ void tyre2_life_tick( Vehicle* v, int wheel, int in_contact, float slide_w, floa
 	Tyre2Life* l = &v->t2l[wheel];
 	Tyre2State* s = &v->t2[wheel];
 	WheelRuntime* w = &v->wheels[wheel];
-	float life, graining, turn, blister_from;
-	tyre2_compound_life( v, &life, &graining, &turn, &blister_from );
+	float life, graining, turn, hot_turn, blister_from;
+	tyre2_compound_life( v, &life, &graining, &turn, &hot_turn, &blister_from );
 	blister_from -= T2L_BLISTER_BELOW;
 	if ( wheel == 0 )
 	{
@@ -284,13 +296,13 @@ void tyre2_life_tick( Vehicle* v, int wheel, int in_contact, float slide_w, floa
 	float roll = in_contact ? ( sp < 20.0f ? sp * ( 1.0f / 20.0f ) : 1.0f ) : 0.0f;
 	float base = T2L_RUB * sPow16( p * ( 1.0f / T2L_RUB_W ) ) * abrasion / life;
 	float k = v->wear_rate * T2L_STEP;
-	float worst = 0.0f;
+	float worst = 0.0f, cords = 0.0f;
 	for ( int z = 0; z < 3; ++z )
 	{
 		float u = 3.0f * s->share[z];
 		float rub = base * sPow16( u );
 		float cold = turn - s->zone[z];
-		float hot = s->zone[z] - turn;
+		float hot = s->zone[z] - hot_turn;
 		float slide = cold > 0.0f ? u * p * ( 1.0f / T2L_SLIDE_W ) : 0.0f;
 		slide = slide < 1.0f ? sPow16( slide ) : 1.0f;
 		float over = ( 1.0f - T2L_BLISTER_BULK ) * s->zone[z] + T2L_BLISTER_BULK * s->bulk - blister_from;
@@ -299,7 +311,11 @@ void tyre2_life_tick( Vehicle* v, int wheel, int in_contact, float slide_w, floa
 		float holes = over > 0.0f ? T2L_BLISTER * over * over * roll : 0.0f;
 		float wear = rub + ( gr + bl ) / life;
 		l->wear[z] += k * wear;
-		l->wear[z] = l->wear[z] > T2L_TREAD_MM ? T2L_TREAD_MM : l->wear[z];
+		if ( l->wear[z] > T2L_TREAD_MM )
+		{
+			cords += ( l->wear[z] - T2L_TREAD_MM ) * ( 1.0f / 3.0f );
+			l->wear[z] = T2L_TREAD_MM;
+		}
 		// The layer is torn rubber: the rubbing takes it off by the law
 		// itself, whatever the compound under it lasts.
 		l->grain[z] = sClamp01( l->grain[z] + k * ( graining * gr * ( 1.0f / T2L_GRAIN_MM ) -
@@ -314,7 +330,7 @@ void tyre2_life_tick( Vehicle* v, int wheel, int in_contact, float slide_w, floa
 	// The carcass: heat, and running without air.
 	float heat = s->carcass - T2L_CARCASS_C;
 	float flat = v->t2p[wheel].flat;
-	float ruin = 0.0f;
+	float ruin = cords * ( 1.0f / ( T2L_CORD_MM * T2L_STEP ) );
 	if ( heat > 0.0f )
 	{
 		heat *= T2L_CARCASS_K;

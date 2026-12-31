@@ -26,7 +26,7 @@ function burnAndLock(sim, seconds = 14) {
 }
 
 describe("the factor of tyre life", () => {
-  it("matches a race to its distance, between 1 and 8", () => {
+  it("matches a race to its distance, between 1 and 6", () => {
     expect(raceLifeFactor(FULL_RACE_M)).toBe(1);
     expect(raceLifeFactor(2 * FULL_RACE_M)).toBe(1);
     expect(raceLifeFactor(FULL_RACE_M / 4)).toBeCloseTo(4, 12);
@@ -49,11 +49,11 @@ describe("a circuit whose tyres have a life", () => {
     expect(rankedWear(sim)).toBe(1);
     expect(sim.tireLife(0, 15)).toBe(1);
     sim.setWear(raceLifeFactor(5 * 4300));
-    expect(sim.tireLife(0, 15)).toBe(8);
+    expect(sim.tireLife(0, 15)).toBe(6);
     sim.setWear(40);
-    expect(sim.tireLife(0, 15)).toBe(8);
+    expect(sim.tireLife(0, 15)).toBe(6);
     sim.reset();
-    expect(sim.tireLife(0, 15)).toBe(8); // a session condition, as the wetness
+    expect(sim.tireLife(0, 15)).toBe(6); // a session condition, as the wetness
   });
   it("reports wear, graining, blistering and the flat spot of each tyre", async () => {
     const sim = await loaded(oval(13 | 64));
