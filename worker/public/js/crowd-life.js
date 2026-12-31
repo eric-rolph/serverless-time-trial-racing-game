@@ -735,7 +735,7 @@ function cameraHand(a, palms, c, side, grip, pad) {
 
 // The ball is light and wide. Bring both palms down on either side
 // and take it up with the chest, keeping the stance solver's shoulders.
-const BALL_REACH = .73, BALL_RADIUS = .21;
+const BALL_REACH = .73, BALL_RADIUS = .21, LOOSE_BALL = 5;
 const beachShoulder = new Float64Array(3), beachWrist = new Float64Array(12);
 function cradleBall(life, a, b, hold) {
   if (hold <= 0) return;
@@ -807,7 +807,7 @@ class Prop {
     this.y0 = 0; this.floorY = 0; this.stand = -1;
     this.scale = 1;
     this.t = 0;
-    this.sim = 0; // 0 scripted, 1 balloon, 2 ballistic, 3 left lying out of sight, 4 spray
+    this.sim = 0; // 0 scripted, 1 balloon, 2 ballistic, 3 left lying out of sight, 4 spray, 5 beach ball
     this.gait = 0; this.still = 0; this.link = -1; // dogs: legs, how long they have stood; leash: which dog
     this.r = 1; this.g = 1; this.b = 1;
     this.zeroed = true;
@@ -2792,7 +2792,20 @@ export class CrowdLife {
       a.busy = true; a.react = 0; a.reactT = 0; a.leaving = false;
     }
     a.f_ground = 0; a.f_delay = 0;
-    if (a.propR >= 0) this._dropLoose(a);
+    const ball = a.role === R_SECURITY && a.vergeTurn && a.propR >= 0 ? this._props[a.propR] : null;
+    if (ball?.kind === P_BALL && ball.active && ball.owner === a.i) {
+      if (ball.zeroed) this._freeProp(ball);
+      else {
+        // Leave the ball behind on a dodge. The last drawn frame owns
+        // the stripe orientation. Bound the throw after a skipped pose.
+        const k = Math.min(1, 2.4 / (Math.hypot(ball.vx, ball.vz) || 1));
+        this._releaseProp(ball.gi, LOOSE_BALL, k * ball.vx, clamp(ball.vy, -.7, 2), k * ball.vz);
+        this._m4.fromArray(this._propArr[P_BALL], ball.idx * 16);
+        this._euler.setFromRotationMatrix(this._m4, "XYZ");
+        ball.rx = this._euler.x; ball.ry = this._euler.y; ball.rz = this._euler.z;
+        ball.floorY = a.y;
+      }
+    } else if (a.propR >= 0) this._dropLoose(a);
     const p = this._v3;
     if (a.stand >= 0) {
       // Along the row: there is nowhere else to go between the seats
@@ -9918,6 +9931,13 @@ export class CrowdLife {
             if (holder.owner !== p.owner || !holder.active) { this._freeProp(p); continue; }
             rideSnack(p, holder, p.gait, a.toss);
           }
+          if (p.kind === P_BALL && a.vergeTurn && !p.zeroed && dt > 0) {
+            // Take the release velocity from the last two visible grips.
+            const o = i * 16;
+            p.vx = (p.x - arr[o + 12]) / dt;
+            p.vy = (p.y - arr[o + 13]) / dt;
+            p.vz = (p.z - arr[o + 14]) / dt;
+          }
           if (p.attach === AT_HEEL) this._heel(p, a, dt, arr, i * 16);
           else this._writeAttached(p, a, arr, i * 16);
           p.zeroed = false;
@@ -9951,6 +9971,27 @@ export class CrowdLife {
           p.scale = smooth01(p.t / 0.14) * (1 - smooth01((p.t - 0.21) / 0.05));
           p.x += p.vx * dt; p.y += (p.vy - g * dt * 0.5) * dt; p.z += p.vz * dt;
           p.vy -= g * dt;
+        } else if (p.sim === LOOSE_BALL && p.kind === P_BALL) {
+          // A cosmetic bounce on the grass. Never put the ball in the
+          // collision or response systems, or keep a link to its carrier.
+          if (p.t >= 4.5) { this._freeProp(p); continue; }
+          p.scale = smooth01((4.5 - p.t) / .75);
+          const drag = 2.5, decay = Math.exp(-drag * dt);
+          const dx = p.vx * (1 - decay) / drag, dz = p.vz * (1 - decay) / drag;
+          p.x += dx; p.z += dz; p.vx *= decay; p.vz *= decay;
+          p.rx += dz / BALL_RADIUS; p.rz -= dx / BALL_RADIUS;
+          p.floorY = this._ground(p.x, p.z, p.floorY);
+          const floor = p.floorY + BALL_RADIUS * p.scale;
+          if (p.still) p.y = floor;
+          else {
+            p.y += (p.vy - .5 * g * dt) * dt;
+            p.vy -= g * dt;
+            if (p.y <= floor) {
+              p.y = floor;
+              p.vy = p.vy < -.7 ? -.44 * p.vy : 0;
+              if (!p.vy) p.still = 1;
+            }
+          }
         } else if (p.sim === 2 && p.kind === P_SNACK) {
           if (!fallSnack(p, dt, this._stands[p.stand])) { this._freeProp(p); continue; }
         } else if (p.sim === 2 && p.placed && p.kind === P_CUP && p.sub !== NAPKIN) {

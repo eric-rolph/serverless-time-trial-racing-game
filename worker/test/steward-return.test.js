@@ -133,3 +133,72 @@ for (const [seed, angle, hz, pass, surface] of [
     }, pass, surface);
   });
 }
+
+function jumpClear(cl, a) {
+  cl._jumpClear(a, { x: a.x - 10, z: a.z - .3, vx: 10, vz: 0, speed: 10, turn: 0 }, 1);
+}
+
+for (const [seed, hz, surface] of [[137, 24, ground], [39, 60, bank], [43, 120, ground]]) {
+  it(`lets go once on a dodge and retires the loose ball at ${hz} Hz`, () => {
+    pickup(seed, 0, 0, hz, (cl, ctx, a, ball) => {
+      const dt = 1 / hz;
+      for (let i = 0; i < 1.8 * hz; i++) cl.update(dt, ctx);
+      const matrix = cl._propArr[ball.kind].subarray(ball.idx * 16, ball.idx * 16 + 16);
+      const before = matrix.slice(), x = ball.x, z = ball.z;
+      assert.equal(ball.owner, a.i);
+      jumpClear(cl, a);
+      assert(a.dodge && a.propR === -1 && ball.owner === -1 && ball.active);
+      cl._stepProps(dt);
+      assert(Math.hypot(ball.x - x, ball.y - before[13], ball.z - z) < 3.2 * dt);
+      for (let i = 0; i < 12; i++) assert(Math.abs(matrix[i] - before[i]) < .4);
+      // A second warning and another system taking the same person
+      // must leave the released object alone.
+      const age = ball.t;
+      jumpClear(cl, a);
+      cl._take(a, 2);
+      cl._freeActor(a);
+      cl._enter(a, 0, 0, 0, 0, 0, null);
+      assert(ball.active && ball.owner === -1 && ball.t === age);
+      let rise = 0, last = ball.y, scale = 1, ticks = 1;
+      while (ball.active && ticks < 5 * hz) {
+        cl._stepProps(dt);
+        ticks++;
+        if (!ball.active) break;
+        assert(Math.hypot(ball.x - x, ball.z - z) <= .961);
+        assert(ball.y >= surface(ball.x, ball.z) + .21 * ball.scale - 1e-6);
+        assert(ball.scale > 0 && ball.scale <= scale && scale - ball.scale < 2.1 * dt);
+        assert(a.propR === -1 && ball.owner === -1);
+        rise = Math.max(rise, ball.y - last);
+        last = ball.y; scale = ball.scale;
+      }
+      assert(rise > .3 * dt && scale < .02);
+      assert(!ball.active && Math.abs(ticks * dt - 4.5) <= dt + 1e-6);
+      assert(matrix[0] === 0 && matrix[5] === 0 && matrix[10] === 0);
+    }, 0, surface);
+  });
+}
+
+it("reusing a dropped ball's slot cancels its old lifetime", () => {
+  pickup(137, 0, 0, 60, (cl, ctx, a, ball) => {
+    cl.update(1 / 60, ctx);
+    jumpClear(cl, a);
+    assert.equal(ball.owner, -1);
+    for (let i = 0; i < 243; i++) cl._stepProps(1 / 60);
+    assert(ball.active && ball.scale < 1);
+    const free = ball.attach;
+    cl._freeProp(ball);
+    const fresh = cl._allocProp(ball.kind, -1, free);
+    assert.equal(fresh, ball.gi);
+    for (let i = 0; i < 300; i++) cl._stepProps(1 / 60);
+    assert(ball.active && !ball.sim && !ball.still && ball.scale === 1);
+  });
+});
+
+it("a direct takeover without a dodge still clears the held prop", () => {
+  pickup(137, 0, 0, 60, (cl, ctx, a, ball) => {
+    cl.update(1 / 60, ctx);
+    assert.equal(ball.owner, a.i);
+    cl._take(a, 2);
+    assert(!ball.active && ball.owner === -1 && a.propR === -1);
+  });
+});
