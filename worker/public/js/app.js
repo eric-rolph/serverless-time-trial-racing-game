@@ -11123,7 +11123,8 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
   _feelParams.rackNm = rackNow;
   const visualOffTrack = lastOffTrack && !drivingPit.onPitAsphalt;
   _feelParams.offTrack = visualOffTrack;
-  _feelParams.idle = (idle && !gridRevNow) || !started || photo.active;
+  const waiting = !viewer && countdownMs > 0 && !frozen && running(); // on the grid the driver pulls his belts tight
+  _feelParams.idle = (idle && !waiting) || !started || photo.active;
   _feelParams.horizonLock = horizonLockVal;
   _feelParams.headMotion = headMotionVal;
   _feelParams.stableView = stable;
