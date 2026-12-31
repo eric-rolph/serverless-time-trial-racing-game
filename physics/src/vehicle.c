@@ -2622,6 +2622,8 @@ typedef struct WheelTick
 	float water_depth; // [0..1] standing-water puddle depth
 	float hit_dist;
 	float hit_dist_dot;
+	float air_keep; // living road: share of the floor's damping this wheel lets through (surface_relief.c)
+	b3Vec3 ground;	// and the normal of the road under it, without unevenness
 	b3Vec3 contact_point;
 	b3Vec3 wheel_fwd;
 	b3Vec3 wheel_side;
@@ -2905,6 +2907,12 @@ void vehicle_update( b3WorldId world, Vehicle* v, const Road* road, float steer,
 			RoadQuery rq;
 			road_query( road, origin, w->road_hint, &rq );
 			w->road_hint = rq.seg;
+			if ( ( features & SIM_FEATURE_RELIEF ) != 0u && rq.kind == ROAD_KIND_ASPHALT && rq.on_road && !v->in_pit_lane )
+			{
+				c->ground = rq.ground;
+				c->air_keep = relief_air_keep( rq.over, w->load );
+			}
+			w->road_lateral = rq.lateral;
 			w->outside = v->in_pit_lane ? -1.0f : b3AbsFloat( rq.lateral ) - rq.half_width - ROAD_KERB_WIDTH;
 			w->surface = w->outside > 0.25f						   ? SIM_SURFACE_GRASS
 						 : rq.kerb && w->outside > -ROAD_KERB_WIDTH ? SIM_SURFACE_KERB
@@ -2934,6 +2942,10 @@ void vehicle_update( b3WorldId world, Vehicle* v, const Road* road, float steer,
 					w->outside = c->surface.limit;
 					w->surface = surface_old_kind( &c->surface );
 					w->material = c->surface.material | ( c->surface.param << 8 );
+					if ( ( features & SIM_FEATURE_RELIEF ) != 0u && c->surface.material == SURFACE_MAT_KERB && !v->in_pit_lane )
+					{
+						w->material = SURFACE_MAT_KERB | ( relief_kerb_kind( c->surface.param, rq.over ) << 8 );
+					}
 					if ( tyre2 )
 					{
 						tyre2_ground( v, i, c->surface.state, c->surface.firm );
@@ -3834,6 +3846,24 @@ void vehicle_update( b3WorldId world, Vehicle* v, const Road* road, float steer,
 		b3Pos rear_ax = b3Body_GetWorldPoint( chassis, ( b3Vec3 ){ 0.0f, t->hardpoint_y, -t->wheelbase_half } );
 		vehicle_apply_force( v, b3MulSV( -cl_f_eff * v2, up ), front_ax );
 		vehicle_apply_force( v, b3MulSV( -cl_r_eff * v2, up ), rear_ax );
+		if ( ( features & SIM_FEATURE_RELIEF ) != 0u )
+		{
+			// A living road: the air under the floor damps the body's rise
+			// and fall over it, axle by axle.
+			for ( int axle = 0; axle < 2; ++axle )
+			{
+				const WheelTick* a = &wt[2 * axle];
+				const WheelTick* b = a + 1;
+				float keep = b3MinFloat( a->contact ? a->air_keep : 0.0f, b->contact ? b->air_keep : 0.0f );
+				if ( keep > 0.0f )
+				{
+					b3Pos at = axle == 0 ? front_ax : rear_ax;
+					b3Vec3 n = b3Normalize( b3Add( a->ground, b->ground ) );
+					float w = b3Dot( b3Body_GetWorldPointVelocity( chassis, at ), n );
+					vehicle_apply_force( v, b3MulSV( keep * relief_air( v_fwd, w ), n ), at );
+				}
+			}
+		}
 
 		// Rear-biased yaw-stabilizing aerodynamic sideforce at z = -0.65 m.
 		if ( v_air_fwd > 0.5f && b3AbsFloat( v_lat_air ) > 1.0e-4f )

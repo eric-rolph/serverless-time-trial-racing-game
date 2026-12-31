@@ -19,6 +19,7 @@
 // contributes whole periods — no floor/fmod needed).
 
 #include "road.h"
+#include "gen3.h"
 
 #include <stdlib.h>
 
@@ -284,6 +285,18 @@ static void sAsphaltMicro( float s, float total_len, float l, float half, float 
 	*out_dh_dl = dh_dl;
 }
 
+// The road's own unevenness: the table of a version 3 track with relief, else the waves above.
+static void sMicro( const Road* r, float s, float total_len, float l, float half, float bz, float dbz_ds, float* out_h,
+					float* out_dh_ds, float* out_dh_dl )
+{
+	if ( r->relief != NULL )
+	{
+		relief_at( r->relief, s, l, out_h, out_dh_ds, out_dh_dl );
+		return;
+	}
+	sAsphaltMicro( s, total_len, l, half, bz, dbz_ds, out_h, out_dh_ds, out_dh_dl );
+}
+
 static float sRoadPoolBasin( const RoadQuery* q )
 {
 	if ( q->kind == ROAD_KIND_GRASS || q->half_width <= 0.0f )
@@ -463,6 +476,7 @@ int road_load( Road* r, const RoadSample* samples, uint32_t count, int grass_fal
 	r->features = 0u; // sim.c sets these three for a version 3 track
 	r->surface = NULL;
 	r->state = NULL;
+	r->relief = NULL;
 
 	// Off-corridor grass height (docs/ROAD-SURFACE.md §6, shared formula):
 	// min over centerline samples of pos.y, minus ROAD_GROUND_DROP. Computed
@@ -854,7 +868,7 @@ void road_query( const Road* r, b3Vec3 p, uint32_t hint, RoadQuery* out )
 			// Parabolic crown + laser-scanned micro-undulations + washboard + seams.
 			float ratio = l / half;
 			float h_micro, dm_ds, dm_dl;
-			sAsphaltMicro( s_pos, total_len, l, half, bz, dbz_ds, &h_micro, &dm_ds, &dm_dl );
+			sMicro( r, s_pos, total_len, l, half, bz, dbz_ds, &h_micro, &dm_ds, &dm_dl );
 			h = -ROAD_CROWN_M * ratio * ratio + h_micro;
 			dh_dl = -2.0f * ROAD_CROWN_M * l / ( half * half ) + dm_dl;
 			dh_ds = dm_ds * ds_per_world;
@@ -873,7 +887,7 @@ void road_query( const Road* r, b3Vec3 p, uint32_t hint, RoadQuery* out )
 				float f_asp = 1.0f - sRamp( 0.0f, 1.2f, over );
 				float df_asp_dl = -sRampDeriv( 0.0f, 1.2f, over ) * sign_l;
 				float h_micro, dm_ds, dm_dl;
-				sAsphaltMicro( s_pos, total_len, l, half, bz, dbz_ds, &h_micro, &dm_ds, &dm_dl );
+				sMicro( r, s_pos, total_len, l, half, bz, dbz_ds, &h_micro, &dm_ds, &dm_dl );
 				h_sh += f_asp * h_micro;
 				dh_sh_dl += df_asp_dl * h_micro + f_asp * dm_dl;
 				dh_sh_ds += f_asp * dm_ds * ds_per_world;
@@ -921,6 +935,14 @@ void road_query( const Road* r, b3Vec3 p, uint32_t hint, RoadQuery* out )
 				// Asymmetric sawtooth: gentle rise, 2.54x steeper drop-off, range [~0.01, ~0.99]
 				float saw = 0.50f + 0.46f * cs1.sine - 0.10f * s2;
 				float dsaw_dphi = 0.46f * cs1.cosine - 0.20f * c2;
+				float dsaw_dl = 0.0f, dsaw_ds = dsaw_dphi * ks_kb * ds_per_world;
+				if ( r->relief != NULL )
+				{
+					float dw_dl, dw_ds, smooth = relief_smooth( r->relief, i1, i2, u, l >= 0.0f, over, seg_len, ds_per_world, sign_l, &dw_dl, &dw_ds );
+					dsaw_dl = dw_dl * ( 0.5f - saw );
+					dsaw_ds = ( 1.0f - smooth ) * dsaw_ds + dw_ds * ( 0.5f - saw );
+					saw += smooth * ( 0.5f - saw );
+				}
 
 				float f_in = sRamp( 0.0f, 0.16f, over );
 				float df_in = sRampDeriv( 0.0f, 0.16f, over ) * sign_l;
@@ -933,6 +955,11 @@ void road_query( const Road* r, b3Vec3 p, uint32_t hint, RoadQuery* out )
 				float deck_h = -ROAD_CROWN_M + f_in * lift;
 				float ddeck_dl = df_in * lift + f_in * ( 0.008f * df_lip );
 				float ddeck_ds = f_in * 0.020f * dsaw_dphi * ks_kb * ds_per_world;
+				if ( r->relief != NULL )
+				{
+					ddeck_dl += f_in * 0.020f * dsaw_dl;
+					ddeck_ds = f_in * 0.020f * dsaw_ds;
+				}
 
 				float h_kb = h_sh + f_out * ( deck_h - h_sh );
 				float dkb_dl = dh_sh_dl + df_out * ( deck_h - h_sh ) + f_out * ( ddeck_dl - dh_sh_dl );
@@ -941,6 +968,11 @@ void road_query( const Road* r, b3Vec3 p, uint32_t hint, RoadQuery* out )
 				h = h_sh + k_blend * ( h_kb - h_sh );
 				dh_dl = dh_sh_dl + k_blend * ( dkb_dl - dh_sh_dl );
 				dh_ds = dh_sh_ds + k_blend * ( dkb_ds - dh_sh_ds ) + dk_blend_ds * ds_per_world * ( h_kb - h_sh );
+			}
+			if ( r->relief != NULL && over <= ROAD_KERB_WIDTH )
+			{
+				// A living road: what tells the kinds of kerb apart.
+				relief_kerb( r->relief, i1, i2, u, l >= 0.0f, over, s_pos, seg_len, ds_per_world, sign_l, &h, &dh_dl, &dh_ds );
 			}
 		}
 
@@ -967,4 +999,22 @@ void road_query( const Road* r, b3Vec3 p, uint32_t hint, RoadQuery* out )
 	out->line = ( 1.0f - u ) * r->line[i1] + u * r->line[i2];
 	out->lateral = l;
 	out->seg = i;
+	if ( r->relief != NULL )
+	{
+		out->over = al - half;
+		out->ground = ( b3Vec3 ){ 0.0f, 1.0f, 0.0f };
+		if ( out->kind == ROAD_KIND_ASPHALT )
+		{
+			// Along the road the point beside the centreline moves with the
+			// centreline and with the turn of the road's own cross-section: a
+			// bank that grows lifts the outer lane while the centre stays level.
+			b3Vec3 dc = sCrCombine( p0, p1, p2, p3, w.d0, w.d1, w.d2, w.d3 );
+			b3Vec3 dt = sCrCombine( s[i0].tangent, s[i1].tangent, s[i2].tangent, s[i3].tangent, w.d0, w.d1, w.d2, w.d3 );
+			b3Vec3 du = sCrCombine( s[i0].up, s[i1].up, s[i2].up, s[i3].up, w.d0, w.d1, w.d2, w.d3 );
+			b3Vec3 turn = b3Add( b3Cross( du, tangent ), b3Cross( up, dt ) );
+			float slope = al <= half ? -2.0f * ROAD_CROWN_M * l / ( half * half )
+									 : -sign_l * ( ROAD_SHOULDER_DROP - ROAD_CROWN_M ) / ROAD_SHOULDER_W;
+			out->ground = b3Normalize( b3Cross( b3MulAdd( dc, l, turn ), b3MulAdd( side, slope, up ) ) );
+		}
+	}
 }

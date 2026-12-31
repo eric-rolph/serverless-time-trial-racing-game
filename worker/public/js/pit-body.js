@@ -57,23 +57,28 @@ function palmFrame(p) {
 }
 
 export class Body {
-  constructor(seed = 0) {
+  constructor(seed = 0, thick = false) {
+    this.thick = thick;
     this.f = new Float64Array(31 * 12);
     this.seed = seed; this.clock = seed * 7.3;
     this.hip = new Float64Array(3); this.hipV = new Float64Array(3); this.hipTo = new Float64Array([0, 0.885, 0]); this.hipWas = new Float64Array(3); this.hipGo = new Float64Array(3); this.give = new Float64Array(5); this.at = new Float64Array(3);
     this.yaw = 0; this.yawV = 0; this.yawTo = 0; this.lean = 0; this.leanV = 0; this.leanTo = 0; this.side = 0; this.sideTo = 0; this.twist = 0; this.twistTo = 0;
     this.quick = 4.2;                            // and how fast it can move at all, m/s
     this.haste = 9;                              // how quickly the body follows, 1/s
-    this.feet = [0, 1].map(() => ({ x: 0, z: 0, yaw: 0, heel: 0, y: 0, tx: 0, tz: 0, tyaw: 0, theel: 0, fx: 0, fz: 0, vx: 0, vz: 0, fyaw: 0, t: 1, walking: false, dur: 0.3, high: 0.08 }));
+    this.feet = [0, 1].map(() => ({ x: 0, z: 0, yaw: 0, heel: 0, y: 0, tx: 0, tz: 0, tyaw: 0, theel: 0, fx: 0, fz: 0, vx: 0, vz: 0, fyaw: 0, t: 1, walking: false, width: 0, dur: 0.3, high: 0.08 }));
     this.hands = [0, 1].map(() => ({ key: "", t: 1, dur: 0.2, now: new Float64Array(9), from: new Float64Array(9), to: new Float64Array(9), roll: 0, curl: new Float64Array(3), curlFrom: new Float64Array(3), curlTo: GRIP.LOOSE, miss: 0, free: true }));
     this.look = new Float64Array([0, 1.4, 4]); this.hy = 0; this.hp = 0;
-    this.floor = 0; this.stride = 0.75; this.slid = 0; this.fresh = true; this.swing = 0;
+    this.brace = this.braceX = this.braceZ = this.braceYaw = 0;
+    this.openSide = 0; this.freeSide = 0; this.freeRate = 0; this.padLoad = 0; this.frontPlant = false;
+    this.seatBack = 0; this.seatDepth = 0; this.seatBend = 0;
+    this.kneeOut = 0; this.stepWidth = 0; this.seatHeight = 0; this.lastSeat = 0; this.floor = 0; this.stride = 0.75; this.slid = 0; this.fresh = true; this.swing = 0;
   }
 
   /** Where the body belongs: a point on the ground, the way it faces, and a stance in its own frame (+z ahead, +x left). */
   place(x, z, yaw, stance) {
     const c = Math.cos(yaw), s = Math.sin(yaw);
     this.hipTo[0] = x + c * (stance.sx || 0) + s * stance.back; this.hipTo[1] = stance.hip; this.hipTo[2] = z - s * (stance.sx || 0) + c * stance.back;
+    this.stepWidth = 0; this.seatHeight = 0; this.openSide = 0; this.brace = 0;
     this.yawTo = yaw + (stance.turn || 0); this.leanTo = stance.lean; this.sideTo = stance.tilt || 0; this.twistTo = stance.twist || 0;
     for (let k = 0; k < 2; k++) {
       const p = k ? stance.right : stance.left, f = this.feet[k];
@@ -108,7 +113,7 @@ export class Body {
       t[3 + c] = f[o + c] * nx + f[o + 3 + c] * ny + f[o + 6 + c] * nz; t[6 + c] = f[o + c] * dx + f[o + 3 + c] * dy + f[o + 6 + c] * dz;
     }
     if (begins) h.dur = Math.max(0.32, 2.3 * Math.hypot(t[0] - h.now[0], t[1] - h.now[1], t[2] - h.now[2]) / this.quick);
-    h.curlTo = on === "knee" ? GRIP.WHEEL : GRIP.LOOSE; h.free = true;
+    h.curlTo = on === "knee" ? (this.seatHeight ? GRIP.FLAT : GRIP.WHEEL) : GRIP.LOOSE; h.free = true;
   }
 
   /** At once where it belongs, without a step. */
@@ -119,51 +124,157 @@ export class Body {
     for (const h of this.hands) h.t = 1;
   }
 
+  _plant(x, z, yaw) {
+    const f = this.feet[0], tx = f.x - x, tz = f.z - z;
+    const c = Math.cos(yaw), s = Math.sin(yaw);
+    const ahead = tx * s + tz * c, side = tx * c - tz * s;
+    return ahead >= .20 && ahead <= .49 && side >= .13 && side <= .47 && Math.abs(near(f.yaw - yaw - .12)) < .35;
+  }
+
+  braced() {
+    const [a,b] = this.feet;
+    return this.brace && a.t >= .91 && b.t >= .91 && this._plant(this.braceX, this.braceZ, this.braceYaw);
+  }
+
   _feet(dt) {
     const [a, b] = this.feet, G = this.hipGo, speed = Math.hypot(G[0], G[2]), run = smooth((speed - 1.3) / 1.2);
     // Each shoe travels a full stride between plants and lands ahead of the hips.
     // When braced against a tool, shorten steps so the hands can stay on the grips.
     const braced = (!this.hands[0].free && this.hands[0].key !== "run") || (!this.hands[1].free && this.hands[1].key !== "run");
-    const lead = braced ? 0.13 * run : (0.25 - 0.13 * run) * smooth(speed / 0.8);
+    const reaching = this.hands[1].key === "gun" && this.hands[1].t < 1;
+    const lead = this.seatHeight ? 0 : braced ? 0.13 * run : (0.25 - 0.13 * run) * smooth(speed / 0.8);
     const far0 = this.stride + 0.75 * (braced ? run : smooth(speed / 1.9)); this.slid = 0;
     for (const f of this.feet) {
       f.tx += G[0] * lead; f.tz += G[2] * lead;
-      if (f.t >= 1) { f.y = this.floor; f.heel += clamp((f.theel - f.heel) * (1 - Math.exp(-14 * dt)), -9 * dt, 9 * dt); continue; }
+      if (this.brace) {
+        const c = Math.cos(this.braceYaw), s = Math.sin(this.braceYaw);
+        const ahead = f === a ? .34 : -.13, side = f === a ? .22 : -.14;
+        f.tx += (this.braceX + s * ahead + c * side - f.tx) * this.brace;
+        f.tz += (this.braceZ + c * ahead - s * side - f.tz) * this.brace;
+        f.tyaw += near(this.braceYaw + (f === a ? .12 : -.05) - f.tyaw) * this.brace;
+      }
+      const heelTo = reaching && f.walking ? f.theel * smooth((this.hands[1].t - .20) / .15) : f.theel;
+      if (f.t >= 1) {
+        // Let the supporting boot finish its last walking plant. Tipping
+        // it up here can put its heel through the other knee on arrival.
+        const close = reaching && f.walking && f.theel > 1 && Math.hypot(f.tx - f.x, f.tz - f.z) > 0.12;
+        let tilt = heelTo;
+        if (close) {
+          // A long stride can still put the heel directly below
+          // the other knee. Make room across the stance first.
+          const dx = a.x - b.x, dz = a.z - b.z, c = Math.cos(this.yaw), s = Math.sin(this.yaw);
+          const gap = Math.hypot(dx * c - dz * s, (dx * s + dz * c) * .25);
+          tilt *= smooth((gap - .24) / .12);
+        }
+        f.y = this.floor;
+        f.heel += clamp((tilt - f.heel) * (1 - Math.exp(-14 * dt)), -9 * dt, 9 * dt);
+        continue;
+      }
       // Filter free swing velocity. A late route correction gets the next
       // step, instead of snapping this shoe sideways on touchdown.
       // If a glove takes the gun during a stride, finish the walking
       // step before moving the foot into the kneeling stance.
       const start = f.t, tool = braced && !(f.walking && this.hands[1].key === "gun");
-      f.t = Math.min(1, f.t + dt / f.dur);
+      // Shorten the last step as the hips stop, even when it began in a run.
+      const finish = f.dur - this.brace * Math.max(0, f.dur - .24);
+      f.t = Math.min(1, f.t + dt / finish);
       let tx = f.tx, tz = f.tz; const d = Math.hypot(tx - f.fx, tz - f.fz);
       if (d > far0) { tx = f.fx + (tx - f.fx) * far0 / d; tz = f.fz + (tz - f.fz) * far0 / d; }
-      const s = smooth(f.t), x = f.fx + (tx - f.fx) * s, z = f.fz + (tz - f.fz) * s, far = 1 - Math.exp(-40 * dt * (1 + 4 * f.t));
+      const s = smooth(f.t), far = 1 - Math.exp(-40 * dt * (1 + 4 * f.t));
+      let x = f.fx + (tx - f.fx) * s, z = f.fz + (tz - f.fz) * s;
+      // In a tight turn a step aimed straight at the mark can put the left
+      // shoe on the right of the supporting foot. Allow for the turn over
+      // the next 40 ms, including the overhang of a heel when the toes part.
+      // Keep the original width for any walking step already in flight.
+      // A shorter stance is enough for the last shuffle under the gun.
+      const width = f.width || this.stepWidth || (reaching ? 0.11 : 0);
+      if (width) {
+        const other = f === a ? b : a, g = f === a ? 1 : -1;
+        const yaw = this.yaw + this.yawV * 0.04, u = g * Math.cos(yaw), v = -g * Math.sin(yaw);
+        const side = (x - other.x) * u + (z - other.z) * v;
+        const toe = f.yaw + clamp(near(f.tyaw - f.yaw), -0.40, 0.40);
+        const heel = 0.145 * g * (Math.sin(toe - yaw) - Math.sin(other.yaw - yaw));
+        const turnRoom = Math.min(0.05, Math.abs(this.yawV) * 0.01);
+        // At a fast crossover the swing filter needs some stopping
+        // distance before the inside edge of the shoe reaches the pad.
+        // Reserve v²/2a for a sideways stop with part of the available
+        // acceleration still following the forward arc.
+        const inward = tool ? 0 : Math.min(0, f.vx * u + f.vz * v);
+        const braking = Math.min(0.14, inward * inward / 160) * smooth((-inward - 3.2) / 0.8);
+        // Cap the sideways reach on a walk. A larger stance can
+        // collapse the hips when two consecutive steps turn away.
+        const span = clamp(side, width + turnRoom + Math.max(0, heel) + braking, tool ? Infinity : .51 + .17 * this.brace);
+        const push = (span - side) * smooth(f.t / 0.2);
+        x += u * push; z += v * push;
+        // A long stride across a bend can leave the feet farther apart
+        // than the knees can span upright. Shorten the step before landing.
+        if (!tool && this.stepWidth) {
+          const forward = (x - other.x) * v - (z - other.z) * u;
+          const trim = forward - clamp(forward, -0.88, 0.88);
+          x -= v * trim; z += u * trim;
+        }
+      }
       let gx = (x - f.x) * (f.t >= 1 ? 1 : far), gz = (z - f.z) * (f.t >= 1 ? 1 : far); const g = Math.hypot(gx, gz), most = FOOT * dt * (tool ? 1 : smooth(Math.min(f.t, 1 - start) / 0.19)); if (g > most) { gx *= most / g; gz *= most / g; } // what is missing then is another step
       if (!tool && dt > 0) {
         const dvx = gx / dt - f.vx, dvz = gz / dt - f.vz, delta = Math.hypot(dvx, dvz), amount = delta > 0 ? Math.min(1, 95 * dt / delta) : 1;
         f.vx += amount * dvx; f.vz += amount * dvz;
-        const land = smooth((1 - start) / 0.19);
+        // Take the remaining speed out of a walking step as the
+        // operator reaches for the tool and loads the front shoe.
+        const land = smooth((1 - start) / (reaching ? .27 : .19));
         gx = f.vx * dt * land; gz = f.vz * dt * land;
       }
       f.x += gx; f.z += gz;
-      const turn = near(f.fyaw + near(f.tyaw - f.fyaw) * s - f.yaw) * (f.t >= 1 ? 1 : far);
+      // A recall can turn the route by 180 degrees. Choose the same
+      // arc as the hips even if the foot alone would turn the other way.
+      const arc = width ? near(this.yaw - f.fyaw) + clamp(near(f.tyaw - this.yaw), -0.9, 0.9) : near(f.tyaw - f.fyaw);
+      const turn = near(f.fyaw + arc * s - f.yaw) * (f.t >= 1 ? 1 : far);
       f.yaw += clamp(turn, -10 * dt, 10 * dt);
       f.y = this.floor + f.high * Math.sin(Math.PI * f.t) * (1 - 0.35 * f.t);
-      const toe = f.theel + 0.55 * Math.sin(Math.PI * Math.min(1, f.t * 1.25)) * (f.theel < 1 ? 1 : 0);
+      const toe = heelTo + 0.55 * Math.sin(Math.PI * Math.min(1, f.t * 1.25)) * (f.theel < 1 ? 1 : 0);
       f.heel += clamp((toe - f.heel) * (1 - Math.exp(-22 * dt)), -9 * dt, 9 * dt);
     }
-    const need = (f) => Math.hypot(f.tx - f.x, f.tz - f.z) + 0.10 * Math.abs(near(f.tyaw - f.yaw));
+    this.frontPlant = false;
+    const need = (f) => {
+      const x = f.tx - f.x, z = f.tz - f.z, yaw = Math.abs(near(f.tyaw - f.yaw)), angle = (this.brace ? .145 : .10) * yaw;
+      // A walking step can already put the lead boot in a sound brace.
+      // If it faces the job and lies forward and outside the hip, let it
+      // take the weight while the other knee comes down. Re-step on a
+      // turn, an overreach or a change of job.
+      if (f === a && f.walking) {
+        if (this.brace && this._plant(this.braceX, this.braceZ, this.braceYaw)) return 0;
+        if (this.hands[1].key === "gun" && this._plant(this.hipTo[0], this.hipTo[2], this.yawTo)) { this.frontPlant = true; return 0; }
+      }
+      if (!this.seatHeight) return Math.hypot(x, z) + angle;
+      // Near the stool, score only the part of the step the hips can
+      // make. Otherwise a blocked foot lifts repeatedly in place.
+      const c = Math.cos(this.yaw), s = Math.sin(this.yaw);
+      const width = (a.x - b.x) * c - (a.z - b.z) * s;
+      const side = (f === a ? 1 : -1) * (x * c - z * s);
+      return Math.hypot(s * x + c * z, clamp(width + side, this.stepWidth, 0.51) - width) + angle;
+    };
     const air = (a.t < 1) + (b.t < 1), na = a.t < 1 ? 0 : need(a), nb = b.t < 1 ? 0 : need(b);
     const other = a.t < 1 ? a : b;
     // Let the hips pass the supporting shoe before stepping again. A turn or walking
     // step needs support until the other shoe lands. Only a run has flight.
-    const travel = braced ? 0.045 : clamp(speed * (0.55 - 0.37 * run), 0.045, 0.60 - 0.12 * run);
+    const travel = braced || this.seatHeight || this.brace > .8 ? 0.045 : clamp(speed * (0.55 - 0.37 * run), 0.045, 0.60 - 0.12 * run);
     // When both shoes trail their targets during acceleration, start before
     // the second leg is forced to reach past its limit.
     if ((air === 0 || (air === 1 && run > 0.5 && other.t > 0.62 - 0.14 * run)) && (Math.max(na, nb) > travel || Math.min(na, nb) > 0.30)) {
-      const f = na >= nb ? a : b, d = Math.min(far0, na >= nb ? na : nb);
-      f.walking = !braced; f.vx = f.vz = 0; f.t = 0; f.fx = f.x; f.fz = f.z; f.fyaw = f.yaw; f.dur = clamp(0.17 + 0.22 * d, 0.18, 0.36) * (this.haste > 11 ? 0.85 : 1.1); f.high = 0.035 + 0.10 * d;
-      if (run <= 0.5) f.dur = Math.min(f.dur, braced ? 0.15 : 0.30);
+      // Release the planted shoe that limits rotation. Two steps with
+      // the other foot would leave the hips twisted into the crouch.
+      const stuck = f => {
+        if (!f.width || f.t < 1 || !(reaching || this.stepWidth)) return false;
+        const turn = near(this.yaw - f.yaw);
+        return Math.abs(turn) > 0.83 && turn * near(this.yawTo - this.yaw) > 0.2;
+      };
+      const f = stuck(a) ? a : stuck(b) ? b : na >= nb ? a : b;
+      if (f === b && !stuck(b) && ((reaching && this.hands[1].t < .20) || (this.brace > .8 && !na && nb < .15))) return;
+      const d = Math.min(far0, f === a ? na : nb);
+      f.width = this.stepWidth; f.walking = !braced; f.vx = f.vz = 0; f.t = 0; f.fx = f.x; f.fz = f.z; f.fyaw = f.yaw; f.dur = clamp(0.17 + 0.22 * d, 0.18, 0.36) * (this.haste > 11 ? 0.85 : 1.1); f.high = 0.035 + 0.10 * d;
+      // Leave room between the heel and the thigh on the short tuck
+      // under a crouch while the right hand first reaches for the gun.
+      if (f.theel > 1 && reaching) f.high = Math.min(f.high, 0.05);
+      if (run <= 0.5) f.dur = Math.min(f.dur, braced ? 0.15 : this.brace ? .20 : .30);
     }
   }
 
@@ -173,15 +284,36 @@ export class Body {
     const f = this.f, w = this.haste, step = Math.min(dt, 0.05); this.clock += dt;
     if (this.fresh) this.settle();
     this._feet(step);
+    // Transfer weight over the planted boot as the opposite pad takes
+    // the floor. Sit back again as the gun comes up off the concrete.
+    const grip = this.hands[1];
+    if (this.frontPlant && grip.t < 1) {
+      const shift = .11 * smooth((grip.t - .1) / .4) * smooth((1 - grip.t) / .25);
+      this.hipTo[0] += Math.sin(this.yawTo) * shift;
+      this.hipTo[2] += Math.cos(this.yawTo) * shift;
+    }
     // Free walking has to follow changes of direction from the garage avoidance paths.
     const response = this.hands[0].free && this.hands[1].free ? 60 : 30;
     const spring = (x, v, to, k, go = 0) => k * k * (to - x) + 2 * k * (go - v);
     for (let k = 0; k < 3; k++) { // he keeps up with what he holds and does not trail behind it
       const go = step > 0 ? clamp((this.hipTo[k] - this.hipWas[k]) / step, -3.5, 3.5) : 0; this.hipGo[k] += (go - this.hipGo[k]) * (1 - Math.exp(-response * step)); this.hipWas[k] = this.hipTo[k];
     }
+    const stepping = this.stepWidth || (this.feet[0].width && this.feet[0].t < 1) ||
+      (this.feet[1].width && this.feet[1].t < 1);
     for (let n = 0, m = 2, h = step / m; n < m && !this.fresh; n++) {
-      for (let k = 0; k < 3; k++) { this.hipV[k] += spring(this.hip[k], this.hipV[k], this.hipTo[k], w, this.hipGo[k]) * h; this.hip[k] += this.hipV[k] * h; }
-      this.yawV += spring(0, this.yawV, near(this.yawTo - this.yaw), w) * h; this.yaw += this.yawV * h;
+      for (let k = 0; k < 3; k++) { this.hipV[k] += spring(this.hip[k], this.hipV[k], this.hipTo[k], w, this.hipGo[k] * (this.seatHeight ? 0.64 : 1)) * h; this.hip[k] += this.hipV[k] * h; }
+      this.yawV += spring(0, this.yawV, near(this.yawTo - this.yaw), w) * h;
+      if (stepping) {
+        // Do not turn the hips through the supporting ankle on a recall.
+        // A shoe in flight may lead the turn, a plant waits for the next step.
+        for (const foot of this.feet) {
+          const gap = Math.sign(this.yawV) * near(this.yaw - foot.yaw);
+          const remaining = (foot.t === 1 ? 0.98 : 1.24) - gap;
+          const speed = 9 * smooth(remaining / 0.48);
+          this.yawV = clamp(this.yawV, -speed, speed);
+        }
+      }
+      this.yaw += this.yawV * h;
       this.leanV += spring(this.lean, this.leanV, this.leanTo, w) * h; this.lean += this.leanV * h;
     }
     const soft = 1 - Math.exp(-w * 0.8 * step); this.side += (this.sideTo - this.side) * soft; this.twist += (this.twistTo - this.twist) * soft;
@@ -219,7 +351,7 @@ export class Body {
       let ex = 0, ey = 0, ez = 0, tw = 0, worst = 0;
       for (let k = 0; k < 2; k++) {
         // rest() uses the last bone frames. On the first tick those are still at world zero.
-        if (this.fresh && this.hands[k].free) continue;
+        if ((this.fresh || this.seatHeight) && this.hands[k].free) continue;
         const o = (BONE.ARM + k * BONE.SIDE) * 12, vx = _w[k][0] - f[o + 9], vy = _w[k][1] - f[o + 10], vz = _w[k][2] - f[o + 11], d = Math.hypot(vx, vy, vz), over = d - ARM;
         if (over > 0) { const p = over / d; ex += vx * p; ey += vy * p; ez += vz * p; tw += (k ? 1 : -1) * (vx * sy + vz * cy) * p; worst = Math.max(worst, over); }
       }
@@ -238,7 +370,10 @@ export class Body {
     // The spring, lean and speed limit can still leave the final ankle out of
     // reach. Use the tilted pelvis axes and lower by the greater shortfall.
     if (striding || (this.hands[1].key === "gun" && this.hands[1].t < 1)) {
-      let lower = 0;
+      // Keep the knees soft while braking. Start yielding before a
+      // swinging leg hits full extension so the opposite pad cannot snap up.
+      const margin = .06 * this.brace;
+      let lower = -margin;
       for (let k = 0; k < 2; k++) {
         const g = k ? -1 : 1, t = this.feet[k]; sole(t.heel, _s);
         const dx = f[9] + f[0] * g * HIP_X - f[3] * HIP_H - t.x + Math.sin(t.yaw) * _s[1];
@@ -247,15 +382,66 @@ export class Body {
         const over = y - Math.sqrt(Math.max(0.01, LEG * LEG - dx * dx - dz * dz));
         lower = Math.max(lower, over);
       }
+      if (margin && lower < margin) lower = (lower + margin) ** 2 / (4 * margin);
       if (lower > 0) {
         give[1] -= lower;
         this._trunk(this.hip[0] + give[0], this.hip[1] + give[1], this.hip[2] + give[2], this.lean + give[3], this.twist + give[4], side, breath, sway);
       }
     }
+    // An immediate call can still pull the hips down for several ticks
+    // after the first step begins. Carry support until the hips rise.
+    if (this.fresh || this.seatHeight) this.lastSeat = this.seatHeight;
+    const cushion = this.lastSeat;
+    if (cushion && this.hip[1] + give[1] < cushion) {
+      give[1] = cushion - this.hip[1];
+      this._trunk(this.hip[0] + give[0], cushion, this.hip[2] + give[2], this.lean + give[3], this.twist + give[4], side, breath, sway);
+    }
     for (let k = 0; k < 3; k++) this.at[k] = this.hip[k] + give[k];
     this._legs(step);
     // Only now do resting hands have a real torso or knee to follow on the first frame.
-    if (this.fresh) this._hands(step, true);
+    if (this.fresh) {
+      this._hands(step, true);
+      // The first seated pose needs the same reach as the next tick.
+      if (this.lastSeat) this._shoulders(false);
+    }
+    // A runner can turn through a free glove as it blends from its last
+    // position in the lane. Steer the wrist in the solved chest frame.
+    // Leave the original target and reach timing alone. Fade before grip.
+    const trigger = this.hands[1];
+    const reach = walking && this.stepWidth ? smooth((this.hip[1] - 0.70) / 0.12) : trigger.key === "gun" ? smooth((0.87 - trigger.t) / 0.46) : 0;
+    // When the free hand braces against the knee, the chest can still
+    // fold onto it after the trigger hand has reached the gun.
+    const brace = this.hands[0].key === "rest knee" && (trigger.key === "gun" || trigger.key === "rest side")
+      ? smooth((this.lean - 0.42) / 0.42) : 0;
+    if (reach || brace) for (let k = 0; k < 2; k++) {
+      const g = k ? -1 : 1, n = this.hands[k].now, w = _w[k];
+      const x = n[0] - f[33], y = n[1] - f[34], z = n[2] - f[35];
+      const across = g * (x * f[24] + y * f[25] + z * f[26]);
+      const high = x * f[27] + y * f[28] + z * f[29];
+      const along = x * f[30] + y * f[31] + z * f[32];
+      // Open the arms on rising. A low hand can trail behind the hip,
+      // a high one stays in front so the elbow does not flip through it.
+      const shift = g * Math.max(0, 0.30 - across);
+      const ahead = Math.max(0, Math.min(0.035, high - 0.15) - along);
+      const clear = k ? reach : Math.max(reach, brace);
+      for (let c = 0; c < 3; c++) w[c] += clear * (shift * f[24 + c] + ahead * f[30 + c]);
+    }
+    if (this.openSide || trigger.key === "gun" || this.freeSide > 0.000001 || this.padLoad > 0) this._freeGlove(step, cy, sy);
+    // A rising thigh can overtake a palm left at the seated mark.
+    // Follow the upper face of the thigh, then open over the knee.
+    if (this.lastSeat && this.seatDepth) for (let k = 0; k < 2; k++) {
+      const h = this.hands[k], w = _w[k];
+      if (h.key !== "rest knee" && h.key !== "rest side") continue;
+      const t = (BONE.LEG + k * BONE.SIDE + 1) * 12, n = h.now;
+      let gap = 0;
+      for (let j = 0; j < 3; j++) gap += (w[j] + PALM * n[6 + j] + SKIN * n[3 + j] - f[t + 9 + j]) * f[t + 6 + j];
+      const travel = h.key === "rest knee" ? 1 - h.t : h.t;
+      const fade = smooth((this.lastSeat + 0.12 - Math.max(this.at[1], this.hip[1])) / 0.064);
+      // Radius at the open palm for each suit, then a short lifting arc.
+      const target = (this.thick ? 0.122 : 0.1015) + 0.052 * Math.sin(Math.PI * travel) + 0.04 * smooth(travel);
+      const lift = fade * Math.max(0, target - gap);
+      for (let j = 0; j < 3; j++) w[j] += lift * f[t + 6 + j];
+    }
     this._arms(step); this._head(step);
     this.fresh = false;
     return f;
@@ -267,9 +453,14 @@ export class Body {
     ry(f, 0, twist * 0.35); rx(f, 0, lean * 0.42); rz(f, 0, side * 0.3 + sway * 0.5);
     copy(f, 24, 0); move(f, 24, 0, WAIST, 0); ry(f, 24, twist * 0.65 - 0.055 * this.swing); rx(f, 24, lean * 0.58 + breath); rz(f, 24, side * 0.7 - sway);
     between(f, 12, 0, 24);
+    this._shoulders(this.fresh);
+  }
+
+  _shoulders(fresh) {
+    const f = this.f;
     for (let k = 0; k < 2; k++) { // the shoulders go along with what the hands reach for
       const o = (BONE.ARM + k * BONE.SIDE) * 12, g = k ? -1 : 1; copy(f, o, 24); move(f, o, g * SH_X, SH_Y, 0);
-      let vx = _w[k][0] - f[o + 9], vy = _w[k][1] - f[o + 10], vz = _w[k][2] - f[o + 11]; const d = Math.hypot(vx, vy, vz) || 1, far = this.fresh && this.hands[k].free ? 0 : 0.045 * smooth((d - 0.36) / 0.16) / d;
+      let vx = _w[k][0] - f[o + 9], vy = _w[k][1] - f[o + 10], vz = _w[k][2] - f[o + 11]; const d = Math.hypot(vx, vy, vz) || 1, far = fresh && this.hands[k].free ? 0 : 0.045 * smooth((d - 0.36) / 0.16) / d;
       f[o + 9] += vx * far; f[o + 10] += vy * far; f[o + 11] += vz * far;
     }
   }
@@ -313,6 +504,44 @@ export class Body {
     }
   }
 
+  // Steer only the unoccupied hand after the legs and trunk have settled.
+  // Keep the grip solver intact and let the offset out before a new grasp.
+  _freeGlove(step, cy, sy) {
+    const f = this.f, idle = this.hands[0], wrist = _w[0], trigger = this.hands[1];
+    const carrying = trigger.key === "gun";
+    const sideArm = carrying && idle.key === "rest side" ? 1 : this.openSide;
+    const onKnee = carrying && idle.key === "rest knee" && this.frontPlant;
+    const fade = idle.free ? 1 : smooth(1 - 1.5 * idle.t);
+    if (sideArm || this.freeSide > 0.000001) {
+      const knee = (BONE.LEG + 3) * 12 + 9;
+      const across = (f[knee] - wrist[0]) * cy - (f[knee + 2] - wrist[2]) * sy;
+      // Take the fingertips around the outside of the pad. Draw the arm
+      // back to the body once the operator has the gun and sits upright.
+      const settle = smooth((0.85 - this.lean) / 0.50) * smooth((trigger.t - 0.65) / 0.35);
+      const target = sideArm * clamp(across + .245 - .060 * settle, 0, .32);
+      if (this.fresh) { this.freeSide = target; this.freeRate = 0; }
+      else {
+        // Critically damp the opening as the leading knee comes forward.
+        const rate = 22, decay = Math.exp(-rate * step), d = this.freeSide - target;
+        const v = (this.freeRate + rate * d) * step;
+        this.freeSide = target + (d + v) * decay;
+        this.freeRate = (this.freeRate - rate * v) * decay;
+      }
+      const open = this.freeSide * fade, back = 0.08 * open * smooth((this.lean - 0.20) / 0.55);
+      wrist[0] += open * cy - back * sy; wrist[2] -= open * sy + back * cy;
+    }
+    if (onKnee || this.padLoad > 0) {
+      // The thicker knee pad needs more room.
+      // Lift over the changing angle of the thigh before settling on it.
+      this.padLoad = this.fresh ? Number(onKnee) : clamp(this.padLoad + (onKnee ? 12 : -6) * step, 0, 1);
+      const weight = smooth(this.padLoad) * fade;
+      const folded = smooth((this.lean - 0.32) / 0.19);
+      const across = (this.thick ? 0.055 : 0.045) * folded * weight;
+      wrist[0] += cy * across; wrist[2] -= sy * across;
+      wrist[1] += weight * ((this.thick ? 0.070 : 0.024) + 0.05 * folded * (1 - smooth((this.lean - 0.60) / 0.32)));
+    }
+  }
+
   _arms(step) {
     const f = this.f;
     for (let k = 0; k < 2; k++) {
@@ -351,12 +580,32 @@ export class Body {
   }
 
   _legs(step) {
-    const f = this.f;
+    // Keep the fold on the first walking tick of an immediate call. Release
+    // it as the hips rise, and clear it before the next kneel.
+    const seated = this.lastSeat ? smooth((this.lastSeat + 0.12 - this.at[1]) / 0.12) : 0;
+    if (!seated) this.lastSeat = 0;
+    const f = this.f, trigger = this.hands[1];
+    // Let the pads pass each other when walking. At pickup a close
+    // stance needs a little more room until the rear foot tucks under.
+    // Ease the pole back on a recall, even if the hand changes target.
+    let spread = 0;
+    if (this.stepWidth) {
+      // During a sidestep the hips can pass outside both boots.
+      // Open the knees so the passing shin clears the loaded pad.
+      const [a, b] = this.feet, x = (a.x + b.x) * .5 - this.at[0], z = (a.z + b.z) * .5 - this.at[2];
+      const shift = Math.abs(x * Math.cos(this.yaw) - z * Math.sin(this.yaw));
+      spread = (.25 + .08 * smooth((shift - .09) / .12)) * smooth((this.hip[1] - .70) / .09);
+    } else if (trigger.key === "gun" && trigger.t < 0.5) {
+      const a = this.feet[0], b = this.feet[1];
+      const width = (a.x - b.x) * Math.cos(this.yaw) - (a.z - b.z) * Math.sin(this.yaw);
+      spread = 0.42 * smooth((0.38 - width) / 0.12) * smooth((0.5 - trigger.t) / 0.25);
+    }
+    this.kneeOut += clamp(spread - this.kneeOut, -3.5 * step, 3.5 * step);
     for (let k = 0; k < 2; k++) {
       const g = k ? -1 : 1, b = (BONE.LEG + k * BONE.SIDE) * 12, t = this.feet[k]; copy(f, b, 0); move(f, b, g * HIP_X, -HIP_H, 0);
       const jx = f[b + 9], jy = f[b + 10], jz = f[b + 11]; sole(t.heel, _s); const ax = t.x - Math.sin(t.yaw) * _s[1], ay = t.y + _s[0], az = t.z - Math.cos(t.yaw) * _s[1];
       let ux = ax - jx, uy = ay - jy, uz = az - jz; const far = Math.hypot(ux, uy, uz) || 1e-6, d = clamp(far, 0.12, THIGH + SHIN - 1e-4); ux /= far; uy /= far; uz /= far;
-      const yaw = this.yaw + near(t.yaw - this.yaw) * 0.6 + g * 0.10; let px = Math.sin(yaw), py = 0.12, pz = Math.cos(yaw);
+      const yaw = this.yaw + near(t.yaw - this.yaw) * 0.6 + g * (0.10 + this.kneeOut); let px = Math.sin(yaw), py = 0.12, pz = Math.cos(yaw);
       const s = px * ux + py * uy + pz * uz; px -= s * ux; py -= s * uy; pz -= s * uz; let l = 1 / (Math.hypot(px, py, pz) || 1); px *= l; py *= l; pz *= l;
       const a = clamp((THIGH * THIGH + d * d - SHIN * SHIN) / (2 * THIGH * d), -1, 1); let q = Math.sqrt(1 - a * a), cx = ux * a + px * q, cyy = uy * a + py * q, cz = uz * a + pz * q;
       // Rotate the pole on the intersection circle. The previous knee
@@ -366,7 +615,9 @@ export class Body {
         const sine = px * uz - pz * ux;
         let theta = Math.atan2(sine, -py), was = theta;
         const small = 0.01; // soften the last centimetre as the pad takes weight
-        if (!this.fresh && step > 0 && radius > 0.05) {
+        // While stepping round a corner, the last knee can lie behind
+        // the new hip-to-ankle axis. Follow the steered shoe in that case.
+        if (!(this.stepWidth && this.hipTo[1] > 0.79) && !this.fresh && step > 0 && radius > 0.05) {
           const knee = b + 3 * 12 + 9;
           const rx = f[knee] - jx, ry = f[knee + 1] - jy, rz = f[knee + 2] - jz;
           was = Math.atan2(rx * uz - rz * ux, (rx * ux + rz * uz) * uy - flat * flat * ry);
@@ -391,6 +642,14 @@ export class Body {
       f[u] = hx; f[u + 1] = hy; f[u + 2] = hz; f[u + 3] = -cx; f[u + 4] = -cyy; f[u + 5] = -cz; f[u + 6] = zx; f[u + 7] = zy; f[u + 8] = zz; f[u + 9] = jx; f[u + 10] = jy; f[u + 11] = jz;
       f[m] = hx; f[m + 1] = hy; f[m + 2] = hz; f[m + 3] = -bx; f[m + 4] = -by; f[m + 5] = -bz; f[m + 6] = hy * -bz - hz * -by; f[m + 7] = hz * -bx - hx * -bz; f[m + 8] = hx * -by - hy * -bx; f[m + 9] = kx; f[m + 10] = ky; f[m + 11] = kz;
       copy(f, w, u); rz(f, w, -g * LEG_OUT); f[w + 9] = jx; f[w + 10] = jy; f[w + 11] = jz; between(f, b, 0, w);
+      // Preserve the rounded contact patch that linear skinning loses when
+      // seated. Change only the fabric guide between pelvis and thigh.
+      if (seated) {
+        rx(f, b, -this.seatBend * seated);
+        f[b + 10] -= this.seatDepth * seated;
+        f[b + 9] -= Math.sin(this.yaw) * this.seatBack * seated;
+        f[b + 11] -= Math.cos(this.yaw) * this.seatBack * seated;
+      }
       between(f, b + 24, u, m);
       const c = Math.cos(t.yaw), e = Math.sin(t.yaw);
       f[w] = c; f[w + 1] = 0; f[w + 2] = -e; f[w + 3] = 0; f[w + 4] = 1; f[w + 5] = 0; f[w + 6] = e; f[w + 7] = 0; f[w + 8] = c; f[w + 9] = kx + bx * SHIN; f[w + 10] = ky + by * SHIN; f[w + 11] = kz + bz * SHIN;

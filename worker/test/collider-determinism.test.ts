@@ -597,7 +597,9 @@ describe("The world beside the road belongs to a leaderboard", () => {
     version: 6,
     circuits: {
       gp: "d826965a00ac16e1",
-      "gp as a town": "be2cc2ecb2e35162",
+      // Recorded again on 31 December 2026 without a new version: long towns got their street lamps back, and no
+      // circuit with a town had ever been stored, archived or driven by then. From the first one on, the rule holds.
+      "gp as a town": "72ec845be41f3e2f",
       "week-902651": "0df20af0c387bb90",
       "rot-916936": "f96e293f1596499a",
     } as Record<string, string>,

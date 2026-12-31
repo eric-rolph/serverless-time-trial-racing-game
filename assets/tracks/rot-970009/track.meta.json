@@ -1,0 +1,33 @@
+{
+  "track_hash": "90c05fbad3b0eb7e",
+  "seed": 970009,
+  "bytes": 2177924,
+  "sample_count": 1799,
+  "length_m": 4501.716614,
+  "version": 3,
+  "features": [
+    "car2",
+    "controls",
+    "relief",
+    "surface",
+    "tyre2"
+  ],
+  "name": "Distelbach Ring",
+  "character": "flowing",
+  "biome": "eifel",
+  "variant": 0,
+  "quality": 99.137,
+  "remarkable": [
+    "blind corner",
+    "changing radius",
+    "compression",
+    "fast esses",
+    "flat or not",
+    "hairpin",
+    "long corner"
+  ],
+  "signature": [
+    "banked",
+    "falling"
+  ]
+}

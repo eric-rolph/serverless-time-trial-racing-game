@@ -26,6 +26,7 @@ function rig() {
     gearNow: 3, rpmNow: 3900, started: true, visualOffTrack: false, gridRevNow: false, gridLaunchRpm: 0,
     draftLevelNow: 0, manualShiftNow: false, shiftCueRpm: 7000, scrapeInt: 0, _lastSubBumpstop: 0,
     drsActive: false, flagMode: 0, aiYellowNow: false, document: { hasFocus: () => true },
+    livingRoad: false, roadGrain: 0, // the grain of a living road (docs/FFB.md); none on the circuit of these tests
   };
   const frame = new Function(...Object.keys(context), `
     const _hapticsParams = {}, _dsParams = {};

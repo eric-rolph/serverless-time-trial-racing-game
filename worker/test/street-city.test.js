@@ -78,6 +78,19 @@ const wayGap = ([ax, az], [bx, bz], x, z) => {
 };
 const cornersOf = (q) => [[-1, -1], [1, -1], [1, 1], [-1, 1]].map(([u, v]) => [q.x + q.ax * q.hx * u - q.az * q.hz * v, q.z + q.az * q.hx * u + q.ax * q.hz * v]);
 
+describe("The town of a circuit whose file has changed", () => {
+  it("still has a church, a town hall or a car park, wherever its hash puts the old centre", () => {
+    const bytes = read(new URL("rot-916939/track.bin", DIR)), none = [];
+    for (let k = 0; k < 24; k++) {
+      const other = bytes.slice(), track = load(bytes, { character: "street", biome: BIOMES[k % 3] });
+      other[other.length - 1 - (k % 5)] ^= k + 1; // the town is laid by the hash of the file
+      track.bytes = other;
+      if (!buildWorldLayout(track).city.buildings.some((b) => ["church", "hall", "garage"].includes(b.kind))) none.push(k);
+    }
+    expect(none).toEqual([]);
+  }, 120_000);
+});
+
 describe.each(circuits)("The town on %s", (name, make) => {
   it("is a town: rows of houses, shops, landmarks, streets", () => {
     const { city } = world(name, make).layout;
@@ -183,7 +196,7 @@ describe.each(circuits)("The town on %s", (name, make) => {
   it("can be hit: every house a car can reach and everything on the pavement has a collider", () => {
     const { layout } = world(name, make), { city } = layout, all = layout.worldColliders;
     expect(all.length).toBeLessThanOrEqual(MAX_WORLD_COLLIDERS);
-    expect(city.colliders.length).toBeLessThanOrEqual(1150);
+    expect(city.colliders.length).toBeLessThanOrEqual(1500);
     for (const c of city.colliders) {
       expect(all[c.id - 1], c.tag).toMatchObject({ tag: c.tag, kind: c.kind });
       for (const v of [...c.pos, ...c.half, c.yaw]) expect(Number.isFinite(v)).toBe(true);

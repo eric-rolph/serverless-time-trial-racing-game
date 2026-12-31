@@ -388,6 +388,10 @@ void nearVertex(out vec3 oPos, out vec3 oNrm) {
       mat2 bend = mat2(c, s, -s, c);
       l.yz = bend * (l.yz + vec2(0.241, 0.0)) - vec2(0.241, 0.0);
       ln.yz = bend * ln.yz;
+    } else if (nFrom == 1 && k == 6 && nCurl < 0.0 && nBone.x == 6.0 && arm > 1.91) {
+      // The face coordinate is unused on hand vertices.
+      float offset = (65535.0 * nUv.w - 32768.0) * 0.000002;
+      l.x -= nCurl * offset * (1.0 + girth * 0.30);
     } else if (nFrom != 2 && (k == 4 || k == 6) && arm > 2.2) {
       // Bend the fingers towards the palm, leaving the wrist in the
       // forearm frame. The pose texture carries grip in its spare alpha.
@@ -817,6 +821,30 @@ function fitSleeves(s, lod, tri, from, pos, bone, wt, ex) {
 
 // The file: models/people.bin (packed with gzip): length of the head, head as JSON, numbers
 // ---------------------------------------------------------------------------
+// The mechanic mesh has curved fingers even at zero grip. Fit the
+// open right hand once in its own frame, before applying wrist rotation.
+// Keep the fingertip round and move the thumb out of the contact patch.
+function fitOpenPalm(from, count, bind, pos, bone, ex, uv, lod) {
+  const ramp = (a, b, x) => {
+    const u = Math.max(0, Math.min(1, (x - a) / (b - a)));
+    return u * u * (3 - 2 * u);
+  };
+  for (let v = from; v < from + count; v++) {
+    const j = v * 4, arm = ex[j + 1] / 80;
+    if (bone[j] !== 6 || arm <= 1.91) continue;
+    const local = n => bind[9 + n] + 2 * (bind[3 * n] * pos[j] + bind[3 * n + 1] * pos[j + 1] + bind[3 * n + 2] * pos[j + 2]) / 32767;
+    const x = local(0), length = -local(1), z = local(2);
+    const thumb = ramp(.011, .0225, z) * ramp(.235, .324, length) * (1 - ramp(.355, .397, length));
+    const tip = length + .0155 * (1 - ramp(-.05, -.025, z));
+    const extension = .027 * ramp(.264, .315, length) - .0275 * ramp(.3655, .3935, tip) - .038 * thumb;
+    const pad = .65 * Math.max(0, x + extension - .04025);
+    // The coarsest palm loses the fleshy ridge at the knuckles.
+    const ridge = lod === 2 ? .00215 * ramp(.27, .32, length) : 0;
+    const offset = (extension - pad + ridge) * ramp(1.91, 2.20, arm);
+    uv[j + 3] = 32768 + Math.round(offset * 500000);
+  }
+}
+
 export function readPeople(buffer) {
   const size = new DataView(buffer).getUint32(0, true), head = JSON.parse(new TextDecoder().decode(new Uint8Array(buffer, 4, size))), base = 4 + size;
   const at = (Type, [offset, count]) => new Type(buffer, base + offset, count);
@@ -848,6 +876,7 @@ export function readPeople(buffer) {
       const { rows, cols, g } = gridOf(lod), start = w, tri = at(Uint16Array, l.idx);
       pos.set(at(Int16Array, l.pos), from * 4); nrm.set(at(Int8Array, l.nrm), from * 4); uv.set(at(Uint16Array, l.uv), from * 4); bone.set(at(Uint8Array, l.bone), from * 4); wt.set(at(Uint8Array, l.wt), from * 4); ex.set(at(Uint8Array, l.ex), from * 4);
       if (lod < 2) fitSleeves(s, lod, tri, from, pos, bone, wt, ex);
+      if (body === BODY.man) fitOpenPalm(from, l.n, s.bind[6], pos, bone, ex, uv, lod);
       for (let i = 0; i < tri.length; i++) idx[w++] = tri[i] + from;
       from += l.n;
       if (!lod) {
@@ -1172,7 +1201,9 @@ export function createNearPeople({ atmosphere, crowdVertex, uniforms: crowd, poo
     pose[o] = x0; pose[o + 1] = y0; pose[o + 2] = z0;
     // The finger shader takes the sine of the bend at the knuckle.
     // Clear it on reuse, including callers with a fixed open hand.
-    pose[o + 3] = hand ? Math.sin(Math.min(1.45, Math.max(0, hand[2]))) : 0;
+    // Positive grip closes the fingers. Only the pit-wall slap
+    // opens the right hand beyond the relaxed curve.
+    pose[o + 3] = side && wrist?.[5] ? -wrist[5] : hand ? Math.sin(Math.min(1.45, Math.max(0, hand[2]))) : 0;
     pose[o + 7] = wrist ? wrist[side * 2] : 0;
     pose[o + 11] = wrist ? wrist[side * 2 + 1] + (wrist[4] & (1 << side) ? 4 : 0) : 0;
     pose[o + 4] = x0 + e[i + 4]; pose[o + 5] = y0 + e[i + 5]; pose[o + 6] = z0 + e[i + 6];

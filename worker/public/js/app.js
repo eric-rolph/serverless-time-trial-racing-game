@@ -130,6 +130,8 @@ import { FanatecFFB } from "./ffb.js";
 import { CockpitFeel } from "./cockpit-feel.js";
 import { DISPLAY_PAGES } from "./cockpit-display.js";
 import { GamepadHaptics, DualSenseHaptics, RoadSample, roadContactMask, triggerGrip, signal } from "./haptics.js";
+import { parseSurfaceMap } from "./surface-map.js";
+import { RoadWatch } from "./road-things.js";
 import { recordedCaption } from "./radio-recordings.js";
 import { RaceEngineerDirector, ENGINEER_PRIORITY, readRaceGaps } from "./race-engineer.js";
 import { isHandheldPad, padGlyphs } from "./gamepad-profiles.js";
@@ -310,6 +312,14 @@ async function buildDuringLoad(build) {
 await loading("track", "Laying the track surface…");
 const trackGroup = await buildDuringLoad(buildTrackSections(track));
 scene.add(trackGroup);
+// A living road (track feature bit 4, docs/ROAD-SURFACE.md section 8): the single things of the file, for the sound of a
+// wheel that reaches one, and the grain of the ground for wheel and pad. The picture is in the track group already.
+const roadMap = (() => { try { return parseSurfaceMap(track.bytes); } catch { return null; } })();
+const livingRoad = !!roadMap?.stations && (roadMap.features & 16) !== 0;
+const roadWatch = livingRoad ? new RoadWatch(track, roadMap) : null;
+const roadThingCue = (thing, wheel, left, speed) =>
+  audio.detail?.thing?.(thing.kind, Math.min(1, Math.abs(thing.height) / 0.014) * Math.min(1, speed / 35), left);
+let roadGrain = 0; // mean of the two front tyres, from the last tick
 early?.roots(trackGroup);
 // Plan the circuit while its pictures are arriving and before the car's
 // shader batch competes with this calculation. Reuse the same layout below.
@@ -9649,6 +9659,7 @@ function advance(dtMs, frameEndMs = Infinity, betweenFrames = false) {
           if (gNow !== prevSubGear) _ffbShiftDir = gNow > prevSubGear ? 1 : -1;
           prevSubGear = gNow;
           roadSample.sample(curr, sim, haptics, shiftPulse);
+          if (roadWatch) { roadWatch.tick(curr, roadSample.loads, roadThingCue); roadGrain = .5 * (sim.tireTexture(0) + sim.tireTexture(1)); }
           const rates = roadSample.rate;
           const dFR = rates[0], dFL = rates[1], dRR = rates[2], dRL = rates[3];
           const bumpstopNow = roadSample.stop;
@@ -9690,6 +9701,7 @@ function advance(dtMs, frameEndMs = Infinity, betweenFrames = false) {
           _ffbHints.flatSpotSev = _flatSpotSev;
           _ffbHints.bumpstop = subBumpstopNow;
           _ffbShiftDir = 0;
+          ffb.livingRoad = livingRoad; ffb.ground(sim, roadSample.loads);
           ffb.sample(rackNm * fade, DT_MS / 1000, _ffbHints);
         }
         telemetry.record(curr, ticks.length, own, sim, ffb, false, null, null, lockDeg);
@@ -9798,6 +9810,7 @@ function advance(dtMs, frameEndMs = Infinity, betweenFrames = false) {
       if (gNow !== prevSubGear) _ffbShiftDir = gNow > prevSubGear ? 1 : -1;
       prevSubGear = gNow;
       roadSample.sample(curr, sim, haptics, shiftPulse);
+      if (roadWatch) { roadWatch.tick(curr, roadSample.loads, roadThingCue); roadGrain = .5 * (sim.tireTexture(0) + sim.tireTexture(1)); }
       const rates = roadSample.rate;
       const dFR = rates[0], dFL = rates[1], dRR = rates[2], dRL = rates[3];
       const dCompL = 0.5 * (dFL + dRL);
@@ -9868,6 +9881,7 @@ function advance(dtMs, frameEndMs = Infinity, betweenFrames = false) {
       _ffbHints.flatSpotSev = _flatSpotSev;
       _ffbHints.bumpstop = subBumpstopNow;
       _ffbShiftDir = 0;
+      ffb.livingRoad = livingRoad; ffb.ground(sim, roadSample.loads);
       ffb.sample(rackNm * fade * handover, DT_MS / 1000, _ffbHints);
     }
     const isLapDone = (status & STATUS.LAP_COMPLETE) !== 0;
@@ -11174,6 +11188,7 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
   _hapticsParams.shiftCueRpm = shiftCueRpm;
   _hapticsParams.scrapeIntensity = idle ? 0 : scrapeInt;
   _hapticsParams.bumpstop = _lastSubBumpstop;
+  _hapticsParams.texture = livingRoad && !idle ? roadGrain : 0;
   _hapticsParams.gridRpm = gridRevNow ? gridLaunchRpm : 0;
   _lastSubBumpstop = 0;
   haptics.update(_hapticsParams);

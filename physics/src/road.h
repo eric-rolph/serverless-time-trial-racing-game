@@ -77,6 +77,7 @@ typedef struct Road
 	uint32_t features;
 	struct SurfaceMap* surface;
 	struct RoadState* state;
+	struct Relief* relief; // surface_relief.c, SIM_FEATURE_RELIEF only
 } Road;
 
 typedef struct RoadQuery
@@ -90,6 +91,9 @@ typedef struct RoadQuery
 	int on_road;   // |lateral| <= width/2 + ROAD_SHOULDER_W (kind == ASPHALT)
 	int kind;	   // ROAD_KIND_ASPHALT or ROAD_KIND_GRASS (query is total)
 	uint32_t seg;  // segment (sample) index used — feed back as the next hint
+	b3Vec3 ground; // living road only: normal of the road as it was designed at this place, with its rise, bank,
+				   // twist and crown, without unevenness. World up beyond the corridor
+	float over;	   // living road only: how far beyond the road's edge (m), negative on the road
 } RoadQuery;
 
 // Precompute the smoothed curvature array (S floats, malloc'd like the other

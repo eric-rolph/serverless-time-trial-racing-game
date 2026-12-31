@@ -27,7 +27,7 @@ TYRE, RAIL, WALL = (1.1, .55, 1.1), (2.0, .38, .15), (2.5, .60, .22)
 PROP_CLEAR = 1.25; FENCE = 8.85                       # metres from the road edge to the game's own perimeter fence
 START_DEEP = 34.0
 PAD_LEN, PAD_DEEP = 40.0, 18.0
-GRID_MAX = 27000
+GRID_MAX, GRID_TRIS = 27000, 51000                    # the most among 30 circuits: 24 300 and about 44 000
 
 
 # ---------------------------------------------------------------- places for people
@@ -70,7 +70,7 @@ class Places:
     """Chooses sites and shapes the land for them. `taken` holds the ground already given away."""
 
     def __init__(self, land, c, corners, rng):
-        self.land, self.c, self.corners, self.rng = land, c, corners, rng
+        self.land, self.c, self.corners, self.rng = land, c, corners, rng; self.style = c["style"]
         self.taken = []; self.banks = []; self.pads = []; self.spoiled = []
         hw = float(land.half[0]); g = np.linspace(-START_HALF, START_HALF, 28); w = np.linspace(-hw - START_DEEP, hw + START_DEEP, 12)
         G, W = (a.ravel() for a in np.meshgrid(g, w))
@@ -125,11 +125,36 @@ class Places:
         n = self.land.n
         return any(k == isbank and s == side and min((i - j) % n, (j - i) % n) < 9 for k, j, s in self.spoiled)
 
+    def behind_crests(self):
+        """Corners that begin where a crest still hides them: (corner, the side a driver would look at)."""
+        n, ds = self.land.n, self.land.ds; out = []
+        for a, k in self.c.get("blind", ()):
+            o = min(self.corners, key=lambda o: (o["i0"] - a + int(30 / ds)) % n)
+            if (o["i0"] - a + int(30 / ds)) % n * ds < 190 and o["deg"] > 25 and not any(o is x for x, _ in out):
+                out.append((o, -o["dir"]))
+        return out
+
+    def landmarks(self, rays):
+        """How many of those corners have a bank of people that is seen over the crest: from 25 m before the
+        crest hides the road, an eye 1.05 m up looks for heads 1.5 m above the crown."""
+        land, n, ds = self.land, self.land.n, self.land.ds; seen = 0; crests = self.behind_crests()
+        for o, side in crests:
+            a = next(a for a, k in self.c["blind"] if (o["i0"] - a + int(30 / ds)) % n * ds < 190); i = (a - int(25 / ds)) % n
+            eye = np.array([land.q[i][0], land.y[i] + 1.05, land.q[i][1]])
+            for b in self.banks:
+                if min((b.i - o["i0"]) % n, (o["i0"] - b.i) % n) * ds > 170:
+                    continue
+                P = _beside(land, b.i, b.side, np.array([-.3, 0, .3]) * b.len, b.toe + b.depth); y = rays.down(P) + 1.5; t = np.linspace(.03, .97, 60)
+                clear = [bool((land.surface(eye[[0, 2]] + (p - eye[[0, 2]]) * t[:, None])[0] < eye[1] + (h - eye[1]) * t).all()) for p, h in zip(P, y)]
+                if any(clear):
+                    seen += 1; break
+        return seen, len(crests)
+
     def _find_banks(self):
         land, c, n = self.land, self.c, self.land.n; ds = land.ds
         want = np.zeros((n, 2))
         for o in self.corners:
-            if o["type"] == "bend" or o["vApex"] > 58:
+            if o["type"] == "bend" or o["vApex"] > 50:
                 continue
             m = (o["i1"] - o["i0"]) % n; drop = max(0., o["vIn"] - o["vApex"])
             idx = np.arange(-int(30 / ds), m + int(20 / ds)); out = 1 if o["dir"] < 0 else 0
@@ -138,6 +163,8 @@ class Places:
             want[j, out] = np.maximum(want[j, out], w); want[j, 1 - out] = np.maximum(want[j, 1 - out], .38 * w)
         for a, m, v0, v1, run in c["passing"]:
             j = (a + np.arange(-8, m)) % n; want[j] = np.maximum(want[j], .8 + (v0 - v1) / 60)
+        for o, side in self.behind_crests():               # a bank full of people over the crest shows where the road goes
+            m = (o["i1"] - o["i0"]) % n; want[(o["i0"] + np.arange(-int(15 / ds), int(.7 * m) + 6)) % n, (side + 1) // 2] = 4.
         # Sites of every length; the hill behind is worth something because it needs less earth.
         cand = []
         for length in (68., 60., 52., 44., 36.):
@@ -267,25 +294,31 @@ class Barriers:
         land, n, ds = self.land, self.land.n, self.land.ds
         for o in self.corners:
             drop = o["vIn"] - o["vApex"]
-            if o["type"] == "bend" or o["vApex"] > 50 or (drop < 12 and o["r"] > 30):
+            if o["type"] == "bend" or o["vApex"] > 44 or (drop < 12 and o["r"] > 30):
                 continue
             m = (o["i1"] - o["i0"]) % n; side = -o["dir"]; heavy = drop > 26
-            off = 4.6 if self.street else 9.9 if heavy else 7.4
+            off = 9.9 if heavy and not self.street else 7.4   # nearer, and the game's floodlights behind a street's tyres stand in its fence
             first = int(.22 * m); count = int(np.clip((m - first) * ds / 3.7 + (4 if heavy else 1), 5, 16))
             self._along(0, TYRE, (o["i0"] + first) % n, min(m - first + 14, n // 8), side, off, 3.7, count)
 
     def _rails(self):
         n = self.land.n
         for o in self.corners:
-            if o["vApex"] < 44 or o["deg"] < 26 or (self.street and o["type"] != "bend"):
+            if o["vApex"] < 38 or o["deg"] < 26 or (self.street and o["type"] != "bend"):
                 continue
             m = (o["i1"] - o["i0"]) % n
-            self._along(1, RAIL, (o["i0"] - 4) % n, m + 12, -o["dir"], 4.4 if o["vApex"] < 60 else 5.6, 4.15)
+            self._along(1, RAIL, (o["i0"] - 4) % n, m + 12, -o["dir"], 4.4 if o["vApex"] < 52 else 5.6, 4.15)
 
     def _walls(self):
-        """Concrete from each corner's exit to well before the next braking point, with openings."""
+        """Concrete from each corner's exit to well before the next braking point, with openings. Outside a
+        corner it begins at the apex and stands as close as a kerb allows, where the car runs out to."""
         n, ds = self.land.n, self.land.ds; cs = [o for o in self.corners if o["type"] != "bend"]
+        if self.c.get("blind wall"):                         # and inside one fast bend, so that nobody sees round it
+            i0, m, side = self.c["blind wall"]; self._along(2, WALL, (i0 - 4) % n, m + 8, side, PROP_CLEAR + WALL[2] + .4, 2 * WALL[0])
         for a, b in zip(cs, cs[1:] + cs[:1]):
+            m = min((a["i1"] - a["apex"]) % n + int(45 / ds), (b["i0"] - a["apex"]) % n - int(12 / ds))
+            if m > int(15 / ds):
+                self._along(2, WALL, a["apex"], m, -a["dir"], PROP_CLEAR + WALL[2] + .18, 2 * WALL[0])
             i0 = (a["i1"] - int(8 / ds)) % n; span = (b["i0"] - i0) % n
             stop = int((18 + .8 * max(0, b["vIn"] - b["vApex"])) / ds)
             for side in (-1, 1):
@@ -500,6 +533,10 @@ def _mismatch(grid, apron, W, limit=.036):
     return np.concatenate(out)
 
 
+def _packed(a):
+    return np.round(a * 256) / 256
+
+
 def build_mesh(land):
     n = land.n; pos, up, tan, side = land.frames(); w = np.array([0., 1., 0.]); half = land.half[:, None]
     rows = [pos - side * (half + SHOULDER) - w * DROP, pos - side * half, pos + side * half, pos + side * (half + SHOULDER) - w * DROP]
@@ -515,6 +552,8 @@ def build_mesh(land):
         if again == 11 or not len(off):
             break
         grid.soften(off)
+    # Two millimetres are fine enough for land, and round numbers pack to a tenth less in the download.
+    apron = _packed(apron); grid.verts = _packed(grid.verts); grid.H = _packed(grid.H)
     base = 4 * n; ap = []
     for col in (0, 1):
         a, c = i * 4 + 3 * col, j * 4 + 3 * col
@@ -554,7 +593,7 @@ def gates(land, c, C, m, places, props, rays):
             bad.append(f"{name}={value:.4g}")
 
     # plan
-    need("length_m", c["L"], 2850 <= c["L"] <= 4600); need("lap_s", c["lap"], 55 <= c["lap"] <= D.LAP_MAX + 2)
+    need("length_m", c["L"], 3400 <= c["L"] <= 5250); need("lap_s", c["lap"], 55 <= c["lap"] <= D.LAP_MAX + 2)
     need("closure_m", c["err"], c["err"] < .01)
     d = np.roll(q, -1, 0) - q; h = np.arctan2(d[:, 1], d[:, 0]); turn = np.abs((np.roll(h, -1) - h + math.pi) % (2 * math.pi) - math.pi) / D.DEG
     need("turn_deg_per_sample", turn.max(), turn.max() < 9.)
@@ -573,6 +612,7 @@ def gates(land, c, C, m, places, props, rays):
     need("corner_flow", sharp, sharp > .97)               # no short kink that reads as a broken line
     need("turn1_m", c["first"], 225 <= c["first"] <= 640)
     rate = np.abs(np.roll(c["width"], -1) - c["width"]).max() / ds; need("width_rate", rate, rate <= .05)
+    least = D.NARROW if c["street"] == "narrows" else D.LEAST.get(places.style, 12.); need("width_least", c["width"].min(), c["width"].min() >= least - 1e-6)
     # heights
     low, high = C["relief"]; need("relief_m", np.ptp(y), .8 * low <= np.ptp(y) <= 1.25 * high)
     g = (np.roll(y, -1) - y) / ds; cu = (g - np.roll(g, 1)) / ds
@@ -584,7 +624,7 @@ def gates(land, c, C, m, places, props, rays):
     V, T = m["verts"], m["tris"]; a, b, e = V[T[:, 0]], V[T[:, 1]], V[T[:, 2]]; N = np.cross(b - a, e - a); A = np.linalg.norm(N, axis=1)
     need("tri_min_area2", A.min(), A.min() > 1e-6); up = N[:, 1] / np.maximum(A, 1e-12); need("normal_y_min", up.min(), up.min() > .2)
     grid, ap = m["grid"], m["apron"]
-    need("grid_verts", len(grid.verts), len(grid.verts) < GRID_MAX); need("grid_tris", len(grid.tris), len(grid.tris) < 51000)
+    need("grid_verts", len(grid.verts), len(grid.verts) < GRID_MAX); need("grid_tris", len(grid.tris), len(grid.tris) < GRID_TRIS)
     need("land_above_ground", grid.verts[:, 1].min() - land.ground, grid.verts[:, 1].min() >= land.ground + .005)
     need("rim_step_m", rim_step(grid) - land.ground, rim_step(grid) - land.ground < .08)
     # seam: walk along the aprons' outer edge and look at both surfaces
@@ -699,15 +739,42 @@ def _braking_point(zone, corners, n):
     return turned >= 46
 
 
+ARRIVE = 125 / 3.6        # m/s: the rules let a corner lean the wrong way only where cars arrive at this speed or less
+
+
+def _level_fast(c, v, n):
+    """Take the wrong lean out of corners that are reached faster than the rules allow on the finished road: its hills
+    were not known when the lean was planned. v: speeds of the driven lap at every second sample."""
+    ds, secs, changed = c["ds"], [s for s in c["sec"] if s["dir"]], False
+    for a, s in zip(secs[-1:] + secs[:-1], secs):
+        i0, m = int(s["s0"] / ds), int(((s["s1"] - s["s0"]) % c["L"]) / ds); j = (i0 + np.arange(m + 1)) % n
+        if c["bank"][j].min() >= 0:
+            continue
+        back = int(np.clip(((s["s0"] - a["s1"]) % c["L"]) / ds, 10, 60)); before = (i0 - np.arange(back + 1)) % n
+        if v[np.minimum(before // 2, len(v) - 1)].max() > ARRIVE - .3:
+            k = (i0 + np.arange(-14, m + 15)) % n; c["bank"][k] = np.maximum(c["bank"][k], .02); s["bank"] = max(s["bank"], .02); changed = True
+    return changed
+
+
 def lay(cand, seed, variant, name, biome, salt=0):
     """Put a plan into its hills and drive it: (circuit, land, corners, measurements, quality)."""
     C = D.CHARACTERS[name]; c = D.finish(cand, seed, variant, name)
     land = Land(c, C, D.stream(seed, variant, 3, cand["try"], salt), biome)
     if not land.ok:
         return None
-    land.set_bank(c["bank"]); land.frames(); corners = D.corner_list(c, land.n)
-    c["features"] = features.measure(c["plans"], c["k"], c["width"], land)
+    corners = D.corner_list(c, land.n); bends = [(o["i0"] - 8, o["i1"] + 8) for o in corners if o["r"] > 150]
+    land.set_bank(c["bank"], C["cross"], bends); land.frames()
     m = Q.measure(c["xz"], land.y, c["width"], corners); points, parts = Q.score(m, name)
+    if _level_fast(c, m["trace"]["v"], land.n):
+        land.set_bank(c["bank"], C["cross"], bends); land.frames()
+    c["features"] = features.measure(c["plans"], c["k"], c["width"], land)
+    made = Q.principles(m); made -= {x for x in D.LAND_MARKS if x not in c["marks"] or land.mark_at is None or not Q.signature_held(m, x, land.mark_at * land.ds)}
+    if c["steep"] and np.abs(land.bank[(int(c["steep"]["s0"] / c["ds"]) + np.arange(int((c["steep"]["s1"] - c["steep"]["s0"]) / c["ds"]) + 1)) % land.n]).max() > .10:
+        made.add("banked")
+    c["signature"] = [x for x in c["marks"] if x in made]     # what the seed asked for, and the finished road has as its strongest of the kind
+    c["ambush"] = Q.blind_stops(m) > 0
+    c["blind"] = [(2 * a, 2 * k) for a, k in m["trace"]["blind"]]
+    c["pair"] = D.taste_for(seed, variant, name)["pair"] and m["pairs"] > 0      # looked at again, because hills change the speeds
     return c, land, corners, m, round(points, 3), parts
 
 
@@ -723,7 +790,7 @@ def build(laid, cand, seed, variant, name, biome, salt=0):
     m = build_mesh(land)
     if m is None:
         return None, ["too much land"], {}
-    rays = Rays(m["verts"], m["tris"][:-2])
+    rays = Rays(m["verts"], m["tris"][:-2]); land.stats["landmarks"] = places.landmarks(rays)
     barriers = Barriers(land, c, corners, places, name == "street", rng, rays); props = barriers.props
     bad, info = gates(land, c, C, m, places, props, rays)
     if barriers.holes:
@@ -761,35 +828,60 @@ def export(b, seed, variant, name, biome, info, attempt):
         "props": b["props"],
         "sections": [{"name": f"T{k + 1}-{o['type']}", "i0": o["i0"], "i1": o["i1"]} for k, o in enumerate(corners)],
         "circuit": dict(name=title, character=name, variant=int(variant), quality=b["points"], parts={k: round(float(x), 3) for k, x in b["parts"].items()},
-                        remarkable=sorted(Q.remarkable(b["drive"])), **c["info"], **land.stats, gates=info),
+                        remarkable=sorted(Q.remarkable(b["drive"])), marks=list(c["marks"]), signature=c["signature"], pair=bool(c["pair"]), street=c["street"], **c["info"], **land.stats, gates=info),
         "ext": ext,
         **surface_map.request(),                            # version 3 with a surface map, when asked for
     }
 
 
-def generate_designer(seed: int, variant: int = 0, character: str | None = None, log=None) -> dict:
-    """The best plans of a batch are laid into two different landscapes each and driven; they are then
-    built in the order of what that showed, until one passes every gate."""
-    name = character or D.character_for(seed); biome = D.biome_for(seed, variant, name); attempt = 0
+ENOUGH = 10         # circuits with everything the seed promises, to choose from; the plans come best first
+SEARCH = 3          # batches of plans looked through for a circuit that has everything its seed promises
+
+
+def _worth(laid, cand, wanted):
+    """Points of a plan in its hills, and whether it has everything its seed promises."""
+    c, land, _, m, points, _ = laid; hills = D.CHARACTERS[wanted["name"]]["climb"] > 0
+    # A dip or crest of over a g at the racing speed throws the car about: the last choice
+    rough = 30 * (round(m["press"], 2) > .95 or round(m["light"], 2) < -1.1)
+    rough += 12 * (len(m["passing"]) < 2) + 4 * max(0, m["same"] - 6)      # a climb can take the second passing place away
+    rough += 6 * max(0, m["blind"] - wanted["blind"]) + 1. * m["blind"] * (wanted["blind"] < 3) + 1.5 * max(0, m["hollows"] - 4)      # few surprises are remembered
+    rough += 12 * Q.blind_stops(m) + 5 * D.drags(m) + 4 * hills * max(0., 1. - m["waves"]) + 25 * max(0., 1 - m["relief"] / D.CHARACTERS[wanted["name"]]["relief"][0])
+    rough += 2 * max(0, len(Q.principles(m) & set(D.LAND_MARKS) - set(c["marks"])) - 1)          # the hill of the signature among five others is nothing special
+    felt = wanted["name"] not in ("flowing", "mountain") or np.abs(np.roll(land.y, -16) - land.y).max() > .078 * 16 * c["ds"]        # steep somewhere, for 40 m
+    whole = felt and len(c["signature"]) == len(c["marks"]) and len(m["passing"]) >= 2 and m["blind"] <= wanted["blind"]
+    return points + D.LOOKS * cand["score"] + D.MARK * len(c["signature"]) + D.PAIR * c["pair"] - rough, whole
+
+
+def generate_designer(seed: int, variant: int = 0, character: str | None = None, log=None, check=None) -> dict:
+    """The best plans of a batch are laid into several landscapes each and driven; those that have both
+    principles of the seed's signature are built in the order of what that showed, until one passes every gate and,
+    if there is one, `check`: a function that takes the finished track and returns what is wrong with it. If no plan of
+    the first batches has both, the best of the others is taken; one with a heavy first stop behind a crest comes last."""
+    name = character or D.character_for(seed); biome = D.biome_for(seed, variant, name); attempt = 0; spare = []
+    marks = D.signature_for(seed, name); wanted = dict(name=name, blind=3 if "crest" in marks else 2)
     for batch in range(8):
-        tries = []
-        for cand in D.ranked(seed, variant, name, batch)[0]:
-            for salt in range(2):
+        tries = []; plans = D.ranked(seed, variant, name, batch)[0]; whole = [p for p in plans if p["whole"]]
+        for cand, salt in ((c, s) for c in whole or plans[:4] for s in range(5 if marks[1] in D.LAND_MARKS else 3)):
+            if sum(not x[0] for x in tries) < ENOUGH:
                 laid = lay(cand, seed, variant, name, biome, salt)
                 if laid:
-                    # A dip or crest of over a g at the racing speed throws the car about: the last choice
-                    rough = 30 * (round(laid[3]["press"], 2) > 1.05 or round(laid[3]["light"], 2) < -1.25)
-                    tries.append((-round(laid[4] + D.LOOKS * cand["score"] - rough, 3), cand["try"], salt, laid, cand))
-        dead = set()
-        for total, at, salt, laid, cand in sorted(tries, key=lambda x: x[:3]):
-            if at in dead:
+                    worth, good = _worth(laid, cand, wanted)
+                    tries.append((not good, (laid[0].get("ambush", False), -len(laid[0]["signature"])), -round(worth, 3), cand["try"], salt, laid, cand))
+        spare = sorted(spare + [x for x in tries if x[0]], key=lambda x: x[1:3])[:24]
+        dead = set(); order = sorted((x for x in tries if not x[0]), key=lambda x: (x[1][0], *x[2:5])) + (spare if batch >= SEARCH - 1 else [])
+        if batch >= SEARCH - 1:
+            spare = []
+        for _, _, _, at, salt, laid, cand in order:
+            if id(cand) in dead:
                 continue
             b, bad, info = build(laid, cand, seed, variant, name, biome, salt)
             if b:
-                return export(b, seed, variant, name, biome, info, attempt)
+                track = export(b, seed, variant, name, biome, info, attempt); bad = check(track) if check else []
+                if not bad:
+                    return track
             attempt += 1
             if log:
                 log(f"seed {seed} batch {batch} try {at}.{salt}: {', '.join(bad)}")
             if bad == ["too much land"]:                     # other hills would not help
-                dead.add(at)
+                dead.add(id(cand))
     raise SystemExit(f"no valid designer circuit found for seed {seed}")
