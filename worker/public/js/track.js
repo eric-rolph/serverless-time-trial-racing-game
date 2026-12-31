@@ -3274,7 +3274,8 @@ varying float vMarkFraction;`,
     const astroIdx = [];
     const A = 4; // 4-point terrain-hugging Astroturf cross-section with feathered outer edge
 
-    const sampleV2 = track.bytes[4] === 2 ? makeKerbSampler(track, kappa, pos, R, sampleExactTerrY) : null;
+    // Version 3 has the kerbs of version 2 (road.c)
+    const sampleV2 = track.bytes[4] >= 2 ? makeKerbSampler(track, kappa, pos, R, sampleExactTerrY) : null;
     const sampleLegacyKerb = (sA, frac, sign, sawAmp, wScale, hScale) => {
       const pts = [];
       for (let p = 0; p < P; p++) {
