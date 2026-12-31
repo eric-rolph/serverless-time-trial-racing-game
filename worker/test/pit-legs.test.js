@@ -58,6 +58,14 @@ for (const [side, hz, hurry, cases] of [
   [-1, 30, true, [[6, 32], [6, 108]]],
   [1, 60, true, [[0, 238], [9, 1343]]],
   [1, 120, false, [[9, 2592]]],
+  // Both foot orders on the last turn and the stride back through the door.
+  [-1, 24, true, [[6, 91]]],
+  [-1, 48, true, [[6, 172]]],
+  [-1, 60, true, [[6, 215]]],
+  [-1, 60, false, [[6, 1248]]],
+  [1, 90, false, [[9, 531]]],
+  [-1, 90, false, [[6, 1873]]],
+  [-1, 120, false, [[6, 2501]]],
 ]) {
   it(`clears the other pad, shin and shoe in garage ${side}, ${hz} Hz, hurry ${hurry}`, () => {
     const figures = new PitFigures({ THREE }), crew = new PitCrew(1, side, true);
