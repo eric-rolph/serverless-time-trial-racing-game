@@ -842,3 +842,99 @@ All six direct comparisons tied within every round. Each listener also tied the 
 - R44 passed 601/601 tests in 21 suites. Radio was detected in 40/40 loaded-corner trials, with 32/32 expected side changes and 16/16 front-versus-rear spectral comparisons. The score suite exercised 17 states and 16 transitions at 44.1 and 48 kHz. Menu, countdown, time trial results, race win, restart and the music option passed in Chrome.
 - R43 exceeded the compressed startup allowance by 54 bytes. Sharing stereo and reflection routing brought R44 to 6,186,205 raw / 2,401,904 gzip against PR 230 at 6,191,659 / 2,401,955. No new speed measurement. The last 0.110 ms median / 0.415 ms p99 predates this mix and exceeds the 0.100 / 0.300 targets. Verify the current integration separately.
 - The focused next test is an isolated cockpit recording of a loaded shift and lift with trustworthy position, load and RPM. Check the case, intake and road independently. Reduce the competing broad layer briefly at a measured catch only if masking recurs. Keep the moving surface present between cuts. Verify direction with one physical stereo playback chain before selecting a different wall balance.
+
+## 30 December 2026 · engine speed and cockpit presence · 004 and 006
+
+The practice car was almost eight semitones below its intended pitch. A 7,500 reading in the kernel should sound at 12,000 rpm. The cockpit, trackside and replay paths now use one conversion before the sound reaches a voice. A live idle maps to 3,600 rpm. A 200 ms pedal tap to 2,050 reaches about 4,463 rpm. Gearbox measurements and driver warnings retain their original units. The fixed-ratio motor follows the shaft in both directions of energy flow.
+
+The unrounded scale is imported from `rev-display.js`. The source file in this local branch matches blob `f7ea47a1ecb2433eee3f68365e163f7f85343f7b` from the readout change 87cb54fd. See [the input contract](SOUND-INPUTS.md) for the explicit opt-out when a recording already reports physical RPM.
+
+| Kernel | Engine rpm | V6 firing events per second at full ignition |
+| ---: | ---: | ---: |
+| 900 | 3,600 | 180 |
+| 4,300 | 6,880 | 344 |
+| 6,000 | 9,600 | 480 |
+| 6,950 | 11,120 | 556 |
+| 7,500 | 12,000 | 600 |
+| 8,125 | 13,000 | 650 |
+
+The limiter cuts sparks. The last two rows describe the rotating order. Some sparks are suppressed during a cut. The 8,125 input is a future-limit test. No physics or dashboard limit was raised. The tests measure crank counts, energy around the third order and replay clock separation. Rivals use the same clock for generated loops, a nearby recorded motor and the simple fallback oscillators. Opponent identity changes colour and phase. A stationary rival gets no artificial pitch offset.
+
+### What the public data shows
+
+- [Monaco qualifying, car 63](https://api.openf1.org/v1/car_data?session_key=11295&driver_number=63&rpm%3E=13000) contains four samples at or above 13,000 rpm, all in second. The highest is 13,098 at 15:06:35.106 UTC. The 10 s replay preserves the simultaneous throttle and brake flags at this sample. A qualifying sample alone cannot establish the instant of an upshift.
+- [Melbourne qualifying, car 63, lap 21](https://api.openf1.org/v1/laps?session_key=11230&driver_number=63&lap_number=21) spans the same 78.518 s as the [official Russell onboard](https://www.formula1.com/en/video/onboard-george-russells-pirelli-pole-position-award-lap-at-the-australian-grand-prix.1858990719444929099). Use the **lap timer** at 12–22 s for comparison. The sampled gears skip 6 and 4 under braking. The test interpolates throttle, brake, speed and rpm, with the gear at the nearer sample. It cannot establish cut durations.
+- Both replays use straight-line positions, provisional contact values, fixed dry weather and an independent test ceiling of 13,500 rpm. They do not encode street geometry, actual tyre loads, microphone placement or driver audio. A separate fifth-gear pull holds 13,000 rpm for two seconds to expose tones. It does not represent a normal gear choice or time spent at the peak.
+- The official 2026 onboard is available to watch separately. It was not copied into the tests. No blind comparison with an isolated 2026 onboard has been verified. Blind listening used the existing three private 2024 recordings, with one pair of references per panel.
+
+### Retest
+
+Use `node tools/sound-cockpit-probes.mjs OUT LAUNCH LAP MONACO MELBOURNE` with an existing dry practice launch trace, a dry lap replay containing a clean sample near 60 m/s and optional local OpenF1 JSON car_data files for sessions 11295 and 11230, car 63. Render with `node tools/sound-audition.mjs WAV_DIR --laps OUT` through the PC queue. The ramp, two stationary pedal commands, two stationary-speed barrier comparisons, wake and the two qualifying traces all produce 10 s of 48 kHz stereo. For the covered section pass the complete profile into `setSurroundings`. Proximity controls alone do not produce the distance-dependent return.
+
+| Check | R44 | R54 |
+| --- | ---: | ---: |
+| Two blips, correlation of 20 ms levels over the first 800 ms | 0.800 | 0.523 |
+| First and second blip over idle, 300 ms mean power | 3.82 / 3.42 dB | 5.16 / 5.59 dB |
+| Four strongest bins at about 11,446 rpm in the open | 26.48% | 20.58% |
+| Right minus left at the left wall | +0.14 dB | −1.20 dB |
+| Right minus left at the right wall | +0.62 dB | +1.43 dB |
+| Covered section relative to entry | +2.79 dB | +3.82 dB |
+| Engine over road, 11.1–11.9 s of launch | +0.57 dB | +1.79 dB |
+| Three tracked orders over adjacent bands, same coast | +3.17 dB | +3.93 dB |
+
+The blip controls are identical deliberately. These measurements test a changed response to the same inputs. They cannot validate a recording of a driver blipping a throttle. The steady spectral measurement sums four bins of the stereo-mean Welch spectrum with a 4,096 sample window at 48 kHz. The coast analysis uses 2, 3.5 and 7.5 times the actual crank frequency for each revision. The engine and road levels precede the final compressor.
+
+### Trials and failures
+
+- R46 922ce6da introduced bank pressure and a separate throttle release. 604 checks passed. The stronger reflection took the left-wall cue to the right and the initial compressed build grew by 40 bytes over PR 230.
+- R47 47c6c0fc reduced that reflection, shared oscillator setup and added 13,000 rpm. 604/605 passed. A 1.59 dB spread across sample rates exceeded the 1.5 limit. Narrow the pressure imbalance below the upper rev range.
+- R48 a4d48efd made front tyre texture follow distance. 605/606 passed. Reducing the full-load loop made the first part of the lift louder than the pull. The hot blip also sounded exaggerated. R49 050e451e restored loaded pressure and reduced the hot tail. 606/606 passed. Practice pitch was still low.
+- R50 fbbc73b9 corrected the speed across the voices. 642/646 passed. The old intake test expected the unscaled loop rate. The higher idle left a 14.9 dB inlet drop at 5,700 rpm on three sample rates. R51 d006ac85 restored the low-load cam pulse and updated the loop rate expectation from the measured speed. 646/646 passed.
+- R52 e2045261 increased loaded exhaust body and eased the hum at idle. 643/646 passed. Returning the intake to its place above T-cam and preserving the original mount-to-exhaust balance produced R53 dba7b744. No camera or vibration limits were relaxed.
+
+- R53 passed 646/646. Its idle was stable but both reviewers could pick out a fixed bark through repeat trials. The sound rose just 300 rpm in the tap test. The revised blend in R54 67d3884e adds 562.5 rpm around 2,050 and leaves the value and slope unchanged at both ends. Tests still check monotonicity and limit every increment. The pipe and mount attacks are softer. For identical tap inputs the first measured crossings 7 dB below the initial peak occurred about 100 and 360 ms after release. That crossing is sensitive to individual pulses.
+- R54 passed 645/646. The new sequence of crank phases produced a 1.010 dB swing in a 50 ms level test on the top rival loop. At 44.1 kHz the swing was 1.109 dB. R55 4d9e10aa averages the gain correction and unity over a circular one-cycle energy window during loop preparation. This uses existing scratch space. At 48 and 44.1 kHz the largest swings became 0.514 and 0.585 dB. Both rates are now in the suite, including pass-by and distance transitions. No change to the player render.
+- Against the published physics update at 54898efd the app was 302 gzip bytes over its initial budget. An experiment sharing cue envelopes preserved all 4,470 scheduling events in 228 comparisons but increased the overage to 359. Discarded. R57 32e3d10c lets the rival loader import the same versioned engine file already requested by the player. The legacy motor stays bundled for offline failure. The page and worker use the production address chosen by the build. Review the build test whenever the load order changes.
+
+### Local verification
+
+The player examples use R54. R55 changes the rival loops and R57 changes how their engine loads. On a separate checkout of 54898efd with the cumulative audio patch, the final production build is 6,283,412 bytes raw and 2,438,761 bytes gzip, down 20,138 and 5,074 bytes from 6,303,550 and 2,443,835. Against the older PR 230 build, the isolated audio branch measures 6,171,313 and 2,396,694 against 6,191,659 and 2,401,955. These figures describe the initial application script only.
+
+The combined checkout passed 647 checks in 23 suites. Chromium loaded the production engine and rival worklets. In separate tests with normal and deliberately blocked engine requests the worker and main-thread fallback produced identical samples in all ten power and ten coast loops per path. The legacy bank differed from the primary bank. This also checks that the built worker refers to the actual versioned engine file.
+
+The listening checks covered the 19 general scenes, six local and six release pairs, seven permitted recording comparisons, all 40 grip cases, shifts and the full practice drive, three hybrid replays and the seven cockpit pairs. Grip checks showed 32/32 shifts toward the loaded side, 16/16 brighter front cues and 40/40 radio checks. The music harness exercised 17 states and 16 transitions at both 44.1 and 48 kHz. It checked menu, countdown, time trial finish, race win, restart, return and the music toggle. Live results, replay localization on a physical headset, independent 2026 microphone alignment and user sign-off remain open.
+
+The combined build reproduced the identical 720-frame launch trace. Its nine new WAVs are slightly different from the audition copies. The largest difference in full-clip RMS level was 0.00469 dB on the roof and wall pass. That pass kept a left return of −1.23 dB, a right return of +1.41 dB and a +3.81 dB rise under cover. The other eight differed by less than 0.0001 dB overall. The recorded launch peaked at about 11,123 rpm. The practice launch does not reach the hypothetical 13,000 limiter.
+
+No new timing runs. The last 0.110 ms median and 0.415 ms p99 exceed the 0.100 / 0.300 ms budget and predate this work. A smaller bundle does not establish faster execution. This branch remains local. No push, merge or deployment.
+
+## Blind listening · 30 December 2026
+
+Each of 14 fresh AI listeners heard both sides of every pair in their panel. One listener heard the new mix first and the other heard it second for each trial. Trial order changed independently. The panels included an undisclosed identical pair and repeated the pedal and covered runs in reverse. All 14 identical pairs tied. Excluding those and the reversed repeats leaves 168 judgments from 210 presentations. Neither side exceeded a difference of 0.001 LU within any pair. Listening feeds were 24 kHz stereo. The players use 48 kHz.
+
+Each cell gives realism followed by sense of place on a 10-point scale. Overall means include the candidate side of each distinct comparison. The number and type of clips and the listeners change between rounds, so compare within a row. The release columns cover the high-rev script and a practice drive. The six local comparisons cover idle, taps, pull, lift, the covered section and steady rpm. Their comparison is R44 except for R47, which compares with R46. R54 includes one extra comparison against R53.
+
+| Round | Pairs heard | Overall | Six local | Six earlier | Two release trials | PR 230 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| R46 | 26 | 5.95 / 4.45 | 5.67 / 4.00 | 5.67 / 4.00 | 6.88 / 5.50 | 5.50 / 5.38 |
+| R47 | 26 | 6.40 / 5.08 | 6.17 / 4.63 | 6.17 / 4.63 | 7.13 / 5.75 | 5.63 / 4.88 |
+| R48 | 30 | 6.83 / 5.88 | 6.46 / 5.21 | 6.54 / 5.13 | 7.50 / 6.75 | 5.75 / 5.75 |
+| R50 | 30 | 5.92 / 5.66 | 5.42 / 5.02 | 5.74 / 4.99 | 6.23 / 5.98 | 5.28 / 4.70 |
+| R52 | 32 | 5.92 / 5.29 | 5.42 / 4.71 | 5.54 / 4.33 | 6.25 / 5.63 | 5.38 / 4.38 |
+| R53 | 32 | 6.23 / 5.87 | 5.75 / 5.29 | 6.17 / 5.00 | 6.50 / 5.75 | 5.38 / 5.00 |
+| R54 | 34 | 7.24 / 7.24 | 6.94 / 6.74 | 6.65 / 5.70 | 7.65 / 7.48 | 5.35 / 5.38 |
+
+### Where to listen next
+
+| Scene | R54 | R44 | What to preserve and what to change |
+| --- | ---: | ---: | --- |
+| Pedals | 6.65 / 6.95 | 6.75 / 5.25 | The two critics disagreed about realism and kept their choices on reversal. Keep the first attack and the new pitch arc. Separate the early reflection from the case by auditioning them one at a time at 1.2 and 3.2 s. Trim only the repeating tail in 2 dB steps. R53 scored 6.60 / 6.75 in a separate direct check. |
+| Idle | 6.75 / 6.55 | 7.30 / 5.55 | Both critics preferred the uneven low notes in the older idle. Keep 3,600 rpm and the current stereo position. Drive low mount amplitude from bank pressure over several cycles. Match the existing mount-to-pipe level and reject steady high whir or a slower false crank. |
+| Held engine | 6.80 / 6.45 | 5.80 / 5.45 | Both heard the extra grain under sustained load. Keep it. On the deliberately extended 13,000 rpm test R54 scored 7.15 / 7.55 against 7.50 / 7.60. Isolate the inlet, road and pipe, damp a sustained resonance by 1–2 dB on the dominant bus, then check the 650 Hz order and rejoin after lift. |
+| Covered section | 6.85 / 6.60 | 5.70 / 5.40 | Both preferred the revised pass in either order. Preserve wall direction. At another speed, compare open, one wall and a canopy in mono and stereo. Increase diffuse return only if the roof itself disappears in mono. |
+| Pull | 7.40 / 6.60 | 7.35 / 6.05 | Keep the moving air through each cut. One listener preferred the older low growl. Compare the same gear pairs with the case vibration alone before changing the cut. Make recovery depend on measured shaft drop and preserve the 70–120 ms intake change. |
+| Lift | 7.20 / 7.30 | 7.00 / 6.50 | Preserve engine inertia and the wash of air. Check the 10.6 s lift again with the road muted, then the engine muted. Reject any increase in the first 200 ms of coast above the preceding pull. |
+
+The two 2026 telemetry replays tied their earlier mixes. Monaco scored 8.20 / 8.70 and Melbourne 7.90 / 8.50. Neither comparison included an actual 2026 microphone. They are useful for timing and pitch checks.
+
+The strongest complaints about a piercing buzzer in the last two rounds identified the real 2024 recordings. The last panel rated the actual Monaco and Austria excerpts only 3.05 / 2.48 on average. Its other top complaints about repeated shifts and a siren-like pull identified PR 230. Changing the candidate to suppress those sounds on that evidence would target the wrong source. The pairs support a preference for the candidate over the release clips. They cannot establish 10/10 realism. A calibrated human comparison at the same ear position with an isolated 2026 onboard remains open.
