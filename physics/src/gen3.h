@@ -164,6 +164,47 @@ typedef struct SurfaceContact
 // Bytes of the SRF1 chunk after its 8-byte header. 0 = ok, else a SIM_ERR_*.
 int32_t surface_load( Road* r, uint32_t format, const unsigned char* body, uint32_t len );
 void surface_free( Road* r );
+
+// What surface_relief.c reads of the map. The material of a sample's band at
+// this place across the road and the band's own byte, SURFACE_MATERIAL_COUNT
+// beyond the bands; the two level bytes of a sample (0 = the file says
+// nothing); the single things of the road, SURFACE_FEATURE_BYTES each.
+#define SURFACE_FEATURE_BYTES 16u
+#define SURFACE_FEATURE_KINDS 7u
+uint32_t surface_band_at( const Road* r, uint32_t sample, float l, uint32_t* param );
+void surface_relief_levels( const Road* r, uint32_t sample, uint32_t* fine, uint32_t* wave );
+const unsigned char* surface_features( const Road* r, uint32_t* count );
+
+// surface_relief.c — the living road (package 4), behind SIM_FEATURE_RELIEF:
+// the unevenness of the road, laid once at load and read by road_query, the
+// four kinds of kerb, and what the car itself does differently on such a road.
+int32_t relief_build( Road* r );
+void relief_free( Road* r );
+void relief_at( const struct Relief* m, float s, float l, float* out_h, float* out_dh_ds, float* out_dh_dl );
+// What a kerb adds to the ground beside the road, on top of the shape road.c
+// gives it: the ribs of a rumble kerb, the hump of a sausage, the paint of a
+// flat one. `i1`, `i2`, `u`: the two samples of the query's piece and the way
+// between them; `over`: metres beyond the road's edge; `s`: metres along the
+// road; `ds_per_world`: road.c's metric factor.
+void relief_kerb( const struct Relief* m, uint32_t i1, uint32_t i2, float u, int left, float over, float s, float seg_len,
+				  float ds_per_world, float sign_l, float* h, float* dh_dl, float* dh_ds );
+// How far a sausage lies over the teeth of a kerb here, 0..1, with its slopes
+// across and along: a sausage is round, so the teeth end under it.
+float relief_smooth( const struct Relief* m, uint32_t i1, uint32_t i2, float u, int left, float over, float seg_len,
+					 float ds_per_world, float sign_l, float* dw_dl, float* dw_ds );
+// The kind byte of a kerb band as a tyre `over` metres beyond the road's edge
+// meets it: a kerb with a sausage is plain teeth on its inner half metre.
+uint32_t relief_kerb_kind( uint32_t param, float over );
+// How rough the ground under a tyre is to the hand, for the fine channel of
+// wheel, pad and sound: 0 on glass, 1 on bedded-in asphalt of middle age.
+float relief_texture( const Road* r, uint32_t sample, float l );
+// The air under the floor damps the body's rise and fall: force on an axle
+// (N, along the normal of the ground under it) from the car's speed and the
+// speed of the axle along that normal (m/s).
+float relief_air( float v_fwd, float w );
+// How much of it one wheel lets through: all of it on the road under load,
+// nothing beside the road (`over`: metres beyond its edge) or in the air.
+float relief_air_keep( float over, float load );
 // Once per tick and wheel. `speed` of the car and `wetness` of the session
 // are for the water film.
 void surface_contact( const Road* r, const RoadQuery* q, int wheel, float speed, float wetness, SurfaceContact* out );

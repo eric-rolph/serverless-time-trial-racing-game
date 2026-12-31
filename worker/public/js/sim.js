@@ -303,6 +303,10 @@ export class Sim {
   // On a circuit with a surface map: the material under the tyre, bits 0-7 its number in materials.js, bits 8-15 the
   // kind of a kerb (surface-map.js, materialOf). 0 = bedded-in asphalt, also on every older circuit. Output only.
   tireMaterial(i) { return this.e.sim_tire_material?.(i) ?? 0; }
+  // On a circuit with a living road (feature bit 4): how rough the ground under the tyre is to the hand, 1 = bedded-in
+  // asphalt of middle age, 0 off the road, in the air and on every older circuit. For the fine channel of wheel, pad and
+  // sound. Output only.
+  tireTexture(i) { return this.e.sim_tire_texture?.(i) ?? 0; }
   tireCore(i) { return this.e.sim_tire_core?.(i) ?? null; }
   tireUtilization(i) { return this.e.sim_tire_utilization?.(i) ?? null; }
   tireGrip(i) { return this.e.sim_tire_grip?.(i) ?? null; }

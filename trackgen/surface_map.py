@@ -39,6 +39,7 @@ TRX1_MAGIC = 0x31585254
 TYR1_MAGIC = 0x31525954
 FEATURE_CONTROLS, FEATURE_SURFACE, FEATURE_CAR2, FEATURE_TYRE2 = 1, 2, 4, 8
 FEATURE_TYRELIFE = 64     # wear by zone, graining, blistering (package 7); needs the tyre
+FEATURE_RELIEF = 16       # the living road: unevenness by material and age, single things, four kinds of kerb (package 4)
 # The circuit's tyres (docs/DRIVING-NEXT.md section 8, package 3b): three of the five dry compounds C1 (hardest) to C5,
 # and the minimum starting pressures in hundredths of a bar at 70 degrees. The reference is Barcelona 2026.
 TYRE_REFERENCE = dict(hard=2, medium=3, soft=4, min_front=172, min_rear=165)
@@ -105,8 +106,10 @@ def turns_of(g):
     return turns
 
 
-def painted_kerbs(g, turns):
-    """trackside-edge.js paintedKerbs: flat painted kerbs of the faster corners. Returns [n, 2] of 0/1: right, left."""
+def painted_kerbs(g, turns, roles=None):
+    """trackside-edge.js paintedKerbs: flat painted kerbs of the faster corners. Returns [n, 2] of 0/1: right, left.
+    `roles`, a [2, n] array, is filled with what each painted station is: 1 inside at the apex, 2 outside on the way
+    out, 3 outside at the turn-in."""
     n, kappa, distance = g["n"], g["kappa"], g["distance"]
     step = distance[n] / n
     st = lambda m: int(math.floor(m / step + 0.5))           # Math.round
@@ -120,9 +123,11 @@ def painted_kerbs(g, turns):
         while length < n / 2 and bend(length) > 0.006:
             length += 1
 
-        def mark(k, a, b):
+        def mark(k, a, b, role=1):
             for j in range(a, b + 1):
                 on[k][(start + j + 2 * n) % n] = 1
+                if roles is not None:
+                    roles[k][(start + j + 2 * n) % n] = role
         a = b = top
         while a > 0 and top - a < st(45) and bend(a - 1) > 0.62 * peak:
             a -= 1
@@ -131,9 +136,9 @@ def painted_kerbs(g, turns):
         mark(inside, min(a, top - st(8)), max(b, top + st(8)))
         if peak < 0.009:
             continue
-        mark(1 - inside, max(b, length - st(22)), max(b, length - st(22)) + st(52))
+        mark(1 - inside, max(b, length - st(22)), max(b, length - st(22)) + st(52), 2)
         if peak > 0.012:
-            mark(1 - inside, -st(20), st(6))
+            mark(1 - inside, -st(20), st(6), 3)
     away = st(14)
     raised = np.abs(kappa) > KERB_KAPPA
     total = distance[n]
@@ -307,7 +312,8 @@ def plan(track):
     ground = MATERIAL["dirt"] if desert else MATERIAL["grass"]
 
     turns = turns_of(g)
-    painted = painted_kerbs(g, turns)
+    roles = np.zeros((2, n), dtype=np.uint8)
+    painted = painted_kerbs(g, turns, roles)
     raised = np.abs(g["kappa"]) > KERB_KAPPA
     rim = rim_rule(g, painted, city)
     beds = gravel_beds(g, city)
@@ -372,6 +378,7 @@ def plan(track):
             raise SystemExit(f"station {i} needs {len(merged)} bands, the kernel reads {MAX_BANDS}")
         stations.append(dict(left=h + reach_l, bands=merged))
     return dict(stations=stations, limit_left=limits[:, 1], limit_right=limits[:, 0], grid=_outer_ground(g, stations, ground),
+                geometry=g, turns=turns, roles=roles, painted=painted, raised=raised, city=city,
                 session=dict(air=25.0, road=30.0, rubber=0.5, dust=0.0), ground=ground,
                 counts=dict(turns=len(turns), painted=int(painted.sum()), raised=int(raised.sum()), gravel=len(beds)))
 
@@ -415,9 +422,11 @@ def _cm(m):
 def encode(plan_, features=FEATURE_SURFACE):
     """The body of the SRF1 chunk: 8 bytes of header, then the map (CONTRACTS section 8)."""
     st, grid, ses = plan_["stations"], plan_["grid"], plan_["session"]
+    road = plan_.get("relief") if features & FEATURE_RELIEF else None
+    things = road["features"] if road else []
     out = bytearray(struct.pack("<HHI", FORMAT, EDITION, features))
     out += struct.pack("<hhBBBBII", _cm(ses["air"] / 10), _cm(ses["road"] / 10), int(round(ses["rubber"] * 255)),
-                       int(round(ses["dust"] * 255)), 0, 0, len(st), 0)
+                       int(round(ses["dust"] * 255)), 0, 0, len(st), len(things))
     out += struct.pack("<ffHHHH", grid["x0"], grid["z0"], grid["nx"], grid["nz"], _cm(grid["cell"]), 0)
     for i, s in enumerate(st):
         left = _cm(s["left"])
@@ -428,12 +437,37 @@ def encode(plan_, features=FEATURE_SURFACE):
             edges.append((r, m, p)); last = r
         if last > -limit_r or left < limit_l:
             raise SystemExit(f"station {i}: the bands do not reach the track limits")
-        out += struct.pack("<BBhhhhH", len(edges), 0, left, limit_l, limit_r, CROWN_01MM, 0)
-        for r, m, p in edges:
+        fine, wave = (int(road["fine"][i]), int(road["wave"][i])) if road else (0, 0)
+        out += struct.pack("<BBhhhhBB", len(edges), 0, left, limit_l, limit_r, CROWN_01MM, fine, wave)
+        kinds = road["kerb"][i] if road else None
+        for k, (r, m, p) in enumerate(edges):
+            if kinds is not None and m == MATERIAL["kerb"]:
+                q = kinds[0] if r >= 0 else kinds[1]          # the kerb on the left, the kerb on the right
+                p = p if q is None else q
             out += struct.pack("<hBB", r, m, p)
     cells = grid["cells"].astype(np.uint8).tobytes()
     out += cells + b"\0" * (-len(cells) % 4)
+    for t in things:
+        out += pack_thing(t)
     return bytes(out)
+
+
+def strip_relief(body):
+    """An SRF1 body without what the living road added: level bytes zero, rumble kerbs flat and sausages plain teeth
+    again, no single things. What is left is, byte for byte, the map of a circuit without the relief bit."""
+    out = bytearray(body)
+    count, things = struct.unpack_from("<II", out, 16)
+    struct.pack_into("<I", out, 20, 0)
+    at = 40
+    for _ in range(count):
+        k = out[at]
+        out[at + 10] = out[at + 11] = 0
+        for j in range(k):
+            o = at + 12 + 4 * j
+            if out[o + 2] == MATERIAL["kerb"]:
+                out[o + 3] = {KERB_RUMBLE: KERB_FLAT, KERB_SAUSAGE: KERB_TEETH}.get(out[o + 3], out[o + 3])
+        at += 12 + 4 * k
+    return bytes(out[:len(out) - 16 * things])
 
 
 def decode(body):
@@ -445,13 +479,35 @@ def decode(body):
     x0, z0, nx, nz, cell, _ = struct.unpack_from("<ffHHHH", body, 24)
     at, stations = 40, []
     for _ in range(count):
-        k, _, left, limit_l, limit_r, crown, _ = struct.unpack_from("<BBhhhhH", body, at); at += 12
+        k, _, left, limit_l, limit_r, crown, fine, wave = struct.unpack_from("<BBhhhhBB", body, at); at += 12
         bands = [struct.unpack_from("<hBB", body, at + 4 * j) for j in range(k)]; at += 4 * k
         stations.append(dict(left=left / 100, limit_left=limit_l / 100, limit_right=limit_r / 100, crown=crown / 10000,
+                             fine=fine / 64, wave=wave / 64,
                              bands=[(r / 100, m, p) for r, m, p in bands]))
     cells = np.frombuffer(body, dtype=np.uint8, count=nx * nz, offset=at).reshape(nz, nx)
-    return dict(features=features, session=dict(air=air / 10, road=road / 10, rubber=rubber / 255, dust=dust / 255),
+    at += (nx * nz + 3) & ~3
+    listed = [unpack_thing(body[at + 16 * j:at + 16 * j + 16]) for j in range(things)]
+    return dict(features=features, single=listed, session=dict(air=air / 10, road=road / 10, rubber=rubber / 255, dust=dust / 255),
                 stations=stations, grid=dict(x0=x0, z0=z0, nx=nx, nz=nz, cell=cell / 100, cells=cells), things=things)
+
+
+THINGS = ("", "joint", "patch", "trench", "hump", "cover", "slab-joint", "bump")
+
+
+def pack_thing(t):
+    """One single thing of the road, 16 bytes (CONTRACTS section 8): kind, ramp at its borders in cm, height in
+    0.01 mm, place along the centreline in cm, place across in cm, length and width in cm (width 0xffff = the whole
+    road), lean in cm per metre, zero."""
+    wide = 0xFFFF if t.get("width") is None else max(1, min(0xFFFE, _cm(t["width"])))
+    return struct.pack("<BBhIhHHbB", THINGS.index(t["kind"]), max(1, min(255, _cm(t.get("edge", 0.40)))),
+                       max(-32767, min(32767, int(round(t["height"] * 1e5)))), _cm(t["at"]), _cm(t.get("lateral", 0.0)),
+                       max(1, min(0xFFFF, _cm(t["length"]))), wide, max(-127, min(127, _cm(t.get("skew", 0.0)))), 0)
+
+
+def unpack_thing(b):
+    kind, edge, height, at, lateral, length, wide, skew, _ = struct.unpack("<BBhIhHHbB", b)
+    return dict(kind=THINGS[kind], edge=edge / 100, height=height / 1e5, at=at / 100, lateral=lateral / 100, length=length / 100,
+                width=None if wide == 0xFFFF else wide / 100, skew=skew / 100)
 
 
 def tyres(track, plan_):
@@ -494,6 +550,9 @@ def read_tyres(body):
 def chunk(track, features=FEATURE_SURFACE):
     """The SRF1 chunk for a track.json dictionary, and behind it the TYR1 chunk on a track with the tyre of version 3."""
     plan_ = plan(track)
+    if features & FEATURE_RELIEF:
+        import surface_relief
+        plan_["relief"] = surface_relief.lay(track, plan_)
     body = encode(plan_, features)
     made = struct.pack("<II", SRF1_MAGIC, len(body)) + body
     if features & FEATURE_TYRE2:
@@ -508,7 +567,7 @@ def version2(name):
     return kept if kept.exists() else ROOT / "assets" / "tracks" / name / "track.bin"
 
 
-def request(features=("surface", "controls", "car2", "tyre2")):
+def request(features=("surface", "controls", "car2", "tyre2", "relief")):
     """What circuit_build.export puts into track.json so that pack_track writes version 3: every circuit made from now on
     has the surfaces, the controls on the wheel, the car and the tyre of 2026. APEX_TRACK_VERSION=2 makes an old one."""
     import os
@@ -517,6 +576,7 @@ def request(features=("surface", "controls", "car2", "tyre2")):
 
 def feature_bits(names):
     bits = {"surface": FEATURE_SURFACE, "controls": FEATURE_CONTROLS, "car2": FEATURE_CAR2, "tyre2": FEATURE_TYRE2,
+            "relief": FEATURE_SURFACE | FEATURE_RELIEF,
             "life": FEATURE_TYRE2 | FEATURE_TYRELIFE}
     out = 0
     for x in set(names):
@@ -602,6 +662,7 @@ def main():
     u.add_argument("--controls", action="store_true"); u.add_argument("--car2", action="store_true")
     u.add_argument("--tyre2", action="store_true", help="the tyre of version 3; the file then names its compounds and pressures")
     u.add_argument("--life", action="store_true", help="the life of that tyre: wear, graining, blistering (sets --tyre2 too)")
+    u.add_argument("--relief", action="store_true", help="the living road: unevenness, single things, four kinds of kerb")
     s = sub.add_parser("show"); s.add_argument("src", type=pathlib.Path)
     f = sub.add_parser("folds"); f.add_argument("src", type=pathlib.Path); f.add_argument("--depth", type=float, default=30.0)
     x = sub.add_parser("fixture"); x.add_argument("names", nargs="+")
@@ -610,14 +671,17 @@ def main():
         FIXTURES.mkdir(parents=True, exist_ok=True)
         for name in a.names:
             raw = version2(name).read_bytes()
-            made = upgrade(raw)[len(raw):]                    # every chunk the version 3 file has behind the version 2 bytes
+            # Every chunk the version 3 file has behind the version 2 bytes. The stored map carries the living road;
+            # tools/v3-twin.mjs takes it out again for a twin without the relief bit (strip_relief).
+            made = upgrade(raw, FEATURE_SURFACE | FEATURE_RELIEF)[len(raw):]
             (FIXTURES / f"{name}.srf1.gz").write_bytes(gzip.compress(made, 9, mtime=0))
             print(f"{name}: chunks of {len(made)} bytes, stored as {(FIXTURES / (name + '.srf1.gz')).stat().st_size}")
         return
     blob = a.src.read_bytes()
     if a.cmd == "upgrade":
         out = upgrade(blob, FEATURE_SURFACE | (FEATURE_CONTROLS if a.controls else 0) | (FEATURE_CAR2 if a.car2 else 0) |
-                      (FEATURE_TYRE2 if a.tyre2 or a.life else 0) | (FEATURE_TYRELIFE if a.life else 0))
+                      (FEATURE_TYRE2 if a.tyre2 or a.life else 0) | (FEATURE_TYRELIFE if a.life else 0) |
+                      (FEATURE_RELIEF if a.relief else 0))
         a.out.parent.mkdir(parents=True, exist_ok=True)
         a.out.write_bytes(out)
         print(f"{a.src} ({len(blob)} bytes) -> {a.out} ({len(out)} bytes, version 3, track_hash={_fnv(out):016x})")

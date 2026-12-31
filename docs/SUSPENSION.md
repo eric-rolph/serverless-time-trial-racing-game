@@ -60,6 +60,12 @@ travel along the strut axis (chassis-local −Y at the hardpoint):
 
 Versions 1 and 2 have a third spring per axle on the mean compression of its two wheels: 145 kN/m front and 185 kN/m rear per wheel, behind a gap of 10 mm, with a damper of 3.0 and 3.9 kN s/m. On a track with feature bit 2 it is replaced by `car2_heave` (`physics/src/car2.c`): 280 and 310 kN/m per wheel with no gap, 4.5 and 5.5 kN s/m, and a stop of 600 kN/m beyond 22 and 30 mm. The platform then sinks 38 mm front and 62 mm rear from standing to 280 km/h, tyres included, where versions 1 and 2 sink 57 and 82 mm; the rear tyres alone give 40 mm of that. The aero map is read at the height the softer element would have reached under the same load (`car2_aero_heights`), so downforce and balance stay within 1 % of versions 1 and 2. Reasons, measurements and what was tried: [DRIVING-NEXT](DRIVING-NEXT.md) §11.
 
+### 1b. The body's swing on a living road (30 and 31 December 2026)
+
+With the element of §1a the body stands on springs stiffer than its tyres (320 and 356 against 200 kN/m per wheel). A damper beside the spring can then take at most 0.12 of critical damping out of the body's swing, whatever its size; above 65 m/s the stall edge of the floor adds stiffness without damping, and near the heave stop only the tyre is left. Measured on a smooth road: 0.13 at 40 m/s, a few hundredths above 65. The recorded car has about 0.28 at 4.6 Hz. Stiffer tyres, softer heave springs, stronger dampers and tyres with ten times the damping were driven, alone and together, and do not reach it. So springs, dampers and tyres stay as they are.
+
+On a track with feature bit 4 the air under the floor damps the body against the road (`relief_air` in `physics/src/surface_relief.c`): 100 N s/m per m/s of speed on each axle, along the normal of the designed road under it. The form follows from a floor that has to push air out through the gap round its edge; **the size is fitted**, three times what that estimate gives. It is nothing at a standstill, beside the road, on kerbs, and with a wheel of the axle in the air, and it can only take energy. `tests/test_ride.c` drives slopes, crests, banks and the way off the road with it and without it. Account and numbers: [ROAD-SURFACE](ROAD-SURFACE.md) §8.
+
 ## 2. Kinematic camber and toe
 
 - Static setup: camber `−1.5°` front / `−1.0°` rear; toe `+0.05°` out front /
