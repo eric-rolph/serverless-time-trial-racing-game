@@ -70,7 +70,7 @@ export function intoTheCar(S, k) {
   S.every((t, dt) => {
     ridesIn(S, v);
     if (t < IN || seated) return;
-    gen ??= a._seatIn(ride, d);
+    if (!gen) { gen = a._seatIn(ride, d); a.st.phase = "gets in"; }
     if ((wait -= dt) > 0) return;
     const r = gen.next(); wait = r.value || 0;
     if (r.done) {

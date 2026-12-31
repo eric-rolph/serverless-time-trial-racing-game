@@ -2321,7 +2321,7 @@ void main() {
     if (gone || c.turns < 3 && Math.abs(wrapPi(c.yaw - c.my)) > 0.5) { c.turns = gone ? 0 : c.turns + 1; c.mx = c.px; c.mz = c.pz; c.my = c.yaw; c.stall = 0; return false; }
     c.stall += dt;
     if (c.stall > 3 && c.stall - dt <= 3) c.plan = 0;
-    if (c.stall < 8) return false;
+    if (c.stall < (c.task === T_HOME ? 4 : 8)) return false; // on the way back nobody waits for long, any other place will do
     this._stuck(c);
     return true;
   }
@@ -2892,7 +2892,7 @@ void main() {
         return T_WAIT;
       case J_R1:
         if (sc.lift === L_DONE) return T_HOME;
-        return sc.ctlOk && !(sc.jobs[J_R2] && sc.jobs[J_R2].phase < C_WORK && c.age < 25) ? T_CONTROL : T_WAIT; // his mate has to get out past him first
+        return sc.ctlOk ? T_CONTROL : T_WAIT;
       case J_R2:
         this._sp = 2.1;
         if (sc.lift >= L_STOW) return T_HOME;
@@ -3228,7 +3228,7 @@ void main() {
     if (!c.there) {
       if (c.act !== "IDLE" && c.act !== "LOAD" && c.hold < 0) this._act(c, "IDLE");
       this._drive(c, dt);
-      if (!c.there && c.task >= T_STRAP && c.stall > 0.7 && (c.task === T_STRAP || c.task > T_SIGNAL || c.task === T_GUIDE) && (c.x - c.px) ** 2 + (c.z - c.pz) ** 2 < (c.task === T_LASH || c.task === T_UNHOOK || c.task === T_SETW ? 0.025 : 0.05) && !(c.back > 0)) this._arrive(c); // a hand's breadth short, and no closer for something in the way: near enough
+      if (!c.there && c.task >= T_STRAP && c.stall > 0.7 && (c.task === T_STRAP || c.task > T_SIGNAL || c.task === T_GUIDE || c.task === T_CONTROL) && (c.x - c.px) ** 2 + (c.z - c.pz) ** 2 < (c.task === T_LASH || c.task === T_UNHOOK || c.task === T_SETW || c.task === T_CONTROL ? 0.025 : c.task === T_STRAP && (c.arg === 2 || c.scene.rig.fetchT < 1.7) ? 0.015 : 0.05) && !(c.back > 0)) this._arrive(c); // a hand's breadth short, and no closer for something in the way: near enough
       if (c.task === T_ERRAND) this.idle.walk(c);
       if (!c.there) this._burden(c, dt);
       if (c.there && c.task === T_HOME) this._free(c, false);
@@ -3812,6 +3812,7 @@ void main() {
         if (u < 0.8 && sc.feetT < 15 && this._byFeet(v)) { sc.feetT += dt; sc.liftT -= dt; next = false; break; } // not onto anybody's toes
         C.legs = u;
         if (!sc.driverDone && (sc.driver < 3 && sc.liftT < 40 || sc.begun && sc.liftT < 60 && Math.hypot(sc.wx - sc.pos.x, sc.wz - sc.pos.z) < (sc.drv?.safe ? 4 : 6))) next = false; // not while the driver is still beside the car
+        if (next && this.cast && sc.liftT < 40) { const o = sc.jobs[J_R1]; if (sc.ctlOk && o && !(o.there && o.task === T_CONTROL) && !(o.skip === T_CONTROL && o.skipT > 0)) next = false; } // the boom does not move before somebody has his hands on the levers
         if (next) { this._overSlot(sc, v); C.legs = 1; sc.m0 = C.main; sc.j0 = C.jib; sc.e0 = C.ext; sc.c0 = C.yaw; }
         break;
       case L_REACH: { // free swing: straight between the two sets of joint angles

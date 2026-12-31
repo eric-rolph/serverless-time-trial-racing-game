@@ -90,6 +90,7 @@ export class LiftRig {
     for (let i = 0; i < 2; i++) {
       const t = i ? r : l, q = i ? -1 : 1; if (!t) continue;
       const x = c.px + (s * fore + k * q * 0.19) * sc, y = c.py + this.from * sc, z = c.pz + (k * fore - s * q * 0.19) * sc, d = armTo(P, q, c.px, c.py, c.pz, c.yaw, sc, mix(x, t[0], w), mix(y, t[1], w), mix(z, t[2], w), twist); if (d > miss) miss = d;
+      const o = i ? 8 : 5; if (P[o] < -1.7) P[o] += 2 * Math.PI; // a little behind the head, not once round by the front
     }
     return miss;
   }
@@ -100,7 +101,7 @@ export class LiftRig {
   /** At the locker: lid up, down with an arm, and out with it over the shoulder. True when he has it. */
   fetch(c, v, dt) {
     this.lidT = 1; this.lidSide = c.lockerSide || 1; this.fetchT += dt; const K = v.spec.crane.locker, t = this.fetchT, s = this.lidSide, u = ramp(0.3, 0.8, t) * (1 - ramp(1.15, 1.65, t));
-    v.toWorld(this.rd._v0, s * (K.x - 0.05), K.y - 0.24, K.z + 0.05); const p = this.rd._v0; set(T0, p.x, p.y, p.z); v.toWorld(p, s * (K.x + 0.10), K.y + 0.06, K.z - 0.16); set(T1, p.x, p.y, p.z);
+    v.toWorld(this.rd._v0, s * (K.x - 0.05), K.y - 0.24, K.z + 0.05); const p = this.rd._v0; set(T0, p.x, p.y, p.z); v.toWorld(p, s * (K.x + 0.17), K.y + 0.04, K.z - 0.16); set(T1, p.x, p.y, p.z);
     this.from = 0.84; this.reach(c, s > 0 ? T0 : T1, s > 0 ? T1 : T0, Math.max(u, 0.02), 0.06, 0.36, 0.95); this.from = 1.06; c.act = "FETCH"; c.hold = -1;
     if (t > 0.95 && !this.state) { this.state = 1; this.a.lay(T0[0], T0[1], T0[2], T0[0], T0[1] - 0.5, T0[2], STRAP / 2); this.b.lay(T0[0], T0[1], T0[2], T0[0] + 0.03, T0[1] - 0.5, T0[2], STRAP / 2); this.a.pin(1, false); this.b.pin(1, false); this.carrier = c.id; }
     if (t < CARRY_TIME) return false;
@@ -140,7 +141,7 @@ export class LiftRig {
     let fx, fy, fz, rx, ry, rz, w;
     if (!k) { // he pushes one end through, then the other goes up to the hook
       const a = ramp(0.45, 1.35, t), b = ramp(1.4, TAKEN, t), up = ramp(2.5, 3.6, t), st = ramp(2.1, 2.9, t);
-      fx = mix(mix(0.62, 0.235, a), 0.20, b); fy = mix(0.80, SLOT[1], a); fz = mix(-0.56, SLOT[2] - 0.07, a); fx = mix(fx, hx * me + 0.075, st); fy = mix(fy, hy - 0.03, st); fz = mix(fz, hz - 0.02, st);
+      fx = mix(mix(0.62, 0.255, a), 0.21, b); fy = mix(0.80, SLOT[1] + 0.05, a); fz = mix(-0.56, SLOT[2] - 0.07, a); fx = mix(fx, hx * me + 0.075, st); fy = mix(fy, hy - 0.03, st); fz = mix(fz, hz - 0.02, st);
       rx = mix(0.60, hx * me + 0.045, up); ry = mix(0.72, hy + 0.045, up) + 0.10 * up * (1 - up) * 4; rz = mix(-0.70, hz - 0.06, up); w = ramp(0, 0.5, t) * (1 - (this.single ? ramp(AWAY, DONE, t) : ramp(FIRST + 0.05, FIRST + 0.6, t)));
       if (this.single) { const d = ramp(2.0, 2.6, t), e = ramp(3.6, 4.05, t); fx = mix(mix(fx, -0.10, d * (1 - e)), fx, 0); fy += 0.26 * d * (1 - e); void e; } // nobody across from him: he reaches over for the other end
     } else { // he is ready at the slot, takes it, draws it through and hangs it up
@@ -220,8 +221,8 @@ export class LiftRig {
   at(k) { return k ? TAIL : this.sc.flags >> 2 & 1 ? NO_NOSE : NOSE; }
   /** Down to the wishbone or the tail, a knot, and up again. */
   tie(c, k, dt) {
-    const g = this.guides[k]; g.t += dt; const u = ramp(0, 0.6, g.t) * (1 - ramp(TIE - 0.5, TIE, g.t)), q = 0.05 * Math.sin(g.t * 7) * u; this.anchor(k, T0); T1.set(T0); T0[1] += (k ? 0.07 : 0.13) + q; T1[1] += (k ? 0.05 : 0.11) - q; const s = Math.sin(c.yaw), n = Math.cos(c.yaw); T0[0] += n * 0.06; T0[2] -= s * 0.06; T1[0] -= n * 0.06; T1[2] += s * 0.06; for (const t of [T0, T1]) { t[0] -= s * 0.05; t[2] -= n * 0.05; }
-    if (k) this.reach(c, T0, T1, Math.max(0.02, u), 0.22, 1.0, 1.15, 0.3); else this.reach(c, T0, T1, Math.max(0.02, u), 0.5, 1.2, 0.55, 0.3); this._fingers(c, "WORK"); c.act = "RIGS"; c.hold = -1; g.who = c.id;
+    const g = this.guides[k]; g.t += dt; const u = ramp(0, 0.6, g.t) * (1 - ramp(TIE - 0.5, TIE, g.t)), q = 0.05 * Math.sin(g.t * 7) * u; this.anchor(k, T0); T1.set(T0); T0[1] += (k ? 0.07 : 0.16) + q; T1[1] += (k ? 0.05 : 0.14) - q; const s = Math.sin(c.yaw), n = Math.cos(c.yaw); T0[0] += n * 0.06; T0[2] -= s * 0.06; T1[0] -= n * 0.06; T1[2] += s * 0.06; for (const t of [T0, T1]) { t[0] -= s * (k ? 0.09 : 0.05); t[2] -= n * (k ? 0.09 : 0.05); t[1] += 0.56 * u * (1 - u); /* down onto it and up again, not through the edge of the wing */ }
+    if (k) this.reach(c, T0, T1, Math.max(0.02, u), 0.22, 1.1, 0.92, 0.3); else this.reach(c, T0, T1, Math.max(0.02, u), 0.5, 1.2, 0.55, 0.3); this._fingers(c, "WORK"); c.act = "RIGS"; c.hold = -1; g.who = c.id;
     if (g.t > 0.9 && g.state === 0) { g.state = 1; this.anchor(k, A3); g.rope.lay(A3[0], A3[1], A3[2], T1[0], T1[1], T1[2], 0.5); }
     if (g.t >= TIE) { g.state = 2; this._fingers(c, ""); return true; } return false;
   }

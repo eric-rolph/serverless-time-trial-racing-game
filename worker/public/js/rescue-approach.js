@@ -129,7 +129,8 @@ export class Approach {
       if (j > 11) return 0;
       const end = (j >> 1 & 1) === (c.arg & 1) ? 1 : -1, side = j & 1 ? -this._side(c, sc) : this._side(c, sc);
       rd._near = true;
-      return rd._beside(sc, 0, end * HUB, side * Math.PI / 2, 0.44 + 0.08 * (j >> 2), "hips"); // the lower end first, on his side of the car
+      const ok = rd._beside(sc, 0, end * HUB, side * Math.PI / 2, [0.52, 0.45, 0.60][j >> 2], "hips"); // the lower end first, on his side of the car
+      return ok === 1 && j < 4 && P.hit(rd._cx - Math.sin(rd._cw) * 0.5, rd._cz - Math.cos(rd._cw) * 0.5, 0.12) ? 2 : ok; // he kneels: room behind him for a foot
     }
     rd._keep = false; rd._ck = "stand"; rd._ct = 0.32;
     if (j === 0) { if (!this.ok(sc, c.px, c.pz)) return 2; rd._cx = c.px; rd._cz = c.pz; rd._cw = Math.atan2(r.x - c.px, r.z - c.pz); rd._keep = true; return 1; } // far enough: they stop where they are

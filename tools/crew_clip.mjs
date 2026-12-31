@@ -294,7 +294,7 @@ export function overlaps(R, wrecks, solids, report, pool = R._pool || (R._pool =
           const l = w.local(x, y, z);
           if (A.carer && m.space.inCockpit(l[0], l[1], l[2])) continue; // in the open cockpit and through the hoop above it, round him: only its rim is solid
           if (A.onCar && part > 9 && l[1] > 0.12) continue; // he kneels on the side box, behind the seat
-          const d = r - (A.carer ? m.space.nearCar : m.space.carDistance)(...l, w.flags, D); if (d > car) { car = d; piece = m.space.CLOSE_PIECES[D[7]].name; } }
+          const d = r - (A.carer || A.cr?.act === "RIGS" ? m.space.nearCar : m.space.carDistance)(...l, w.flags, D); if (d > car) { car = d; piece = m.space.CLOSE_PIECES[D[7]].name; } }
         for (const v of nearV) {
           const S = vehicleShape(m.models, v.kind), e = v.body.elements, dx = x - e[12], dy = y - e[13], dz = z - e[14];
           if (A.carer && part < 10 && part !== 3 && v === rd.medical.van && v.doors[2] > 0.05 && Math.abs(e[0] * dx + e[1] * dy + e[2] * dz) < 0.85 && e[4] * dx + e[5] * dy + e[6] * dz > 0.7 && e[8] * dx + e[9] * dy + e[10] * dz < 0) continue; // through the open back doors

@@ -15,7 +15,7 @@ const far = (p, k, q) => Math.hypot(p[k] - q[0], p[k + 1] - q[1], p[k + 2] - q[2
 
 describe("the lift", () => {
   for (const [name, n] of [["gp", 7], ["club", 12]]) it(`goes from the locker to the locker on ${name}`, async () => {
-    const order = [], signals = new Set(), hook = [0, 0, 0]; let eye = 0, slip = 0, steps = 0, jump = 0, last = null, pull = 0, low = 9, taut = 0, hands = 0, lever = 0, before = 0, moved = 0, wedge = false, tight = 0, stretch = 0, off = 0; const was = new Float64Array(5);
+    const order = [], signals = new Set(), hook = [0, 0, 0]; let eye = 0, slip = 0, steps = 0, jump = 0, last = null, pull = 0, low = 9, taut = 0, hands = 0, lever = 0, before = 0, moved = 0, wedge = false, tight = 0, stretch = 0, off = 0, boom = 0, alone = 0; const was = new Float64Array(5);
     const { rd, result } = await lift(name, n, (rd, sc, t, dt) => {
       const G = sc.rig, v = sc.vehicles[4]; if (order.at(-1) !== `${sc.lift}`) order.push(`${sc.lift}`); if (!v || !sc.lift) return;
       if (sc.signal) signals.add(sc.signal);
@@ -30,6 +30,7 @@ describe("the lift", () => {
       }
       // a lever leaves its place before the boom does
       const C = v.crane; if (sc.lift === 6 && sc.liftT > 0.02 && !before) { if (Math.abs(G.levers[0]) > 0.02) lever ||= t; if (Math.abs(C.yaw - was[0]) / dt > 0.02) before = t; } was[0] = C.yaw; moved = Math.max(moved, Math.abs(G.levers[1]));
+      const o = sc.jobs[11]; if (sc.lift > 1 && sc.lift < 8 && Math.abs(C.main - was[1]) / dt > 0.01) { boom++; if (!(o?.there && o.task === 11 && o.act === "LEVERS")) alone++; } was[1] = C.main;
       wedge ||= sc.deckWedges; tight = Math.max(tight, sc.lash.filter((l) => l.s === 2).length); if (G.off > 1.6 && G.state === 4) off = Math.max(off, G.b.length);
     });
     expect(order).toEqual(["0", "1", "2", "3", "4", "5", "6", "7", "8", "9"]);
@@ -37,6 +38,7 @@ describe("the lift", () => {
     expect(jump).toBeLessThan(2.6); expect(taut).toBeGreaterThan(3000); expect(taut).toBeLessThan(11000); expect(stretch).toBeLessThan(1.05); // 6.8 kN on two halves
     for (const s of ["lower", "stop", "raise", "sideways", "end"]) expect(signals).toContain(s);
     expect(lever).toBeGreaterThan(0); expect(lever).toBeLessThanOrEqual(before); expect(moved).toBeGreaterThan(0.3);
+    expect(boom).toBeGreaterThan(200); expect(alone).toBe(0); // the boom never moves without somebody at the levers
     expect(wedge).toBe(true); expect(tight).toBeGreaterThan(1); expect(rd.scenes[0].rig.t).toBe(0); void slip; void off;
     expect(result.hung).toBe(false); expect(result.faults.filter((f) => f.group !== "driver alone" && f.deep > 0.055).map((f) => `${f.from.toFixed(1)} ${f.what} ${f.who} ${f.deep.toFixed(3)}`)).toEqual([]); // the grid of the truck is 3 cm wide
     rd.dispose();

@@ -41,6 +41,7 @@ export class CraneCrew {
   /** Once a think: keep the slots filled. */
   _fill(sc) {
     const crew = this.rd.crew, S = sc.slots; sc.rig.single = this.closed(sc, 1) || sc.lift === L_HOOK && sc.liftT > 10 && !(this.worker(sc, 1)?.there);
+    for (let k = 0; k < 2; k++) if (!sc.rig.guides[k].state && sc.slotFail[k + 2] < 3) { sc.rig.anchor(k, T0); if (T0[1] - sc.gy > 1.35) sc.slotFail[k + 2] = 3; } // a nose that stands up on the barrier: no hand gets there from the ground
     for (let k = 0; k < 5; k++) {
       const now = S[k] >= 0 ? crew[S[k]] : null, task = k < 2 ? T_STRAP : k < 4 ? T_GUIDE : T_SIGNAL;
       const stuck = k === 0 && now && !now.there && now.stall > 2.4 && now.task === T_STRAP; if (stuck) { now.stall = 0; if ((sc.rig.state !== 1 || sc.swapped) && (sc.turns = (sc.turns || 0) + 1) < 3) { sc.flip = !sc.flip; now.task = -1; now.think = 0; } } // squeezed in somewhere: the other way
@@ -118,26 +119,26 @@ export class CraneCrew {
   // ---------------------------------------------------------------- where
   place(c, sc, j) {
     const rd = this.rd, S = rd.space, v = this.truck(sc), G = sc.rig; if (!v) return 0; rd._keep = true; rd._ck = "hips"; rd._ct = 0.32;
-    const beside = (side, z, out, turn = 0) => { v.toWorld(rd._v0, side * (v.spec.W / 2 + out), 0, z); const more = 0.37 - S.thing(rd._v0.x, rd._v0.z, 0.5); if (more > 0) v.toWorld(rd._v0, side * (v.spec.W / 2 + out + Math.min(0.14, more)), 0, z); /* on a banked road the truck leans over */ rd._cx = rd._v0.x; rd._cz = rd._v0.z; rd._cw = v.yaw - side * Math.PI / 2 + turn; return 1; }; // facing the truck
+    const beside = (side, z, out, turn = 0, high = 0) => { const top = v.body.elements[1] * side < 0 ? high : 0; /* on a banked road its edge hangs over to this side */ v.toWorld(rd._v0, side * (v.spec.W / 2 + out), top, z); const more = 0.37 - S.thing(rd._v0.x, rd._v0.z, 0.5); if (more > 0) v.toWorld(rd._v0, side * (v.spec.W / 2 + out + Math.min(0.14, more)), top, z); rd._cx = rd._v0.x; rd._cz = rd._v0.z; rd._cw = v.yaw - side * Math.PI / 2 + turn; return 1; }; // facing the truck
     switch (c.task) {
       case T_STRAP: {
         if (c.arg === 2 || !c.arg && G.fetchT < CARRY_TIME) { if (j > 3) return 0; let s = G.away(v); if (!c.arg) { v.toWorld(rd._v0, s * (v.spec.W / 2 + 0.4), 0, v.spec.crane.locker.z); if (S.beyond(sc.index, rd._v0.x, rd._v0.z) < 0.75) s = -s; } if (sc.flip && !c.arg) s = -s; if (j & 1) s = -s; // not where the wreck leaves no room to walk
-          c.lockerSide = s; rd._near = true; rd._ct = 0.26; return beside(s, v.spec.crane.locker.z - 0.02 + (j > 1 ? 0.12 : 0), 0.52); }
+          c.lockerSide = s; rd._near = true; rd._ct = 0.26; return beside(s, v.spec.crane.locker.z - 0.02 + (j > 1 ? 0.12 : 0), 0.52, 0, 1.1); }
         if (j > 7) return 0;
         if (!G.sideOk) { S.toCar(sc.index, v.x, sc.gy + 1, v.z, T0); G.side = T0[0] > 0 ? 1 : -1; G.sideOk = true; G.look(); } // the one with the strap on the side of the truck
         const me = (c.arg ? -1 : 1) * G.side; rd._near = true; rd._ct = 0.19;
-        S.toWorld(sc.index, me * (1.12 + (j >> 1) * 0.04), 0, -0.76 + (j & 1 ? 0.08 : 0), T0); if (G.three && c.arg) S.toWorld(sc.index, me * (1.26 + (j >> 1) * 0.05), 0, 0.98 + (j & 1 ? -0.1 : 0), T0); // the front suspension from beside the wheel
+        S.toWorld(sc.index, me * (1.12 + (j >> 1) * 0.04), 0.5, -0.76 + (j & 1 ? 0.08 : 0), T0); if (G.three && c.arg) S.toWorld(sc.index, me * (1.26 + (j >> 1) * 0.05), 0, 0.98 + (j & 1 ? -0.1 : 0), T0); // the front suspension from beside the wheel
         rd._cx = T0[0]; rd._cz = T0[2]; rd._cw = sc.yaw - me * Math.PI / 2; return 1;
       }
       case T_GUIDE: {
         const k = c.arg, g = G.guides[k];
         if (g.state < 2) {
           if (j > 5) return 0; rd._near = true; rd._ct = 0.22;
-          const a = G.at(k), e = k ? -1 : 1; S.toWorld(sc.index, (j & 1 ? 1 : -1) * (j ? 0.12 : 0), 0, a[2] + e * ((k ? 0.68 : 0.56) + (j >> 1) * 0.06), T0); rd._cw = sc.yaw + (k ? 0 : Math.PI); // from ahead of the nose, from behind the tail
+          const a = G.at(k), e = k ? -1 : 1, up = k ? Math.max(0, S.wrecks[sc.index].R[7]) * 0.5 : 0; /* nose up: the wing hangs back over the tail */ S.toWorld(sc.index, (j & 1 ? 1 : -1) * (j ? 0.12 : 0), 0, a[2] + e * ((k ? 0.78 : 0.56) + up + (j >> 1) * 0.06), T0); rd._cw = sc.yaw + (k ? 0 : Math.PI); // from ahead of the nose, from behind the tail
           rd._cx = T0[0]; rd._cz = T0[2]; return 1;
         }
         if (j > 24) return 0; rd._ck = "stand"; rd._ct = 0.34;
-        G.guidePlace(v, k, G2); const a = j * 2.4, r = 0.24 * Math.sqrt(j); rd._cx = G2[0] + Math.sin(a) * r; rd._cz = G2[1] + Math.cos(a) * r; G.anchor(k, T0); rd._cw = Math.atan2(T0[0] - rd._cx, T0[2] - rd._cz);
+        G.guidePlace(v, k, G2); const a = j * 2.4, r = 0.24 * Math.sqrt(j); rd._cx = G2[0] + Math.sin(a) * r; rd._cz = G2[1] + Math.cos(a) * r; G.anchor(k, T0); rd._cw = Math.atan2(T0[0] - rd._cx, T0[2] - rd._cz); if (rd.plan.hit(rd._cx + Math.sin(rd._cw) * 0.45, rd._cz + Math.cos(rd._cw) * 0.45, 0.14)) return 2; // his arms are out over there
         return S.beyond(sc.index, rd._cx, rd._cz) < 0.95 ? 2 : 1;
       }
       case T_SIGNAL: { // where the operator looks past the load and sees him, well off the way of it
@@ -184,9 +185,9 @@ export class CraneCrew {
         const t = c.t, u = ramp(0.1, 0.7, t) * (1 - ramp(1.0, 1.6, t)); this._bend(c, u, 0.42, 0.10); if (t > 0.85 && sc.wedgeBy < 0) { sc.wedgeBy = c.id; sc.wedges[0].on = sc.wedges[1].on = 0; } if (t > GRAB) { c.task = -1; c.think = 0; rd.cast.castPose?.(c.h, null); } return true;
       }
       case T_SETW: {
-        const t = c.t, s = sc.wedgeSide, q = sc.backward ? -1 : 1, z = DECK_Z + q * HUB, w = ramp(0.1, 0.8, t) * (1 - ramp(1.3, 1.8, t)); for (let i = 0; i < 2; i++) { v.toWorld(rd._v0, s * mix(1.34, TRACK + 0.20, ramp(0.6, 0.95, t) * (1 - ramp(1.2, 1.5, t))), DECK_Y + 0.22, z + (i ? -1 : 1) * 0.42); const o = i ? T1P : T0; o[0] = rd._v0.x; o[1] = rd._v0.y; o[2] = rd._v0.z; }
+        const t = c.t, s = sc.wedgeSide, q = sc.backward ? -1 : 1, z = DECK_Z + q * HUB, w = ramp(0.1, 0.8, t) * (1 - ramp(1.3, 1.8, t)); for (let i = 0; i < 2; i++) { v.toWorld(rd._v0, s * mix(1.34, TRACK + 0.20, ramp(0.7, 1.05, t) * (1 - ramp(1.25, 1.5, t))), DECK_Y + 0.22, z + (i ? -1 : 1) * 0.47); const o = i ? T1P : T0; o[0] = rd._v0.x; o[1] = rd._v0.y; o[2] = rd._v0.z; }
         G.from = 1.32; G.reach(c, s > 0 ? T0 : T1P, s > 0 ? T1P : T0, Math.max(0.02, w), 0.1, 0.55); G.from = 1.06; c.act = "WEDGE"; c.hold = -1;
-        if (t > 0.95 && !sc.deckWedges) { sc.deckWedges = true; sc.wedgeBy = -1; for (let i = 0; i < 2; i++) { const e = sc.wedges[i]; e.on = 1; e.way = i ? -1 : 1; e.x = s * q * TRACK; e.z = HUB + e.way * 0.37; } c.setT = 1; }
+        if (t > 1.1 && !sc.deckWedges) { sc.deckWedges = true; sc.wedgeBy = -1; for (let i = 0; i < 2; i++) { const e = sc.wedges[i]; e.on = 1; e.way = i ? -1 : 1; e.x = s * q * TRACK; e.z = HUB + e.way * 0.37; } c.setT = 1; }
         if (t >= SETW) { rd.cast.castPose?.(c.h, null); c.task = -1; c.think = 0; } return true;
       }
       default: return false;
@@ -206,11 +207,12 @@ export class CraneCrew {
   /** On a guide rope. True when he has moved himself. */
   _guide(c, sc, v, dt) {
     const rd = this.rd, G = sc.rig, k = c.arg, g = G.guides[k]; g.who = c.id;
+    c.kind = g.state < 2 ? "kneel" : "reach"; /* so much room the others leave him: his arms are out in front */
     if (g.state < 2) { rd._look(c, 0); if (G.tie(c, k, dt)) { c.task = -1; c.think = 0; } return true; }
     G.anchor(k, T0); rd._look(c, 1, T0[0], T0[1] + 0.3, T0[2]);
-    if (g.state === 3) { G.gather(c, k, dt); return true; }
+    if (g.state === 3) { rd._step(c, 0, 0, c.yaw, dt, true); c.x = c.px; c.z = c.pz; G.gather(c, k, dt); return true; }
     let vx = 0, vz = 0; const face = Math.atan2(T0[0] - c.px, T0[2] - c.pz);
-    if (sc.loaded === 1) { G.guidePlace(v, k, G2); const dx = G2[0] - c.px, dz = G2[1] - c.pz, d = Math.hypot(dx, dz); c.follows = d > (c.follows ? 0.14 : 0.36); if (c.follows) { const u = clamp(d * 1.3, 0.25, 1.15); vx = dx / d * u; vz = dz / d * u; } } else c.follows = false;
+    if (sc.loaded === 1) { G.guidePlace(v, k, G2); const dx = G2[0] - c.px, dz = G2[1] - c.pz, d = Math.hypot(dx, dz); c.follows = d > (c.follows ? 0.14 : 0.36); if (c.follows) { const u = clamp(d * 1.3, 0.25, 1.15); vx = dx / d * u; vz = dz / d * u; if (rd.plan.hit(c.px + vx * 0.25, c.pz + vz * 0.25, 0.36) || rd.space.thing(c.px + vx * 0.3, c.pz + vz * 0.3, 0.45) < Math.min(0.32, rd.space.thing(c.px, c.pz, 0.45))) vx = vz = 0; /* the barrier, a leg of the crane: he pays out rope instead */ } } else c.follows = false;
     rd._step(c, vx, vz, face, dt, true); c.x = c.px; c.z = c.pz; c.goal = face; G.guide(c, k, dt, c.now > 0.15); return true;
   }
   /** Before anything else in the frame: whoever follows the load walks by himself. */
@@ -219,9 +221,9 @@ export class CraneCrew {
   _lash(c, sc, v, dt) {
     const rd = this.rd, l = sc.lash[c.arg]; if (l.s > 1) return true; l.s = 1; l.t += dt; const t = l.t, s = l.side, G = sc.rig;
     const at = (x, y, dz, o) => { v.toWorld(rd._v0, s * x, y, l.z + dz); o[0] = rd._v0.x; o[1] = rd._v0.y; o[2] = rd._v0.z; };
-    const up = ramp(0.55, 1.15, t) * (1 - ramp(1.6, 2.2, t)), work = ramp(2.3, 2.6, t) * (1 - ramp(4.5, 4.7, t)), swing = 0.5 - 0.5 * Math.cos(Math.max(0, t - 2.4) * 2 * Math.PI / 0.55); l.crank = swing * work;
+    const up = ramp(0.55, 1.15, t) * (1 - ramp(1.6, 2.2, t)), work = ramp(2.3, 2.6, t) * (1 - ramp(4.5, 4.7, t)), swing = 0.5 - 0.5 * Math.cos(Math.max(0, t - 2.4) * 2 * Math.PI / 0.72); l.crank = swing * work;
     const left = s; // where his left hand is along the truck
-    at(mix(1.31, 1.20, up), mix(1.27, 1.73, up), left * 0.10, T0); at(mix(1.33, 1.20, up) + 0.13 * l.crank, mix(1.31, 1.73, up) + 0.17 * l.crank, -left * mix(0.10, 0.03, work), T1P);
+    at(mix(1.31, 1.20, up), mix(1.27, 1.73, up), left * 0.10, T0); at(mix(1.36, 1.20, up) + 0.11 * l.crank, mix(1.31, 1.73, up) + 0.17 * l.crank, -left * mix(0.10, 0.03, work), T1P);
     G.from = 1.32; G.reach(c, T0, T1P, ramp(0, 0.45, t) * (1 - ramp(LASH - 0.5, LASH, t)) + 0.01, 0.06 + 0.10 * work, 0.6, 0.04 + 0.10 * work); G.from = 1.06; G._fingers(c, "GRIP"); c.act = "LASH"; c.hold = -1; rd._look(c, 1, T1P[0], T1P[1], T1P[2]);
     if (t >= LASH) { l.s = 2; l.who = -1; l.crank = 0; G._fingers(c, ""); rd.cast.castPose?.(c.h, null); c.task = -1; c.think = 0; }
     return true;
