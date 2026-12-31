@@ -86,8 +86,36 @@ describe("the driver's body in the seat", () => {
     }
   });
 
+  it("hums with the road, more at speed and on rough asphalt, and falls silent over a crest", () => {
+    const hum = (input) => { const rows = ride(() => input, 4).slice(120); return Math.max(...rows.map((r) => r.y)) - Math.min(...rows.map((r) => r.y)); };
+    const slow = hum({ speed: 20 }), fast = hum({ speed: 80 }), rough = hum({ speed: 80, rough: 1 });
+    expect(slow).toBeLessThan(0.1); // mm
+    expect(fast).toBeGreaterThan(slow * 4);
+    expect(rough).toBeGreaterThan(fast * 1.5);
+    expect(rough).toBeLessThan(1.6);
+    expect(hum({ speed: 80, rough: 1, carried: 0.05 })).toBeLessThan(0.01);
+    expect(hum({ speed: 80, rough: 1, latG: 3 })).toBeLessThan(rough * 0.75); // the air holds the car: calm
+    // The crest itself: gone within a tenth of a second or two
+    const crest = ride((t) => ({ speed: 80, rough: 1, carried: t > 2 ? 0 : 1 }), 3).filter((r) => r.t > 2.35);
+    expect(Math.max(...crest.map((r) => r.y)) - Math.min(...crest.map((r) => r.y))).toBeLessThan(0.05);
+    // Never a slow sway, and never the view itself
+    const rows = ride(() => ({ speed: 85, rough: 1, tow: 1 }), 20).slice(480);
+    for (const f of [0.5, 1, 2, 3]) for (const key of ["x", "y", "z"]) expect(swing(rows, key, f)).toBeLessThan(0.02);
+    expect(Math.max(...rows.map((r) => Math.abs(r.pitch) + Math.abs(r.yaw) + Math.abs(r.roll)))).toBe(0);
+  });
+
+  it("feels the wind on the helmet and looks further ahead at speed", () => {
+    const slow = new SeatBody(), fast = new SeatBody(), calm = new SeatBody();
+    expect(at(ride(() => ({ speed: 20 }), 4, 60, slow), 4).z).toBeGreaterThan(-0.3);
+    expect(at(ride(() => ({ speed: 85 }), 4, 60, fast), 4).z).toBeLessThan(-2);
+    ride(() => ({ speed: 85, strength: 0 }), 4, 60, calm);
+    expect(slow.focus).toBe(0);
+    expect(fast.focus).toBeGreaterThan(0.9);
+    expect(calm.focus).toBe(0);
+  });
+
   it("is still when the driver chooses calm, and starts level on a hill", () => {
-    for (const r of ride((t) => ({ latG: 3 * Math.sin(t), lonG: -3, gaze: 0.1, strength: 0 }), 3)) {
+    for (const r of ride((t) => ({ latG: 3 * Math.sin(t), lonG: -3, gaze: 0.1, speed: 80, rough: 1, tow: 1, strength: 0 }), 3)) {
       expect(Math.abs(r.x) + Math.abs(r.y) + Math.abs(r.z) + Math.abs(r.yaw) + Math.abs(r.roll)).toBe(0);
     }
     expect(Math.abs(new SeatBody().step({ pitch: 0.1, roll: 0.05 }).pitch)).toBeLessThan(1e-9);

@@ -8669,7 +8669,7 @@ const _carTelParams = {
 const _postFxParams = {
   exposure: 1, capture: false, focusDistance: 10, aperture: 0,
   bloomStrength: 0.4, bloomThreshold: 1.05, speedNorm: 0, shutter: 1, panning: false, wetness: 0, timeSec: 0, cockpit: false,
-  latG: 0, dtSec: 0.016, cameraCut: false, heatPlume0: _heatPlume0, heatPlume1: _heatPlume1, heatPlume1Shear: -1,
+  latG: 0, dtSec: 0.016, cameraCut: false, heatPlume0: _heatPlume0, heatPlume1: _heatPlume1, heatPlume1Shear: -1, seat: new THREE.Vector4(),
 };
 const _audioExtras = {
   wheelContact: null,
@@ -11739,7 +11739,7 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
   // Dual-Pole Dynamic FOV + Live Broadcast TV Optical Lens Servo:
   //   - TV mode: instant cut snap on tvDidCut, else smooth optical zoom servo (5.8 rad/s)
   //   - Chase is already filtered. The garage camera uses its own framing.
-  //   - Other seats retain their speed, tow, braking and shift cues.
+  //   - Cockpit and helmet open slowly with speed; the cameras on the car keep their tow, braking and shift cues.
   if (started && !photo.active) {
     if (cameraMode === "tv") {
       fov = tvLens(camera, tvTargetFov, fov, dtSec, snapLens);
@@ -11754,39 +11754,36 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
       fov = fovBase = cockpitFovEl.valueAsNumber;
       fovDyn = 0;
     } else {
+      const seated = isCockpitLike(cameraMode); // brakes, gears and the tow move the driver in his seat, not the lens of his eye
       const speedKmh = curr.speed * 3.6;
       const vNorm = Math.max(0, Math.min(1, speedKmh / 295));
       const vCurve = vNorm * vNorm * (1.35 - 0.35 * vNorm);
-      const aeroBoost = (drsActive ? 1.8 : 0) + 2.2 * draftLevelNow;
+      const aeroBoost = seated ? 0 : (drsActive ? 1.8 : 0) + 2.2 * draftLevelNow;
       const brakePull = Math.max(-4.8, Math.min(0, liveLonG * 2.15));
       const accelPush = Math.max(0, Math.min(2.6, liveLonG * 1.85));
       const shiftKick = feel.shiftFovKick || 0;
-      const gridZoom = (!stable && countdownMs > 0 && currentCountdownLit > 0)
+      const gridZoom = (!stable && !seated && countdownMs > 0 && currentCountdownLit > 0)
         ? (-0.65 * currentCountdownLit)
         : 0;
-      const seatBase = isCockpitLike(cameraMode)
+      const seatBase = seated
         ? Number(cockpitFovEl.value)
         : cameraMode === "tcam"
           ? 66
           : 58;
-      const speedSpan = cameraMode === "helmet"
-        ? 5.0
-        : cameraMode === "cockpit"
-          ? 5.5
-          : cameraMode === "tcam"
-            ? 7.5
-            : cameraMode === "rearwing"
-              ? 8.5
-              : 10.5;
-      const dynScale = cameraMode === "helmet"
-        ? 0.65
-        : cameraMode === "cockpit"
-          ? 0.58
-          : cameraMode === "tcam"
-            ? 0.85
-            : cameraMode === "rearwing"
-              ? 0.72
-              : 0.95;
+      const speedSpan = seated
+        ? 5 * Math.min(1, headMotionVal / 0.65)
+        : cameraMode === "tcam"
+          ? 7.5
+          : cameraMode === "rearwing"
+            ? 8.5
+            : 10.5;
+      const dynScale = seated
+        ? 0
+        : cameraMode === "tcam"
+          ? 0.85
+          : cameraMode === "rearwing"
+            ? 0.72
+            : 0.95;
       const rawBase = seatBase + (stable ? 0 : (speedSpan * vCurve + aeroBoost + gridZoom));
       const targetBase = rawBase - (_pitCamBlend * 8.0);
       const targetDyn = stable ? 0 : (brakePull + accelPush + shiftKick) * dynScale;
@@ -11794,11 +11791,11 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
         fovBase = targetBase;
         fovDyn = targetDyn;
       } else {
-        fovBase += (targetBase - fovBase) * (1 - Math.exp(-dtSec / 0.22));
+        fovBase += (targetBase - fovBase) * (1 - Math.exp(-dtSec / (seated ? 0.8 : 0.22)));
         const dynTau = (Math.abs(targetDyn) > Math.abs(fovDyn) || targetDyn < fovDyn) ? 0.065 : 0.17;
         fovDyn += (targetDyn - fovDyn) * (1 - Math.exp(-dtSec / dynTau));
       }
-      fov = Math.max(isCockpitLike(cameraMode) && seatBase < 34 ? 10 : 34, Math.min(98, fovBase + fovDyn));
+      fov = Math.max(seated && seatBase < 34 ? 10 : 34, Math.min(98, fovBase + fovDyn));
     }
     snapLens = false;
   }
@@ -12565,6 +12562,7 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
     _postFxParams.cockpit = started && !photo.active && isCockpitLike(cameraMode);
     _postFxParams.helmetCam = isHelmetNow ? 1 : 0;
     _postFxParams.helmetLag = _helmetLagVec;
+    _postFxParams.seat.set(0, cockpitFeel.body.focus, 0, 0);
     _postFxParams.shiftGlowCol = car.userData.shiftGlowCol ?? null;
     _postFxParams.impactChroma = (!started || photo.active) ? 0 : _impactChroma;
     _postFxParams.latG = liveLatG;

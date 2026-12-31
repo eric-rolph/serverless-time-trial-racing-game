@@ -15,6 +15,7 @@ const finite = (v, fallback = 0) => (Number.isFinite(v) ? v : fallback);
 // loads in full and big ones less and less, so that the view never swings
 // further than a driver can look through.
 const headLoad = (g) => g / Math.sqrt(1 + (g / 3.6) * (g / 3.6));
+const CAR_WEIGHT = 7000; // N
 const applyDeadzone = (v, dz) => (Math.abs(v) < dz ? 0 : v - Math.sign(v) * dz);
 
 // Scratch math objects (module-level, never allocated per frame)
@@ -78,7 +79,7 @@ export class CockpitFeel {
     this._compDelta = new Float64Array(4);
     this._headScale = 0.65;
     this.body = new SeatBody();
-    this._seat = { dt: 0, latG: 0, lonG: 0, pitch: 0, roll: 0, gaze: 0, moving: 0, strength: 0, steady: 0, idle: true };
+    this._seat = { dt: 0, latG: 0, lonG: 0, pitch: 0, roll: 0, gaze: 0, moving: 0, strength: 0, steady: 0, idle: true, speed: 0, carried: 1, rough: 0, tow: 0 };
     this.reset();
   }
 
@@ -107,6 +108,7 @@ export class CockpitFeel {
     this.lonVel = 0;
     this.lookYaw = 0;
     this.body.reset();
+    this.rough = 0;
     this.rackKick = 0;
     this.rackKickVel = 0;
     this.gravelPhase = 0;
@@ -187,6 +189,13 @@ export class CockpitFeel {
     this.pitchShockVel = clamp(this.pitchShockVel + 0.16 * q, -2.2, 2.2);
     this.shiftZVel = clamp(this.shiftZVel - 0.55 * q, -1.6, 1.6);
     this.shiftFovKick = clamp(this.shiftFovKick + 3.8 * q, -4.5, 5.8);
+  }
+
+  /** How much of its weight the car has on the road, 0 to 1. Old recordings do not know it. */
+  _carried(loads) {
+    let sum = 0;
+    for (let i = 0; i < 4; i++) { if (!Number.isFinite(loads?.[i])) return 1; sum += loads[i]; }
+    return sum / CAR_WEIGHT;
   }
 
   /** Advance one render frame.
@@ -314,6 +323,8 @@ export class CockpitFeel {
       const v1 = clamp(dc[1] * invDt, -2.2, 2.2);
       const v2 = clamp(dc[2] * invDt, -2.2, 2.2);
       const v3 = clamp(dc[3] * invDt, -2.2, 2.2);
+      const work = clamp((Math.abs(v0) + Math.abs(v1) + Math.abs(v2) + Math.abs(v3) - 0.05) / 1.2, 0, 1);
+      this.rough += (work - this.rough) * (1 - Math.exp(-(work > this.rough ? 12 : 3) * dt));
 
       // Asymmetric single-side compression spike excites crisp 0.42 m sawtooth kerb buzz
       const asymFront = v1 - v0;
@@ -719,6 +730,7 @@ export class CockpitFeel {
     const seat = this._seat;
     seat.dt = dt; seat.latG = latG; seat.lonG = lonG; seat.pitch = att.pitch; seat.roll = att.roll;
     seat.gaze = gazeInto(0.15 * heldRim(st) + 0.85 * wheelForBend(rawApexCurv)) * (1 - counterBlend) + vSlip * 0.35 * counterBlend;
+    seat.speed = spd; seat.tow = draftLevel; seat.carried = contacts ? this._carried(tireLoads) : 0; seat.rough = this.rough;
     seat.moving = moving; seat.strength = gGain / 0.65; seat.steady = hLock; seat.idle = idle;
     const eye = this.body.step(seat);
 
