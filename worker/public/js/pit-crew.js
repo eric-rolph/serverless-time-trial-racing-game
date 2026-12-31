@@ -63,6 +63,7 @@ export class PitCrew {
     this.side = sideX; this.spare = spare; this.turn = Math.round(seed * 3);
     this.people = Array.from({ length: spare ? CREW + 4 : CREW }, (_, i) => new Body(seed + i * 1.37));
     this.kinds = this.people.map((_, i) => ((i * 7 + seed * 3) % 5 < 2 ? CREW_B : CREW_A));
+    this.signal = { turn: 0, rate: 0, curl: new Float64Array(3), recalled: false };
     this.rows = null; this.guns = null; this.jacks = null;
     // corners as the pit lane counts them: front left, front right, rear left, rear right
     this.corners = [0, 1, 2, 3].map((k) => ({ g: k % 2 ? -1 : 1, e: k < 2 ? 1 : -1, x: 0, y: REST, z: 0, p: 0, sx: 0, sz: 0, keep: 1,
@@ -102,7 +103,15 @@ export class PitCrew {
     this.v = car.v;
     if (car.released && was !== "wait") this.mode = "go"; else if (car.serving) this.mode = "serve"; else if (was === "go" && !car.unseen) this.mode = "go"; // nothing is put back while somebody looks
     else if (car.coming) this.mode = "ready"; else this.mode = "wait";
-    if (was === "go" && this.mode !== "go") { this.fresh = true; for (const b of this.people) b.fresh = true; for (const q of this.corners) q.tx = q.ty = q.tz = q.zy = undefined; this.fx = this.fz = this.bx = this.bz = undefined; }
+    if (was === "go" && this.mode !== "go") {
+      // A driver can be stopped again while the signaller is still visible.
+      // Keep that arm in motion while the box resets for the next service.
+      const visible = !this.fresh && !car.unseen;
+      this.fresh = true;
+      for (const b of this.people) if (!visible || b !== this.people[14]) b.fresh = true;
+      for (const q of this.corners) q.tx = q.ty = q.tz = q.zy = undefined;
+      this.fx = this.fz = this.bx = this.bz = undefined;
+    }
     if (this.mode === "serve" && was !== "serve") { this.serve = 0; this.gone = -1; this.dur = 2.4; this.prog = 0; this.startY = car.y; }
     if (this.mode === "go" && was !== "go") { this.gone = 0; if (was !== "serve") this.serve = 9; }
     if (this.mode === "serve" && car.serviceDuration > 0) {
@@ -430,12 +439,72 @@ export class PitCrew {
     // on the side of the garages: across the lane he would stand before the camera that shows the stop
     const b = this.people[14], G = this.side, go = this.mode === "go", wait = this.mode === "wait", x = G * 1.55, aim = this.az + (this.wing.side ? 9.6 : 4.4), z = this.rz = this.fresh || this.rz === undefined ? aim : this.rz + clamp(aim - this.rz, -1.9 * dt, 1.9 * dt);
     if (this.room.guide(14, b, dt, this.home, this.hot, x, z, this.people)) { b.solve(dt); return; }
-    b.haste = 9; b.place(x, z, Math.PI + G * 0.45, wait ? EASY : STAND); this._aim(b, this.driver[0], go ? 1.0 : 0.9, this.driver[2]);
-    const arm = G > 0 ? 1 : 0, other = 1 - arm, hx = b.hip[0], hz = b.hip[2]; // the arm on the side of the lane
-    if (wait) { b.rest(0); b.rest(1); } else if (go && this.gone < 1.6) {
-      const t = after(this.gone, 0, 0.28), a = mix(-0.4, 2.2, t); b.hold(arm, "wave", hx - G * (0.34 + 0.12 * Math.sin(t * Math.PI)), 1.34 + 0.08 * Math.sin(t * Math.PI), hz - 0.34 * Math.cos(a), -G * 0.2, -0.5, 0.3, -G * 0.5, 0.05, -Math.cos(a), GRIP.POINT, 0.12); b.rest(other);
-    } else { b.hold(arm, "halt", hx - G * 0.27, 1.36 + 0.01 * Math.sin(b.clock * 1.9), hz - 0.40, 0, 0.12, -1, 0, 1, 0, GRIP.OPEN, 0.3); b.rest(other); }
-    b.solve(dt); void car;
+    // The box can remain in its previous GO pose until it is out of view.
+    // A new request to stop takes priority, even over a visible old release.
+    const s = this.signal;
+    if (!go || car.released || car.unseen || b.fresh) s.recalled = false;
+    if (go && (car.coming || car.home) && !car.released) s.recalled = true;
+    const stop = (!wait && !go) || (s.recalled && car.coming);
+    const direct = go && !s.recalled && (this.gone < 1.12 || (car.near && !car.unseen && car.z < z + 0.5));
+    b.haste = 9; b.place(x, z, Math.PI + G * 0.45, wait ? EASY : STAND);
+    const follow = go && !s.recalled ? smooth(car.z / 4) : 0;
+    this._aim(b, this.driver[0] - G * 1.6 * Math.sin(Math.PI * follow), go ? 1.0 : 0.9,
+      mix(this.driver[2], z + 2.5, follow));
+
+    // Facing the arriving driver reverses left and right. Use the shoulder
+    // nearest the lane. Wait for a slow car to pass before lowering the arm.
+    const arm = G > 0 ? 0 : 1, hand = b.hands[arm];
+    b.rest(1 - arm);
+    const active = hand.key === "wave" || hand.key === "halt" || hand.key === "lower";
+    if (!stop && !direct && !active) {
+      b.rest(arm); b.solve(dt); return;
+    }
+
+    // The arc runs from -1 (down in front) to 0 (halt), 1 (release) and
+    // 2 (down behind). A cancelled halt returns in front. Brake before
+    // reversing a sweep interrupted by a new order.
+    const target = stop ? 0 : direct ? 1 : s.turn < 0.5 ? -1 : 2;
+    const key = stop ? "halt" : direct ? "wave" : "lower";
+    if (!active || b.fresh) {
+      s.turn = b.fresh ? target : stop ? -1 : 2;
+      s.rate = 0;
+    } else {
+      hand.key = key; // continue this reach, without starting a second blend in hold()
+      const step = Math.min(dt, 0.05), remaining = target - s.turn;
+      const speed = (s.turn < 0 || target < 0 ? 1.54 : 2.18) * Math.sign(remaining);
+      s.rate += clamp(speed - s.rate, -25 * step, 25 * step);
+      const delta = s.rate * step;
+      s.turn = remaining * (remaining - delta) <= 0 ? target : s.turn + delta;
+      if (s.turn === target) s.rate = 0;
+    }
+
+    // The open glove clears the front jack operator on approach. Fold the
+    // elbow slightly through the sweep and let the torso follow it.
+    const a = smooth(s.turn), rest = smooth(Math.max(-s.turn, s.turn - 1));
+    const phase = a * Math.PI * 0.5 + rest * (s.turn < 0 ? -Math.PI : Math.PI * 0.5);
+    const roll = mix(mix(-0.21, 1.91, a), 2.13, rest), up = Math.cos(phase), out = Math.sin(phase), c = Math.cos(roll);
+    // The planted knee can lower the pelvis on a short stop. Let the
+    // raised hand travel with the solved hips instead of pulling it up.
+    const hip = b.fresh ? b.hipTo : b.at;
+    const raised = (1 - a) * (1 - rest), reach = phase - 0.33 * raised;
+    const arc = Math.sin(a * Math.PI), side = 0.075 + 0.15 * Math.sin(reach) ** 2;
+    const radius = Math.sqrt((0.54 - 0.018 * arc ** 2) ** 2 - side ** 2);
+    b.sideTo = G * 0.085 * raised;
+    b.twistTo = G * 0.38 * a * (1 - rest);
+    b.leanTo += 0.03 * arc;
+    for (let k = 0; k < 3; k++) {
+      const curl = mix(GRIP.OPEN[k], GRIP.FLAT[k], smooth((a - 0.10 * k) / 0.8));
+      s.curl[k] = mix(curl, GRIP.LOOSE[k], rest);
+    }
+    // Convert the wrist arc to the centre of the palm, as in Body._hands.
+    const palm = 0.078, skin = 0.030;
+    const nx = G * Math.sin(roll), ny = c * out, nz = -c * up;
+    b.hold(arm, key, hip[0] - G * (0.18 + side) + skin * nx,
+      hip[1] + 0.48 + 0.019 * raised + radius * Math.cos(reach) + palm * up + skin * ny,
+      hip[2] + 0.08 + radius * Math.sin(reach) + palm * out + skin * nz,
+      nx, ny, nz, 0, up, out, s.curl, 0.21);
+    if (key === "lower" && s.turn === target) b.rest(arm);
+    b.solve(dt);
   }
 
   /** Hand everything over to the common draw. */
