@@ -85,3 +85,31 @@ node tools/sound-audition.mjs checks --laps probes
 In each 10 s run, the two 200 ms pedal commands start at 1 and 3 s. In the moving controls, a left interval runs from 1.8 to 4.3 s and a right interval from 6.1 to 8.6 s. Compare the middle of each interval with the initial open track. The separate steering test uses a simulated car moving at 31.90–32.31 m/s with no artificial lateral reflections.
 
 For each revision, two independent critics heard the ten unique comparisons in different orders. Within each comparison the revision played first for one critic and second for the other. A hidden identical pair and two reversed repeats were excluded from the means. We retained both sides of every comparison, including unfavorable results. The first round used equal formats within each pair but some playback rates differed across pairs. Subsequent panels used a common 16 kHz stereo listening feed. This limits assessment above 8 kHz. Distribution and measurement files remain at 48 kHz. A separate direction check with one channel at a time cannot certify real headphone localization.
+
+## 30 December 2026 · pressure, sustained throttle and track reflections
+
+These three original OpenAI Sound studies are private listening references. [Exact source hashes](SOUND-SOURCES.md) identify them. None became a game asset.
+
+### Throttle taps
+
+> Sound effects recording. In the driver's seat of a stationary warm open-wheel V6 race car. Exhaust behind the driver, mechanical airbox beside the ear. Low uneven loping idle for one second, then two very short unloaded throttle taps at 1.1 and 3.2 seconds, with the second rev falling back more slowly. Hear the different clatter and intake flutter run down as the pedal snaps shut. A continuous microphone take, no editing, no starter, no wheel motion, no voices, no music.
+
+Only one distinct burst came through around 2.25 s. The middle 80% of the energy lay around 73–405 Hz. Use that weight as a reference. Keep timing, stroke count and pedal motion in the worklet. Let the first tap launch a sharper low exhaust pulse and let the second take longer to stop vibrating the case. R48 overdid that return. A blind critic consistently preferred the original after reversing the pair. Reduce the warm case excitation and the pipe tail separately.
+
+For a replacement study request **one** 200 ms unloaded tap after a two-second idle, a fully released pedal, then three seconds settling, with the microphone fixed just ahead of the intake. Request a second take with a warm exhaust and unchanged mic position. Reject takes that move the microphone, add a shift, double the tap or shift the idle pitch. Test identical telemetry in both versions. Mark the release time and ask which rev sounds played back twice.
+
+### Intake under sustained load
+
+> Dry close microphone in the carbon tub of an open single-seater running flat out in top gear on a dyno, a sustained high-RPM modern turbocharged V6. Fierce broken granular combustion, a small mechanical whine, turbulent intakes and uneven pulse clusters shifting over a stable fundamental. Hold one pitch and throttle for all nine seconds, no gearshift. No electric organ tone, no synthesized riser, no voice or music.
+
+The generated engine climbed in pitch. Only the first 0.5–2.5 s helped judge the granularity of the intake. Never time cylinders from a generated engine. R48 bus captures at about 11,446 rpm identified narrow intake peaks around 287 and 381 Hz and road peaks around 258 and 275 Hz. A louder road layer made the two worse together.
+
+For the next generation, isolate the airbox under steady flow with the exhaust behind a closed test-cell door, no acceleration and no electrical whine. Compare tiny gaps in the air noise, independently of the crank tone. For the live mix, couple the strength of the two banks over several firings, ease the intake resonances as charge rises and change contact spacing gradually along the two front wheel paths. Check a 13,000 rpm plateau and a lift. Reject audible pitch hunting, an increase in sustained peaks or a release louder than the preceding pull.
+
+### Hearing the track
+
+> Isolated stereo sound effect of an open race circuit heard from a helmet. There is no car close to this mic. A distant field of very fast race cars on a parallel stretch of track behind a low barrier, faint low echoes outdoors from concrete and a roofed grandstand fifty metres away. One indistinct distant pass across the far side, a slight breeze against the helmet. Quiet spacious track ambience at the start and end. No close engine, no PA, voices, applause, radio or music.
+
+The distant take was very quiet, with most energy in the lower band and side energy 8.83 dB below mid. A driver in solo practice must never hear a made-up opponent. Use this as a width comparison only. The game already knows which walls are present and which way the driver faces. Let each side return the car sound according to distance. The narrow early reflections must agree with that side. Check the onset and exit in mono too.
+
+For another study ask for a single stationary microphone under an empty concrete canopy with an isolated non-musical impulse from the left. Separately request a matching free-field take. Reject fake second impacts, voices, crowd beds or obvious modulation. Use the audible difference to judge the tail. Keep the actual in-game delay calculated from geometry. For validation, use fresh positions and directions, include open-road controls, and ask the listener to identify the nearer wall without showing a map.
