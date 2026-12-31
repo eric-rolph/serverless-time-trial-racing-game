@@ -198,8 +198,10 @@ void relief_air( float v_fwd, float w_front, float w_rear, float* f_front, float
 // Once per tick and wheel. `speed` of the car and `wetness` of the session
 // are for the water film.
 void surface_contact( const Road* r, const RoadQuery* q, int wheel, float speed, float wetness, SurfaceContact* out );
-// Bedded-in asphalt inside the limit: where the map does not apply (pit lane).
+// Bedded-in asphalt inside the limit, dry: where the map does not apply.
 void surface_plain( SurfaceContact* out );
+// The same under the session's water film: the pit lane.
+void surface_pit( float speed, float wetness, SurfaceContact* out );
 // Drag of the material against the patch's motion (N): rolling by load,
 // digging by the car's weight and wheel slip, and the floor in the rut.
 // `lowered`: how far the body stands below its standing height at this wheel (m).

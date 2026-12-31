@@ -377,6 +377,21 @@ void surface_plain( SurfaceContact* out )
 	out->limit = -1.0f;
 }
 
+void surface_pit( float speed, float wetness, SurfaceContact* out )
+{
+	surface_plain( out );
+	if ( wetness > 0.0f )
+	{
+		GripTerms g = grip_terms_none();
+		g.material = out->grip;
+		g.wet_factor = out->wet_factor;
+		g.wetness = wetness;
+		g.water = road_wet_film_open( speed, wetness );
+		out->water = g.water;
+		out->mu = grip_combine( &g );
+	}
+}
+
 // The outer ground under a point: four cells, weighted by distance.
 static void sOuter( const SurfaceMap* m, float x, float z, SurfaceContact* out )
 {

@@ -82,4 +82,6 @@ export function flagsValid(flags, version) {
 }
 
 /** Does this setup, or do these flags, ask for anything a track without live controls cannot give? */
-export const setupUsesControls = setup => isSetup3(setup) && FIELDS3.slice(3).some(k => setup[k] !== 0);
+// Pressures are not among them: they need the track's tyre, which the kernel checks itself.
+export const setupUsesControls = setup => isSetup3(setup) &&
+  ["migration", "diffEntry", "diffMid", "diffExit", "recovery", "deploy"].some(k => setup[k] !== 0);

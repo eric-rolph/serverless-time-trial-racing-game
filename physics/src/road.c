@@ -374,6 +374,17 @@ float road_wet_film( const RoadQuery* q, float speed, float wetness )
 	return b3MinFloat( 0.65f, wetness * loss );
 }
 
+// The same on asphalt without a driven line and without pools: the pit lane.
+float road_wet_film_open( float speed, float wetness )
+{
+	if ( wetness <= 0.0f )
+	{
+		return 0.0f;
+	}
+	float u = b3ClampFloat( speed / 55.0f, 0.0f, 1.0f );
+	return b3MinFloat( 0.65f, wetness * ( 0.15f + 0.12f * u * u ) );
+}
+
 float road_wet_grip( const RoadQuery* q, float speed, float wetness )
 {
 	if ( wetness <= 0.0f )

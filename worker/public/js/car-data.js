@@ -8,7 +8,7 @@
 // carry its tyre. sim.js picks one whenever it loads a circuit; everything below then speaks of that car.
 
 /** SHA-256 of the kernel these numbers were measured in. */
-export const KERNEL = "f9877a3642ea7000af296221f2cc16c5155adae22df97588d7d278e360e2c4ae";
+export const KERNEL = "7f06402918f5a4912f3e9ee879598e8d6f91730ac4790fd73d56ca336ff7adb9";
 export const SPEED_STEP = 5;
 
 const CARS = {
