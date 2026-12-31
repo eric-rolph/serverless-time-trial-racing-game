@@ -480,13 +480,13 @@ void relief_at( const struct Relief* m, float s, float l, float* out_h, float* o
 // Kerbs (DRIVING-NEXT §7). road.c gives the ground beside the road its
 // shape: the falling shoulder, and the ramp with teeth where the road bends
 // hard. This adds what tells the four kinds apart in the wheel:
-//   flat painted  a slab level with the road as it is drawn, not the falling
-//                 shoulder of versions 1 and 2, and on it the paint itself:
-//                 blocks of 1.25 m, 1.5 mm thick
+//   flat painted  a slab that lies on the shoulder and falls almost as fast,
+//                 its back 3 cm above the ground behind it, and on it the
+//                 paint itself: blocks of 1.25 m, 1.5 mm thick
 //   teeth         nothing more (20 mm teeth every 0.42 m, 8 mm lip: road.c)
 //   rumble        the same slab with ribs 10 mm deep every 0.30 m
 //   sausage       a smooth hump 50 mm high and 0.40 m wide along the back
-//                 of a kerb with teeth
+//                 of a kerb with teeth, which end where it begins
 // A wheel on each has its own rhythm: a soft tick at speed over 2.5 m, the
 // hard saw of the teeth, the fine buzz of the ribs, one heavy blow.
 // ---------------------------------------------------------------------------
@@ -494,13 +494,36 @@ void relief_at( const struct Relief* m, float s, float l, float* out_h, float* o
 #define KERB_PAINT_PERIOD 2.5f
 #define KERB_RIB_M 0.010f
 #define KERB_RIB_PERIOD 0.30f
-#define KERB_SLAB_M 0.028f
-#define KERB_SLAB_RISE 0.07f
-#define KERB_SLAB_END 0.16f
-#define KERB_SLAB_FALL 0.0735f // half of the shoulder's 14.7 %, per metre of width, per metre
+// The slab stands 12 mm proud of the road's edge, reached over 12 cm, and
+// falls by 13 % where the shoulder falls by 14.7. (A slab level with the road,
+// 28 mm proud at its edge and 10 cm above the ground at its back, twisted the
+// car when one axle came off it: a front wheel then hung for up to 0.6 s.)
+#define KERB_SLAB_M 0.012f
+#define KERB_SLAB_RISE 0.12f
+#define KERB_SLAB_END 0.30f
+#define KERB_SLAB_FALL 0.13f
 #define KERB_SAUSAGE_M 0.050f
 #define KERB_SAUSAGE_AT 0.86f
 #define KERB_SAUSAGE_HALF 0.20f
+
+// The round back of a sausage across the kerb, 0..1, and its slope outwards.
+static float sBell2( float over, float* slope )
+{
+	float d = ( over - KERB_SAUSAGE_AT ) * ( 1.0f / KERB_SAUSAGE_HALF ), t = 1.0f - d * d;
+	*slope = t > 0.0f ? -4.0f * d * t * ( 1.0f / KERB_SAUSAGE_HALF ) : 0.0f;
+	return t > 0.0f ? t * t : 0.0f;
+}
+
+float relief_smooth( const struct Relief* m, uint32_t i1, uint32_t i2, float u, int left, float over, float seg_len,
+					 float ds_per_world, float sign_l, float* dw_dl, float* dw_ds )
+{
+	float a = ( left ? m->kerb[i1] >> 4 : m->kerb[i1] & 15u ) == KERB_SAUSAGE ? 1.0f : 0.0f;
+	float b = ( left ? m->kerb[i2] >> 4 : m->kerb[i2] & 15u ) == KERB_SAUSAGE ? 1.0f : 0.0f;
+	float slope, bell = sBell2( over, &slope ), share = a + ( b - a ) * sEase( u );
+	*dw_dl = share * slope * sign_l;
+	*dw_ds = ( b - a ) * sEaseDeriv( u ) / seg_len * ds_per_world * bell;
+	return share * bell;
+}
 
 void relief_kerb( const struct Relief* m, uint32_t i1, uint32_t i2, float u, int left, float over, float s, float seg_len,
 				  float ds_per_world, float sign_l, float* h, float* dh_dl, float* dh_ds )
@@ -526,24 +549,20 @@ void relief_kerb( const struct Relief* m, uint32_t i1, uint32_t i2, float u, int
 		float p = 0.0f, p_dl = 0.0f, p_ds = 0.0f;
 		if ( kind == KERB_SAUSAGE )
 		{
-			float d = ( over - KERB_SAUSAGE_AT ) * ( 1.0f / KERB_SAUSAGE_HALF ), t = 1.0f - d * d;
-			if ( t > 0.0f )
-			{
-				p = KERB_SAUSAGE_M * t * t;
-				p_dl = KERB_SAUSAGE_M * -4.0f * d * t * ( 1.0f / KERB_SAUSAGE_HALF ) * sign_l;
-			}
+			float bell_dl;
+			p = KERB_SAUSAGE_M * sBell2( over, &bell_dl );
+			p_dl = KERB_SAUSAGE_M * bell_dl * sign_l;
 		}
 		else
 		{
 			// A painted strip is a slab laid against the road, as it is drawn
-			// (trackside-edge.js, PAINT_ROWS): it steps up by 28 mm over its
-			// first 7 cm, falls away half as fast as the shoulder under it,
-			// and goes back to the shoulder over its last 16 cm.
+			// (trackside-edge.js, SLAB_ROWS), and goes back to the shoulder
+			// over its last 30 cm.
 			float up = sEase( over / KERB_SLAB_RISE ), out = sEase( ( ROAD_KERB_WIDTH - over ) / KERB_SLAB_END );
 			float d_up = sEaseDeriv( over / KERB_SLAB_RISE ) / KERB_SLAB_RISE;
 			float d_out = -sEaseDeriv( ( ROAD_KERB_WIDTH - over ) / KERB_SLAB_END ) / KERB_SLAB_END;
-			float deck = -ROAD_CROWN_M - KERB_SLAB_FALL * over * over + KERB_SLAB_M * up;
-			float deck_dl = ( -2.0f * KERB_SLAB_FALL * over + KERB_SLAB_M * d_up ) * sign_l;
+			float deck = -ROAD_CROWN_M - KERB_SLAB_FALL * over + KERB_SLAB_M * up;
+			float deck_dl = ( -KERB_SLAB_FALL + KERB_SLAB_M * d_up ) * sign_l;
 			// What lies on the slab: ribs or paint, in over the first 12 cm.
 			float in = sEase( over / 0.12f ), d_in = sEaseDeriv( over / 0.12f ) / 0.12f;
 			float period = kind == KERB_RUMBLE ? KERB_RIB_PERIOD : KERB_PAINT_PERIOD;
@@ -578,6 +597,8 @@ void relief_kerb( const struct Relief* m, uint32_t i1, uint32_t i2, float u, int
 	*dh_ds = base_ds + add_ds;
 }
 
+uint32_t relief_kerb_kind( uint32_t param, float over ) { return param == KERB_SAUSAGE - 1u && over < 0.5f ? KERB_TEETH - 1u : param; }
+
 float relief_texture( const Road* r, uint32_t sample, float l )
 {
 	if ( r == NULL || r->relief == NULL || sample >= r->count )
@@ -599,34 +620,45 @@ float relief_texture( const Road* r, uint32_t sample, float l )
 // ---------------------------------------------------------------------------
 // The car on such a road. With the heave element of version 3 the body
 // stands on springs stiffer than its tyres (320 and 356 against 200 kN/m per
-// wheel), so little of its rise and fall passes through the dampers: after a
-// bump it swings on at 5 Hz with a damping of about 0.13, however the dampers
-// are set (double the heave damper: 0.14 to 0.16; four times the tyre's own
-// damping: 0.15 to 0.16; both measured on guide laps). That swinging hid the
-// road. The same car on laser-scanned circuits swings at 4.6 Hz with about
-// 0.28 (the middle of 21 recorded laps, from the shape of the body's
-// vertical shake on straights). Public figures agree on the frequency: 4 to
-// 5 Hz in heave, and 4.8 to 5.4 Hz counted from film of the cars of 2022
-// [S: Autosport, "The mechanics behind porpoising", reported; not opened].
+// wheel). A damper beside a spring of k in series with a tyre of K can take
+// at most (r - 1) / (4 sqrt(r)) of critical out of the body's swing, r = 1 +
+// K/k: 0.12 here, whatever the damper. Measured on a road as smooth as glass
+// it is 0.13 at 40 m/s and falls to a few hundredths above 65, where the
+// front of the floor begins to stall (stiffness without damping) and the
+// rear comes near its heave stop. That swinging hid the road. The same class
+// of car on laser-scanned circuits swings at 4.6 Hz with about 0.28 (the
+// middle of 21 recorded laps, from the shape of the body's vertical shake on
+// straights). Stiffer tyres (1.5 and 2 times), softer heave springs (0.4 and
+// 0.5), heave dampers up to 2.5 times and tyre damping up to 10 times, alone
+// and together, were driven and do not reach it.
 //
-// What takes the swing out here is a force against the body's own rise and
-// fall that grows with the car's speed: 60 N s/m per m/s on each axle, 4.2
-// kN s/m per axle at 250 km/h [E: set so that the measure above reads 0.28].
-// A wing's change of angle in a rise accounts for about a seventh of it; the
-// rest stands for what a stiffer tyre and its damping would give, which this
-// kernel's tyre does not have. It is nothing on a body at rest on its
-// springs, so ride heights, downforce, balance and lap time stay as they are.
+// What the kernel does not have is the air under the floor. Its suction is
+// read from the ride height alone, as if the floor stood still. A floor that
+// comes down has to push the air out from under it, and against a stream of
+// 80 m/s that costs pressure: dp = rho U u, with u = A w / (h P) the speed of
+// the air pushed out through the gap h round the edge P. With A = 5 m2,
+// P = 10 m, h = 50 mm and U = 80 m/s it makes about 5 kN s/m for the car. So
+// it is a damper between floor and road that grows with speed. The form is
+// that estimate; the size is FITTED: twice as much, 70 N s/m per m/s on
+// each axle, so that the measure above reads as the recordings do. What
+// stands in it beside the air is the damping a stiffer tyre and its platform
+// would have (DRIVING-NEXT, question 62).
+//
+// It works along the normal of the road under each axle, against the axle's
+// own speed along that normal: driving down a hill, across a bank or over a
+// crest is no heave. So it can only take energy. It is nothing at a
+// standstill, on kerbs, on the verge and beyond, or with a wheel of the axle
+// off the ground.
 // ---------------------------------------------------------------------------
 #ifndef RELIEF_AIR
-#define RELIEF_AIR 9.0f
+#define RELIEF_AIR 70.0f
 #endif
-#ifndef RELIEF_BODY
-#define RELIEF_BODY 5000.0f
-#endif
+#define RELIEF_AIR_EDGE 0.40f  // gone this far beyond the road's edge (m)
+#define RELIEF_AIR_LOAD 600.0f // whole from this wheel load on (N)
 
-void relief_air( float v_fwd, float w_front, float w_rear, float* f_front, float* f_rear )
+float relief_air( float v_fwd, float w ) { return v_fwd > 0.0f ? -RELIEF_AIR * v_fwd * w : 0.0f; }
+
+float relief_air_keep( float over, float load )
 {
-	float c = RELIEF_BODY + RELIEF_AIR * ( v_fwd > 0.0f ? v_fwd : 0.0f );
-	*f_front = -c * w_front;
-	*f_rear = -c * w_rear;
+	return ( 1.0f - sEase( over / RELIEF_AIR_EDGE ) ) * sEase( load / RELIEF_AIR_LOAD );
 }

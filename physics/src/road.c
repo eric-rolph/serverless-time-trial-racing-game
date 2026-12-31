@@ -935,6 +935,14 @@ void road_query( const Road* r, b3Vec3 p, uint32_t hint, RoadQuery* out )
 				// Asymmetric sawtooth: gentle rise, 2.54x steeper drop-off, range [~0.01, ~0.99]
 				float saw = 0.50f + 0.46f * cs1.sine - 0.10f * s2;
 				float dsaw_dphi = 0.46f * cs1.cosine - 0.20f * c2;
+				float dsaw_dl = 0.0f, dsaw_ds = dsaw_dphi * ks_kb * ds_per_world;
+				if ( r->relief != NULL )
+				{
+					float dw_dl, dw_ds, smooth = relief_smooth( r->relief, i1, i2, u, l >= 0.0f, over, seg_len, ds_per_world, sign_l, &dw_dl, &dw_ds );
+					dsaw_dl = dw_dl * ( 0.5f - saw );
+					dsaw_ds = ( 1.0f - smooth ) * dsaw_ds + dw_ds * ( 0.5f - saw );
+					saw += smooth * ( 0.5f - saw );
+				}
 
 				float f_in = sRamp( 0.0f, 0.16f, over );
 				float df_in = sRampDeriv( 0.0f, 0.16f, over ) * sign_l;
@@ -947,6 +955,11 @@ void road_query( const Road* r, b3Vec3 p, uint32_t hint, RoadQuery* out )
 				float deck_h = -ROAD_CROWN_M + f_in * lift;
 				float ddeck_dl = df_in * lift + f_in * ( 0.008f * df_lip );
 				float ddeck_ds = f_in * 0.020f * dsaw_dphi * ks_kb * ds_per_world;
+				if ( r->relief != NULL )
+				{
+					ddeck_dl += f_in * 0.020f * dsaw_dl;
+					ddeck_ds = f_in * 0.020f * dsaw_ds;
+				}
 
 				float h_kb = h_sh + f_out * ( deck_h - h_sh );
 				float dkb_dl = dh_sh_dl + df_out * ( deck_h - h_sh ) + f_out * ( ddeck_dl - dh_sh_dl );
@@ -986,5 +999,22 @@ void road_query( const Road* r, b3Vec3 p, uint32_t hint, RoadQuery* out )
 	out->line = ( 1.0f - u ) * r->line[i1] + u * r->line[i2];
 	out->lateral = l;
 	out->seg = i;
-	out->up = out->kind == ROAD_KIND_GRASS ? ( b3Vec3 ){ 0.0f, 1.0f, 0.0f } : up;
+	if ( r->relief != NULL )
+	{
+		out->over = al - half;
+		out->ground = ( b3Vec3 ){ 0.0f, 1.0f, 0.0f };
+		if ( out->kind == ROAD_KIND_ASPHALT )
+		{
+			// Along the road the point beside the centreline moves with the
+			// centreline and with the turn of the road's own cross-section: a
+			// bank that grows lifts the outer lane while the centre stays level.
+			b3Vec3 dc = sCrCombine( p0, p1, p2, p3, w.d0, w.d1, w.d2, w.d3 );
+			b3Vec3 dt = sCrCombine( s[i0].tangent, s[i1].tangent, s[i2].tangent, s[i3].tangent, w.d0, w.d1, w.d2, w.d3 );
+			b3Vec3 du = sCrCombine( s[i0].up, s[i1].up, s[i2].up, s[i3].up, w.d0, w.d1, w.d2, w.d3 );
+			b3Vec3 turn = b3Add( b3Cross( du, tangent ), b3Cross( up, dt ) );
+			float slope = al <= half ? -2.0f * ROAD_CROWN_M * l / ( half * half )
+									 : -sign_l * ( ROAD_SHOULDER_DROP - ROAD_CROWN_M ) / ROAD_SHOULDER_W;
+			out->ground = b3Normalize( b3Cross( b3MulAdd( dc, l, turn ), b3MulAdd( side, slope, up ) ) );
+		}
+	}
 }
