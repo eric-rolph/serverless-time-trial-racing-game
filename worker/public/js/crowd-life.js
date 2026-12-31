@@ -443,11 +443,18 @@ function resetSpectator(a) {
   a.gestureMemory.fill(0);
   a.gestureWrist = a.lastGesture = a.previousAct = -1;
   a.raised = a.fistRelease = a.armLower = 0;
+  a.armGoal = A_IDLE;
   a.applause = a.clapRelease = a.armTravel = 0;
   a.ramp = 1;
   a.takeoff = a.jumpSupport = a.pump = a.rebound = 0;
   a.hop = -1; a.landBy = 0; a.cancelHop = false;
   a.spring = a.clearance = a.point = 0;
+}
+
+// Rest the left forearm above the right one.
+function stackArms(tg) {
+  tg[LR] = .818; tg[LA] = -.139; tg[LE] = 1.725; tg[LT] = 1.337;
+  tg[RR] = .48; tg[RA] = -.023; tg[RE] = 1.337; tg[RT] = 1.394;
 }
 
 // A stationary celebration. The pose chooses the effort, while the
@@ -8102,7 +8109,7 @@ export class CrowdLife {
       act === A_POINT || act === A_CHEER || act === A_JUMP || act === A_FIST || act === A_JOY || act === A_ARMS_CROSSED);
     a.applause = gesture && act === A_CLAP ? a.applause + dt : 0;
     if (G.flight) G.ph = G.flight.phase + (G.flight.step + G.flight.first) * .5;
-    let freeArms = false, legsSet = false, rate = a.fast ? 14 : 7;
+    let freeArms = false, legsSet = false, rate = a.fast ? 14 : 7, idleLean = 0;
     a.feetWant = 0;
     // relaxed default
     tg[LA] = 0.09; tg[RA] = 0.09; tg[LE] = 0.16; tg[RE] = 0.16; tg[HL] = 0.03; tg[HR] = 0.03; tg[KL] = 0.06; tg[KR] = 0.06;
@@ -8113,7 +8120,7 @@ export class CrowdLife {
             !this._hasNapkin(a.propR) && !this._hasNapkin(a.propL)) {
           if (s < 0.25 && a.railSlot < 0) { tg[RR] = 0.46; tg[RA] = -0.13; tg[RE] = 1.66; tg[RT] = 1.42; tg[LR] = 0.51; tg[LA] = -0.08; tg[LE] = 1.54; tg[LT] = 1.42; freeArms = false; } // arms crossed
           else if (s < 0.45 && a.railSlot < 0) { tg[LR] = -0.12; tg[RR] = -0.12; tg[LA] = 0.2; tg[RA] = 0.2; tg[LE] = 0.5; tg[RE] = 0.5; } // hands in pockets
-          osc[SR] = 0.03 * Math.sin(t * 0.55 + s * 9);
+          osc[SR] = idleLean = 0.03 * Math.sin(t * 0.55 + s * 9);
           osc[HL] = 0.04 * Math.sin(t * 0.55 + s * 9);
           osc[HR] = -osc[HL];
         }
@@ -8510,8 +8517,7 @@ export class CrowdLife {
         if (gesture) {
           // Stack the forearms vertically. One sleeve has to pass under
           // the other before the two hands can rest on opposite biceps.
-          tg[LR] = .818; tg[LA] = -.139; tg[LE] = 1.725; tg[LT] = 1.337;
-          tg[RR] = .48; tg[RA] = -.023; tg[RE] = 1.337; tg[RT] = 1.394; tg[SB] = -.05;
+          stackArms(tg); tg[SB] = -.05;
           if (close) {
             // Crossing both arms here forces the elbows into the glass
             // guard. Rest one arm lower and leave room to raise the other.
@@ -9065,10 +9071,27 @@ export class CrowdLife {
     // Carry a fan's raised arm into the first step, even mid-pump.
     // A new task, a prop or an assigned partner takes over immediately.
     const fist = a.previousAct === A_FIST;
-    const departing = (fist || a.armLower > 0) && ordinaryFan && freeArms && loose &&
-      a.moving && a.f_delay <= 0 && (act === A_IDLE || act === A_WALK) &&
+    const departing = (fist && a.moving && freeArms || a.armLower > 0) && ordinaryFan && loose &&
+      a.f_delay <= 0 && (act === A_IDLE || act === A_WALK || folded || act === A_WAVE) &&
       a.role <= R_KID && a.vig < 0 && a.stand < 0 && a.pair < 0 && !a.camera && !a.zeroed && !G.flight && !G.sits;
-    const lower = departing ? Math.min(1, (fist ? 0 : a.armLower) + dt / .72) : 0;
+    // A short trip may end during the first swing. Take the new pulse
+    // from the last visible pose on a stop or a wave partway through.
+    const foldStep = !a.moving && (folded || act === A_IDLE && s < .25);
+    const goal = foldStep ? A_ARMS_CROSSED : act === A_WAVE ? A_WAVE : a.moving ? A_WALK : A_IDLE;
+    const change = fist || goal !== a.armGoal;
+    const lower = departing ? Math.min(1, (change ? 0 : a.armLower) + dt / (foldStep || goal === A_WALK ? .72 : .38)) : 0;
+    if (departing && change) a.armGoal = goal;
+    if (departing && foldStep) {
+      // The walking pose may be fading while the arms are already at
+      // rest. Give the wrists time to clear each other before turning in.
+      stackArms(tg);
+      osc[SR] -= idleLean;
+      const cross = smooth01((lower - .52) / .44);
+      tg[LA] = mix(.13, tg[LA], cross);
+      tg[RA] = mix(.13, tg[RA], cross);
+      tg[LT] = mix(.22, tg[LT], cross);
+      tg[RT] = mix(.24, tg[RT], cross);
+    }
     a.armLower = lower < 1 ? lower : 0;
     a.previousAct = free ? act : -1;
     a.ramp = !free ? 1 : Math.min(1, (transfer ? 0 : a.ramp) + dt / (a.fast ? .25 : .38));
@@ -9123,8 +9146,8 @@ export class CrowdLife {
         }
         osc[c] *= amount;
       }
-      if (departing && (c <= SY || c >= RR && c <= RE || c === RT)) {
-        if (fist) {
+      if (departing && (c <= SY || c >= LR && c <= RE || c === LT || c === RT)) {
+        if (change) {
           ps[c] = aim[c] = a.was[c];
           sp[c] = a.gestureMemory[c];
         }
@@ -9132,7 +9155,7 @@ export class CrowdLife {
         // there first, then lower the elbow into the live walking swing.
         if (c <= SY) osc[c] *= smooth01(lower * 3);
         else {
-          const W = c === RR || c === RA ? 10.4 : 8.7, decay = Math.exp(-W * dt);
+          const W = c === RR || c === RA || c === LR || c === LA ? 10.4 : 8.7, decay = Math.exp(-W * dt);
           aim[c] += (tg[c] - aim[c]) * (1 - decay);
           const d = ps[c] - aim[c], step = (sp[c] + W * d) * dt;
           ps[c] = aim[c] + (d + step) * decay;
@@ -9217,7 +9240,7 @@ export class CrowdLife {
     if (free && act === A_FIST) a.fistRelease = 1;
     else if (a.fistRelease) a.fistRelease = ordinaryFan && loose && !G.sits && a.rightHand[2] > .50 &&
       (act === A_IDLE || act === A_WALK || act === A_FIST) ? Math.max(0, a.fistRelease - 5 * dt) : 0;
-    if (free) for (let c = 0; c < NPOSE; c++) if (JOINTS[c] > 1 || c >= HL && c <= BOB) {
+    if (free || departing && dt > .001) for (let c = 0; c < NPOSE; c++) if (JOINTS[c] > 1 || c >= HL && c <= BOB) {
       a.gestureMemory[c] = clamp((fin[c] - was[c]) / dt, -8, 8);
     }
     was.set(fin);
