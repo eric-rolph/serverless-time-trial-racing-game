@@ -47,10 +47,10 @@ export class PitRoom {
     this.ways[14] = this._way([[2.55, 3.05]], { yaw: -side * 1.75, wait: 0.5 });
   }
 
-  _way(nodes, o) { return { n: nodes, m: nodes.length + 1, s: 1e9, v: 0, t: 0, held: 1, down: 1, there: true, len: 0, at: new Float64Array(3), ...o }; }
+  _way(nodes, o) { return { n: nodes, m: nodes.length + 1, s: 1e9, v: 0, t: 0, held: 1, down: 1, there: true, len: 0, sit: 1, avoidX: 0, avoidZ: 0, at: new Float64Array(3), ...o }; }
 
   /** Everybody at once on his stool, or at his mark. */
-  settle(home) { for (const w of this.ways) if (w) { w.s = home ? 0 : 1e9; w.v = 0; w.t = 0; w.held = w.down = home ? 0 : 1; w.there = !home; } }
+  settle(home) { for (const w of this.ways) if (w) { w.s = home ? 0 : 1e9; w.v = 0; w.t = 0; w.held = w.down = home ? 0 : 1; w.there = !home; w.sit = 1; w.avoidX = w.avoidZ = 0; } }
 
   /** Height of the ground at x: the floor of the garages lies a little higher than the lane and rises towards the rear. */
   floor(x) { const d = x * this.side - DOOR_AT; return !this.open || d < -0.12 ? 0 : (this.base + 0.036) * Math.min(1, (d + 0.12) / 0.16) + 0.024 * Math.max(0, Math.min(1, (d - 2.75) / 1.45)) + 0.016 * Math.max(0, Math.min(1, (d - 4.2) / 1.45)); }
@@ -72,6 +72,10 @@ export class PitRoom {
     let len = 0, stop = -1; const p = this.p, m = w.m; { let x = 0, z = 0; for (let k = 0; k < m; k++) { this._spot(w, k, px, pz); if (k) len += Math.hypot(p[0] - x, p[1] - z); if (k === w.pick) stop = len; x = p[0]; z = p[1]; } } w.len = len;
     w.there = false; if (w.s > len) w.s = len; w.t = home ? 0 : w.t + dt;
     let to = home ? -1.35 : w.t < w.wait * (hurry ? 0.75 : 1.9) ? 0 : (hurry ? 3.7 : 1.7) * (w.load && w.held > 0 ? 0.88 : 1);
+    // Brake on the way into the kneel, and again on the way back to the stool.
+    const gun = i < 12 && i % 3 === 0;
+    if (gun && home) to = Math.max(to, -Math.max(0.22, Math.sqrt(5 * w.s)));
+    if (gun && !home) to = Math.min(to, Math.max(0.46, Math.sqrt(Math.max(0, 15 * (len - w.s)))));
     to *= w.slow ?? 1; if (home && w.s <= 0) to = 0;
     if (stop >= 0) { // at the stack: he bends, takes his wheel and goes on; or he puts it back
       const by = Math.abs(w.s - stop) < 0.05;
@@ -80,14 +84,25 @@ export class PitRoom {
     }
     w.v += Math.max(-9 * dt, Math.min(7 * dt, to - w.v)); if (to === 0) w.v = 0; const was = w.s; w.s = Math.max(0, Math.min(len, w.s + w.v * dt));
     if (stop >= 0) { if (!home && was < stop && w.s > stop && w.held < 1) w.s = stop; if (home && was > stop && w.s < stop && w.held > 0) w.s = stop; }
-    if (!home && w.s >= len) { w.there = true; w.down = 0; return false; }
+    if (!home && w.s >= len) { w.there = true; w.down = 0; if (gun) w.v = 0; return false; }
 
     b.quick = 4.2; b.haste = w.s <= 0 ? 6 : w.load && w.held > 0 ? 8 : 11;
+    if (w.s > 0) w.sit = 0;
     if (w.s <= 0 && (home || w.t < w.wait)) { // on the stool, or beside the door
-      this._spot(w, 0, px, pz); b.place(p[0], p[1], w.yaw + (w.stool ? 0.10 * Math.sin(i * 5.1) : 0), w.stool ? SIT[(i * 5 + (b.clock / 23 | 0)) % 3] : UP);
+      this._spot(w, 0, px, pz);
+      const face = w.yaw + (w.stool ? 0.10 * Math.sin(i * 5.1) : 0);
+      b.place(p[0], p[1], face, w.stool ? SIT[(i * 5 + (b.clock / 23 | 0)) % 3] : UP);
+      // Keep both hands free for the turn. Set the feet before taking the seat.
+      if (w.stool && home && gun && !b.fresh && w.sit < 1) {
+        w.sit = Math.min(1, w.sit + dt / 0.82);
+        const stand = 1 - smooth((w.sit - 0.25) / 0.75);
+        b.hipTo[0] += Math.sin(face) * 0.27 * stand; b.hipTo[2] += Math.cos(face) * 0.27 * stand;
+        b.hipTo[1] += 0.32 * stand;
+        b.leanTo = b.leanTo * (1 - stand) + 0.17 * stand + 0.38 * Math.sin(Math.PI * stand);
+      }
       const n = (b.clock / 6.5 + i * 0.37) % 3, side = i % 2 ? 1 : -1, c = Math.cos(w.yaw), s = Math.sin(w.yaw), to0 = n < 1.6 ? 0.2 : n < 2.4 ? side * 1.4 : -0.6; // most watch the lane, now and then one speaks to his neighbour
       b.look[0] = p[0] + s * 3 + c * to0 * 2; b.look[1] = n < 1.6 ? 1.35 : 1.15; b.look[2] = p[1] + c * 3 - s * to0 * 2; if (w.stool && w.yaw === 0) { b.look[0] -= this.side * 3; }
-      if (w.stool) { b.rest(0, "knee"); b.rest(1, "knee"); } else { b.rest(0); b.rest(1); }
+      if (w.stool && !(gun && w.sit < 0.55)) { b.rest(0, "knee"); b.rest(1, "knee"); } else { b.rest(0); b.rest(1); }
       return true;
     }
     let x = 0, z = 0, dx = 0, dz = 1, left = w.s;
@@ -98,8 +113,26 @@ export class PitRoom {
       const u = this.ways[j], goes = u && !u.there && Math.abs(u.v) > 0.4 && Math.sin(people[j].yaw) * dx + Math.cos(people[j].yaw) * dz > 0.3;
       if (goes) { if (front > 0.08 || j < i) w.slow = Math.min(w.slow, Math.max(0.12, (d - 0.34) / 0.38)); } else aside += (rx * dz - rz * dx >= 0 ? -1 : 1) * (0.72 - d) * 1.1;
     }
-    w.off = (w.off || 0) + (Math.max(-0.55, Math.min(0.55, aside)) * Math.min(1, w.s / 0.5) - (w.off || 0)) * (1 - Math.exp(-7 * dt)); x += dz * w.off; z -= dx * w.off;
+    const dodge = Math.max(-0.55, Math.min(0.55, aside)) * Math.min(1, w.s / 0.5);
+    if (gun) {
+      // The avoidance offset belongs to the floor. Rotating an old lateral
+      // offset with a new path segment can move the body across the doorway.
+      const ox = dz * dodge - w.avoidX, oz = -dx * dodge - w.avoidZ;
+      const k = Math.min(1 - Math.exp(-7 * dt), 1.1 * dt / (Math.hypot(ox, oz) || 1));
+      w.avoidX += k * ox; w.avoidZ += k * oz; x += w.avoidX; z += w.avoidZ;
+    } else {
+      w.off = (w.off || 0) + (dodge - (w.off || 0)) * (1 - Math.exp(-7 * dt)); x += dz * w.off; z -= dx * w.off;
+    }
     const fast = Math.abs(w.v) > 2.4, bends = stop >= 0 && Math.abs(w.s - stop) < 0.05 && w.held < 1; let yaw = Math.atan2(dx, dz);
+    if (gun && home) {
+      const turn = smooth(1 - w.s / 1.25);
+      yaw += Math.atan2(Math.sin(w.yaw - yaw), Math.cos(w.yaw - yaw)) * turn;
+      x += Math.sin(w.yaw) * 0.26 * turn; z += Math.cos(w.yaw) * 0.26 * turn;
+    }
+    if (gun && !home) {
+      const finalYaw = (i % 2 ? 1 : -1) * Math.PI / 2;
+      yaw += Math.atan2(Math.sin(finalYaw - yaw), Math.cos(finalYaw - yaw)) * smooth(1 - (len - w.s) / (hurry ? 1.36 : 0.82));
+    }
     if (bends) { const q = STACKS[i < 6 ? 0 : 1]; yaw = Math.atan2(this.side * q[0] - x, q[1] - z); }
     b.place(x, z, yaw, bends ? STOOP : w.load && w.held > 0 ? LOAD : fast ? RUN : WALK);
     b.look[0] = x + Math.sin(yaw) * 4; b.look[1] = bends ? 0.4 : 1.2; b.look[2] = z + Math.cos(yaw) * 4;
