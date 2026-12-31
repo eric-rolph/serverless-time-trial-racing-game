@@ -5,8 +5,8 @@ import * as THREE from "../vendor/three.module.js";
 import { barrierReach } from "./world-colliders.js";
 
 export const TRUSS = Object.freeze({ every: 4, pylon: 8, height: 10, behind: 0.9, tilt: 1.05 });
-/** What lighting.js needs to know about one lamp of the row: metres it reaches, its light on the ground, its share of glare, the size of its halo, and of its streak on a wet road: how bright, how large against the head of a mast (squared), and from how many metres away at most. */
-export const TRUSS_LAMP = Object.freeze({ reach: 24, power: 0.52, near: 0.1, glow: 0.2, shine: 0.45, size: 0.02, shineTo: 34 });
+/** What lighting.js needs to know about one lamp of the row: metres it reaches, its light on the ground, its share of glare, the size of its halo, and of its streak on a wet road: how bright dry and wet (the nearest six differ by little, and what the seventh has is taken off), how large against the head of a mast (squared), and from how many metres away at most. */
+export const TRUSS_LAMP = Object.freeze({ reach: 24, power: 0.52, near: 0.1, glow: 0.2, shine: 0.45, wetShine: 3.4, size: 0.02, shineTo: 40 });
 
 const BLOCK = 240; // m of road that keep one side
 const FAR = 1e9, NEAR = 7; // m from the edge of the road within which a barrier can carry the truss

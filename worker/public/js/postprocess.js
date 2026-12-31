@@ -2613,7 +2613,7 @@ export class PostProcessPipeline {
         uCockpit: { value: 0.0 },
         uLocalShade: { value: 0.0 },
         uNightMeter: { value: 0.0 },
-        uNightKey: { value: new THREE.Vector2(1.08, 0.25) },
+        uNightKey: { value: new THREE.Vector2(0.95, 0.3) },
       },
       vertexShader: FULLSCREEN_VERT,
       fragmentShader: AUTO_EXPOSURE_FRAG,

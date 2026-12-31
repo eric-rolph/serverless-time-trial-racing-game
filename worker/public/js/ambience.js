@@ -1770,8 +1770,8 @@ function floodlightArrayTexture() {
       const rad = Math.min(cw, ch) * 0.42;
       const gr = g.createRadialGradient(cx, cy, 1, cx, cy, rad);
       gr.addColorStop(0, "#ffffff");
-      gr.addColorStop(0.55, "#fff4d8");
-      gr.addColorStop(1, "#4a4338");
+      gr.addColorStop(0.55, "#f4f8ff");
+      gr.addColorStop(1, "#565d66");
       g.fillStyle = gr;
       g.beginPath();
       g.arc(cx, cy, rad, 0, Math.PI * 2);
@@ -4862,7 +4862,7 @@ export function* buildScenery(track, hash = null, heroAssets = null, { prepare, 
       const floodLedMat = registerGlow(glowMaterials, new THREE.MeshStandardMaterial({
         map: floodTex,
         emissiveMap: floodTex,
-        emissive: 0xfff2d8,
+        emissive: 0xf4f8ff,
         emissiveIntensity: 0.90,
         roughness: 0.22,
         metalness: 0.15,

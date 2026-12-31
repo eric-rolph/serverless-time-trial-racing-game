@@ -44,7 +44,7 @@ const FAR_TURN = Math.cos(0.1 * Math.PI / 180);
 ORDER.push(WEATHER);
 
 // Metres a lamp reaches, and its light on the ground in front of it, for the big masts and the lamps on the fence
-const MAST_REACH = 44, MAST_POWER = 4.4, FENCE_REACH = 33, FENCE_POWER = 2.8, STRIP_REACH = 14, STRIP_POWER = 2.0, STAND_REACH = 17, STAND_POWER = 1.5;
+const MAST_REACH = 44, MAST_POWER = 4.4, FENCE_REACH = 33, FENCE_POWER = 2.8, STRIP_REACH = 14, STRIP_POWER = 2.0, STAND_REACH = 17, STAND_POWER = 1.0;
 // The sum of all lamps preserves floodlight pool contrast: from LAMP_GAIN in the gaps to LAMP_FULL in the pools
 const LAMP_GAIN = 1.9, LAMP_FULL = 8.4;
 // What the lamps of a real circuit give beside the road, as shares of the light on it (FIA floodlighting guide): nearly all
@@ -294,9 +294,8 @@ export const WORLD_ATMO = {
 
 // Colours of light as a camera balanced for the 5,700 K of the race lamps sees them: floodlights of 3,000 K on the stands,
 // the mixed white of a big screen
-const STAND_GLOW = [1.0, 0.74, 0.49], SCREEN_GLOW = [0.55, 0.72, 1.0];
-const FLOODLIT_OPEN = 0.28; // how much further the camera opens under the lamps of a full night
-const LAMP_NIGHT = 1.0; // how much more the lamps give in the full night than in the dusk, where the sky still helps: television exposes for the lit road, which sits in the middle greys under a black sky
+const STAND_GLOW = [1.0, 0.79, 0.57], SCREEN_GLOW = [0.55, 0.72, 1.0];
+const LAMP_NIGHT = 0.9; // how much more the lamps give in the full night than in the dusk, where the sky still helps: television exposes for the lit road, which sits in the middle greys under a black sky
 const LAMP_KEY = 0.55; // share of the lamp light that comes from one side and casts shadows
 
 const DIR_SHADOW_RE =
@@ -807,8 +806,8 @@ if ( uNightLampStrength > 0.004 ) {
   // Away from the lamps a camera set for the lit road sees little light and hardly any colour: woods and land are dark
   // shapes behind the fence, not green ones
   float atmoClNight = smoothstep( 0.75, 1.0, uNightDarken ) * ( 1.0 - atmoClLit ); // the dusk keeps its colours
-  reflectedLight.directDiffuse = mix( reflectedLight.directDiffuse, vec3( dot( reflectedLight.directDiffuse, vec3( 0.2126, 0.7152, 0.0722 ) ) ) * vec3( 0.94, 0.98, 1.06 ), 0.7 * atmoClNight ) * ( 1.0 - 0.4 * atmoClNight );
-  reflectedLight.indirectDiffuse = mix( reflectedLight.indirectDiffuse, vec3( dot( reflectedLight.indirectDiffuse, vec3( 0.2126, 0.7152, 0.0722 ) ) ) * vec3( 0.94, 0.98, 1.06 ), 0.7 * atmoClNight ) * ( 1.0 - 0.4 * atmoClNight );
+  reflectedLight.directDiffuse = mix( reflectedLight.directDiffuse, vec3( dot( reflectedLight.directDiffuse, vec3( 0.2126, 0.7152, 0.0722 ) ) ) * vec3( 0.94, 0.98, 1.06 ), 0.6 * atmoClNight ) * ( 1.0 - 0.15 * atmoClNight );
+  reflectedLight.indirectDiffuse = mix( reflectedLight.indirectDiffuse, vec3( dot( reflectedLight.indirectDiffuse, vec3( 0.2126, 0.7152, 0.0722 ) ) ) * vec3( 0.94, 0.98, 1.06 ), 0.6 * atmoClNight ) * ( 1.0 - 0.15 * atmoClNight );
 }`;
     shader.fragmentShader = shader.fragmentShader.replace("#include <lights_fragment_end>", circuitLightBlock);
   }
@@ -2485,6 +2484,7 @@ export class Lighting {
         varying vec2 vUV;
         varying vec3 vLamp;
         varying vec4 vShine; // glare of the panel itself, light in the air round it, how much larger than life it is drawn, and its star
+        varying float vBead;
         void main() {
           vec4 p = modelViewMatrix * instanceMatrix * vec4(0.,0.,0.,1.);
           vUV = uv * 2.0 - 1.0;
@@ -2499,6 +2499,12 @@ export class Lighting {
           float size = length(instanceMatrix[0].xyz), wide = max(1.0, -p.z * 0.0032 / sqrt(size));
           // a lamp that looks down at the road still shows a lens its face from far along it
           vShine = vec4(look * look * look * 1.15, smoothstep(-.12, .55, facing) * (.30 + .70 * look), wide, smoothstep(.04, .5, facing));
+          // The small open lamps of a truss or a fence burn white from every side but straight behind: a string of beads.
+          // The bead is drawn just in front of its housing
+          float small = 1.0 - smoothstep(.3, .7, size);
+          vBead = small * smoothstep(-.6, -.1, facing);
+          vShine.w = max(vShine.w, .55 * vBead);
+          p.xyz *= 1.0 - small * min(.6 / max(-p.z, 1.), .3);
           p.xy += position.xy * (size * wide);
           gl_Position = projectionMatrix * p;
         }`,
@@ -2508,6 +2514,7 @@ export class Lighting {
         varying vec2 vUV;
         varying vec3 vLamp;
         varying vec4 vShine;
+        varying float vBead;
         // as thin as a ray is, but never thinner than a pixel can show without flicker
         float ray(vec2 q, float thin) { return exp(-abs(q.y) / thin) * exp(-abs(q.x) * 4.2) * (.006 / thin); }
         void main() {
@@ -2518,6 +2525,7 @@ export class Lighting {
           float air = (exp(-dot(hang,hang) * 6.5) - .0015) * .085 * (vShine.y + .5 * moist) * (.45 + 1.9 * moist);
           // The lamp itself: small and hard when the air is clear
           float core = exp(-dot(real,real) * mix(130., 52., moist)) * .46 * vShine.x;
+          core += exp(-dot(vUV,vUV) * 150.) * 4. * vBead;
           // The star a lens makes of a lamp it looks into: four long rays and four short ones, lost in haze. Below the
           // lamp of a far mast they are cut short, where the road and its braking points are
           vec2 turned = vec2(vUV.x * .966 - vUV.y * .259, vUV.x * .259 + vUV.y * .966), cross = vec2(turned.x + turned.y, turned.x - turned.y) * 1.3;
@@ -2599,7 +2607,7 @@ export class Lighting {
       // Set the source just in front of the panel, clear of its housing.
       const normal = panelNormal.clone().transformDirection(m);
       pos.addScaledVector(normal, .38);
-      this._poleLampPos.push({pos, color, normal, distance:Infinity, level:1, down:false, lamp:1, reach:MAST_REACH * Math.sqrt(high), power:MAST_POWER, near:1, slot:i, set:0, shine:1, size:1}); // from higher up a lamp reaches further
+      this._poleLampPos.push({pos, color, normal, distance:Infinity, level:1, down:false, lamp:1, reach:MAST_REACH * Math.sqrt(high), power:MAST_POWER, near:1, slot:i, set:0, shine:1, wetShine:2, size:1}); // from higher up a lamp reaches further
       const own = 0.72 + 0.56 * ((i * 0.618034) % 1); // no two lamps are equally clean
       halos.setMatrixAt(i, m.setPosition(pos));
       halos.setColorAt(i, _haloTint.copy(color).multiplyScalar(own));
@@ -2622,7 +2630,7 @@ export class Lighting {
         m.premultiply(small.matrixWorld);
         const pos = small.geometry.boundingSphere.center.clone().applyMatrix4(m), normal = face.clone().transformDirection(m);
         pos.addScaledVector(normal, 0.1);
-        this._poleLampPos.push({ pos, color, normal, distance: Infinity, level: 1, down: false, lamp: 1, reach: kit.reach, power: kit.power, near: kit.near, slot: i, set: 1, shine: kit.shine, size: kit.size, shineTo: kit.shineTo ?? 0 });
+        this._poleLampPos.push({ pos, color, normal, distance: Infinity, level: 1, down: false, lamp: 1, reach: kit.reach, power: kit.power, near: kit.near, slot: i, set: 1, shine: kit.shine, size: kit.size, wetShine: kit.wetShine ?? kit.shine, shineTo: kit.shineTo ?? 0 });
         halos.setMatrixAt(faces.count + i, m.scale(coneScale.setScalar(kit.glow)).setPosition(pos));
         halos.setColorAt(faces.count + i, _haloTint.copy(color).multiplyScalar(0.6 + 0.5 * ((i * 0.618034) % 1)));
       }
@@ -2743,7 +2751,7 @@ export class Lighting {
         const d = Math.hypot(s.pos.x - fx, s.pos.z - fz);
         if (d > 150) continue;
         // the lamps of a truss hang so close that only the nearest few can lie on the road as streaks of their own
-        const w = s.level * s.shine * (1 - THREE.MathUtils.smoothstep(d, s.set === 1 && s.shineTo ? 2 : 55, s.set === 1 && s.shineTo ? s.shineTo : 150));
+        const w = s.level * (s.wetShine ? s.shine + (s.wetShine - s.shine) * this.wetness : s.shine) * (1 - THREE.MathUtils.smoothstep(d, s.set === 1 && s.shineTo ? 2 : 55, s.set === 1 && s.shineTo ? s.shineTo : 150));
         let k = 7;
         while (k > 0 && w > top[k - 1]) k--;
         if (k > 6) continue;
@@ -2762,7 +2770,7 @@ export class Lighting {
     if (!this.halos) return;
     this._lampGlints(p, cam, brightness);
     this._followLamps();
-    this.poleHeadMat.emissiveIntensity = brightness * 6.8;
+    this.poleHeadMat.emissiveIntensity = brightness * 12; // burns out wherever the camera sees into it
     this.halos.material.uniforms.strength.value = brightness;
     // Damp air: rain, or the haze of a warm night
     this.halos.material.uniforms.moist.value = THREE.MathUtils.clamp(0.8 * this.wetness + 1.5 * Math.max(0, WORLD_ATMO.uHazeBoost.value - 0.3), 0, 1);
@@ -3061,8 +3069,7 @@ export class Lighting {
     this.flash = bolts > 0 ? lightningAt(bolts, skyT, this._skyLight.seed, this._bolt).flash : 0;
     this.storm = bolts > 0 ? this._bolt : null;
     this.stormTime = skyT;
-    // Television exposes a floodlit night for the lit road, not for the black round it. The dusk keeps its own exposure
-    this.currentExposure = this._f("exposure") * (1 + (this.halos ? FLOODLIT_OPEN : 0) * this._f("pole") * THREE.MathUtils.smoothstep(this._f("dark"), 0.76, 1));
+    this.currentExposure = this._f("exposure");
     this.bloomStrength = this._f("bloomStrength");
     this.bloomThreshold = this._f("bloomThreshold");
 

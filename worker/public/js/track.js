@@ -1870,7 +1870,7 @@ if (apexEffWet > .01) {
       if (apexPuddle < 0.98) {
         float horizon = ndv / sqrt(max(1.0 - ndv * ndv, 1e-3)) * zoom;
         // Under the lamps the night is made of a few bright things on black: boards, tail lights and lit roofs run far down the road
-        float reach = zoom * (0.0018 + 0.042 * min(ndv, 0.15)) * (1.0 + 1.5 * uLampGlint[0].w); // looked at from higher up, a car stays a car in it
+        float reach = zoom * (0.0018 + 0.042 * min(ndv, 0.15)) * (1.0 + 1.5 * min(1.0, uLampGlint[0].w)); // looked at from higher up, a car stays a car in it
         float smearLod = clamp(log2(reach * 230.0) + 14.0 * past, 0.6, 5.0);
         float jog = (apexFine.b - 0.5) * 0.8;
         // and a little to both sides, so that no edge in it stays a ruled line
