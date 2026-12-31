@@ -205,13 +205,14 @@ export class PitCrew {
     if (this.mode !== "go" || staging) {
       // They wait at the marks. Only when he will miss them by more than an arm's length do they walk to where he is going to stop.
       const serve = this.mode === "serve"; let ga = 0;
-      // Follow a braking driver, never walk a jack down the lane
-      // alongside a car that has no intention of stopping.
+      // Reserve the last few metres for small adjustments to the
+      // braking point, keeping the work marks inside the stop pocket.
       if (staging) {
         // A crawling driver can trigger service at the very first mark.
         // Walk there before the car, then pace it inside the box.
         if (car.v < 5 && !brakingInBox) {
-          this.gz = clamp(car.z + car.v * car.v / 16, -4.2, 4.2);
+          const edge = -4.2 + clamp(car.v - 1.35, 0, 2);
+          this.gz = clamp(car.z + car.v * car.v / 16, edge, 4.2);
         } else if (brakingInBox && car.z > -36) {
           const mark = Math.max(-4.2, predicted - .11);
           if (Math.abs(mark - this.gz) > .1) this.gz = mark;
@@ -227,7 +228,14 @@ export class PitCrew {
         if (Math.abs(stop) < 4.6 && Math.abs(stop - this.gz) > 0.3) this.gz = stop;
         if (car.v < 7 && Math.abs(car.x - this.gx) > 0.25) this.gx = car.x;
       } else if (this.mode === "wait") this.gx = this.gz = 0;
-      const k = this.fresh ? 1 : 1 - Math.exp(-(prep ? 17 : serve ? 14 : 9) * dt), step = (this.mode === "wait" ? 1.1 : staging && car.z < -9 ? 1.25 : prep ? 3.45 : WALK) * dt;
+      const k = this.fresh ? 1 : 1 - Math.exp(-(prep ? 17 : serve ? 14 : 9) * dt);
+      // When the jack turns across the box, let the operator finish
+      // the long stride around the bar before following a moving mark.
+      let pace = prep ? 3.45 : WALK;
+      if (this.mode === "wait") pace = 1.1;
+      else if (staging && car.z < -5 && W.way > .28 && W.way < .76) pace = .45;
+      else if (staging && car.z < -9) pace = 1.25;
+      const step = pace * dt;
       const lateral = staging ? Math.min(WALK * dt, step) : step;
       this.ax += this.fresh ? this.gx - this.ax : clamp((this.gx - this.ax) * k, -lateral, lateral);
       this.az += this.fresh ? this.gz - this.az : clamp((this.gz - this.az) * k, -step, step); this.ayaw += (ga - this.ayaw) * (this.fresh ? 1 : 1 - Math.exp(-7 * dt));
@@ -280,7 +288,8 @@ export class PitCrew {
     // Until service starts, the spent wheel still stands on the apron.
     // Aim at the arriving hub without moving that tyre or gripping an empty spot.
     if (this.mode !== "go") q.approach = null;
-    const u = clamp((p - REMOVE) / 0.22, 0, 1), w = clamp((p - 0.46) / (FIT - 0.46), 0, 1), old = staging ? (q.approach ??= {}) : q.old, neu = q.fresh;
+    else if (this.reentry) q.approach ??= {};
+    const u = clamp((p - REMOVE) / 0.22, 0, 1), w = clamp((p - 0.46) / (FIT - 0.46), 0, 1), old = staging ? q.approach : q.old, neu = q.fresh;
     let o = 0.34 * smooth(u / 0.45) + 0.40 * smooth((u - 0.42) / 0.58), l = (underWing && g === this.side ? -0.57 : -0.68) * smooth((u - 0.30) / 0.70);
     // A drive-through may have moved every work mark. Do not put
     // the old tyre at that new mark when the call is withdrawn.
@@ -581,11 +590,14 @@ export class PitCrew {
   // around the nose happen together. Limit their combined travel at
   // the grip. Move the frame and its lifting pad as one rigid tool.
   _frontLever(dx, dz, lift, dt) {
-    const f = this.jack[0], moving = this.reentry && this.mode === "go";
+    if (!this.reentry || this.mode !== "go") {
+      this._lever(0, this.fx, this.fz, dx, dz, lift, dt);
+      return;
+    }
+    const f = this.jack[0];
     const x = f[9] + .985 * f[3] - .686 * f[6];
     const z = f[11] + .985 * f[5] - .686 * f[8];
     this._lever(0, this.fx, this.fz, dx, dz, lift, dt);
-    if (!moving) return;
     const vx = x - (f[9] + .985 * f[3] - .686 * f[6]);
     const vz = z - (f[11] + .985 * f[5] - .686 * f[8]);
     const distance = Math.hypot(vx, vz), limit = 4.06 * dt;

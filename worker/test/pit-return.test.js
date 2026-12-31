@@ -281,5 +281,8 @@ describe("visible returns with a change of plan", () => {
       approach(side, 60, false, true, 22.2, 0, 0, 25, 47);
       approach(side, 24, false, false, 22.2, 3, .5);
     });
+    it("preserves both grips around the nose even on a slow call on side " + side, () => {
+      approach(side, 60, false, true, 3.8, 0, 0, 17.83);
+    });
   }
 });
