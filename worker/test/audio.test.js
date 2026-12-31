@@ -4511,6 +4511,19 @@ it("gives a prepared gravel rebound the same pitch sweep, lifetime and disposal 
   expect(envelope.disconnect).toHaveBeenCalledOnce();
 });
 
+it.each([true,false])("keeps a single exhaust release with the primary voice active=%s",primary=>{
+  sound.engine = {parameters:new Map()};
+  sound._voice = primary;
+  const lift = vi.spyOn(sound.events,"lift");
+  sim.rpm = ()=>6360;
+  for (const pedal of [1,1,0,0]) {
+    state.tick += 7;
+    sound.ctx.currentTime += 1/60;
+    sound.update(state,pedal,sim,1000/60,false,false,0,"cockpit");
+  }
+  expect(lift).toHaveBeenCalledTimes(primary ? 0 : 1);
+});
+
 it("keeps the tooth order audible but eases the second harmonic as power comes off",()=>{
   gear=4;
   const run=gas=>{

@@ -198,7 +198,11 @@ export class Field {
     // Crossing the pedal threshold can take several frames. The retained
     // pressure distinguishes a brisk lift from rolling off gently.
     if (this.prevLoad>=.27 && load<.27 && this.charge>.52 && level>.26 && !(this.liftAt>t)) {
-      this.hit("vent",t,.16*balance*level,rate*1.21,.17,a.channels.intake);
+      // Residual pressure sets the brief release. The worklet is
+      // already sounding the compressor, so keep its recording behind it.
+      const pressureDrop = this.charge - load;
+      this.hit("vent",t,(a.engine && a._voice ? .082 : .19)*balance*level*pressureDrop,
+        rate*(.84+.33*pressureDrop),.17,a.channels.intake);
       this.liftAt=t+.61;
     }
     this.prevLoad=load;
@@ -228,11 +232,11 @@ export class Field {
     const inletTail = cabin ? coast*(1-impact) : 0;
     // A spark cut removes the sharp edge before the lower vibration.
     // Do not fake a second pedal lift or change the sound of the shaft.
-    const edge = coupled ? flow*(1-.68*coupled) : flow*(1-.49*shift*(1-held));
+    const edge = coupled ? flow*(1-.84*coupled) : flow*(1-.72*shift*(1-held));
     // The high edge is most exposed at sustained full load. Hold
     // back that band once the rate of climb settles.
     const hard = cabin ? loaded*unit(1-push)*unit(level*3) : 0;
-    const grit = this.loop("rasp","rasp",t,edge*(.52+1.03*chest+.34*slow+.39*push+.14*shift+.36*pumping+.73*impact)*(tv ? 2.4 : cabin ? .69+.13*loaded+.17*level+.11*inletTail-.16*hard+.31*pumping : 1.46),
+    const grit = this.loop("rasp","rasp",t,edge*(.52+1.03*chest+.34*slow+.39*push+.14*shift+.36*pumping+.73*impact)*(tv ? 2.4 : cabin ? .67+.14*loaded+.16*level+.11*inletTail-.29*hard+.31*pumping : 1.46),
       rpm/6000,.05,a.channels.exhaust,inletTail > .07 ? .105 : .026);
     // Exhaust pressure falls on lift. The rotating assembly still
     // excites the upper wall modes as the motor brakes the car.

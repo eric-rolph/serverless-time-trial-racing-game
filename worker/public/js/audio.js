@@ -4875,9 +4875,11 @@ export class EngineAudio {
       if (rpm >= 4000 && t >= this.popAfter && playbackRate <= 1.5) {
         // Only a cold fallback needs an artificial release. The engine
         // already emits the last lit strokes from its collector.
-        if (!idle) this.events.lift(rpm, rev);
-        if (!this.engine && !(this.events.after.get("bang") > t))
-          this.burst(410, .48*rev, .068, 1.1, 0, exhaustPopDest);
+        if (!this.engine || !this._voice) {
+          if (!idle) this.events.lift(rpm, rev);
+          if (!this.engine && !(this.events.after.get("bang") > t))
+            this.burst(410, .48*rev, .068, 1.1, 0, exhaustPopDest);
+        }
         this.lastPopIntensity = Math.max(this.lastPopIntensity, clamp(0.55 + 0.45 * rev, 0, 1.25));
         this.popAfter = t + 0.24;
       }

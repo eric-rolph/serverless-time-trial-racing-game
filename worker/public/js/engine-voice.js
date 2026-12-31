@@ -322,7 +322,15 @@ export class EngineVoice {
 
       // Turbocharger, motor on the shaft, gears going in
       let small = (this.whistle.step(wB) * 0.7 + this.whistle2.step(wA) * 0.3) * (0.02 + 0.30 * this.boost * (0.35 + 0.65 * open));
-      if (this.surge > 0.01) { this.surge *= 1 - 1 / (0.112 * r); this.surgePh += (11 + 17 * this.surge) / r; const c = 0.5 + 0.5 * sin(TAU * this.surgePh); small += this.flutter.step(wB) * c * c * c * this.surge * (1.17 + high * 1.25); }
+      if (this.surge > .01) {
+        this.surge *= 1 - 1 / (.112*r);
+        this.surgePh += (11 + 17*this.surge) / r;
+        // Pressure starts escaping as the inlet closes. Avoid a hard
+        // chirp on top of the first unloaded strokes, especially at speed.
+        const pulse = .5 + .5*sin(TAU*this.surgePh);
+        small += this.flutter.step(wB) * (.24+.76*pulse*pulse) * this.surge
+          * (.87+.6*high) * smooth(0,.31,this.surgePh);
+      }
       if (this.clunkEnv > 1e-3) { this.clunkEnv *= 1 - 1 / (0.012 * r); small += (this.clunk.step(wA) * 2.2 + this.clack.step(wB) * 1.2) * this.clunkEnv; }
       // Valves and gears of the camshafts: quiet metallic ticks, only to be made out while the engine idles. Each is a knock
       // that rings, not a burst of noise: dozens of those a second run together into static.
