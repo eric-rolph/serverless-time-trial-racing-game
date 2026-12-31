@@ -7343,6 +7343,9 @@ export class CrowdLife {
     const t = a.time;
     const s = a.seed;
     const G = a.tread;
+    // Keep ordinary turns separate from timed or supported steps.
+    G.walkRoute = a.routeD > 0 && !a.cast && !a.own && !a.set && !a.taken && !a.dodge &&
+      !a.panicStage && a.stand < 0 && !isRescueRole(a.role);
     G.clock(a.x, a.z, a.yaw, a.scale, dt);
     if (G.flight) G.ph = G.flight.phase + (G.flight.step + G.flight.first) * .5;
     let freeArms = false, legsSet = false, rate = a.fast ? 14 : 7;
