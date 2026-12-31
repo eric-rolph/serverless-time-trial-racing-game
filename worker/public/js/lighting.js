@@ -2470,7 +2470,7 @@ export class Lighting {
         uniform vec3 panelNormal;
         varying vec2 vUV;
         varying vec3 vLamp;
-        varying vec3 vShine; // glare of the panel itself, light in the air round it, and how much larger than life it is drawn
+        varying vec4 vShine; // glare of the panel itself, light in the air round it, how much larger than life it is drawn, and its star
         void main() {
           vec4 p = modelViewMatrix * instanceMatrix * vec4(0.,0.,0.,1.);
           vUV = uv * 2.0 - 1.0;
@@ -2483,7 +2483,8 @@ export class Lighting {
           float look = max(facing, 0.0);
           // A lens draws its star as large for a far lamp as for a near one: far away the sheet grows with the distance
           float size = length(instanceMatrix[0].xyz), wide = max(1.0, -p.z * 0.0032 / sqrt(size));
-          vShine = vec3(look * look * look * 1.15, smoothstep(-.12, .55, facing) * (.30 + .70 * look), wide);
+          // a lamp that looks down at the road still shows a lens its face from far along it
+          vShine = vec4(look * look * look * 1.15, smoothstep(-.12, .55, facing) * (.30 + .70 * look), wide, smoothstep(.04, .5, facing));
           p.xy += position.xy * (size * wide);
           gl_Position = projectionMatrix * p;
         }`,
@@ -2492,9 +2493,9 @@ export class Lighting {
         uniform float moist;
         varying vec2 vUV;
         varying vec3 vLamp;
-        varying vec3 vShine;
+        varying vec4 vShine;
         // as thin as a ray is, but never thinner than a pixel can show without flicker
-        float ray(vec2 q, float thin) { return exp(-abs(q.y) / thin) * exp(-abs(q.x) * 5.5) * (.006 / thin); }
+        float ray(vec2 q, float thin) { return exp(-abs(q.y) / thin) * exp(-abs(q.x) * 4.2) * (.006 / thin); }
         void main() {
           vec2 real = vUV * vShine.z; // in the lamp's own size
           // The lit air hangs below the lamp, where its light goes: wide and soft in damp air, next to nothing in clear air
@@ -2507,7 +2508,7 @@ export class Lighting {
           vec2 turned = vec2(vUV.x * .966 - vUV.y * .259, vUV.x * .259 + vUV.y * .966), cross = vec2(turned.x + turned.y, turned.x - turned.y) * 1.3;
           float thin = max(.006, 1.4 * fwidth(vUV.x));
           float star = ray(turned, thin) + ray(turned.yx, thin) + .35 * (ray(cross, thin) + ray(cross.yx, thin));
-          star *= .055 * vShine.x * (1. - .75 * moist) * (1. - smoothstep(.55, 1., length(vUV)));
+          star *= .3 * vShine.w * (1. - .75 * moist) * (1. - smoothstep(.55, 1., length(vUV)));
           star *= 1. - (1. - 1. / vShine.z) * smoothstep(-.08, -.45, vUV.y);
           gl_FragColor = vec4(vLamp * strength * (air + core + star),1.);
           #include <tonemapping_fragment>
@@ -2632,7 +2633,7 @@ export class Lighting {
     // Theirs is an older, warmer light than the race lamps'. The biggest gatherings get it as a glow of its own colour
     const glows = [], crowds = new Map(), lone = [];
     for (const j of this.scene.children.find((o) => o.userData.layout)?.userData.layout.raceDaySites?.jumbotrons ?? []) {
-      glows.push({ x: j.pos[0], y: j.pos[1] + 5, z: j.pos[2], reach: 30, tint: SCREEN_GLOW, power: 1.5 });
+      glows.push({ x: j.pos[0], y: j.pos[1] + 5, z: j.pos[2], reach: 32, tint: SCREEN_GLOW, power: 2.6 });
     }
     for (const venue of this.scene.getObjectByName("Spectators")?.children ?? []) {
       const a = venue.userData.records, cells = new Map();
@@ -2653,7 +2654,7 @@ export class Lighting {
       if (glows.length >= GLOWS) return lone.push(...g.cells);
       let reach = 0;
       for (const c of g.cells) reach = Math.max(reach, Math.hypot(c.x / c.n - g.x / g.n, c.z / c.n - g.z / g.n));
-      glows.push({ x: g.x / g.n, y: g.y / g.n + 4, z: g.z / g.n, reach: reach + 26, tint: STAND_GLOW, power: 2.6 });
+      glows.push({ x: g.x / g.n, y: g.y / g.n + 4, z: g.z / g.n, reach: reach + 32, tint: STAND_GLOW, power: 6 });
     });
     // What is left over keeps a lamp in the map of the race lamps, as all of them had
     for (const { x, y, z, n } of lone) strips.push({ pos: new THREE.Vector3(x / n, y / n + 7, z / n), color: STAND_LIGHT, normal: NO_SIDE, level: 1, reach: STAND_REACH, power: STAND_POWER });
