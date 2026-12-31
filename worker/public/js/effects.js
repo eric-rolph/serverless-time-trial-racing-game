@@ -59,6 +59,13 @@ const MAX_WORLD_FIRES = 3;
 const IMPACT_CHIP_COLORS = [0x15181e, 0x1e232b, 0x2a2f38, 0x8a9099];
 const MAX_WALL_SCUFFS = 48;
 const MAX_TURF_GOUGES = 320;
+/** A mark is flat and the ground is not: judge its depth from a hand's breadth nearer to the camera, so that the two do not
+ *  cut through each other and shimmer. After <project_vertex>; metres: how much nearer. */
+const nearerToTheEye = (metres) => `{
+            float nearer = ${metres};
+            vec4 q = projectionMatrix * vec4(mvPosition.xyz * (1.0 - nearer / max(0.5, length(mvPosition.xyz))), 1.0);
+            gl_Position.z = q.z / q.w * gl_Position.w;
+          }`;
 const MAX_STAINS = 160;
 const STAIN_SCORCH = 0;
 const STAIN_FLUID = 1;
@@ -1719,12 +1726,13 @@ export class RaceEffects {
       polygonOffsetFactor: -2,
       polygonOffsetUnits: -2,
     });
-    skidMat.customProgramCacheKey = () => "ApexSkidLit2026_v3";
+    skidMat.customProgramCacheKey = () => "ApexSkidLit2026_v4";
     skidMat.onBeforeCompile = (shader) => {
       shader.uniforms.uSkidWetness = WORLD_ATMO.uWetness;
       shader.vertexShader = shader.vertexShader
         .replace("#include <common>", "#include <common>\nvarying vec2 vSkidUv;")
-        .replace("#include <begin_vertex>", "#include <begin_vertex>\nvSkidUv = uv;");
+        .replace("#include <begin_vertex>", "#include <begin_vertex>\nvSkidUv = uv;")
+        .replace("#include <project_vertex>", `#include <project_vertex>\n${nearerToTheEye("0.05")}`);
       shader.fragmentShader = shader.fragmentShader
         .replace(
           "#include <common>",
@@ -2025,12 +2033,13 @@ export class RaceEffects {
       polygonOffsetFactor: -3,
       polygonOffsetUnits: -4,
     });
-    gougeMat.customProgramCacheKey = () => "ApexTurfGouge2026_v2";
+    gougeMat.customProgramCacheKey = () => "ApexTurfGouge2026_v3";
     gougeMat.onBeforeCompile = (shader) => {
       shader.uniforms.uGougeWetness = WORLD_ATMO.uWetness;
       shader.vertexShader = shader.vertexShader
         .replace("#include <common>", "#include <common>\nattribute float aStrength;\nvarying float vStrength;")
-        .replace("#include <begin_vertex>", "#include <begin_vertex>\nvStrength = aStrength;");
+        .replace("#include <begin_vertex>", "#include <begin_vertex>\nvStrength = aStrength;")
+        .replace("#include <project_vertex>", `#include <project_vertex>\n${nearerToTheEye("0.05 + 0.05 * min(2.4, length(instanceMatrix[2].xyz))")}`);
       shader.fragmentShader = shader.fragmentShader
         .replace("#include <common>", "#include <common>\nuniform float uGougeWetness;\nvarying float vStrength;")
         .replace(
@@ -2090,12 +2099,7 @@ export class RaceEffects {
           vStain = aStain;
           vStainCol = aStainCol;`)
         .replace("#include <project_vertex>", `#include <project_vertex>
-          {
-            // The quad is flat and the ground is not: judge depth from a hand's breadth nearer to the camera
-            float nearer = 0.05 + 0.05 * min(2.4, length(instanceMatrix[0].xyz));
-            vec4 q = projectionMatrix * vec4(mvPosition.xyz * (1.0 - nearer / max(0.5, length(mvPosition.xyz))), 1.0);
-            gl_Position.z = q.z / q.w * gl_Position.w;
-          }`);
+${nearerToTheEye("0.05 + 0.05 * min(2.4, length(instanceMatrix[0].xyz))")}`);
       shader.fragmentShader = shader.fragmentShader
         .replace("#include <common>", `#include <common>
           uniform sampler2D uStainNoise;
@@ -4117,6 +4121,14 @@ export class RaceEffects {
     }
     if (this._scuffNrm.lengthSq() < 1e-6) this._scuffNrm.set(0, 1, 0);
     else this._scuffNrm.normalize();
+    // A car that rolls or dives leaves its marks flat on the ground all the same: the slope counts, where it is known
+    if (this._ground) {
+      const e = 0.6;
+      this._scuffNrm.set(
+        this._groundAt(px - e, pz, py) - this._groundAt(px + e, pz, py), 2 * e,
+        this._groundAt(px, pz - e, py) - this._groundAt(px, pz + e, py),
+      ).normalize();
+    }
 
     if (travelDir) {
       const dx = Array.isArray(travelDir) ? travelDir[0] : travelDir.x;
