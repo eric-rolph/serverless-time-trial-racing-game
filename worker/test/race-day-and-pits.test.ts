@@ -378,7 +378,7 @@ describe("Venue layout rules on every circuit", () => {
 
       // In a town every camera but the helicopter stands in front of the fence
       const inTown = broadcastCameras(track, { wallAt: TOWN_WALL_AT });
-      for (const c of inTown) {
+      for (const c of layout.city ? inTown : []) {
         if (c.archetype === "helicopter") continue;
         const past = Math.min(...track.center.map((p: number[], s: number) => Math.hypot(p[0] - c.pos[0], p[2] - c.pos[2]) - track.width[s] / 2));
         expect(past, `${name}: camera beside the road`).toBeLessThan(TOWN_WALL_AT - 0.2);

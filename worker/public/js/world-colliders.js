@@ -4,6 +4,7 @@
 
 import { planCity } from "./city-layout.js";
 import { PIT_APPROACHES, planPitApproach } from "./pit-route.js";
+import { FEATURE, kerbKinds, parseSurfaceMap } from "./surface-map.js";
 
 export const COLLIDER_KIND = Object.freeze({
   TIRE_STACK: 0,
@@ -31,6 +32,7 @@ export const COLLIDER_MAT = Object.freeze({
 });
 
 export const MAX_WORLD_COLLIDERS = 3900; // cleanly below SIM_MAX_WORLD_COLLIDERS (4096)
+const TOWN_LEAVES = 80; // places a town leaves to trees and rock round it
 export const WORLD_COLLIDER_STRIDE = 48;
 /**
  * Raise this whenever a change here moves, adds or removes a collider on any circuit. It is part of the event
@@ -3895,6 +3897,12 @@ function planWorld(trackOrBytes, hash, standFirst, previewVariants) {
 
   // ------------------------------------------- 7. Apex bollards placement (registered at step 11)
   const apexBollardPos = [];
+  // A living road may have a sausage on the back of its kerb: the bollards stand clear of it there, on the turf behind
+  let sausages = null;
+  try {
+    const map = parseSurfaceMap(track.bytes);
+    if (map?.stations && map.features & FEATURE.relief) sausages = kerbKinds(map);
+  } catch { sausages = null; }
   for (const z of zones) {
     if (z.len < 3) continue;
     const sampleIdxs = z.peak > 0.032 && z.len >= 6
@@ -3903,7 +3911,8 @@ function planWorld(trackOrBytes, hash, standFirst, previewVariants) {
     for (const idx of sampleIdxs) {
       const f = frame(idx);
       const inSgn = insideSign(idx);
-      const lat = inSgn * (track.width[idx] * 0.5 + 1.24);
+      const kinds = sausages?.[inSgn > 0 ? 0 : 1];
+      const lat = inSgn * (track.width[idx] * 0.5 + (kinds && [-1, 0, 1].some((k) => kinds[(idx + k + n) % n] === 3) ? 1.62 : 1.24));
       const bx = f.c[0] + f.side[0] * lat;
       let by = f.c[1] + f.side[1] * lat;
       const bz = f.c[2] + f.side[2] * lat;
@@ -4421,7 +4430,13 @@ function planWorld(trackOrBytes, hash, standFirst, previewVariants) {
     addItem("pit_bollard", "pit", base[0] + th0[0] * along + fwdOut[0] * wallZ, base[2] + th0[2] * along + fwdOut[2] * wallZ, 0, [0.18, 0.6, 0.18]);
   }
   registerItems(() => true);
-  for (const c of city?.colliders ?? []) c.id = addWorldCollider(c);
+  if (city) {
+    // Every wall must stand. Where the circuit itself needs much, the town's last things go (trees in gardens, then what
+    // stands on the pavement); its props and the first of its colliders are in the same order. Trees beyond the town keep a few.
+    const over = worldColliders.length + city.colliders.length - (MAX_WORLD_COLLIDERS - TOWN_LEAVES);
+    if (over > 0) { city.props.splice(-over); city.colliders.splice(city.props.length, over); }
+    for (const c of city.colliders) c.id = addWorldCollider(c);
+  }
 
   // ------------------------------------------- 12. Rock formations, trees and boulders a car can reach
   for (const f of formations) {

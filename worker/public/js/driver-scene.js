@@ -189,6 +189,70 @@ const beside = (T, dt) => {
   }
 };
 
+// As the palm rolls over, the lower finger already holds the seam
+// below the rest of the grip. Follow the pads as the hand turns.
+function palmDrop(index, middle, thumb) {
+  const curl = index[1] - middle[1], tilt = index[1] - thumb[1];
+  return kit.reach((tilt + 0.015) / 0.02) * kit.reach((curl + 0.033) / 0.06);
+}
+
+// A walker can ask for less than the rig's 20 mm/s rest threshold
+// on the first update of a high-refresh display. Seed only the
+// missing part of that first push. Stopping still uses the normal
+// deceleration, including a zero request from the path planner.
+function stepDriver(m, dt, v, yaw) {
+  const vx = v[0], vz = v[1];
+  if (!m.speed && dt * 2.8 <= 0.0201) {
+    const speed = Math.hypot(vx, vz);
+    if (speed > 0.02) {
+      const start = (0.0201 - dt * Math.min(2.8, 4.5 * speed)) / speed;
+      m.vx = vx * start;
+      m.vz = vz * start;
+    }
+  }
+  m.walk(dt, vx, vz, yaw);
+}
+
+function settleBoot(b, g, i, ground, weight) {
+  // Match the uphill and downhill grade with the ankle. Leave
+  // the gait target and the knee solve alone.
+  const u = g.u;
+  const early = 1 - kit.reach(u / 0.25), late = kit.reach((u - 0.72) / 0.28);
+  if (early + late === 0) return;
+  const foot = i ? BONES.footR : BONES.footL, toe = i ? BONES.toeR : BONES.toeL;
+  const sx = Math.sin(g.yaw), sz = Math.cos(g.yaw);
+  // A planted boot keeps its slope until the foot moves.
+  if (g.x !== g.soleX || g.z !== g.soleZ || g.yaw !== g.soleYaw) {
+    g.soleX = g.x;
+    g.soleZ = g.z;
+    g.soleYaw = g.yaw;
+    const rise = ground(g.x + 0.18 * sx, g.z + 0.18 * sz) - ground(g.x - 0.06 * sx, g.z - 0.06 * sz);
+    g.grade = clamp(Math.atan(rise / 0.24), -0.24, 0.24);
+    const side = ground(g.x + 0.05 * sz, g.z - 0.05 * sx) - ground(g.x - 0.05 * sz, g.z + 0.05 * sx);
+    g.bank = clamp(Math.atan(side / 0.10), -0.19, 0.19);
+  }
+  const { bank } = g;
+  // As the heel rises uphill the ankle moves towards the ball.
+  // A smaller lever needs more flex to keep the toe on the slope.
+  const grade = Math.min(0.32, g.grade + Math.max(g.grade, 0) * clamp(g.pitch * 1.9, 0, 1.1));
+  const angle = Math.hypot(grade, bank);
+  if (angle > 0.001) {
+    axisQ(_q, (sx * bank - sz * grade) / angle, 0, (sz * bank + sx * grade) / angle, angle * (early + late) * weight);
+    const ankle = b.pos[foot], joint = b.pos[toe];
+    sub(_v, joint, ankle);
+    turn(_v, _q, _v);
+    addS(joint, ankle, _v, 1);
+    qmul(b.rot[foot], _q, b.rot[foot]);
+    qmul(b.rot[toe], _q, b.rot[toe]);
+  }
+  // Uncurl over the first quarter-stride. At the start of the
+  // swing the ball still bears weight and the toe cannot drop.
+  if (early > 0 && g.pitch > 0) {
+    axisQ(_q, 1, 0, 0, -0.6 * g.pitch * early * weight);
+    qmul(b.rot[toe], b.rot[toe], _q);
+  }
+}
+
 /** One driver from the moment the car stands still. */
 class Actor {
   constructor(owner, slot) {
@@ -232,6 +296,7 @@ class Actor {
     this.team = resolveTeamLivery(info.team ?? this.model?.userData?.teamLivery ?? "") ?? TEAM_LIVERIES[0];
     if (!on) m.reset(this.seed % 997);
     m.ground = o.ground;
+    for (const g of m.gait) g.soleX = NaN;
     this._car();
     turn(_v, this.quat, set(_v, 0, 1, 0));
     this.upY = _v[1];
@@ -265,6 +330,12 @@ class Actor {
     this._sides();
     this.st.side = this.side;
     this.spot = null;
+    this.crossing = false;
+    this.yielding = -1;
+    for (const g of m.gait) g.bankBlend = undefined;
+    this.passing = 0;
+    this.loosening = this.tucking = false;
+    this.stance = this.exchange = 0;
     this.asked = this.crawling = this.way = false;
     this.asks = this.waitsFor = null;
     this.lastHabit = -1;
@@ -556,13 +627,33 @@ class Actor {
       if (go) { // it comes straight at him, whatever he is doing
         m.lookAt(AT.WORLD, go.v.x, m.y + 1.3, go.v.z, 8);
         sp.steer(BODY_ID + this.slot, go.x, go.z, dt, this.o.out2);
-        m.walk(dt, this.o.out2[0], this.o.out2[1], this.face ?? m.yaw);
+        stepDriver(m, dt, this.o.out2, this.face ?? m.yaw);
       } else if ((v[0] || v[1]) && !this._traffic(v)) {
         sp.steer(BODY_ID + this.slot, v[0], v[1], dt, this.o.out2);
-        m.walk(dt, this.o.out2[0], this.o.out2[1], this.face ?? Math.atan2(v[0], v[1]));
+        if (this.crossing && !m.limp) this.brakeForFeet(this.o.out2);
+        stepDriver(m, dt, this.o.out2, this.face ?? Math.atan2(v[0], v[1]));
       } else m.walk(dt, 0, 0, this.face ?? m.yaw);
     }
+    if (this.crossing && m.hipsAuto && !m.limp) this.giveRoom(dt);
+    if (this.loosening) this.drawBack();
     m.update(dt);
+    if (m.props.gloveR.hang || m.props.gloveL.hang) this.glovePose();
+    if (this.st.clearOfCar) {
+      for (let i = 0; i < 2; ++i) {
+        const g = m.gait[i], foot = m.feet[i], automatic = m.hipsAuto && foot.auto;
+        // The leg solver hands a flat ankle to manual poses. A boot
+        // still on its mark keeps the bank through that handoff.
+        // Ease out as it lifts and back in on returning to a stride.
+        if (g.bankBlend === undefined) {
+          if (!automatic) continue;
+          g.bankBlend = 1;
+        }
+        const planted = automatic || foot.f === AT.WORLD &&
+          Math.hypot(foot.wp[0] - g.x, foot.wp[1] - g.y, foot.wp[2] - g.z) < 0.035;
+        g.bankBlend = clamp(g.bankBlend + (planted ? dt : -dt) / 0.16, 0, 1);
+        if (g.bankBlend > 0) settleBoot(m.body, g, i, m.ground, kit.reach(g.bankBlend));
+      }
+    }
     this._touch();
     const st = this.st, b = m.body;
     st.x = b.pelvis[0];
@@ -582,6 +673,149 @@ class Actor {
       sp.body?.(id, c[0], c[2], 0.4, "lie", Math.atan2(c[0] - st.x, c[2] - st.z));
       sp.rank?.(id, 9);
     }
+  }
+  // Roll the shoulder away and turn past them. Allow a little
+  // longer to unwind after passing than to get out of the way.
+  turnShoulders(side) {
+    this.passing = side;
+    this.m.side.to(-side * 0.22, side ? 0.28 : 0.42);
+    this.m.twist.to(-side * 0.37, side ? 0.31 : 0.46);
+  }
+  // Follow the fingers as the cuff clears, then carry the loose glove.
+  glovePose() {
+    const m = this.m, b = m.body;
+    for (let i = 0; i < 2; ++i) {
+      const glove = i ? m.props.gloveR : m.props.gloveL;
+      if (!glove.hang || !glove.on) continue;
+      const hand = glove.f === AT.HAND_R ? 1 : 0;
+      if (glove.f !== AT.HAND_L && glove.f !== AT.HAND_R) continue;
+      // The loose shell still overlaps the worn cuff for the first
+      // few centimetres. Reveal the freed wrist during that overlap.
+      if (this.loosening) m.bare[i] = glove.held < 0.13 ? 0 : 1;
+      const index = b.pos[hand ? BONES.index2R : BONES.index2L];
+      const thumb = b.pos[hand ? BONES.thumb2R : BONES.thumb2L];
+      const middle = b.pos[hand ? BONES.finger2R : BONES.finger2L];
+      if (glove.held < 0.24) {
+        // The fingertips catch the top. Once the cuff comes loose it
+        // swings under the grip while the bare hand slips out.
+        const fall = kit.reach((glove.held - 0.015) / 0.178);
+        const prev = kit.reach((glove.held - b.dt - 0.015) / 0.178);
+        turn(_v, glove.wq, set(_v, 1, 0, 0));
+        const lever = Math.hypot(_v[0], _v[2]);
+        if (lever > 0.001 && fall > prev) {
+          axisQ(_q, -_v[2] / lever, 0, _v[0] / lever, 1.02 * (fall - prev));
+          qmul(glove.wq, _q, glove.wq);
+        }
+      }
+      // Pin the tip to the actual hand. The palm requested by the
+      // script can differ from the wrist after the arm solve.
+      const grip = kit.reach((glove.held - 0.037) / 0.13);
+      // Roll the first glove between the two pinches while the
+      // newly freed hand closes over it. Its tip changes hands.
+      const slide = i && hand ? kit.reach((glove.held - this.exchange) / 0.18) : 1;
+      // Hold the seam just below the finger pads. The position of the
+      // hand bone is inside the glove and would bury the fabric.
+      const lifted = 1 - kit.reach((glove.held - 0.28) / 0.22);
+      const opening = palmDrop(index, middle, thumb);
+      const folded = slide === 1 ? opening : mix(palmDrop(
+        b.pos[BONES.index2L], b.pos[BONES.finger2L], b.pos[BONES.thumb2L]
+      ), opening, slide);
+      // The first glove sits deeper when the second joins it.
+      const slack = 1 - (1 - lifted) * (i ? 0.78 : 0.57) * folded;
+      const pinch = 0.33 + 0.06 * lifted - 0.16 * (1 - slack);
+      const support = slack * (1 - 2.2 * slide * (1 - slide));
+      turn(_v, glove.wq, set(_v, 0.012 + 0.003 * lifted, 0, 0));
+      for (let j = 0; j < 3; ++j) {
+        const finger = mix(index[j], middle[j], i && hand ? 0.56 : 0.12);
+        const at = mix(finger, thumb[j], pinch);
+        const from = slide === 1 ? at : mix(
+          mix(b.pos[BONES.index2L][j], b.pos[BONES.finger2L][j], 0.12), b.pos[BONES.thumb2L][j], pinch
+        );
+        const p = mix(from, at, slide) - support * ((j === 1 ? 0.014 + 0.001 * lifted : 0) + _v[j]);
+        glove.wp[j] += (p - glove.wp[j]) * grip;
+      }
+    }
+  }
+  // A passer may come close enough for an outstretched hand to
+  // brush a sleeve. Both hands follow the chest during this task.
+  drawBack() {
+    const m = this.m, other = this.o.close(this, this.tucking ? 1.37 : 1.11);
+    const near = !!(other && other.st.clearOfCar && other.m.speed > 0.25 &&
+      Math.cos(m.yaw) * (other.m.z - m.z) + Math.sin(m.yaw) * (other.m.x - m.x) > 0.18);
+    if (near !== this.tucking) {
+      this.tucking = near;
+      m.lean.to(near ? -0.17 : this.stance, near ? 0.25 : 0.48);
+    }
+  }
+  // The route allows for two stationary bodies. A walking driver
+  // also needs the distance to shed his speed before the last step.
+  brakeForFeet(v) {
+    const m = this.m, speed = Math.hypot(v[0], v[1]);
+    if (speed < 0.02) return;
+    const hx = v[0] / speed, hz = v[1] / speed;
+    // In addition to the two body radii leave a boot's width.
+    const room = 0.70, deceleration = 2.5;
+    const sx = Math.sin(m.yaw), sz = Math.cos(m.yaw);
+    let cap = speed;
+    for (const b of this.o.people()) {
+      if (!b?.on || !b.still || b.id === BODY_ID + this.slot) continue;
+      const dx = b.x - m.x, dz = b.z - m.z;
+      const ahead = dx * hx + dz * hz, side = Math.abs(dx * hz - dz * hx);
+      if (ahead <= 0 || ahead > 1.4 || side > 0.30) continue;
+      // A broad working pose already has a larger exclusion area.
+      // Leave the route planner free to move sideways past it.
+      if (b.f > 0.35 || b.w > 0.35) continue;
+      // Brake for a closing stride, then stay back while the same
+      // person is in front. Starting from rest needs no extra margin.
+      if (m.speed < 0.95 && this.yielding !== b.id) continue;
+      if (dx * sx + dz * sz < 0.75 * ahead) continue;
+      const left = Math.max(0, ahead - Math.sqrt(room * room - side * side));
+      // Limit the final fraction of a step as well as the braking distance.
+      const limit = Math.min(Math.sqrt(2 * deceleration * left), 3.2 * left);
+      if (limit < cap) {
+        cap = limit;
+        this.yielding = b.id;
+      }
+    }
+    if (cap < speed) {
+      v[0] = hx * cap;
+      v[1] = hz * cap;
+    }
+  }
+  giveRoom(dt) {
+    const m = this.m, hx = Math.sin(m.yaw), hz = Math.cos(m.yaw);
+    let pass = 0, nearest = 1.3, stop = null, space = 0.85;
+    let waiting = false;
+    for (const b of this.o.people()) {
+      if (!b?.on || !b.still || b.id === BODY_ID + this.slot) continue;
+      const dx = b.x - m.x, dz = b.z - m.z, d = Math.hypot(dx, dz);
+      const x = dx * hz - dz * hx, z = dx * hx + dz * hz;
+      if (b.id === this.yielding && z > 0 && d < 1.5 && Math.abs(x) < 0.5) waiting = true;
+      if (d > 1.3) continue;
+      if (d < nearest && m.speed > 0.7 && z > -0.3 && Math.abs(x) > 0.30 && Math.abs(x) < 0.82) {
+        pass = Math.sign(x);
+        nearest = d;
+      }
+      if (z > 0 && d < space && m.speed < 1) {
+        stop = b;
+        space = d;
+      }
+    }
+    if (!waiting) this.yielding = -1;
+    if (stop) {
+      // The planted sole stays put. Only draw back the next landing,
+      // easing the change out before the heel meets the ground.
+      for (const g of m.gait) {
+        if (g.u <= 0 || g.u >= 0.88) continue;
+        const ahead = (g.tx - m.x) * hx + (g.tz - m.z) * hz;
+        const over = Math.min(ahead, 0.49 - Math.hypot(g.tx - stop.x, g.tz - stop.z));
+        if (over <= 0) continue;
+        const pull = Math.min(1.12 * dt, over * (1 - Math.exp(-dt * 32))) * Math.min(1, (0.88 - g.u) / 0.12);
+        g.tx -= pull * hx;
+        g.tz -= pull * hz;
+      }
+    }
+    if (pass !== this.passing) this.turnShoulders(pass);
   }
   /** What the body rests on: it must never be the car and the ground at once. */
   _touch() {
@@ -1770,22 +2004,34 @@ class Actor {
     const m = this.m;
     if (!this.free(0) || !this.free(1)) return;
     this.mark("gloves off");
+    this.loosening = true;
+    this.stance = m.lean.b;
     m.lookAt(AT.CHEST, 0, 0.0, 0.5, 4);
     for (const i of [1, 0]) {
       const s = i ? -1 : 1, j = 1 - i, pinch = (x, y, z, d, grip = "tips") => m.hand(j, AT.CHEST, [-s * x, y, z], [s * 0.85, -0.10, 0.25], [0, -1, -0.2], d, { grip });
-      m.hand(i, AT.CHEST, [s * 0.075, 0.015, 0.345], [-s * 0.86, 0.20, 0.47], [0, -0.3, -1], 0.46, { grip: "flat" });
-      pinch(0.095, 0.055, 0.375, 0.50);
+      m.hand(i, AT.CHEST, [s * 0.075, 0.015, 0.310], [-s * 0.86, 0.20, 0.47], [0, -0.3, -1], 0.46, { grip: "flat" });
+      pinch(0.057, 0.089, 0.349, 0.50);
       yield 0.52;
-      if (m.holdsGlove(i)) m.takeGlove(j, j); // the first one changes hands: in the end he holds both in the same
+      if (m.holdsGlove(i)) {
+        this.exchange = m.props.gloveR.held;
+        m.takeGlove(j, j);
+      }
       for (let k = 0; k < 2; k++) { // loosens it at the tips before it comes
-        pinch(0.122, 0.060, 0.385, 0.13);
+        pinch(0.076, 0.094, 0.359, 0.13);
         yield 0.13;
-        pinch(0.100, 0.055, 0.377, 0.12);
+        pinch(0.058, 0.091, 0.351, 0.12);
         yield 0.12;
       }
       m.pullGlove(i);
-      pinch(0.300, 0.075, 0.420, 0.40, "hold");
+      // Let the fingers close before the arm draws back.
+      pinch(0.300, 0.075, 0.396, 0.40, "hold");
+      m.hands[j].late = 0.22;
       yield 0.40;
+    }
+    this.loosening = false;
+    if (this.tucking) {
+      m.lean.to(this.stance, 0.48);
+      this.tucking = false;
     }
     this.arms();
     yield 0.35;
@@ -2136,7 +2382,14 @@ class Actor {
         }
         if (!S) break;
         this.wall = null;
-        if (!(yield* this.walkTo(S.x, S.z, 1.6, 0.2))) yield 1;
+        // Anticipate contact in open traffic, away from the deliberate
+        // close reaches at a door, a wall or a helper.
+        this.crossing = true;
+        const reached = yield* this.walkTo(S.x, S.z, 1.6, 0.2);
+        this.crossing = false;
+        this.yielding = -1;
+        if (this.passing) this.turnShoulders(0);
+        if (!reached) yield 1;
       }
     }
     st.safe = this.safeHere();

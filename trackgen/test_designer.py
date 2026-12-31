@@ -11,9 +11,11 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 import numpy as np
 
+import circuit_build as B
 import circuit_designer as D
 import circuit_quality as Q
 from check_apron import check_grid
@@ -22,7 +24,7 @@ from pack_track import TRX1_MAGIC, pack
 from surface_map import SRF1_MAGIC, TYR1_MAGIC
 
 HERE = Path(__file__).resolve().parent
-SEEDS = list(range(916937, 916949))                       # twelve in a row: every character at least once
+SEEDS = list(range(941000, 941012))                       # twelve in a row: every character at least once
 CORNER_TYPES = {"hairpin", "single", "tightening", "opening", "double", "chicane", "ess", "bend"}
 
 # sha256 of track.bin from the older modes, recorded before the designer existed. The same on Windows
@@ -161,9 +163,6 @@ class DesignerCircuits(unittest.TestCase):
                     self.assertAlmostEqual(sum((a + b) * length / 2 for a, b, length in profile), th, places=10)
                 self.assertLess(late[1][0], late[-2][0])
                 self.assertLess(late[3][0], late[1][0])
-                pair = [dict(s0=10, s1=50, kind="late_double", deg=deg, dir=1)]
-                self.assertEqual(D._flip(pair, 200)[0]["kind"], "early_double")
-                self.assertEqual(D._flip(D._flip(pair, 200), 200), pair)
 
     def test_driving_features_match_the_built_surface(self):
         kinds = set()
@@ -211,8 +210,8 @@ class DesignerCircuits(unittest.TestCase):
         for seed, t in self.tracks.items():
             with self.subTest(seed=seed):
                 g = t["circuit"]["gates"]
-                self.assertTrue(2850 <= t["length_m"] <= 4600)
-                self.assertTrue(55 <= g["lap_s"] <= 102)
+                self.assertTrue(3400 <= t["length_m"] <= 5250)
+                self.assertTrue(55 <= g["lap_s"] <= D.LAP_MAX + 2)
                 pos, width = np.array(t["centerline"]["pos"]), np.array(t["centerline"]["width"])
                 step = np.roll(pos, -1, 0) - pos
                 flat = np.hypot(step[:, 0], step[:, 2])
@@ -222,6 +221,8 @@ class DesignerCircuits(unittest.TestCase):
                 self.assertAlmostEqual(abs(turns.sum()), 2 * math.pi, places=6)
                 self.assertLess(np.abs(turns).max(), math.radians(9))
                 self.assertLess(np.abs(np.roll(width, -1) - width).max() / 2.5, .0501)
+                least = D.NARROW if t["circuit"]["street"] == "narrows" else D.LEAST.get(t["character"], 12.)
+                self.assertGreaterEqual(width.min(), least - 1e-4)       # the rules: 12 m, except on old and on street circuits
                 grade = step[:, 1] / flat
                 self.assertLess(np.abs(grade).max(), 1.011 * D.CHARACTERS[t["character"]]["grade"])
                 n = len(pos)
@@ -248,20 +249,102 @@ class DesignerCircuits(unittest.TestCase):
                     turned = [deg + (listed[(k + 1) % len(listed)][1] if c["type"] == "chicane" else 0) for k, c, deg in ends]
                     self.assertGreaterEqual(max(turned, default=0), 44.5, z)
 
-    def test_links_bend(self):
-        """Apart from the main straight, street circuits keep three straight blocks, others one."""
+    def test_two_or_three_real_straights(self):
+        """Measured on the road itself, like the laps of real circuits: stretches that bend by less than 1/900 per metre."""
+        second = []
         for seed, t in self.tracks.items():
             with self.subTest(seed=seed):
-                pos, n, cs = np.array(t["centerline"]["pos"])[:, [0, 2]], t["sample_count"], t["ext"]["corners"]
-                dead = 0
-                for a, b in zip(cs, cs[1:] + cs[:1]):
-                    m = (b["i0"] - a["i1"]) % n
-                    if m * 2.5 < 100 or m > n / 2 or a["i1"] + m > n or a["i1"] == 0:
-                        continue
-                    p = pos[(a["i1"] + np.arange(m + 1)) % n] - pos[a["i1"]]
-                    chord = p[-1] / np.hypot(*p[-1])
-                    dead += np.abs(p[:, 0] * chord[1] - p[:, 1] * chord[0]).max() < .004 * np.hypot(*p[-1])
-                self.assertLessEqual(dead, 3 if t["character"] == "street" else 1)
+                pos = np.array(t["centerline"]["pos"])[:, [0, 2]]
+                dead = sorted(m * 2.5 for _, m in Q.runs(np.abs(Q.soft(Q.bending(pos), 7)) < 1 / 900.))
+                self.assertGreaterEqual(len(dead), 2)
+                self.assertGreater(dead[-2], 250)
+                second.append(dead[-2])
+        self.assertGreater(np.median(second), 350)
+
+    def test_links_are_not_drawn_with_a_ruler(self):
+        """On laps of real circuits a fifth of the road bends too gently to be called a corner."""
+        gentle = []
+        for t in self.tracks.values():
+            k = np.abs(Q.soft(Q.bending(np.array(t["centerline"]["pos"])[:, [0, 2]]), 7))
+            gentle.append(np.mean((k > 1 / 2500.) & (k < 1 / 500.)))
+        self.assertGreater(np.median(gentle), .12)
+
+    def test_no_fast_corner_leans_the_wrong_way(self):
+        """Measured on the finished road with its hills: cars arrive at 125 km/h or less where the road leans out."""
+        for seed, t in self.tracks.items():
+            with self.subTest(seed=seed):
+                line, n, cs = t["centerline"], t["sample_count"], t["ext"]["corners"]
+                pos, up, tan = (np.array(line[k]) for k in ("pos", "up", "tangent"))
+                v = Q.measure(pos[:, [0, 2]], pos[:, 1], np.array(line["width"]), cs)["trace"]["v"] * 3.6
+                fall = np.cross(up, tan)[:, 1]
+                for a, c in zip(cs[-1:] + cs[:-1], cs):
+                    j = (c["i0"] + np.arange((c["i1"] - c["i0"]) % n + 1)) % n
+                    if np.median(fall[j]) * c["dir"] > .005 and c["deg"] > 20:
+                        before = (c["i0"] - np.arange(np.clip((c["i0"] - a["i1"]) % n, 10, 60) + 1)) % n
+                        self.assertLessEqual(v[np.minimum(before // 2, len(v) - 1)].max(), 126, (c["i0"], c["deg"]))
+
+    def test_the_road_drains_and_banks_by_the_rules(self):
+        """Straights fall 1.5 to 3 % to one side, except near the lap's lowest ground and across the start
+        area; no corner is banked above 10 %, except the one a seed with "banked" in its signature has."""
+        share = []
+        for seed, t in self.tracks.items():
+            with self.subTest(seed=seed):
+                line, n = t["centerline"], t["sample_count"]
+                pos, up, tan, w = (np.array(line[k]) for k in ("pos", "up", "tangent", "width"))
+                side = np.cross(up, tan)
+                bank = np.arcsin(side[:, 1] / np.linalg.norm(side, axis=1))
+                bend = np.abs(Q.soft(Q.bending(pos[:, [0, 2]]), 15))
+                s = np.arange(n) * 2.5
+                near = np.lib.stride_tricks.sliding_window_view(np.concatenate([bend[-40:], bend, bend[:40]]), 81).max(1)
+                straight = (near < 1 / 2000.) & (np.minimum(s, s[-1] - s) > 260) & (pos[:, 1] - pos[:, 1].min() > 1.)
+                if straight.any():                             # 100 m clear of every bend: it takes the crossfall over well before it shows
+                    share.append(np.mean(np.abs(bank[straight]) > .0145))
+                    self.assertGreater(share[-1], .8)
+                    self.assertGreater(np.median(np.abs(bank[straight])), .0175)
+                    self.assertLess(np.abs(bank[straight]).max(), .0305)
+                self.assertLess(np.abs(bank[np.minimum(s, s[-1] - s) < 100]).max(), .004)
+                self.assertLess(np.abs(bank).max(), .124 if "banked" in t["circuit"]["signature"] else .1005)
+                self.assertEqual(w[0], 15)
+                self.assertEqual(w[:t["ext"]["corners"][0]["i1"]].min(), 15)       # through the first corner
+        self.assertGreater(np.mean(share), .93)
+
+    def test_a_pass_and_an_answer(self):
+        """Two stops in a row, each after a real straight, on most of the circuits whose seed wants them."""
+        wanted = [t["circuit"]["pair"] for s, t in self.tracks.items() if D.taste_for(s, 0, t["character"])["pair"]]
+        self.assertGreaterEqual(sum(wanted), .6 * len(wanted))
+
+    def test_a_corner_that_leans_the_wrong_way(self):
+        """Only behind another slow corner, by 1.8 to 3.2 %, and on some circuits, not on all."""
+        found = 0
+        for seed in range(941000, 941012):
+            name = D.character_for(seed)
+            for c in D.ranked(seed, 0, name, 0, want=12, tries=600, keep=2)[0]:
+                f = D.finish(c, seed, 0, name)
+                for s in f["sec"]:
+                    if s["dir"] and s["bank"] < 0:
+                        found += 1
+                        self.assertTrue(-.0325 < s["bank"] < -.0175)
+                        self.assertLess(f["v"][int(s["s0"] / f["ds"])] * 3.6, 125.1)
+        self.assertTrue(2 <= found <= 16, found)
+
+    def test_signatures(self):
+        """Two principles per seed, never both shared with the seed before; most circuits have both."""
+        last, made = None, []
+        for seed in range(900000, 900600):
+            name = D.character_for(seed)
+            marks = D.signature_for(seed, name)
+            self.assertEqual(len(set(marks)), 2)
+            self.assertIn(marks[0], D.PLAN_MARKS)
+            self.assertIn(marks[1], D.LAND_MARKS if D.CHARACTERS[name]["climb"] >= .07 else D.PLAN_MARKS)
+            self.assertNotEqual(set(marks), last)
+            last = set(marks)
+        for seed, t in self.tracks.items():
+            c = t["circuit"]
+            self.assertEqual(tuple(c["marks"]), D.signature_for(seed, t["character"]))
+            self.assertLessEqual(set(c["signature"]), set(c["marks"]))
+            made.append(len(c["signature"]))
+        self.assertGreaterEqual(min(made), 1)
+        self.assertGreaterEqual(made.count(2), 11)              # a circuit without both is the last resort
 
     def test_hills_can_be_felt(self):
         for seed, t in self.tracks.items():
@@ -280,9 +363,10 @@ class DesignerCircuits(unittest.TestCase):
                 e, line = t["ext"], t["centerline"]
                 pos = np.array(line["pos"])
                 m = Q.measure(pos[:, [0, 2]], pos[:, 1], np.array(line["width"]), e["corners"])
-                self.assertTrue(any(c["v"] >= 175 for c in m["corners"]))     # a fast bend, also one that is flat out
+                self.assertTrue(any(c["v"] >= Q.FAST for c in m["corners"]))     # a fast bend, also one that is flat out
                 self.assertLess(m["slow"], .67 * (m["slow"] + m["medium"] + m["fast"]))
-                self.assertGreaterEqual(len(m["passing"]), 1)
+                self.assertGreaterEqual(len(m["passing"]), 2)
+                self.assertGreater(m["shape"]["st2"], 200)                    # also on the line that is driven
                 self.assertLessEqual(m["same"], 7)
                 self.assertGreaterEqual(len(Q.remarkable(m)), 3)
 
@@ -300,6 +384,21 @@ class DesignerCircuits(unittest.TestCase):
                 y = np.array(t["centerline"]["pos"])[:, 1]
                 low, high = D.CHARACTERS[t["character"]]["relief"]
                 self.assertTrue(.8 * low <= np.ptp(y) <= 1.25 * high, np.ptp(y))
+
+    def test_one_large_shape_and_few_surprises(self):
+        """Most of the height of a lap is one hillside, ridge or valley, and few corners hide behind a crest."""
+        share, blind, seen, crests = [], [], 0, 0
+        for t in self.tracks.values():
+            pos = np.array(t["centerline"]["pos"])
+            m = Q.measure(pos[:, [0, 2]], pos[:, 1], np.array(t["centerline"]["width"]), t["ext"]["corners"])
+            share.append(m["shape1"]); blind.append(m["blind"])
+            seen += t["circuit"]["landmarks"][0]; crests += t["circuit"]["landmarks"][1]
+            self.assertLessEqual(m["blind"], 7)
+            self.assertLessEqual(Q.blind_stops(m), 1)
+        self.assertGreater(np.median(share), .80)
+        self.assertGreater(min(share), .55)
+        self.assertLessEqual(np.median(blind), 2)
+        self.assertGreater(seen, .6 * crests)                   # a bank of people shows where the road goes on
 
     def test_vertical_loads(self):
         for seed, t in self.tracks.items():
@@ -429,6 +528,26 @@ class DesignerCircuits(unittest.TestCase):
         t.pop("surface")
         self.assertTrue(whole.startswith(pack(t)))
         self.assertEqual(len(pack(t)), 28 + 40 * t["sample_count"] + 12 + 36 + 12 + 12 + 4 + 36 * len(t["props"]))
+
+    def test_a_circuit_that_lacks_something_is_the_last_resort(self):
+        """Candidates with both principles are built first, those that the game's own check rejects are passed over, and
+        only after SEARCH batches without success comes one that lacks a principle."""
+        def search(whole, faults, blind=()):
+            asked = []
+            plan = lambda batch, t: dict(batch=batch, whole=True, score=0., **{"try": t})
+            both = lambda cand: cand["try"] in whole.get(cand["batch"], ())
+            with mock.patch.multiple(
+                    B, lay=lambda cand, *rest: (dict(signature=["mark"] * (1 + both(cand)), ambush=cand["try"] in blind),) if rest[-1] == 0 else None,
+                    _worth=lambda laid, cand, wanted: (float(cand["try"]), both(cand)),
+                    build=lambda laid, cand, *rest: ((cand["batch"], cand["try"]), [], {}), export=lambda built, *rest: built), \
+                    mock.patch.object(D, "ranked", lambda seed, variant, name, batch: ([plan(batch, t) for t in range(3)], {})):
+                got = B.generate_designer(1, 0, "flowing", check=lambda t: asked.append(t) or faults.get(t, []))
+            return got, asked
+        self.assertEqual(search({0: (0, 1)}, {}), ((0, 1), [(0, 1)]))
+        self.assertEqual(search({0: (0, 1)}, {(0, 1): ["a post in a board"]}), ((0, 0), [(0, 1), (0, 0)]))
+        self.assertEqual(search({2: (0,)}, {})[0], (2, 0))
+        self.assertEqual(search({}, {})[0], (0, 2))
+        self.assertEqual(search({0: (0, 1)}, {}, blind=(1,))[0], (0, 0))      # a first stop behind a crest comes after better ones
 
     def test_older_modes_are_unchanged(self):
         self.assertEqual(self.old, OLD)

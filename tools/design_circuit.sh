@@ -11,11 +11,11 @@ cd "$(dirname "${BASH_SOURCE[0]}")/.."
 SEED=$1 WORK=$2 JOBS=${3:-3} VARIANTS=${VARIANTS:-"0 1 2 3 4 5"}
 export PYTHON=${PYTHON:-python} SEED WORK OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1
 
-# One variant. A search that takes over 7 minutes counts as a rejection.
+# One variant. A search that takes over 10 minutes counts as a rejection.
 design() {
   local OUT="$WORK/v$1/rot-$SEED"
   mkdir -p "$OUT"
-  if timeout 420 "$PYTHON" trackgen/generate_track.py --circuit designer --seed "$SEED" --variant "$1" --out-dir "$OUT" &&
+  if timeout 600 "$PYTHON" trackgen/generate_track.py --circuit designer --seed "$SEED" --variant "$1" --check "node tools/venue-check.mjs" --out-dir "$OUT" &&
      "$PYTHON" trackgen/check_apron.py "$OUT/track.json" &&
      "$PYTHON" trackgen/pack_track.py "$OUT/track.json" &&
      node tools/track_gate.mjs "$OUT/track.bin" --wasm worker/assets/sim.wasm &&

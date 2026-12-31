@@ -237,6 +237,7 @@ static void sFreeTrack( Track* t )
 {
 	roadstate_free( &t->road );
 	surface_free( &t->road );
+	relief_free( &t->road );
 	road_free( &t->road );
 	drs_free( &t->drs );
 	free( t->samples );
@@ -682,6 +683,10 @@ int32_t sim_load_track( sim_ptr_t ptr, uint32_t len )
 		if ( rc == 0 )
 		{
 			rc = roadstate_load( &t->road );
+		}
+		if ( rc == 0 && ( features & SIM_FEATURE_RELIEF ) != 0u )
+		{
+			rc = relief_build( &t->road );
 		}
 		if ( rc != 0 )
 		{
@@ -1570,6 +1575,16 @@ uint32_t sim_tire_surface( uint32_t wheel )
 {
 	const WheelRuntime* w = sTelemetryWheel( wheel );
 	return w ? w->surface : SIM_SURFACE_ROAD;
+}
+
+float sim_tire_texture( uint32_t wheel )
+{
+	const WheelRuntime* w = sTelemetryWheel( wheel );
+	if ( w == NULL || !g_sim.track_valid || !w->in_contact || !w->road_hint_valid || w->surface == SIM_SURFACE_GRASS )
+	{
+		return 0.0f;
+	}
+	return relief_texture( &g_sim.track.road, w->road_hint, w->road_lateral );
 }
 
 uint32_t sim_tire_material( uint32_t wheel )
