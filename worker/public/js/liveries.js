@@ -1234,7 +1234,10 @@ function paintSide(ctx, sCtx, t, dir) {
   if (!t.custom) for (const area of BARE[t.id]?.rim ?? []) pen.fill(area, c.acc, t.coat);
   if (!t.custom) for (const area of BARE[t.id]?.side ?? []) pen.fill(area, "#14161b", CARBON);
   const under = t.custom ? null : podPaintLine(t.id);
-  if (under) pen.fill([[0.60, -0.30], ...under, [under.at(-1)[0], -0.30]], "#14161b", CARBON);
+  if (under) {
+    pen.fill([[0.60, -0.30], ...under, [under.at(-1)[0], -0.30]], "#14161b", CARBON);
+    pen.line(under, 0.007, c.acc, t.coat); // a pinstripe closes the paint off: a bare cut edge there looked like a strip of tape
+  }
   pen.fill([[2.55, -0.30], [2.55, -0.12], [0.75, -0.065], [0.40, -0.050], [-2.35, -0.050], [-2.35, -0.30]], "#14161b", CARBON);
   // Plates of both wings and the mirror housings stand clear of the body in this view.
   rect(HUB_R - 0.155, Z_REAR - 0.1, Y_BOTTOM - 0.1, Y_TOP + 0.1, c[wing.rearPlate]);

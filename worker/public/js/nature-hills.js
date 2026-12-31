@@ -202,9 +202,10 @@ function landMaterial(kind, key, uniforms, vertex, color, more = {}) {
       .replace("#include <color_fragment>", color.body)
       .replace("#include <normal_fragment_maps>", "normal = normalize((viewMatrix * vec4(landN, 0.0)).xyz);");
     applyWorldAtmosphere(shader, { cloudShadows: true, dualCascade: false, aerialPerspective: true, circuitLight: false, cloudStrength: 0.76 });
-    // Under a closed sky the clouds above the horizon are darker than the air at its foot: a ridge must not shine before them
+    // Under a closed sky the clouds above the horizon are darker than the air at its foot: a ridge must not shine before them.
+    // Not in rain that ends the sight before the ridge: there it is gone into the sky, and no dark shape is left of it
     shader.fragmentShader = shader.fragmentShader
-      .replace(/(vec3 atmoHazeCol = airToward\([^;]*;)/g, "$1\n  atmoHazeCol *= 1.0 - 0.36 * (1.0 - clamp(uSunDisc, 0.0, 1.0)) * smoothstep(0.0, 0.055, atmoToFrag.y / max(atmoDist, 1.0));")
+      .replace(/(vec3 atmoHazeCol = airToward\([^;]*;)/g, "$1\n  atmoHazeCol *= 1.0 - 0.36 * (1.0 - clamp(uSunDisc, 0.0, 1.0)) * smoothstep(0.0, 0.055, atmoToFrag.y / max(atmoDist, 1.0)) * clamp(2.0 - uAir.x * 3000.0, 0.0, 1.0);")
       .replace(/(atmoCloudVis\( vAtmoWorldPos, [\d.]+ \))/, "$1 * landSun")
       .replace("#include <lights_fragment_end>", `#include <lights_fragment_end>
         reflectedLight.indirectDiffuse *= landShade;
