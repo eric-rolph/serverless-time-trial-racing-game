@@ -50,7 +50,7 @@ const LAMP_GAIN = 1.9, LAMP_FULL = 8.4;
 // What the lamps of a real circuit give beside the road, as shares of the light on it (FIA floodlighting guide): nearly all
 // of it two metres out, RUNOFF_LIGHT from BESIDE_TO metres on, and LAMP_SPILL once FENCE_TO metres behind the first barrier.
 // A road without a barrier is taken to have one NO_FENCE metres from its edge. SHADE_TO: metres the grid looks out.
-const BESIDE_FROM = 1.5, BESIDE_TO = 5.5, RUNOFF_LIGHT = 0.74, FENCE_TO = 7, NO_FENCE = 14, SHADE_TO = 36, LAMP_SPILL = 0.15;
+const BESIDE_FROM = 1.5, BESIDE_TO = 5.5, RUNOFF_LIGHT = 0.74, FENCE_TO = 4.5, NO_FENCE = 14, SHADE_TO = 36, LAMP_SPILL = 0.15;
 const GLOWS = 8; // places with a light of their own colour that a circuit may have
 const GROUND_BOUNCE = 0.07; // share of the sunlight that comes back up from the ground
 const DOME_R = 1400;
