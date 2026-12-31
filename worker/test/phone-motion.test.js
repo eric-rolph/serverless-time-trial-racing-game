@@ -42,6 +42,43 @@ function sample(cl, a) {
 }
 
 describe("Spectators taking photos and filming a pass", () => {
+  it("retains the phone grip through a delayed warning at the rail", () => {
+    const { cl, step, film } = phones(60, 35, true);
+    for (let i = 0; i < 300; ++i) step(i);
+    const before = sample(cl, film);
+    cl._scare(film, film.x + 3, film.y + 1, film.z + 2, 3, .2);
+    step(300);
+    expect(film.panicStage).toBeGreaterThan(0);
+    const next = sample(cl, film);
+    expect(next.p.distanceTo(before.p)).toBeLessThan(.055);
+    expect(next.aim.angleTo(before.aim)).toBeLessThan(.28);
+    cl.dispose();
+  });
+
+  it.each([false, true])("keeps the grip when the shot ends, rail %s", rail => {
+    const { cl, step, film } = phones(60, 35, rail);
+    const slot = film.propR;
+    let last, dismissed = false;
+    // Let the original scene clock run to dismissal. A lowered handset
+    // remains attached during the pause before the first step.
+    for (let i = 0; i < 31 * 60; ++i) {
+      step(i);
+      if (film.vig < 0) {
+        expect(film.active).toBe(true);
+        expect(film.act).toBe(PHONE_LOW);
+        expect(film.propR).toBe(slot);
+        const now = sample(cl, film);
+        expect(last.p.distanceTo(now.p)).toBeLessThan(.014);
+        expect(last.aim.angleTo(now.aim)).toBeLessThan(.06);
+        dismissed = true;
+        break;
+      }
+      last = sample(cl, film);
+    }
+    expect(dismissed).toBe(true);
+    cl.dispose();
+  });
+
   it.each([[24, 35], [60, 35], [120, -48]])("frames both shots and lowers them at %i Hz", (hz, speed) => {
     const { cl, ctx, step, film, selfie } = phones(hz, speed);
     let last, yaw, turns = 0, travel = 0, framing = 0, screen = 0, aim = 0;

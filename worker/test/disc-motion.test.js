@@ -76,12 +76,20 @@ describe("Frisbee on a spectator bank", () => {
     try {
       for (let i = 0; i < frame; i++) tick();
       const a = cl._actors[v.a[v.k]];
+      const up = () => new V().fromArray(cl._propArr[disc.kind], 16 * disc.idx + 4).normalize();
+      const before = up(), height = disc.y;
       cl._jumpClear(a, { x: a.x - .25, z: a.z - 6, vx: 0, vz: 26, speed: 26, turn: 0 }, .22);
       tick();
       expect(v.active).toBe(false);
       expect(disc.owner).toBe(-1);
-      expect(disc.sim).toBeGreaterThan(0);
       expect(a.cupWrist[4]).toBe(0);
+      expect(disc.sim).toBe(2);
+      expect(before.angleTo(up())).toBeLessThan(.03);
+      for (let i = 0; i < 60; ++i) tick();
+      expect(disc.y).toBeLessThan(height - .15);
+      expect(disc.y).toBeCloseTo(.02, 2);
+      for (let i = 0; i < 4 * 60; ++i) tick();
+      expect(disc.active).toBe(false);
     } finally { cl.dispose(); }
   });
 });

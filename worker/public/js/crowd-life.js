@@ -2968,20 +2968,7 @@ export class CrowdLife {
       a.busy = true; a.react = 0; a.reactT = 0; a.leaving = false;
     }
     a.f_ground = 0; a.f_delay = 0;
-    const ball = a.role === R_SECURITY && a.vergeTurn && a.propR >= 0 ? this._props[a.propR] : null;
-    if (ball?.kind === P_BALL && ball.active && ball.owner === a.i) {
-      if (ball.zeroed) this._freeProp(ball);
-      else {
-        // Leave the ball behind on a dodge. The last drawn frame owns
-        // the stripe orientation. Bound the throw after a skipped pose.
-        const k = Math.min(1, 2.4 / (Math.hypot(ball.vx, ball.vz) || 1));
-        this._releaseProp(ball.gi, LOOSE_BALL, k * ball.vx, clamp(ball.vy, -.7, 2), k * ball.vz);
-        this._m4.fromArray(this._propArr[P_BALL], ball.idx * 16);
-        this._euler.setFromRotationMatrix(this._m4, "XYZ");
-        ball.rx = this._euler.x; ball.ry = this._euler.y; ball.rz = this._euler.z;
-        ball.floorY = a.y;
-      }
-    } else if (a.propR >= 0) this._dropLoose(a);
+    if (a.propR >= 0 && !this._releaseReturnBall(a)) this._dropLoose(a);
     const p = this._v3;
     if (a.stand >= 0) {
       // Along the row: there is nowhere else to go between the seats
@@ -3020,6 +3007,25 @@ export class CrowdLife {
   }
 
   /** Cups, trays and laptops fly; tools stay in the fist. */
+  _releaseReturnBall(a) {
+    const ball = a.role === R_SECURITY && a.vergeTurn && a.propR >= 0 ? this._props[a.propR] : null;
+    if (ball?.kind === P_BALL && ball.active && ball.owner === a.i) {
+      if (ball.zeroed) this._freeProp(ball);
+      else {
+        // Leave the ball behind when startled. The last drawn frame owns
+        // the stripe orientation. Bound the throw after a skipped pose.
+        const k = Math.min(1, 2.4 / (Math.hypot(ball.vx, ball.vz) || 1));
+        this._releaseProp(ball.gi, LOOSE_BALL, k * ball.vx, clamp(ball.vy, -.7, 2), k * ball.vz);
+        this._m4.fromArray(this._propArr[P_BALL], ball.idx * 16);
+        this._euler.setFromRotationMatrix(this._m4, "XYZ");
+        ball.rx = this._euler.x; ball.ry = this._euler.y; ball.rz = this._euler.z;
+        ball.floorY = a.y;
+      }
+      return true;
+    }
+    return false;
+  }
+
   _dropLoose(a) {
     const q = this._props[a.propR];
     if (q.kind !== P_CUP && q.kind !== P_SNACK && q.kind !== P_TRAY && q.kind !== P_LAPTOP && !(q.kind === P_KIT && (q.sub === T_MAP || q.sub === T_BOOK || q.sub === T_FRISBEE))) return;
@@ -3722,6 +3728,11 @@ export class CrowdLife {
         if (v.stand >= 0 && (p.kind === P_BALL || p.kind === P_CAP)) {
           this._releaseProp(p.gi, 2, 0, 0, 0);
           p.floorY = this._slopeY(v.stand, p.x, p.z) + (p.kind === P_BALL ? 0.21 : 0.03);
+        } else if (p.kind === P_KIT && p.sub === T_FRISBEE) {
+          // A warning can dismiss both throwers before the flight
+          // controller gets another turn. The disc is still airborne.
+          this._releaseProp(p.gi, 2, 0, 0, 0);
+          p.floorY = this._ground(p.x, p.z, v.y) + .02;
         } else if (p.kind === P_GROUND || p.kind === P_KIT) p.sim = 3;
         else this._freeProp(p);
       }
@@ -4041,6 +4052,9 @@ export class CrowdLife {
       p.owner = owner;
       p.attach = attach;
       p.sub = sub; p.bite = 0; p.restOn = null;
+      // The phone stays in hand after the group stops posing.
+      // Clear the grip on reuse, including by a different vignette.
+      if (kind === P_PHONE) p.portrait = false;
       this._setKit(p, 0, kind === P_FLAG ? 1 : 0, 0);
       p.sim = 0;
       p.scale = 1;
@@ -4122,7 +4136,7 @@ export class CrowdLife {
           }
         }
       }
-      if ((a.camera === p || p.kind === P_PHONE && this._vigs[a.vig]?.type === V_PHONES) && a.posed && !a.zeroed) {
+      if ((a.camera === p || p.kind === P_PHONE && p.portrait) && a.posed && !a.zeroed) {
         // Start a dropped camera or phone in the exact orientation last carried.
         this._m4.fromArray(this._propArr[p.kind], p.idx * 16);
         this._euler.setFromRotationMatrix(this._m4, "XYZ");
@@ -4436,6 +4450,7 @@ export class CrowdLife {
   }
 
   _scare(a, px, py, pz, dist, delay = 0) {
+    if (a.role === R_SECURITY && a.propR >= 0) this._releaseReturnBall(a);
     if (a.role === R_VENDOR) this._offCounter(a);
     // A scripted spectator may have been sitting at an exact point. Release the
     // constraint before handing over to locomotion, just as castPlace(h, null) does.
@@ -5334,7 +5349,10 @@ export class CrowdLife {
       const ai = this._spawn(this._rand() < 0.15 ? R_KID : R_FAN, p.x, p.y, p.z, v.yaw + (this._rand() - 0.5) * 0.4, v);
       if (ai < 0) return k > 0;
       const ph = this._allocProp(P_PHONE, ai, AT_HAND_R);
-      if (ph >= 0) this._vigProp(v, ph);
+      if (ph >= 0) {
+        this._props[ph].portrait = true;
+        this._vigProp(v, ph);
+      }
       this._setAct(this._actors[ai], ph >= 0 ? A_PHONE_LOW : A_IDLE);
     }
     v.f[0] = 22 + this._rand() * 8;
@@ -8447,7 +8465,7 @@ export class CrowdLife {
     const thrust = jump || a.hop >= 0 ? celebrate(a, dt, jump) : 0;
     if (jump && a.hop < 0) act = A_CHEER;
     const phone = (act === A_PHONE || act === A_SELFIE || act === A_PHONE_LOW) && a.propR >= 0 &&
-      !a.panicStage && !a.dodge && !a.taken && this._vigs[a.vig]?.type === V_PHONES;
+      !a.panicStage && !a.dodge && !a.taken && this._props[a.propR].portrait;
     const folded = standing && act === A_IDLE && s < .25 && !this._vigs[a.vig]?.response;
     if (folded) act = A_ARMS_CROSSED;
     const gesture = standing && (act === A_IDLE || act === A_CLAP || act === A_WAVE ||
@@ -10343,7 +10361,7 @@ export class CrowdLife {
   _writeFree(p, arr, o) {
     if (p.placed) { this._writePlaced(p, arr, o); return; }
     // Spin about the tilted disc normal to keep the rim level at handoff.
-    if (p.kind === P_KIT && p.sub === T_FRISBEE && !p.sim) {
+    if (p.kind === P_KIT && p.sub === T_FRISBEE) {
       const f = this._tmp;
       fInit(f, 0, p.scale, p.x, p.y, p.z);
       fRotX(f, 0, p.rx); fRotZ(f, 0, p.rz); fRotY(f, 0, p.ry);
@@ -10387,7 +10405,7 @@ export class CrowdLife {
       case P_BALLOON: upright = true; oy = -0.03; break;
       case P_CUP: upright = true; oy = -0.07; oz = 0.03; break;
       case P_PHONE:
-        if (src === F_HANDR && !a.taken && !a.panicStage && !a.dodge && this._vigs[a.vig]?.type === V_PHONES) {
+        if (src === F_HANDR && !a.taken && p.portrait) {
           framePhone(a, this._palm.array, tmp);
           p.x = tmp[9]; p.y = tmp[10]; p.z = tmp[11];
           fWrite(tmp, 0, arr, o);

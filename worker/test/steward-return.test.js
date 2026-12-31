@@ -216,3 +216,28 @@ it("a hidden carrier leaves no stale ball behind on a dodge", () => {
     assert(!ball.active && ball.owner === -1 && a.propR === -1);
   });
 });
+
+it.each([5, 60, 180])("lets go at the last chest pose on a crash %i frames into the return", frames => {
+  pickup(137, 0, 0, 60, (cl, ctx, a, ball) => {
+    const dt = 1 / 60;
+    for (let i = 0; i < frames; ++i) cl.update(dt, ctx);
+    const { x, y, z } = ball;
+    assert.equal(ball.owner, a.i);
+    const crash = { pos: { x: a.x + 2, y: a.y, z: a.z + 4 }, severity: 1, level: 3 };
+    cl._onCrash(crash);
+    cl.update(dt, ctx);
+    assert(a.panicStage && a.propR === -1 && ball.owner === -1 && ball.active);
+    assert(Math.hypot(ball.x - x, ball.y - y, ball.z - z) < 3.2 * dt);
+    const t = ball.t;
+    cl._onCrash(crash);
+    assert.equal(ball.t, t);
+    for (let i = 0; i < 5 * 60 && ball.active; ++i) {
+      cl.update(dt, ctx);
+      if (ball.active) {
+        assert.equal(ball.owner, -1);
+        assert(ball.y >= ground(ball.x, ball.z) + .21 * ball.scale - 1e-6);
+      }
+    }
+    assert(!ball.active);
+  });
+});
