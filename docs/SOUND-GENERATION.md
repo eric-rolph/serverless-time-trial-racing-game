@@ -1,6 +1,6 @@
-# Apex audio · Instructions for the next generation pass
+# Apex audio · Four generation studies
 
-Use R40 (`a6c362db`) as the control. These are proposed experiments. None of the settings below has been auditioned as a new mix. Start with the first experiment, save the result separately and listen before combining changes.
+R40 (`a6c362db`) was the control for the following four recipes. The trial log below records the results and identifies which changes entered the live graph.
 
 ## What each critique must deliver
 
@@ -61,3 +61,27 @@ Give the clip and time, what is audible, which cue is lost, one change to try, w
 Balance A-first and B-first assignments within each comparison. Repeat decisive pairs in reverse order after intervening clips. Include a hidden identical pair. Loudness-match the actual playback files, keep the same stereo format and log every score. Treat a difference that changes sign with order or falls inside repeat variation as inconclusive.
 
 In the R40 comparison against R39, R40 played first in all six pairs. Three tied and three differed by only 0.2 points on place. That is insufficient evidence to prefer one tail. Retest the pair before using it as a generation target. Use real onboards to check pitch, timing and texture. Keep restricted recordings out of generation inputs and deliverables. Preserve source and rights records for any proposed new bank.
+
+## What we heard on 30 December 2026
+
+The source files and SHA-256 digests are in [the sound ledger](SOUND-SOURCES.md). The four Sound renders were 48 kHz stereo. We kept the WAV and generation data private. No model received an onboard recording. The posted mixes use the game's existing recordings and synthesis.
+
+| Study | What happened | Change and listening test |
+| --- | --- | --- |
+| Slicks | The generated road swells like a passing motor near 2.5–4.0 and 5.8–7.0 s. The quarter-second RMS span is about 10 dB. | Use the clean road recording instead. Compare +1 and +2 dB against R40 with the engine fixed. Vary the two fronts by distance at unchanged load through 10.60–11.90 s. Reject a pitch-like swell or a lost coast note. |
+| Gearbox | The strongest 5 ms windows occurred at 0.715, 1.890 and 3.640 s. The second attack was about 7 dB stronger than the first. | Preserve one live catch. Allow up to 20% less mount pulse on a close ratio. After separating the intake, maintain some flow across the cut and reduce the returning port resonance according to energy loss. Check the same pair of gears with different shaft drops. |
+| Resting cockpit | Two conspicuous contacts open the render. Much of the longer take sits below useful bass. A private check routed 4.1–11.1 s through the exterior bus with a 95–3800 Hz band pass. | Drop the existing mount 2 dB and use the actual crosswind at rest. Carry load history through the 1 and 3 s pedal taps. Reject a second trigger or a predictable accent over 30 s. |
+| Helmet | The 10 s take has pressure fluctuations concentrated around 200 Hz. Its 250 ms level varies by roughly 6 dB. | We listened with the visor pair muted and at −2 dB, then restored most of the air for speed cues. Keep the ears synchronized and mirror the wake. Use wall proximity for lateral 32/41 ms reflections and fold the mix to mono to check for cancellation. |
+
+### Repeat the controls
+
+After rendering a practice run with `--cockpit` and producing the Spain control trace, run the following in the shared queue. The diagnostic files hold a single speed and use artificial wall and wake envelopes. They make no claim about the landmarks at a specific circuit.
+
+```sh
+node tools/sound-cockpit-probes.mjs probes cockpit/launch-trace.json laps/spain.trace.json
+node tools/sound-audition.mjs checks --laps probes
+```
+
+In each 10 s run, the two 200 ms pedal commands start at 1 and 3 s. In the moving controls, a left interval runs from 1.8 to 4.3 s and a right interval from 6.1 to 8.6 s. Compare the middle of each interval with the initial open track. The separate steering test uses a simulated car moving at 31.90–32.31 m/s with no artificial lateral reflections.
+
+For each revision, two independent critics heard the ten unique comparisons in different orders. Within each comparison the revision played first for one critic and second for the other. A hidden identical pair and two reversed repeats were excluded from the means. We retained both sides of every comparison, including unfavorable results. The first round used equal formats within each pair but some playback rates differed across pairs. Subsequent panels used a common 16 kHz stereo listening feed. This limits assessment above 8 kHz. Distribution and measurement files remain at 48 kHz. A separate direction check with one channel at a time cannot certify real headphone localization.
