@@ -30,21 +30,24 @@ KERB_FLAT, KERB_TEETH, KERB_RUMBLE, KERB_SAUSAGE = 0, 1, 2, 3
 
 # fine: texture and washboard, shorter than 4 m. wave: the bumps a car's body answers to, 5 to 20 m.
 # spread: how far single stretches differ from the circuit's own level. The rest: single things per kilometre;
-# swells are the few big ones a driver names: a rise or a dip of one to two centimetres over three to eight metres.
+# swells are the few big ones a driver names: a rise or a dip of two to three centimetres over three to eight metres.
 # [E: the levels are set so that a guide lap shakes inside the range of laser-scanned circuits on the smoothest and
-# on the roughest character, and so that the two differ by at least a factor of two (scratch tools of the lane).]
+# on the roughest character, that the two differ by at least a factor of two, and that a single thing stands out of
+# the road around it (scratch tools of the lane).]
 CHARACTERS = {
-    "modern":   dict(fine=0.70, wave=0.68, spread=0.15, joints=1.5, patches=0.6, trenches=0.0, humps=0.3, covers=0.0, bumps=0.5, slabs=0.0, edges=0.0, swells=0.2),
-    "classic":  dict(fine=1.00, wave=1.35, spread=0.35, joints=4.0, patches=2.5, trenches=1.2, humps=1.5, covers=0.0, bumps=1.2, slabs=0.0, edges=0.0, swells=1.4),
-    "patched":  dict(fine=1.25, wave=1.30, spread=0.45, joints=7.0, patches=9.0, trenches=3.0, humps=1.0, covers=0.3, bumps=1.0, slabs=0.0, edges=0.0, swells=1.2),
-    "street":   dict(fine=1.18, wave=1.40, spread=0.40, joints=9.0, patches=7.0, trenches=3.5, humps=1.5, covers=7.0, bumps=1.0, slabs=0.0, edges=0.0, swells=2.0),
-    "slabs":    dict(fine=0.92, wave=0.95, spread=0.20, joints=3.0, patches=2.0, trenches=0.8, humps=0.6, covers=0.0, bumps=0.8, slabs=0.30, edges=0.0, swells=0.5),
-    "mountain": dict(fine=1.06, wave=1.05, spread=0.30, joints=3.0, patches=1.5, trenches=0.8, humps=3.5, covers=0.0, bumps=0.9, slabs=0.0, edges=2.5, swells=1.2),
+    "modern":   dict(fine=0.72, wave=0.82, spread=0.06, joints=1.5, patches=0.5, trenches=0.0, humps=0.3, covers=0.0, bumps=0.5, slabs=0.0, edges=0.0, swells=0.7),
+    "classic":  dict(fine=0.84, wave=1.05, spread=0.35, joints=2.0, patches=1.2, trenches=0.8, humps=1.0, covers=0.0, bumps=1.2, slabs=0.0, edges=0.0, swells=1.6),
+    "patched":  dict(fine=1.05, wave=1.60, spread=0.50, joints=3.5, patches=4.0, trenches=1.6, humps=0.6, covers=0.3, bumps=1.0, slabs=0.0, edges=0.0, swells=3.0),
+    "street":   dict(fine=0.88, wave=1.15, spread=0.40, joints=4.0, patches=3.0, trenches=1.6, humps=0.8, covers=4.0, bumps=1.0, slabs=0.0, edges=0.0, swells=2.0),
+    "slabs":    dict(fine=0.84, wave=1.05, spread=0.15, joints=1.5, patches=1.2, trenches=0.5, humps=0.5, covers=0.0, bumps=0.8, slabs=0.22, edges=0.0, swells=1.6),
+    "mountain": dict(fine=0.80, wave=0.90, spread=0.30, joints=1.5, patches=0.8, trenches=0.5, humps=2.2, covers=0.0, bumps=0.9, slabs=0.0, edges=2.0, swells=1.4),
 }
-# Every single thing stands this much higher or lower than the ranges below say [E: at 1 a guide lap's vertical shake
-# has hardly any single events (kurtosis 4 to 6), at 2.5 the roughest circuit leaves the scanned range in two bands and
-# wheels lift on the plain road for 1 % of the time; at 1.6 the kurtosis is 5 to 12 and the circuits differ by 2].
-SINGLE = 1.6
+# A single thing lies alone: this much road (m) before it and behind it without another one, so that the car has come
+# to rest again (the body swings for about half a second after a bump) and the thing is felt for itself. A row of
+# braking bumps and a stretch of slabs count as one.
+APART = 38.0
+# The road around it is laid smoother, from this far before to this far behind (m) [choice: contrast].
+AROUND, CALM = 14.0, 0.60
 
 # Which character a circuit of each kind gets; one without a kind gets one by its own geometry.
 BY_KIND = {"street": "street", "mountain": "mountain", "stadium": "slabs", "power": "classic", "technical": "patched", "flowing": "modern"}
@@ -148,7 +151,8 @@ def lay(track, plan_):
     speed, brake, pull = pace(g)
     km = length / 1000.0
     station = lambda s: int(np.searchsorted(distance, s % length, side="right") - 1) % n
-    things = []
+    things, taken, slabs = [], [], []                        # taken: stretches of road (m) that hold something already
+    free = lambda s, gap=APART: all(s < a - gap or s > b + gap for a, b in taken)
 
     # --- Stretches laid or mended at different times: 150 to 600 m each, with a joint where two meet ---
     dice = Dice(seed, 1)
@@ -163,69 +167,19 @@ def lay(track, plan_):
         idx = np.arange(a, b + 1) if b >= a else np.arange(a, n)
         fine[idx], wave[idx] = f, w
         if s > 0:
-            things.append(dict(kind="joint", at=s, length=dice(0.40, 0.60), height=-dice(0.0020, 0.0045), skew=dice(-0.12, 0.12)))
+            things.append(dict(kind="joint", at=s, length=dice(0.50, 0.90), height=-dice(0.0070, 0.0120), skew=dice(-0.12, 0.12)))
         s += long
-    # Braking pushes the surface into short waves. (Pulling away does too, but there the front wheels of this car are
-    # light, and short waves lift them: measured, and left out.)
-    fine *= 1 + 0.45 * brake
-    wave *= 1 + 0.25 * brake
+    # Braking pushes the surface into short waves. Where a car pulls away out of a corner the inside front wheel carries
+    # about 1 kN, and short waves would lift it: those stretches are laid smoother.
+    bend = np.convolve(np.concatenate([np.abs(kappa[-4:]), np.abs(kappa), np.abs(kappa[:4])]), np.ones(9) / 9, "valid")
+    light = np.minimum(1.0, 1.6 * pull) * np.clip(0.70 + bend / 0.012, 0, 1)
+    light = np.where(distance[:n] < 160.0, np.maximum(light, 0.8), light)       # and behind the line they start from rest
+    fine = np.minimum(fine * (1 + 0.35 * brake) * (1 - 0.65 * light), 0.36 + 1.8 * (1 - light))
+    wave = np.minimum(wave * (1 + 0.20 * brake) * (1 - 0.45 * light), 0.60 + 2.2 * (1 - light))
 
-    # --- Single things, each kind from its own run of numbers ---
-    def spread(kind, per_km, stream, make, where=lambda s: True):
-        d = Dice(seed, stream)
-        count = int(per_km * km + d())
-        for _ in range(count):
-            for _try in range(6):
-                s = d(30, length - 30)
-                if where(s):
-                    break
-            else:
-                continue
-            things.append(dict(kind=kind, at=s, **make(d, station(s))))
-
-    across = lambda d, i, wide: d(-(half[i] - wide / 2 - 0.3), half[i] - wide / 2 - 0.3)
-    spread("joint", c["joints"], 2, lambda d, i: dict(length=d(0.35, 0.60), skew=d(-0.18, 0.18),
-           height=(-d(0.0025, 0.0060) if d() < 0.65 else d(0.0020, 0.0045))))
-
-    def patch(d, i):
-        wide = d(2.4, 5.0)
-        return dict(length=d(4, 24), width=wide, lateral=across(d, i, wide), edge=0.25, skew=d(-0.05, 0.05),
-                    height=(1 if d() < 0.6 else -1) * d(0.0025, 0.0060))
-    spread("patch", c["patches"], 3, patch)
-    spread("trench", c["trenches"], 4, lambda d, i: dict(length=d(1.6, 3.2), skew=d(-0.30, 0.30), height=-d(0.0045, 0.0100),
-           **({} if d() < 0.6 else dict(width=half[i] + 1.0, lateral=(1 if d() < 0.5 else -1) * half[i] / 2))))
-    spread("hump", c["humps"], 5, lambda d, i: dict(length=d(1.8, 4.5), height=d(0.0040, 0.0095), skew=d(-0.2, 0.2),
-           **({} if d() < 0.5 else dict(width=d(3.0, 5.0), lateral=d(-half[i] / 2, half[i] / 2)))))
-    spread("hump", c["swells"], 10, lambda d, i: dict(length=d(3.0, 8.0), height=d(0.008, 0.020), skew=d(-0.15, 0.15)),
-           where=lambda s: speed[station(s)] > 45)
-    spread("trench", c["swells"] * 0.7, 11, lambda d, i: dict(length=d(3.0, 7.0), height=-d(0.008, 0.018), skew=d(-0.15, 0.15)),
-           where=lambda s: speed[station(s)] > 45)
-    # Drain covers lie in the gutter line of a street, 1.2 to 2.6 m in from the edge: where a wheel runs in a corner.
-    spread("cover", c["covers"], 6, lambda d, i: dict(length=0.70, width=0.70, edge=0.08, height=-d(0.004, 0.009),
-           lateral=(1 if d() < 0.5 else -1) * (half[i] - d(1.2, 2.6))))
-
-    # Settled outer edges of a mountain road: the valley side sinks over 15 to 40 m.
-    def settled(d, i):
-        wide = d(2.2, 3.4)
-        side = -1 if kappa[i] > 0 else 1                     # the outside of the bend, or either on a straight
-        side = side if abs(kappa[i]) > 0.002 else (1 if d() < 0.5 else -1)
-        return dict(length=d(15, 40), width=wide, edge=1.2, lateral=side * (half[i] - wide / 2 + 0.3), height=-d(0.006, 0.014))
-    spread("patch", c["edges"], 7, settled)
-
-    # Concrete slabs: one or two stretches with a joint every six metres, each slab a hair higher or lower.
-    if c["slabs"] > 0:
-        d = Dice(seed, 8)
-        left = c["slabs"] * length
-        while left > 60:
-            long = min(left, d(180, 420)); start = d(60, length - long - 60)
-            s = start
-            while s < start + long:
-                things.append(dict(kind="slab-joint", at=s, length=0.30, edge=0.10, height=-d(0.0020, 0.0035)))
-                s += 6.0
-            left -= long
-
-    # Bumps where everybody brakes: a row of them in the last part of each braking zone, on the side the cars are on.
+    # Bumps where everybody brakes: a short row in the last part of each braking zone, on the side the cars are on.
     d = Dice(seed, 9)
+    rows = []
     i = 0
     while i < n:
         if brake[i] < 0.35:
@@ -235,23 +189,94 @@ def lay(track, plan_):
             j += 1
         zone = float(distance[j] - distance[i])
         hard = float(brake[i:j].max()) * min(1.0, zone / 60.0)
-        count = int(c["bumps"] * (1.5 + 4.0 * hard) + d())
+        count = min(4, int(c["bumps"] * (0.8 + 2.2 * hard) + d()))
         turn = kappa[min(n - 1, j + 4)]                       # the corner the zone leads into
         outside = -1 if turn > 0 else 1                       # the cars brake along the outside
-        s = float(distance[j]) - d(8, 20)
+        s = last = float(distance[j]) - d(8, 20)
         for b in range(count):
             wide = d(2.6, 4.2)
             k = station(s)
-            things.append(dict(kind="bump", at=s, length=d(1.6, 3.4), width=wide, lateral=outside * (half[k] - wide / 2 - d(0.4, 1.4)),
-                               height=(1 if b % 2 == 0 else -0.7) * d(0.0045, 0.0110) * (0.6 + 0.6 * hard)))
-            s -= d(3.5, 9.0)
+            rows.append(dict(kind="bump", at=s, length=d(1.8, 3.4), width=wide, lateral=outside * (half[k] - wide / 2 - d(0.4, 1.4)),
+                             height=(1 if b % 2 == 0 else -0.7) * d(0.009, 0.018) * (0.6 + 0.6 * hard)))
+            taken.append((s - 2, s + 2))
+            s -= d(6.0, 10.0)
             if s < float(distance[i]):
                 break
         i = j
+    things = [t for t in things if free(t["at"])]             # a seam in a braking zone is lost among its bumps
+    taken += [(t["at"], t["at"]) for t in things]
+    things += rows
+
+    # Concrete slabs: one or two stretches with a joint every six metres, each slab a hair higher or lower.
+    if c["slabs"] > 0:
+        d = Dice(seed, 8)
+        left = c["slabs"] * length
+        while left > 60:
+            long = min(left, d(180, 420)); start = d(60, length - long - 60)
+            s = start
+            while s < start + long:
+                if free(s, 12.0):
+                    things.append(dict(kind="slab-joint", at=s, length=0.30, edge=0.10, height=-d(0.0035, 0.0060)))
+                s += 6.0
+            slabs.append((start, start + long))
+            left -= long
+    taken += slabs
+
+    # --- Single things, each kind from its own run of numbers, the big ones first ---
+    def spread(kind, per_km, stream, make, where=lambda s: True):
+        d = Dice(seed, stream)
+        count = int(per_km * km + d())
+        for _ in range(count):
+            for _try in range(24):
+                s = d(30, length - 30)
+                if where(s) and free(s):
+                    break
+            else:
+                continue
+            things.append(dict(kind=kind, at=s, **make(d, station(s))))
+            reach = things[-1]["length"] / 2
+            taken.append((s - reach, s + reach))
+
+    fast = lambda s: speed[station(s)] > 45 and light[station(s)] < 0.4
+    calm = lambda s: light[station(s)] < 0.5
+    tame = lambda i: min(1.0, 72.0 / speed[i])               # where cars are fastest a big one gets planed down
+    spread("hump", c["swells"] * 0.55, 10, lambda d, i: dict(length=d(4.5, 9.0), height=tame(i) * d(0.019, 0.030), skew=d(-0.15, 0.15)), fast)
+    spread("trench", c["swells"] * 0.45, 11, lambda d, i: dict(length=d(4.5, 8.5), height=-tame(i) * d(0.016, 0.024), skew=d(-0.15, 0.15)), fast)
+    across = lambda d, i, wide: d(-(half[i] - wide / 2 - 0.3), half[i] - wide / 2 - 0.3)
+    spread("trench", c["trenches"], 4, lambda d, i: dict(length=d(1.6, 3.2), skew=d(-0.30, 0.30), height=-d(0.010, 0.017),
+           **({} if d() < 0.6 else dict(width=half[i] + 1.0, lateral=(1 if d() < 0.5 else -1) * half[i] / 2))), calm)
+    spread("hump", c["humps"], 5, lambda d, i: dict(length=d(1.8, 4.5), height=d(0.010, 0.017), skew=d(-0.2, 0.2),
+           **({} if d() < 0.5 else dict(width=d(3.0, 5.0), lateral=d(-half[i] / 2, half[i] / 2)))), calm)
+
+    def patch(d, i):
+        wide = d(2.8, 5.5)
+        return dict(length=d(4, 24), width=wide, lateral=across(d, i, wide), edge=0.20, skew=d(-0.05, 0.05),
+                    height=(1 if d() < 0.6 else -1) * d(0.0075, 0.0130))
+    spread("patch", c["patches"], 3, patch, calm)
+    spread("joint", c["joints"], 2, lambda d, i: dict(length=d(0.50, 0.90), skew=d(-0.12, 0.12),
+           height=(-d(0.0080, 0.0130) if d() < 0.65 else d(0.0060, 0.0100))), calm)
+    # Drain covers lie in the gutter line of a street, 1.2 to 2.6 m in from the edge: where a wheel runs in a corner.
+    spread("cover", c["covers"], 6, lambda d, i: dict(length=0.70, width=0.70, edge=0.08, height=-d(0.008, 0.015),
+           lateral=(1 if d() < 0.5 else -1) * (half[i] - d(1.2, 2.6))))
+
+    # Settled outer edges of a mountain road: the valley side sinks over 15 to 40 m.
+    def settled(d, i):
+        wide = d(2.2, 3.4)
+        side = -1 if kappa[i] > 0 else 1                     # the outside of the bend, or either on a straight
+        side = side if abs(kappa[i]) > 0.002 else (1 if d() < 0.5 else -1)
+        return dict(length=d(15, 40), width=wide, edge=1.2, lateral=side * (half[i] - wide / 2 + 0.3), height=-d(0.010, 0.022))
+    spread("patch", c["edges"], 7, settled)
+
+    # The road around a single thing is laid smoother than elsewhere.
+    middle = (distance[:n] + distance[1:n + 1]) / 2
+    near = np.zeros(n)
+    for t in things:
+        if t["kind"] != "slab-joint":
+            off = np.abs((middle - t["at"] + length / 2) % length - length / 2) - t["length"] / 2
+            near = np.maximum(near, np.clip((AROUND + 5.0 - off) / 5.0, 0, 1))
+    fine *= 1 - (1 - CALM) * near
 
     things = [t for t in things if 5.0 < t["at"] < length - 5.0]
-    for t in things:
-        t["height"] *= SINGLE
     things.sort(key=lambda t: t["at"])
     if len(things) > 4096:
         raise SystemExit(f"{len(things)} single things, the kernel reads 4096")

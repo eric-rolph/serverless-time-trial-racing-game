@@ -77,6 +77,15 @@ target_include_directories(test_relief PRIVATE src)
 set_target_properties(test_relief PROPERTIES C_STANDARD 17 C_STANDARD_REQUIRED YES)
 add_test(NAME relief COMMAND test_relief)
 
+# test_ride drives the car on such a road (docs/SUSPENSION.md §1b): slopes,
+# crests, banks, the way off the road, and the matrix of kerbs. ride_vehicle.c
+# is vehicle.c with the one force of the living road led through the test.
+add_executable(test_ride tests/test_ride.c tests/ride_vehicle.c)
+target_link_libraries(test_ride PRIVATE sim)
+target_include_directories(test_ride PRIVATE src)
+set_target_properties(test_ride PROPERTIES C_STANDARD 17 C_STANDARD_REQUIRED YES)
+add_test(NAME ride COMMAND test_ride)
+
 # test_suspension drives vehicle_suspension_step / vehicle_wheel_kinematics /
 # vehicle_camber_thrust_sigma directly (docs/SUSPENSION.md §5.2) plus a full
 # sim settle on the flat oval.

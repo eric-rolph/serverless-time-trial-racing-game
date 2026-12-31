@@ -45,10 +45,7 @@
 // 3 m they are four to five times what ISO class A would give: this car's
 // soft tyre passes less of that length on to the body than the scanned
 // simulator's does, and the numbers answer for it.
-#ifndef RELIEF_AMPS
-#define RELIEF_AMPS 0.00035f, 0.0006f, 0.0026f, 0.0020f, 0.0017f, 0.0023f, 0.0034f, 0.0030f
-#endif
-static const float kOctave[RELIEF_OCTAVES] = { RELIEF_AMPS };
+static const float kOctave[RELIEF_OCTAVES] = { 0.00035f, 0.0006f, 0.0030f, 0.0020f, 0.0016f, 0.0022f, 0.0034f, 0.0030f };
 #define RELIEF_PITCH 0.30f
 // The first three octaves take the `fine` level of a place: texture and
 // washboard, up to about 4 m. The next two take its `wave` level: the bumps a
@@ -481,7 +478,7 @@ void relief_at( const struct Relief* m, float s, float l, float* out_h, float* o
 // shape: the falling shoulder, and the ramp with teeth where the road bends
 // hard. This adds what tells the four kinds apart in the wheel:
 //   flat painted  a slab that lies on the shoulder and falls almost as fast,
-//                 its back 3 cm above the ground behind it, and on it the
+//                 its back 2 cm above the ground behind it, and on it the
 //                 paint itself: blocks of 1.25 m, 1.5 mm thick
 //   teeth         nothing more (20 mm teeth every 0.42 m, 8 mm lip: road.c)
 //   rumble        the same slab with ribs 10 mm deep every 0.30 m
@@ -494,14 +491,14 @@ void relief_at( const struct Relief* m, float s, float l, float* out_h, float* o
 #define KERB_PAINT_PERIOD 2.5f
 #define KERB_RIB_M 0.010f
 #define KERB_RIB_PERIOD 0.30f
-// The slab stands 12 mm proud of the road's edge, reached over 12 cm, and
-// falls by 13 % where the shoulder falls by 14.7. (A slab level with the road,
+// The slab stands 8 mm proud of the road's edge, reached over 12 cm, and
+// falls by 13.7 % where the shoulder falls by 14.7. (A slab level with the road,
 // 28 mm proud at its edge and 10 cm above the ground at its back, twisted the
 // car when one axle came off it: a front wheel then hung for up to 0.6 s.)
-#define KERB_SLAB_M 0.012f
+#define KERB_SLAB_M 0.008f
 #define KERB_SLAB_RISE 0.12f
 #define KERB_SLAB_END 0.30f
-#define KERB_SLAB_FALL 0.13f
+#define KERB_SLAB_FALL 0.137f
 #define KERB_SAUSAGE_M 0.050f
 #define KERB_SAUSAGE_AT 0.86f
 #define KERB_SAUSAGE_HALF 0.20f
@@ -639,10 +636,10 @@ float relief_texture( const Road* r, uint32_t sample, float l )
 // the air pushed out through the gap h round the edge P. With A = 5 m2,
 // P = 10 m, h = 50 mm and U = 80 m/s it makes about 5 kN s/m for the car. So
 // it is a damper between floor and road that grows with speed. The form is
-// that estimate; the size is FITTED: twice as much, 70 N s/m per m/s on
-// each axle, so that the measure above reads as the recordings do. What
-// stands in it beside the air is the damping a stiffer tyre and its platform
-// would have (DRIVING-NEXT, question 62).
+// that estimate; the size is FITTED: three times as much, 100 N s/m per m/s
+// on each axle, so that the measure above reads 0.18 to 0.32 on the four of
+// the six stored circuits where it can be read (0.03 to 0.10 without). What
+// stands in it beside the air is not known.
 //
 // It works along the normal of the road under each axle, against the axle's
 // own speed along that normal: driving down a hill, across a bank or over a
@@ -650,9 +647,7 @@ float relief_texture( const Road* r, uint32_t sample, float l )
 // standstill, on kerbs, on the verge and beyond, or with a wheel of the axle
 // off the ground.
 // ---------------------------------------------------------------------------
-#ifndef RELIEF_AIR
-#define RELIEF_AIR 70.0f
-#endif
+#define RELIEF_AIR 100.0f // N s/m per m/s and axle, FITTED
 #define RELIEF_AIR_EDGE 0.40f  // gone this far beyond the road's edge (m)
 #define RELIEF_AIR_LOAD 600.0f // whole from this wheel load on (N)
 

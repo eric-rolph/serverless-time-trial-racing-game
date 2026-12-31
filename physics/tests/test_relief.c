@@ -431,7 +431,7 @@ static void test_road( void )
 			float right = ground( &a, s, -HALF - 0.55, NULL );
 			lo_l = fminf( lo_l, left ), hi_l = fmaxf( hi_l, left );
 			lo_r = fminf( lo_r, right ), hi_r = fmaxf( hi_r, right );
-			float depth = right - ( -0.025f - 0.0735f * 0.55f * 0.55f + 0.028f );
+			float depth = right - ( -0.025f - 0.137f * 0.55f + 0.008f );
 			if ( depth < -0.009f && rib > -0.009f )
 			{
 				first_rib = first_rib < 0.0 ? s : first_rib;
@@ -440,9 +440,10 @@ static void test_road( void )
 			}
 			rib = depth;
 		}
-		CHECK( fabsf( lo_l - ( -0.025f - 0.0222f + 0.028f ) ) < 0.0012f && hi_l - lo_l > 0.0012f && hi_l - lo_l < 0.0022f,
-			   "a flat painted kerb is a slab a little below the road's edge, and on it 1.5 mm of paint in blocks" );
-		CHECK( ground( &bare, 1000.0, HALF + 0.55, NULL ) < -0.09f, "where versions 1 and 2 have the shoulder, 10 cm lower" );
+		CHECK( fabsf( lo_l - ( -0.025f - 0.0754f + 0.008f ) ) < 0.0012f && hi_l - lo_l > 0.0012f && hi_l - lo_l < 0.0022f,
+			   "a flat painted kerb is a slab that lies on the shoulder, and on it 1.5 mm of paint in blocks" );
+		float back = ground( &a, 1000.0, HALF + 0.80, NULL ) - ground( &bare, 1000.0, HALF + 0.80, NULL );
+		CHECK( back > 0.005f && back < 0.035f, "its back stands 2 cm above the ground, not 10: no axle drops off it" );
 		CHECK( hi_r - lo_r > 0.0092f && hi_r - lo_r < 0.0108f && ribs >= 19 && ribs <= 21 && fabs( ( last_rib - first_rib ) / ( ribs - 1 ) - 0.30 ) < 0.01,
 			   "a rumble strip has ribs 10 mm deep every 0.30 m" );
 		CHECK( ground( &a, 1000.0, HALF - 0.5, NULL ) == ground( &bare, 1000.0, HALF - 0.5, NULL ), "a kerb changes nothing on the road" );
@@ -490,7 +491,19 @@ static void test_kerbs( void )
 		ground( &with, s, HALF + 0.72, &nrm );
 		climb = fmaxf( climb, sqrtf( nrm.x * nrm.x + nrm.z * nrm.z ) / nrm.y );
 	}
-	CHECK( hump > 0.049f && hump < 0.0515f, "a sausage stands 50 mm above the back of its kerb" );
+	CHECK( hump > 0.056f && hump < 0.0625f, "a sausage stands 50 mm above the middle of the teeth, 60 above their valleys" );
+	{
+		// Along its crest it is round: the teeth of the kerb end under it.
+		float lo = 1.0f, hi = -1.0f, lo_teeth = 1.0f, hi_teeth = -1.0f;
+		for ( double s = 2.6 * quarter; s < 3.2 * quarter; s += 0.02 )
+		{
+			float c = ground( &with, s, HALF + 0.86, NULL ), t = ground( &without, s, HALF + 0.86, NULL );
+			lo = fminf( lo, c ), hi = fmaxf( hi, c ), lo_teeth = fminf( lo_teeth, t ), hi_teeth = fmaxf( hi_teeth, t );
+		}
+		CHECK( hi - lo < 0.002f && hi_teeth - lo_teeth > 0.015f, "its crest is smooth, where the teeth would rise and fall by 2 cm" );
+		CHECK( relief_kerb_kind( 3u, 0.30f ) == 1u && relief_kerb_kind( 3u, 0.70f ) == 3u && relief_kerb_kind( 2u, 0.30f ) == 2u,
+			   "a tyre on the inner half metre of such a kerb stands on teeth, not on the sausage" );
+	}
 	CHECK( beside < 0.0030f, "and leaves the teeth in front of it as they are" );
 	CHECK( climb > 0.25f && climb < 0.60f, "its flank climbs by a quarter to six tenths" );
 	// It begins and ends over one sample: no wall across the wheel's path.
@@ -504,26 +517,11 @@ static void test_kerbs( void )
 	ring_free( &without );
 }
 
-static void test_air( void )
-{
-	float f, r;
-	relief_air( 70.0f, 0.0f, 0.0f, &f, &r );
-	CHECK( f == 0.0f && r == 0.0f, "no force on a body that neither rises nor falls" );
-	relief_air( 0.0f, 0.1f, -0.1f, &f, &r );
-	CHECK( f < -400.0f && f > -600.0f && r == -f, "at rest: against the motion, 5 kN s/m per axle" );
-	float f70;
-	relief_air( 70.0f, 0.1f, 0.0f, &f70, &r );
-	CHECK( f70 < f && f70 > 1.2f * f && r == 0.0f, "at 250 km/h about an eighth more, each axle by its own motion" );
-	relief_air( -5.0f, 0.1f, 0.0f, &f70, &r );
-	CHECK( f70 == f, "rolling backwards as at rest" );
-}
-
 int main( void )
 {
 	test_loader();
 	test_road();
 	test_kerbs();
-	test_air();
 	printf( g_fail ? "test_relief: %d of %d checks FAILED\n" : "test_relief: all %d%.0d checks passed\n", g_fail ? g_fail : g_checks, g_fail ? g_checks : 0 );
 	return g_fail ? 1 : 0;
 }
