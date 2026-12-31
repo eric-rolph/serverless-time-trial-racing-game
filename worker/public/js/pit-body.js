@@ -130,7 +130,15 @@ export class Body {
     const far0 = this.stride + 0.75 * (braced ? run : smooth(speed / 1.9)); this.slid = 0;
     for (const f of this.feet) {
       f.tx += G[0] * lead; f.tz += G[2] * lead;
-      if (f.t >= 1) { f.y = this.floor; f.heel += clamp((f.theel - f.heel) * (1 - Math.exp(-14 * dt)), -9 * dt, 9 * dt); continue; }
+      if (f.t >= 1) {
+        // Let the supporting boot finish its last walking plant. Tipping
+        // it up here can put its heel through the other knee on arrival.
+        const close = reaching && f.walking && f.theel > 1 && Math.hypot(f.tx - f.x, f.tz - f.z) > 0.12;
+        const tilt = close ? f.theel * smooth((Math.hypot(a.x - b.x, a.z - b.z) - 0.24) / 0.12) : f.theel;
+        f.y = this.floor;
+        f.heel += clamp((tilt - f.heel) * (1 - Math.exp(-14 * dt)), -9 * dt, 9 * dt);
+        continue;
+      }
       // Filter free swing velocity. A late route correction gets the next
       // step, instead of snapping this shoe sideways on touchdown.
       // If a glove takes the gun during a stride, finish the walking

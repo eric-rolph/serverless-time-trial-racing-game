@@ -146,6 +146,28 @@ describe("wheel gun handoff", () => {
     });
   }
 
+  it("keeps the supporting heel clear of the opposite pad as the call becomes a kneel", () => {
+    const crew = new PitCrew(1, 1, true), car = start(), b = crew.people[0];
+    crew.room.open = true;
+    let gap = Infinity, held = 0;
+    for (let j = 0; j <= 243; j++) {
+      car.home = j < 30; car.hurry = !car.home;
+      crew.update(1 / 60, car);
+      if (j < 234) continue;
+      const knee = point(b.f, BONE.LEG + 3, 0, 0);
+      const opposite = point(b.f, BONE.LEG + BONE.SIDE + 4, 0, 0);
+      gap = Math.min(gap, distance(knee, opposite));
+      if (b.feet[1].t === 1 && b.hands[1].key === "gun") {
+        held++;
+        expect(b.feet[1].heel).toBeLessThan(0.1);
+      }
+    }
+    // At frames 238–239 the shoe and then the shins crossed even
+    // though the two knee centres remained well apart.
+    expect(held).toBeGreaterThan(1);
+    expect(gap).toBeGreaterThan(0.255);
+  });
+
   it("can reverse a pickup, freeze, then take the handle again", () => {
     const crew = new PitCrew(1, 1, true), car = start(), q = crew.corners[0], body = crew.people[0];
     crew.room.open = true;
