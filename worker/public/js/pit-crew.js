@@ -70,7 +70,7 @@ export class PitCrew {
       gun: new Float64Array(12), old: { x: 0, y: 0, z: 0, yaw: 0, shift: 0 }, fresh: { x: 0, y: 0, z: 0, yaw: 0, flat: 0 }, fire: 0, warm: 1, taken: 1, carry: 1, letGo: 0, cover: { x: 0, y: 0, z: 0, yaw: 0, flat: 0 } }));
     this.jack = [new Float64Array(12), new Float64Array(12)]; this.pads = [new Float64Array(12), new Float64Array(12)]; this.pull = [0, 0]; // how far down the handles are
     this.mode = "wait"; this.t = 0; this.ax = this.gx = 0; this.az = this.gz = 0; this.ayaw = this.gyaw = 0; this.v = 0; this.near = false;
-    this.brakes = 8.5; this.serve = -1; this.gone = -1; this.dur = 2.4; this.prog = 0; this.lift = 0; this.under = 0; this.behind = 0; this.fresh = true; this.hoses = new Float64Array(4 * 6);
+    this.brakes = 8.5; this.serve = -1; this.gone = -1; this.dur = 2.4; this.prog = 0; this.lift = 0; this.under = 0; this.behind = 0; this.fresh = true; this.holdingClear = false; this.hoses = new Float64Array(4 * 6);
     this.driver = new Float64Array([0, 0.9, 0]);
     // the nose with its front wing: `on` it is changed in this stop, `w` how far that has come, `side` the jack stands at the side for it
     this.wing = { on: false, w: 0, dur: 5, side: false, way: 0, pivot: [0.6, -0.12, 2.1], torn: [false, false, false], half: [0.97, 0.97], old: { x: 0, y: 0, z: 0, yaw: 0 }, neu: { x: 0, y: 0, z: 0, yaw: 0 } };
@@ -103,7 +103,13 @@ export class PitCrew {
     this.v = car.v;
     if (car.released && was !== "wait") this.mode = "go"; else if (car.serving) this.mode = "serve"; else if (was === "go" && !car.unseen) this.mode = "go"; // nothing is put back while somebody looks
     else if (car.coming) this.mode = "ready"; else this.mode = "wait";
-    if (was === "go" && this.mode !== "go") {
+    // Traffic can take the release back after all four wheels are secure.
+    // The car stays down. The jack operators finish clearing the lane
+    // while the signaller raises the stop hand again.
+    this.holdingClear = !this.fresh && !car.unseen && this.mode === "serve" && (was === "go" || this.holdingClear)
+      && car.prog >= 0.95 && (1 - car.prog) * (car.serviceDuration || this.dur) < 0.13 && car.corner.every(p => p === 1);
+    const revoked = was === "go" && this.holdingClear;
+    if (was === "go" && this.mode !== "go" && !revoked) {
       // A driver can be stopped again while the signaller is still visible.
       // Keep that arm in motion while the box resets for the next service.
       const visible = !this.fresh && !car.unseen;
@@ -161,7 +167,8 @@ export class PitCrew {
     // and the one at the rear walks in behind the tyre once it has passed him
     const past = car.near && car.z - 1.72 > this.az + mix(REAR[1], TAIL, brisk(this.behind)) - (this.behind < 0.15 ? 0.13 : 0), swing = this.mode === "serve" || (this.mode === "ready" && past && car.v < 9);
     this.behind = clamp(this.behind + (swing && !fall ? dt / 0.62 : fall && this.gone > 0.5 ? -dt / 1.3 : fall || this.mode === "serve" || (this.mode === "ready" && car.near && car.z > -9) ? 0 : -dt / 1.3), 0, 1);
-    if (this.fresh) { this.under = this.behind = 0; }
+    // Revoke the lift command immediately. The jack positions keep moving.
+    if (this.fresh || revoked) { this.under = this.behind = 0; }
     const c = Math.cos(this.ayaw), s = Math.sin(this.ayaw);
     for (let k = 0; k < 4; k++) {
       const q = this.corners[k], w = car.wheels?.[k];
@@ -409,7 +416,7 @@ export class PitCrew {
 
   _front(dt) {
     if (this.wing.way > 0) { this._aside(dt, this.people[12]); return; }
-    const b = this.people[12], G = this.side, c = Math.cos(this.ayaw), s = Math.sin(this.ayaw), go = this.mode === "go", wait = this.mode === "wait";
+    const b = this.people[12], G = this.side, c = Math.cos(this.ayaw), s = Math.sin(this.ayaw), go = this.mode === "go" || this.holdingClear, wait = this.mode === "wait";
     // out of the way of the car as soon as it is down again
     const flee = go ? after(this.fall, 0.10, 0.45) : 0, beta = mix(0.62, 1.15, flee), back = (1 - smooth(this.under)) * 0.35, dx = -G * Math.sin(beta - this.ayaw * G), dz = -Math.cos(beta - this.ayaw * G);
     const px = this.ax + s * NOSE - dx * back + G * (wait ? 0.9 : 0) + G * 1.10 * flee, pz = this.az + c * NOSE - dz * back + 0.35 * flee + (wait ? 0.3 : 0);
@@ -424,7 +431,7 @@ export class PitCrew {
 
   _rear(dt) {
     const b = this.people[13], G = this.side, c = Math.cos(this.ayaw), s = Math.sin(this.ayaw), r = brisk(this.behind), beta = REAR[2] - this.ayaw * G, dx = -G * Math.sin(beta), dz = Math.cos(beta);
-    const back = this.mode === "go" ? (1 - smooth(this.under)) * 0.35 : 0, px = mix(this.ax + G * REAR[0], this.ax + s * TAIL, r) - dx * back, pz = mix(this.az + REAR[1], this.az + c * TAIL, r) - dz * back;
+    const back = this.mode === "go" || this.holdingClear ? (1 - smooth(this.under)) * 0.35 : 0, px = mix(this.ax + G * REAR[0], this.ax + s * TAIL, r) - dx * back, pz = mix(this.az + REAR[1], this.az + c * TAIL, r) - dz * back;
     const free = this.fresh || this.bx === undefined; let mx = px - (this.bx ?? px), mz = pz - (this.bz ?? pz); const m = Math.hypot(mx, mz), most = free ? 1e9 : SOFT * dt; if (m > most) { mx *= most / m; mz *= most / m; }
     this.bx = (this.bx ?? px) + mx; this.bz = (this.bz ?? pz) + mz;
     const lift = clamp(this.lift, 0, 1.05) * (1 - smooth((m - 0.03) / 0.10)); if (this.parked[1] > 0) { this._parked(1, b, this.bx, this.bz, dx, dz, dt); return; }
