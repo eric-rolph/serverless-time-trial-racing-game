@@ -138,7 +138,10 @@ describe("the spray behind a car", () => {
     const u = spray.material.uniforms;
     // the very objects the world's shaders read: a new circuit or a new night reaches the spray without a call
     for (const name of ["uCircuitLightMap", "uCircuitBounds", "uNightLampStrength"]) expect(u[name]).toBe(WORLD_ATMO[name]);
-    expect(spray.material.vertexShader).toMatch(/textureLod\(uCircuitLightMap, lit, 0\.0\)\.r \* uNightLampStrength/);
+    expect(spray.material.vertexShader).toMatch(/lamps = textureLod\(uCircuitLightMap, lit, 0\.0\)/);
+    expect(spray.material.vertexShader).toMatch(/lamps\.r \* uNightLampStrength/);
+    // against its lamp it glows, with the lamp behind the camera it is a thin veil
+    expect(spray.material.vertexShader).toMatch(/dot\(-toEye, from \/ max\(oneSide, 1e-3\)\)/);
     // one map more for the puffs, far below what a phone allows
     expect(spray.material.fragmentShader.match(/uniform (highp )?sampler2D/g).length + spray.material.vertexShader.match(/uniform (highp )?sampler2D/g).length).toBeLessThanOrEqual(13);
   });

@@ -101,7 +101,12 @@ void main() {
   // Under the floodlights water in the air is lit wherever it hangs, behind every car: brighter than the night behind it
   if (uNightLampStrength > 0.004 && uCircuitBounds.z > 0.0) {
     vec2 lit = clamp((at.xz - uCircuitBounds.xy) * uCircuitBounds.zw, 0.002, 0.998);
-    light += vec3(0.985, 0.985, 0.975) * (textureLod(uCircuitLightMap, lit, 0.0).r * uNightLampStrength * 0.9 * open);
+    // Seen against its lamp it glows, seen with the lamp behind the camera it is a thin grey veil: not one even white cloud
+    vec4 lamps = textureLod(uCircuitLightMap, lit, 0.0);
+    vec3 from = vec3(lamps.g, lamps.a, lamps.b);
+    float oneSide = length(from), through = pow(max(dot(-toEye, from / max(oneSide, 1e-3)), 0.0), 3.0) * min(1.0, oneSide * 1.6);
+    light += vec3(0.985, 0.985, 0.975) * (lamps.r * uNightLampStrength * open * (0.5 + 1.3 * through));
+    cover *= 1.0 - 0.2 * min(1.0, uNightLampStrength * lamps.r * 4.0);
   }
   // The rear lamp glows in the first metres behind its car
   light += vec3(1.15, 0.05, 0.03) * (aKind.z * exp(-24.0 * age) * step(0.0, sin(uTime * 25.13)));
