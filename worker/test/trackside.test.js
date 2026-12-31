@@ -88,6 +88,12 @@ describe("stones of the road and the run-off", () => {
     for (const d of [stoneTile(N), pebbleTile(N)]) { const a = spread(d, 1, mean(d, 1)), b = spread(d, 2, mean(d, 2)); expect(a / b).toBeGreaterThan(0.9); expect(a / b).toBeLessThan(1.11); }
   });
   it("is the same every time", () => { expect(Buffer.from(stoneTile(64)).equals(Buffer.from(stoneTile(64)))).toBe(true); });
+  it("draws the ruts of a gravel bed by its whole number, or they come and go as the camera moves", () => {
+    const shader = { uniforms: {}, vertexShader: THREE.ShaderLib.standard.vertexShader, fragmentShader: THREE.ShaderLib.standard.fragmentShader };
+    gravelMaterial(true).onBeforeCompile(shader);
+    expect(shader.fragmentShader.match(/vBed\.w/g)).toHaveLength(1);
+    expect(shader.fragmentShader).toContain("float gBed = floor( vBed.w + 0.5 );");
+  });
   it("keeps one program for the gravel of every country", () => { expect(gravelMaterial(true).customProgramCacheKey()).toBe(gravelMaterial(false).customProgramCacheKey()); });
 });
 
