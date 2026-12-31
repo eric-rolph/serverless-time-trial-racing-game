@@ -59,6 +59,9 @@ jobs:
           else
             EPOCH=$(( $(date -u +%s) / 259200 ))
             SEED=$(( 910000 + EPOCH ))
+            # A committed guest circuit may stand in for one period: "<seed of the period> <seed of the guest>"
+            GUEST=$(awk -v s="$SEED" '$1 == s { print $2 }' assets/guest-circuits.txt)
+            SEED=${GUEST:-$SEED}
             DIR="assets/tracks/rot-$SEED"
             if [ "$FORCE" = "true" ] || [ "$REDEPLOY" = "true" ] || [ ! -f "$DIR/track.bin" ]; then
               DUE="true"
