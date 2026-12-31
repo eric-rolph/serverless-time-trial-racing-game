@@ -16,7 +16,7 @@ function set(p,value,t,time) {
 // Materials map to different physical contributors. Keep joint spacing in
 // the contact model: the strip recording supplies chassis chatter only.
 const paths = {
-  freshAsphalt:["road",.16943,.96], metal:["road",.11,1.43],
+  freshAsphalt:["road",.1901,.96], metal:["road",.11,1.43],
   oldAsphalt:["road",.15,1.08], coarseAsphalt:["road",.25,1.34],
   concrete:["road",.19,.82], polishedAsphalt:["road",.044,.71],
   pavedRunoff:["road",.17,1.24], abrasiveRunoff:["chips",.12,1.23],
@@ -34,7 +34,8 @@ export class Field {
     this.loops = new Map();
     this.hits = new Set();
     this.cheerAt = this.crushAt = this.shock = this.charge = this.locked = this.wallSide = 0;
-    this.held = this.cutFlow = 0;
+    this.held = this.cutFlow = this.heat = this.distance = 0;
+    this.roadAt = null;
   }
   warm(name) {
     const a = this.a, ctx = a.ctx;
@@ -68,7 +69,8 @@ export class Field {
     this.restoreCrash(t);
     this.cheerAt = this.crushAt = this.burst = this.liftAt = 0;
     this.prevGear = this.prevLoad = this.lastRPM = this.rejoin = this.beforeCut = null;
-    this.held = this.cutFlow = 0;
+    this.held = this.cutFlow = this.heat = this.distance = 0;
+    this.roadAt = null;
   }
   start(name,t,rate,pan,dest,loop,offset) {
     const ctx = this.a.ctx, [bank,start,n] = cuts[name];
@@ -251,6 +253,10 @@ export class Field {
       ? (1-awake)*unit((rpm/rate-620)/260)*balance*(.031+.172*unit(a._prevSpeed/12))*
         (1-.46*gap)*(a._misfireMul ?? 1) : 0;
     if (idle) {
+      // Repeated blips leave a warmer pipe. Keep a slowly decaying
+      // load history, separate from the fast pressure release.
+      const warm = this.heat;
+      this.heat += (unit(load*4)-warm)*unit(dt*rate*(load>.05 ? 3 : .36));
       const still = unit((3100-rpm/rate)/1540);
       // Chassis microphone. This lighter rattle has a different
       // duration and follows the crank less closely than the pipe.
@@ -260,7 +266,9 @@ export class Field {
       const mount = still*unit(1-a._prevSpeed/8)*(1-.33*load+.82*settling);
       if (mount) this.loop("mount","mount",t,1.7555*idle*mount,
         .71*rate+.29*rpm/900,.31,a.channels.gears,.073);
-      this.loop("rest","rest",t,idle*still*(5.37-3.68*unit(a._prevSpeed/12))*(1-.51*load-.42*settling),rpm/760,0,a.channels.exhaust,.047);
+      this.loop("rest","rest",t,idle*still*(5.37-3.68*unit(a._prevSpeed/12))*(1-.51*load-.42*settling),rpm/760,0,a.channels.exhaust,.04+.14*warm);
+    } else {
+      this.heat = 0;
     }
     const rotating = cabin && a._prevSpeed > 3 ? awake*balance*load*(1-impact)*(a._misfireMul ?? 1) : 0;
     // Cutting ignition does not stop the crank. The lower firing order
@@ -308,6 +316,17 @@ export class Field {
     else if (attack) this.locked |= bit;
     return attack && !!scuff;
   }
+  // Two road wavelengths at different phases under the two fronts.
+  // Advance once per frame from speed, with no pedal or RPM input.
+  texture(c,t,speed,rate) {
+    if (this.roadAt !== t) {
+      const dt = t-(this.roadAt ?? t);
+      this.roadAt = t;
+      if (dt>0 && dt<.2) this.distance += dt*speed*rate;
+    }
+    const d = this.distance;
+    return 1 + .085*Math.sin(d*.133+c*1.3) + .079*Math.sin(d*.217-c*.82);
+  }
   contact(c,x,t,rate,mix,scuff) {
     const a = this.a, v = unit(x.speed/75), side = x.side;
     // Share the quiet asphalt bed between axles. Restore the local
@@ -318,7 +337,8 @@ export class Field {
       const pressure = unit(x.load/1900)*unit(x.speed/7)*(1+unit(1-rate)*2);
       // Keep a rolling floor underneath a slide or rear wheelspin.
       const asphalt = x.material === "freshAsphalt";
-      const rolling = asphalt ? 1.42+1.85*v+.31*unit(x.slip-.7) : 1;
+      const rolling = asphalt ? (1.42+1.85*v+.31*unit(x.slip-.7)) *
+        (c<2 ? this.texture(c,t,x.speed,rate) : 1) : 1;
       this.loop(c,road[0],t,pressure * mix * road[1] * (.5+v) * rolling,
         (.48+.94*v)*rate*road[2]*(1+c*.021),side,a.channels.road);
     }

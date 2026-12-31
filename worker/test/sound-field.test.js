@@ -785,12 +785,44 @@ it("keeps clean rolling contact across a torque cut and scales it with wheel loa
   f.contact(0,tyre,1,1,1,false);
   const voice=f.loops.get(0), full=voice.level._field;
   expect(full).toBeGreaterThan(0);
+  // Compare against uncut rolling on the same patch.
   a._cutting=true;
-  f.contact(0,tyre,1.04,1,1,false);
+  f.contact(0,tyre,1,1,1,false);
   expect(f.loops.get(0)).toBe(voice);
   expect(voice.level._field).toBe(full);
   tyre.load=950;
-  f.contact(0,tyre,1.2,1,1,false);
+  f.contact(0,tyre,1,1,1,false);
   expect(voice.level._field).toBeCloseTo(full/2,5);
   expect(voice.src.start).toHaveBeenCalledTimes(1);
+});
+
+it("moves a road patch once per frame, even at half replay speed, and forgets it on a seek",()=>{
+  const {f}=rig();
+  f.texture(0,1,40,1);
+  const l=f.texture(0,1.1,40,1);
+  expect(f.texture(1,1.1,40,1)).not.toBeCloseTo(l,3);
+  expect(f.distance).toBeCloseTo(4);
+  f.texture(1,1.2,40,.5);
+  expect(f.distance).toBeCloseTo(6);
+  f.texture(0,4,40,1);
+  expect(f.distance).toBeCloseTo(6);
+  f.clear(4);
+  expect(f.distance).toBe(0);
+  expect(f.roadAt).toBeNull();
+});
+
+it("remembers a recent stationary blip but clears its influence on reset",()=>{
+  const {a,f}=rig();
+  f.buffers.contact={};
+  a.channels.gears={};
+  a.revTarget=1400;
+  a._prevSpeed=0;
+  for (let i=0;i<12;i++) f.motor(1+i/60,.24,1,true,false,1);
+  const warm=f.heat;
+  expect(warm).toBeGreaterThan(.4);
+  for (let i=0;i<108;i++) f.motor(1.2+i/60,0,1,true,false,1);
+  expect(f.heat).toBeLessThan(warm);
+  expect(f.heat).toBeGreaterThan(.1);
+  f.clear(3);
+  expect(f.heat).toBe(0);
 });

@@ -310,6 +310,16 @@ function gain(ctx, level = 0) {
   return node;
 }
 
+// Return the input to a fixed stereo position. On a mono graph
+// leave the destination in the same branch with no extra nodes.
+function fixedSide(ctx, dest, pan) {
+  if (typeof ctx.createStereoPanner !== "function") return dest;
+  const side = ctx.createStereoPanner();
+  side.pan.value = pan;
+  side.connect(dest);
+  return side;
+}
+
 function filter(ctx, type, hz, q) {
   const node = ctx.createBiquadFilter();
   node.type = type;
@@ -329,28 +339,22 @@ function reflections(ctx, from, to) {
   if (!ctx.createDelay || !ctx.createStereoPanner) return null;
   const body = filter(ctx, "bandpass", 950, 0.66);
   from.connect(body);
-  const taps = [];
-  for (const [sec, pan, level] of [[.009,-.82,.23],[.014,.83,.22],[.032,.58,.11],[.041,-.57,.09]]) {
-    const delay = ctx.createDelay(.06);
+  const tap = (band, sec, pan, level, maxDelay) => {
+    const delay = ctx.createDelay(maxDelay);
     delay.delayTime.value = sec;
     const g = gain(ctx, level);
-    const side = ctx.createStereoPanner();
-    side.pan.value = pan;
-    body.connect(delay).connect(g).connect(side).connect(to);
-    taps.push({ delay: delay.delayTime, gain: g.gain, baseSec: sec, baseLevel: level, pan });
-  }
+    band.connect(delay).connect(g).connect(fixedSide(ctx, to, pan));
+    return { delay:delay.delayTime, gain:g.gain, baseSec:sec, baseLevel:level, pan };
+  };
+  const taps = [[.009,-.82,.23],[.014,.83,.22],[.032,.58,.139],[.041,-.57,.113]]
+    .map(([sec,pan,level]) => tap(body,sec,pan,level,.06));
   const wallBody = filter(ctx, "bandpass", 1800, 0.9);
   from.connect(wallBody);
-  const slapTaps = [];
-  for (const [sec, pan, maxLevel] of [[.0048, -0.88, 0.56], [.0056, 0.88, 0.56]]) {
-    const delay = ctx.createDelay(.02);
-    delay.delayTime.value = sec;
-    const g = gain(ctx, 0);
-    const side = ctx.createStereoPanner();
-    side.pan.value = pan;
-    wallBody.connect(delay).connect(g).connect(side).connect(to);
-    slapTaps.push({ delay: delay.delayTime, gain: g.gain, baseSec: sec, maxLevel, pan });
-  }
+  const slapTaps = [[.0048,-.88],[.0056,.88]].map(([sec,pan]) => {
+    const wall = tap(wallBody,sec,pan,0,.02);
+    wall.maxLevel = .56;
+    return wall;
+  });
   return { bodyFreq: body.frequency, bodyQ: body.Q, wallBodyFreq: wallBody.frequency, taps, slapTaps };
 }
 
@@ -1083,11 +1087,7 @@ export class EngineAudio {
       shaper.oversample = "2x";
       const trim = gain(ctx, level);
       shaper.connect(filter(ctx, "highpass", hz, .707)).connect(trim);
-      if (side) {
-        const pan = ctx.createStereoPanner();
-        pan.pan.value = side;
-        trim.connect(pan).connect(this.impactBus);
-      } else trim.connect(this.impactBus);
+      trim.connect(side ? fixedSide(ctx, this.impactBus, side) : this.impactBus);
       return shaper;
     };
     this.metalClip = clip(metalCurve, 45, .76);
@@ -1481,9 +1481,7 @@ export class EngineAudio {
         src.loop = true;
         const bp = filter(ctx, "bandpass", 520, 0.85);
         const g = gain(ctx, 0);
-        const p = ctx.createStereoPanner();
-        p.pan.value = panVal;
-        src.connect(bp).connect(g).connect(p).connect(walls);
+        src.connect(bp).connect(g).connect(fixedSide(ctx, walls, panVal));
         src.start(t, offSec);
         return { level: g.gain, freq: bp.frequency };
       };
@@ -1658,24 +1656,12 @@ export class EngineAudio {
     const drops = gain(ctx, 1);
     this.dropBranch = this._branch(drops, ch.road);
     this.rainPatter = [-0.68, 0.68].map((panVal, i) => {
-      let dest = drops;
-      if (typeof ctx.createStereoPanner === "function") {
-        const side = ctx.createStereoPanner();
-        side.pan.value = panVal;
-        side.connect(drops);
-        dest = side;
-      }
+      const dest = fixedSide(ctx, drops, panVal);
       const drop = noiseVoice(ctx, crackleBuf, dest, 0.23 + i * 0.79, 2600 + i * 480, 2.6, null, t);
       const bed = noiseVoice(ctx, crackleBuf, dest, 0.61 + i * 0.83, 2950 + i * 420, 1.55, null, t);
       return { env: drop.level, freq: drop.frequency, bedGain: bed.level, bedFreq: bed.frequency };
     });
-    this.roadStereo = [-0.65, 0.65].map(pan => {
-      if (!ctx.createStereoPanner) return ch.road;
-      const side = ctx.createStereoPanner();
-      side.pan.value = pan;
-      side.connect(ch.road);
-      return side;
-    });
+    this.roadStereo = [-0.65, 0.65].map(pan => fixedSide(ctx, ch.road, pan));
     if (!hasWorklet) { this._buildRoadVoices(); this._buildBrakeVoices(); }
     yield;
     this.master.gain.linearRampToValueAtTime(this.muted ? 0 : MASTER, ctx.currentTime + 0.35);
@@ -1712,13 +1698,6 @@ export class EngineAudio {
     const ctx = this.ctx, t = ctx.currentTime, buffer = this.noiseBuf;
     // Only a temporary fallback needs to retain its scheduled sources.
     const noise = (dest, offset, hz, q) => noiseVoice(ctx, buffer, dest, offset, hz, q, sources);
-    const channelFor = (pan, dest = this.roadFallbackGate) => {
-      if (!ctx.createStereoPanner) return dest;
-      const side = ctx.createStereoPanner();
-      side.pan.value = pan;
-      side.connect(dest);
-      return side;
-    };
     const oscillator = (hz, triangle = false) => {
       const lfo = ctx.createOscillator();
       sources?.push(lfo);
@@ -1730,7 +1709,7 @@ export class EngineAudio {
     this.wind = noise(this.roadFallbackGate, 0, 560, 0.65);
     // Stereo open-cockpit helmet wind buffeting (> 130 km/h) with independent L/R turbulence LFOs
     this.windStereo = [-0.76, 0.76].map((pan, i) => {
-      const dest = channelFor(pan);
+      const dest = fixedSide(ctx, this.roadFallbackGate, pan);
       const mod = gain(ctx, 0.76);
       const lfo = oscillator(i === 0 ? 4.3 : 5.9);
       const lfoDepth = gain(ctx, 0.24);
@@ -1742,21 +1721,21 @@ export class EngineAudio {
     this.gravel = noise(this.roadFallbackGate, 0.25, 320, 0.85);
     this.spray = noise(this.roadFallbackGate, 0.73, 2100, 0.58);
     this.rain = [-0.62, 0.62].map((pan, i) => {
-      const dest = channelFor(pan);
+      const dest = fixedSide(ctx, this.roadFallbackGate, pan);
       return noise(dest, 0.11 + i * 0.53, 2150 + i * 240, 0.45);
     });
     // Speed-coupled stereo sawtooth kerb rumble-strip tooth flutter (fallback path)
     const kerbLfo = oscillator(48, true);
     this.kerbToothFreq = kerbLfo.frequency;
     this.kerbFlutter = [-0.65, 0.65].map((pan, side) => {
-      const dest = channelFor(pan);
+      const dest = fixedSide(ctx, this.roadFallbackGate, pan);
       const mod = gain(ctx, 0.58);
       const lfoDepth = gain(ctx, 0.42);
       kerbLfo.connect(lfoDepth).connect(mod.gain);
       mod.connect(dest);
       return noise(mod, 0.81 + side * 0.67, 260, 1.55);
     });
-    const stereo = [-0.69, 0.69].map(pan => channelFor(pan, this.tiresFallbackGate));
+    const stereo = [-0.69, 0.69].map(pan => fixedSide(ctx, this.tiresFallbackGate, pan));
     // Dual inharmonic speed-coupled LFOs for organic front threshold-braking tread-block
     // shudder (eliminates sterile single-frequency tremolo buzz while remaining audio-rate).
     const shudderLfo = oscillator(21);
@@ -1797,13 +1776,7 @@ export class EngineAudio {
       }
 
       // Cohesive stereo locked-slick howling rubber tear & vulcanized flat-spot hammer per corner
-      let lockPan = channel;
-      if (ctx.createStereoPanner) {
-        const lp = ctx.createStereoPanner();
-        lp.pan.value = (i % 2 === 0 ? -1 : 1) * (front ? 0.68 : 0.60);
-        lp.connect(this.tiresFallbackGate);
-        lockPan = lp;
-      }
+      const lockPan = fixedSide(ctx, this.tiresFallbackGate, (i % 2 === 0 ? -1 : 1) * (front ? 0.68 : 0.60));
       const tearDrive = gain(ctx, 1);
       // Resonant screaming slick rubber modes BEFORE gentle asymmetric saturation (never fuzzy static!)
       const tear1 = noise(tearDrive, offset + 0.31, front ? 1320 : 1020, 8.8);
@@ -5121,7 +5094,7 @@ export class EngineAudio {
     if (this.circuitAir) {
       // Whisper-quiet outdoor raceway breeze on grid / pit lane; ducks cleanly at racing speed
       const calm = 1 - fade(speed, 6, 26);
-      const ambLvl = (cockpit ? .014 : .008) * calm;
+      const ambLvl = (cockpit ? .021 : .008) * calm;
       if (ambLvl > 1e-4) this.airBranch.wake(t);
       target(this.circuitAir.level, ambLvl, t, 0.18);
       if (ambLvl) target(this.circuitAir.freq, clampHz(260 + 80 * Math.sin(t * 0.45), 180, 420, nyq), t, 0.25);

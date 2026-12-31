@@ -729,7 +729,7 @@ class Sky {
       // reaches both ears, but the wake buffets one side first.
       const rush = unit((v-7)/84), tow = unit(input.draftLevel);
       const cross = .31*s.wind*s.pan + .38*tow*Math.max(-1,Math.min(1,input.draftPan || 0));
-      const level = mix*rush*(1.144-.54*rush)*(1-.43*tow)*(1-.28*s.rain);
+      const level = mix*rush*(1.39-.65*rush)*(1-.43*tow)*(1-.28*s.rain);
       const pitch = rate*(.72+.67*rush);
       this.field.loop("windL","windL",t,level*(1-cross),pitch,-.83,a.channels.road,.085);
       this.field.loop("windR","windR",t,level*(1+cross),pitch,.83,a.channels.road,.085);
