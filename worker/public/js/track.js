@@ -1968,12 +1968,12 @@ if (apexWetFilm > 0.02 && uNightLampStrength > 0.01) {
   // The film breaks them where the look falls down on it. Seen flat, each thin place would lie across them as a bar: there
   // only the long thin places show that the tyres have pressed out, which run with them
   float rowFlat = smoothstep(0.05, 0.30, apexViewNdv);
-  float rowFilm = mix(mix(apexFilmAlong, smoothstep(0.36, 0.64, 0.6 * apexFine.g + 0.4 * apexMed.b), 0.22 + 0.78 * rowFlat), 1.0, apexPuddle);
+  float rowFilm = mix(mix(apexFilmAlong, smoothstep(0.36, 0.64, 0.6 * apexFine.g + 0.4 * apexMed.b), 0.38 + 0.62 * rowFlat), 1.0, apexPuddle);
   vec3 row = lampRowOnWet(vWorldPos, rowLean, mix(0.115, 0.060, apexPuddle))
     * (apexWetFilm * (0.22 + 0.95 * rowFilm) * mix(1.05, 0.45 + 0.8 * apexFine.a + 0.4 * apexMicroA.b, 0.3 + 0.7 * rowFlat) * mix(5.4, 7.0, apexPuddle));
   apexLamps += row;
 }
-outgoingLight = mix(outgoingLight + apexLamps, lampSheen(outgoingLight, apexLamps, 0.62), apexWetFilm); // many lamps on one place: white, but not a hole in the picture
+outgoingLight = mix(outgoingLight + apexLamps, lampSheen(outgoingLight, apexLamps, 0.54), apexWetFilm); // many lamps on one place: white, but not a hole in the picture
 // Fast analytic red rear-rain-light broken puddle glint (wet) + subtle localized
 // dry-night crimson taillight grazing asphalt sheen directly 0.4..3.2 m behind diffuser (0 extra lights)
 if (uCarWakePos.y > -500.0 && abs(vWorldPos.y - uCarWakePos.y) < 3.5 && (apexEffWet > 0.01 || uHeadlightInt > 0.25)) {
