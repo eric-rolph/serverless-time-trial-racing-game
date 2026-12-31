@@ -18,7 +18,7 @@ import { balloonEnvelope, balloonFlight } from "./sky-balloons.js";
 import { buildHills, landPose, meetLand } from "./nature-hills.js";
 import { buildRocks, rockInBox, rockMaterial, standing } from "./nature-rocks.js";
 import { buildCity } from "./street-city.js";
-import { buildTruss, firstBarriers, planTruss } from "./lamp-truss.js";
+import { buildTruss, firstBarriers, planTruss, trussGaps } from "./lamp-truss.js";
 import { splitByMaterial } from "./mesh-split.js";
 import { buildRaceDaySections } from "./race-day-world.js";
 import { boxTeams } from "./pit-lane.js";
@@ -6521,7 +6521,10 @@ export function* buildScenery(track, hash = null, heroAssets = null, { prepare, 
         groundAt: (x, z) => groundHit(x, z)?.point.y ?? null,
       }) : [];
       const truss = row.length > 40 ? buildTruss(row, steelMaterial({ color: 0x565a60 }), group.getObjectByName("Circuit floodlights")?.material, mergeSimpleGeos) : null;
-      if (truss?.[1].material) group.add(...truss);
+      if (truss?.[1].material) {
+        truss[1].userData.gaps = trussGaps(track, row, (layout.mastSites ?? []).map((s) => [s.p[0], s.p[2]]));
+        group.add(...truss);
+      }
       else {
         const lamps = buildFenceLamps(group, track, layout, sfRes, zincMat);
         if (lamps) armcoDeformPosts.push(...lamps);

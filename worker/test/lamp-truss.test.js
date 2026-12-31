@@ -6,11 +6,14 @@ import { buildTruss, planTruss, TRUSS, TRUSS_LAMP } from "../public/js/lamp-trus
 
 // The light of a street circuit: a truss with a lamp every four metres behind the first barrier of one side.
 
-const track = parseTrackBytes(new Uint8Array(readFileSync(new URL("../../assets/tracks/rot-916936/track.bin", import.meta.url))));
-track.ext = { v: 1, ...track.ext, character: "street", biome: "alpine" };
+// A circuit of the repo is turned into a street circuit here. Its barriers stand further from the road than the walls of
+// a real one, so the row is allowed further out. STREET_TRACK names the track.bin of a real street circuit, tested as it is.
+const real = process.env.STREET_TRACK;
+const track = parseTrackBytes(new Uint8Array(readFileSync(real ?? new URL("../../assets/tracks/rot-916936/track.bin", import.meta.url))));
+if (!real) track.ext = { v: 1, ...track.ext, character: "street", biome: "alpine" };
 const layout = buildWorldLayout(track);
 const solids = layout.worldColliders.concat(layout.city?.colliders ?? []);
-const row = planTruss(track, { rails: layout.perimeterLayout?.railSpans ?? [], solids, free: (x, z, r) => layout.clearOfBuildings(x, z, r) });
+const row = planTruss(track, { rails: layout.perimeterLayout?.railSpans ?? [], solids, free: (x, z, r) => layout.clearOfBuildings(x, z, r), near: real ? undefined : 16 });
 
 describe("lamp truss of a street circuit", () => {
   it("follows the road as a row of lamps four metres apart, on pylons, ten metres up", () => {
