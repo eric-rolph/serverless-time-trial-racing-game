@@ -10,6 +10,7 @@
  */
 import { BONES } from "./driver-figure.js";
 import { clamp, ease, mix } from "./medical-people.js";
+import { ahead } from "./medical-ride.js";
 
 const PARKED = 2, OUT = 3, LIFT_FIRST = 1, LIFT_LAST = 8, FLATBED = 4;
 const LOOK_AGAIN = 0.25, PATIENCE = 0.48, SHORTEST = 4, RINGS = [1, 0.8, 1.25, 0.65, 1.5], HIGH = [0, 0.8, 2.2, 4.0];
@@ -23,13 +24,15 @@ const SHOTS = {
   ride: { tall: 3.3, d: 8.5, up: 1.8, long: 12 }, car: { tall: 5.2, d: 13, up: 2.6, long: 18 }, crane: { tall: 8.2, d: 18, up: 2.6, long: 16 }, leaving: { tall: 6.4, d: 15, up: 2.6, long: 1e9 }, gone: { tall: 6.4, d: 14, up: 2.6, long: 1e9 },
 };
 
+const ALONG = 7, LOOK = { x: 0, y: 0, z: 0 }; // s beside the car that takes him away
+
 export class WreckView {
   constructor(stage) {
     this.stage = stage; this.R = stage.rescue;
     this.eye = { x: 0, y: 0, z: 0, fov: 35 }; this.c = [0, 0, 0]; this.want = [0, 0, 0]; this.face = 0; this.best = {};
     this.reset();
   }
-  reset() { this.helmet = this.alternate = this.boom = null; this.kind = ""; this.t = this.since = this.shut = this.wait = 0; this.on = false; this.had = null; this.fov = 0; this.age = 0; this.cuts = 0; this.home = this.homeOf = this.through = null; this.seated = false; this.away = 0; this._dx = this._dz = undefined; }
+  reset() { this.helmet = this.alternate = this.boom = null; this.kind = ""; this.t = this.since = this.shut = this.wait = 0; this.on = false; this.had = null; this.fov = 0; this.age = 0; this.cuts = 0; this.home = this.homeOf = this.through = this.taxi = null; this.along = 0; this.seated = false; this.away = 0; this._dx = this._dz = undefined; }
 
   /** What there is to see now: the kind of picture, its middle in this.want, and the side it is best seen from in this.face. */
   _subject(sc, place) {
@@ -235,9 +238,26 @@ export class WreckView {
     return this.alternate;
   }
 
+  /** He sits in the doctor's car and it drives off: the picture goes along beside his window for a while. */
+  _along(sc, cam, dt) {
+    const D = sc?.begun ? sc.drv : null; if (!D) { this.taxi = null; return false; }
+    if (D.phase !== "in the car") { this.taxi = null; this.along = 0; return false; }
+    if (!this.taxi && !this.along) for (const v of sc.vehicles) if (v?.guest) this.taxi = v;
+    const v = this.taxi; if (!v || v.state !== OUT || v.v < 0.4) { if (v && this.along) { this.taxi = null; } return false; }
+    const p = ahead(v, dt), r = v.side > 0 ? -1 : 1, u = ease(clamp(this.along / ALONG, 0, 1)), s = Math.sin(p.yaw), k = Math.cos(p.yaw), E = this.eye, c = this.c, first = this.along === 0;
+    const at = (x, y, z, o) => { o.x = p.x + k * x + s * z; o.y = p.y + y; o.z = p.z - s * x + k * z; };
+    at(r * mix(4.6, 3.7, u), mix(1.6, 1.5, u), mix(2.7, 0.2, u), E); const g = this.R.ground(E.x, E.z); if (g === g) E.y = Math.max(E.y, g + 1.2); at(r * 0.3, 1.1, -0.45, LOOK); c[0] = LOOK.x; c[1] = LOOK.y; c[2] = LOOK.z;
+    this.along += dt; this.blind = this.stage.sight(E.x, E.y, E.z, LOOK.x, LOOK.y, LOOK.z, false, v) < 0.4 ? (this.blind || 0) + dt : 0;
+    if (this.along > ALONG || this.blind > 0.4 || first && this.blind) { this.taxi = null; this.along = 99; this.on = false; return false; } // back to the car, from a new place
+    E.fov = this.fov = 36; this.on = true; this.kind = "aboard"; this.had = sc; this.t = 9; if (first) this.cuts++;
+    cam.position.set(E.x, E.y, E.z); cam.up.set(0, 1, 0); cam.lookAt(LOOK.x, LOOK.y, LOOK.z); if (cam.isPerspectiveCamera && Math.abs(cam.fov - 36) > 0.01) { cam.fov = 36; cam.updateProjectionMatrix(); }
+    return true;
+  }
+
   camera(cam, dt, place = null) {
     const R = this.R; let sc = null;
     for (const s of R.scenes) if (s.on && (place ? s.pos === place : s.byPlayer)) sc = s;
+    if (this._along(sc, cam, dt)) return true;
     let kind = this._subject(sc, place);
     if (!kind) { if (!this.on) return false; kind = "gone"; if (this.kind !== "gone") { this.kind = kind; } } // the place stays in the picture
     this.t += dt; this.age += dt; this.wait -= dt;
