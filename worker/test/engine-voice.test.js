@@ -1,3 +1,4 @@
+import { soundRpm } from "../public/js/sound-rpm.js";
 import { describe, expect, it } from "vitest";
 import { cycleHz, EngineVoice } from "../public/js/engine-voice.js";
 
@@ -100,6 +101,35 @@ describe("the engine as it is heard", () => {
     expect(Math.max(mean[0], mean[1]) - mean[3]).toBeLessThan(20); // 26 before
   });
 
+  it("retains the two banks in the intake at high load and unloads through a spark cut", () => {
+    for (const rpm of [6250, 10000, 11600]) {
+      const engine = new EngineVoice(SR);
+      const frame = {rpm, redline:12000, load:1, speed:55, gear:5};
+      const air = run(.6, () => frame, {engine})[1].subarray(SR*.24);
+      const bank = rpm/40;
+      expect(db(near(air,bank)/near(air,2*bank))).toBeGreaterThan(-9);
+      const cut = run(.05, () => ({...frame,upshift:1}), {engine})[1];
+      expect(db(power(cut, SR*.025)/power(air))).toBeLessThan(-5);
+      const back = run(.12, () => frame, {engine})[1];
+      expect(db(power(back, SR*.06)/power(air))).toBeGreaterThan(-3);
+    }
+  });
+
+  it("recharges over firing events after a cut, faster in the taller pair", () => {
+    const recover = gear => {
+      const engine = new EngineVoice(SR);
+      const pedal = {rpm:6200, load:.95, gear};
+      run(.05, () => ({...pedal,upshift:1}), {engine});
+      expect(engine.charge).toBeLessThan(.6);
+      run(.04, () => pedal, {engine});
+      const partial = engine.charge;
+      run(.4, () => pedal, {engine});
+      expect(engine.charge).toBeGreaterThan(.99);
+      return partial;
+    };
+    expect(recover(5)).toBeGreaterThan(recover(2));
+  });
+
   it("does not hiss like a radio while it idles or rolls", () => {
     // The valves once were bursts of plain noise: at idle the small parts were only 6 dB below the tailpipe, all of it hiss.
     for (const at of [{ rpm: 900, load: 0, gear: 0, speed: 0 }, { rpm: 5000, load: 0, gear: 5, speed: 50 }]) {
@@ -137,6 +167,21 @@ describe("the engine as it is heard", () => {
 });
 
 describe("Light throttle and overrun", () => {
+  it.each([29400,44100,48000])("keeps a quieter cam pulse after the manifold empties at %i Hz", sr => {
+    for (const rpm of [5700, 10000, 11800]) {
+      const engine = new EngineVoice(sr);
+      const gear = {rpm,redline:12000,speed:52,gear:3};
+      const level = load => {
+        const air = run(1, () => ({...gear, load, engineBrake:.35*(1-load)}), {engine,sr})[1];
+        return db(power(air, Math.round(sr*.65)));
+      };
+      const full = level(1);
+      const change = level(0) - full;
+      expect(change).toBeGreaterThan(-12);
+      expect(change).toBeLessThan(-2);
+    }
+  });
+
   // A kerb-like hit lasts a few firings. Measure fluctuations in 20 ms
   // of actual exhaust rather than just testing the afterfire command.
   function spread(pipe, sr) {
@@ -253,3 +298,149 @@ it("keeps the six combustion events in step with a 12k display and moves the fue
   expect(engine.cutIn).toBeGreaterThan(0);
   expect(limit.every(x => x.every(Number.isFinite))).toBe(true);
 });
+
+it("groups combustion on a hot lift, preserves crank time and settles when the pedal reopens",()=>{
+  const drive=t=>({rpm:9840,redline:12000,gear:5,load:t<.5 || t>=1 ? .94 : 0,engineBrake:t>=.5 && t<1 ? .92 : 0});
+  const e=new EngineVoice(SR), other=new EngineVoice(SR);
+  e.even=other.even=true;
+  const a=run(1.5,drive,{engine:e,block:96})[0], b=run(1.5,drive,{engine:other,block:240})[0];
+  expect(e.cycles+e.crankDeg/720).toBeCloseTo(123,5);
+  expect(e.strokes-e.lit).toBeGreaterThan(20);
+  expect(e.strokes-e.lit).toBeLessThan(185);
+  expect(Math.abs(e.residual)).toBeGreaterThan(0);
+  expect(e.open).toBeGreaterThan(.9);
+  expect(power(a,SR*55/100,SR*9/10)).toBeLessThan(power(a,SR*11/10));
+  expect(power(b)).toBeCloseTo(power(a),8);
+});
+
+it("lets the air release decay while the crank continues under braking",()=>{
+  const engine=new EngineVoice(SR);
+  run(.08,()=>({rpm:7100,load:.92,manifold:.94,gear:4,vent:0}),{engine});
+  const before=engine.strokes;
+  run(.3,t=>({rpm:7100-t*2050,gear:4,load:0,engineBrake:.7,vent:t<.08?.93:0}),{engine});
+  expect(engine.surge).toBeGreaterThan(.025);
+  expect(engine.surge).toBeLessThan(.08);
+  expect(engine.strokes-before).toBeGreaterThan(90);
+});
+
+describe("Crank motion and ignition overlap",()=>{
+  it("keeps a second order on engine braking and follows the actual shaft speed",()=>{
+    for (const rpm of [5700,11200]) {
+      const at = {rpm,redline:13500,gear:5,speed:54,load:0,engineBrake:.54,deploy:0,recover:0};
+      const aux = run(.9,()=>at)[2].subarray(SR*.45);
+      const order = rpm/30;
+      expect(db(near(aux,order)/near(aux,order*1.11))).toBeGreaterThan(12);
+    }
+  });
+
+  it("clears a lifted shift without a delayed relight on the next pedal application",()=>{
+    const engine = new EngineVoice(SR);
+    run(.15,()=>({rpm:6350,gear:4,load:1}),{engine});
+    run(.065,()=>({rpm:6100,gear:4,load:1,upshift:1}),{engine});
+    expect(engine.unburnt).toBeGreaterThan(.3);
+    run(.12,()=>({rpm:5500,gear:5,load:0,engineBrake:.4,upshift:1}),{engine});
+    run(.03,()=>({rpm:5400,gear:5,load:0,engineBrake:.4}),{engine});
+    expect(engine.unburnt).toBe(0);
+    run(.02,()=>({rpm:5400,gear:5,load:.6}),{engine});
+    expect(engine.unburnt).toBe(0);
+  });
+
+  it("retains the driven orders after the inlet empties, without a free-rev drone",()=>{
+    function level(gear,speed) {
+      const aux = run(.7,()=>({load:0,gear,speed,rpm:5700,deploy:0,recover:0,engineBrake:.35}))[2];
+      return db(near(aux.subarray(SR*.35),190));
+    }
+    const fifth = level(5,52);
+    expect(fifth-level(0,52)).toBeGreaterThan(6);
+    expect(fifth-level(5,0)).toBeGreaterThan(6);
+  });
+
+  it("lets upper impacts retreat further than case vibration on a hot lift",()=>{
+    const engine = new EngineVoice(SR);
+    const hold = load=>run(.65,()=>({rpm:6000,load,engineBrake:(1-load)*.4,gear:5,
+      speed:53,deploy:0,recover:0,vent:0}),{engine})[2].subarray(SR*.35);
+    const change = x=>{
+      let upper=0;
+      for(let i=1;i<x.length;i++)upper+=(x[i]-x[i-1])**2;
+      return db(upper/near(x,200));
+    };
+    const pull = hold(1);
+    const coast = hold(0);
+    expect(change(coast)).toBeLessThan(change(pull)-3);
+  });
+
+  it("makes a smaller relight after a closer ratio change on the same gear pair",()=>{
+    function catchLevel(rpm) {
+      const engine = new EngineVoice(SR);
+      run(.16,()=>({load:1,rpm:6900,gear:3}),{engine});
+      run(.035,()=>({load:1,rpm:6900,gear:3,upshift:1}),{engine});
+      run(.007,()=>({load:1,rpm,gear:4}),{engine});
+      expect(engine.cutRpm).toBe(0);
+      expect(engine.unburnt).toBe(0);
+      return engine;
+    }
+    const wide = catchLevel(5400), close = catchLevel(6470);
+    expect(wide.pop).toBeGreaterThan(1.5*close.pop);
+    expect(close.charge).toBeGreaterThan(wide.charge + .08);
+    expect(wide.catchGain).toBeGreaterThan(.98);
+    expect(close.catchGain).toBeLessThan(.90);
+    expect(wide.takeup).toBeGreaterThan(2*close.takeup);
+    const initial = wide.takeup;
+    run(.1,()=>({load:1,rpm:5400,gear:4}),{engine:wide});
+    expect(wide.takeup/initial).toBeCloseTo(Math.exp(-1),1);
+    expect(catchLevel(6900).catchGain).toBeCloseTo(.8);
+    // A new cut starts at unity, even after the lightest catch.
+    run(.08,()=>({load:1,rpm:6470,gear:4}),{engine:close});
+    run(.015,()=>({load:1,rpm:6470,gear:4,upshift:1}),{engine:close});
+    expect(close.catchGain).toBe(1);
+    expect(close.takeup).toBe(0);
+  });
+});
+
+it.each([12000,13000])("changes bank balance at a held %i rpm without adding or dropping a firing",rpm=>{
+  const engine=new EngineVoice(SR);
+  engine.open=1;
+  const readings=[];
+  for(let i=0;i<15;i++){
+    run(.04,()=>({rpm,redline:13500,load:1,speed:60,gear:5}),{engine});
+    readings.push(engine.bankPressure);
+  }
+  expect(Math.max(...readings)-Math.min(...readings)).toBeGreaterThan(.05);
+  expect(Math.max(...readings.map(Math.abs))).toBeLessThan(1);
+  expect(Math.abs(engine.strokes-rpm*.6/20)).toBeLessThanOrEqual(2);
+  expect(engine.lit).toBe(engine.strokes);
+});
+
+it("blends the sound of an idling engine continuously into the unrounded display scale",()=>{
+  let last=soundRpm(900);
+  expect(last).toBeGreaterThanOrEqual(3500);
+  expect(last).toBeLessThanOrEqual(4000);
+  for(let rpm=901;rpm<=8125;rpm++){
+    const value=soundRpm(rpm);
+    if(value<=last || value-last>1.601)throw new Error("Discontinuity at "+rpm);
+    last=value;
+  }
+  expect(soundRpm(3200)-soundRpm(3199.99)).toBeCloseTo(.016,5);
+  // A 200 ms stationary tap on the dry launch probe must raise pitch
+  // by at least a minor third, while retaining the same idle and join.
+  expect(soundRpm(2050)/soundRpm(900)).toBeGreaterThan(2**.25);
+  expect(soundRpm(6157)).toBeCloseTo(9851.2);
+});
+
+it.each([[4300,344],[6000,480],[6950,556],[7500,600],[8125,650]])(
+  "fires at the V6 third order for kernel %i", (raw,hz)=>{
+    const engine=new EngineVoice(SR);
+    engine.open=1;
+    engine.even=true;
+    const rpm=soundRpm(raw),redline=soundRpm(Math.max(7500,raw));
+    const [pipe]=run(1,()=>({rpm,redline,load:1,speed:47,gear:4}),{engine});
+    // A limiter skips sparks, but cannot change the rotating assembly.
+    expect(Math.abs(engine.strokes-hz)).toBeLessThan(.01*hz);
+    expect(engine.cutIn>0).toBe(raw>=7500);
+    const steady=pipe.subarray(SR/5);
+    // Measure the actual pipe on both sides of the predicted order.
+    // A narrowband fit rejects an engine running at the old frequency.
+    const center=near(steady,hz,1);
+    expect(center).toBeGreaterThan(near(steady,hz*.97,1));
+    expect(center).toBeGreaterThan(near(steady,hz*1.03,1));
+  });

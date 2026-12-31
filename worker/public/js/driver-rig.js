@@ -236,7 +236,7 @@ function closestSegmentPoints(p1, q1, p2, q2, c1, c2) {
 function buildSkinnedArmGeometry(sideSign) {
   const L1 = HUMERUS_LEN;
   const L2 = FOREARM_LEN;
-  const radialSegs = 28;
+  const radialSegs = 40;
   const cols = radialSegs + 1;
 
   // Athletic 3-layer aramid cross-sections:
@@ -276,12 +276,12 @@ function buildSkinnedArmGeometry(sideSign) {
     [L1 + L2 + 0.000,0,  0.000, 0.0185, 0.0270, 0.0260, 2.7, 2.7, 0.985, 0.0], // wrist pivot bridge
     [L1 + L2 + 0.012,0,  0.000, 0.0164, 0.0262, 0.0252, 2.8, 2.8, 1.00, 0.0], // tapers seamlessly into handBack heel!
   ];
-  // The folds of the sleeve move its surface: a ring every 16 mm along the upper arm, every 10 mm along the forearm
+  // The folds of the sleeve move its surface: a ring every 10 mm along the upper arm, every 7 mm along the forearm
   // and every 5 mm above the cuff, where the cloth gathers.
   for (let i = profile.length - 1; i > 0; i--) {
     const a = profile[i - 1], b = profile[i];
     if (a[0] < 0 || b[8] > 0.84) continue;
-    const parts = Math.ceil((b[0] - a[0]) / (a[0] > L1 + L2 * 0.6 ? 0.005 : a[0] > L1 ? 0.010 : 0.016) - 1e-6);
+    const parts = Math.ceil((b[0] - a[0]) / (a[0] > L1 + L2 * 0.6 ? 0.005 : a[0] > L1 ? 0.007 : 0.010) - 1e-6);
     for (let n = parts - 1; n > 0; n--) profile.splice(i, 0, a.map((v, k) => v + (b[k] - v) * n / parts));
   }
   const sleeveEndIdx = profile.findIndex((p) => p[8] === 0.84);
@@ -360,8 +360,8 @@ function buildSkinnedArmGeometry(sideSign) {
       let lx = Math.sign(ca) * Math.pow(Math.abs(ca), p) * rx;
       let ly = Math.sign(sa) * Math.pow(Math.abs(sa), p) * ry;
 
-      // Sleek anatomical aramid cloth drape creases (+/-1.4 mm max — zero puffy caterpillar rings!)
-      if (creaseAmp > 0) {
+      // The glove's cuff is never quite smooth. The sleeve's folds come from the simulated cloth (suit-folds.js).
+      if (creaseAmp > 0 && vCoord > 0.84) {
         const ripple =
           (Math.sin(z * 48.0 + aU * 2.0 + seedPhase) * 0.00075
             + Math.cos(z * 76.0 - aU * 3.0 + seedPhase * 1.4) * 0.00040

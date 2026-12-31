@@ -89,6 +89,7 @@ export class Gait {
     this.liftingBed = false;
     this.flight = null;
     this.openKnee = 0;
+    this.doorDrop = 0;
     this.sill = null;
     this.shuffle.fill(false);
     this.NEED.fill(0);
@@ -463,10 +464,32 @@ export class Gait {
       } else if (this.going) {
         if (p < duty) this.DUE[i] = 1;
         const c = (this.X[i] - this.x) * this.vx + (this.Z[i] - this.z) * this.vz, behind = -c / (this.v * s), lat = Math.abs((this.X[i] - this.x) * this.vz - (this.Z[i] - this.z) * this.vx) / (this.v * s), away = Math.hypot(this.X[i] - this.x, this.Z[i] - this.z) / s > Math.max(0.52, 0.14 + 0.67 * Math.min(1.1, this.v / s * duty * 2 / this.cad)), stretched = away || behind > 0.80 || lat > 0.27 || Math.abs(wrap(this.W[i] - this.yaw)) > 0.8;
-        if (away && this.U[j] >= 0) { if (this.U[j] > 0.5 && this.AGE[i] > 0.1) { this._lift(i, 2 * (1 - duty) / this.cad); this._aim(i, y, ground); } else this.U[j] += dt / this.DUR[j]; } // out of reach: the other one has to hurry
-        else if (this.U[j] < 0 || this.run > 0.5) {
+        // A turn can take the pelvis past its leading boot while
+        // the other leg is swinging. Waiting for full extension traps
+        // that step behind its support. Gather the trailing boot, then
+        // lead sideways as soon as there is room for a step.
+        let caught = false;
+        if (this.across > .05) {
+          const x = Math.cos(this.yaw), z = Math.sin(this.yaw), side = i ? -1 : 1;
+          const pivot = Math.abs(this.w) > 1.1;
+          caught = side * (x * this.vx - z * this.vz) > (pivot ? .26 : .65) * s &&
+            side * (x * (this.x - this.X[i]) - z * (this.z - this.Z[i])) > 2 * HIP_X * s;
+        }
+        // Accelerating from a short step, both feet can already
+        // trail the body before the next scheduled swing. Pick up
+        // the rear one while the other can still carry the weight.
+        const trailing = behind > .44 && this.AGE[i] > .30 && this.v > 1.05 * s &&
+          (this.x - this.X[j]) * this.vx + (this.z - this.Z[j]) * this.vz > .15 * this.v * s;
+        if ((away || caught) && this.U[j] >= 0) {
+          // The swing above already uses the fastest permitted
+          // cadence. A second increment here skips the toe-off.
+          if (this.U[j] > .5 && this.AGE[i] > .1) {
+            this._lift(i, 2 * (1 - duty) / this.cad);
+            this._aim(i, y, ground);
+          }
+        } else if (this.U[j] < 0 || this.run > 0.5) {
           if (p >= duty && this.DUE[i]) { this._lift(i, 2 * (1 - duty) / this.cad); this._aim(i, y, ground); }
-          else if ((stretched && this.AGE[j] > 0.05 || behind > 0.66 && this.short > 0.07 && this.v > 1.7 * s) &&
+          else if (((stretched || caught || trailing) && this.AGE[j] > 0.05 || behind > .60 && this.short > .07 && this.v > 1.2 * s) &&
                    this.AGE[i] > 0.12 && this.U[j] < 0) {
             // When the rear leg is already at full length, release
             // it as the other foot lands. An extra double-support
@@ -553,12 +576,19 @@ export class Gait {
       if (t < flat && this.AGE[i] < 0.35) want = this._strike(i, 1) * (1 - t / flat);
       else if (t > from) want = off * Math.pow(Math.min(1, (t - from) / (1 - from)), mix(1.7, 1.3, r));
       if (t > 0.3 && this.back < 0.5) want = Math.max(want, this.P[i] * 0.6 + this.NEED[i]);
+      // After a short landing the running leg may already be behind
+      // the body. Keep pressure on the ball as the hips pass instead
+      // of slapping the heel down and lifting it again.
+      if (r > .5 && this.P[i] > .18) {
+        const trail = (this.x - this.X[i]) * Math.sin(this.W[i]) + (this.z - this.Z[i]) * Math.cos(this.W[i]);
+        want = Math.max(want, Math.min(.60, this.P[i]) * smooth(.12, .34, trail / this.s));
+      }
       rate = mix(8, 15, r);
-    } else if (this.P[i] > 0 && this.FLAT[i] && Math.abs(this.w) > .4) {
-      // Ease off the ball as the planted leg untwists. Slamming the heel
-      // down each frame would make the knee alternately lock and buckle.
+    } else if (this.P[i] > 0 && this.FLAT[i] && (Math.abs(this.w) > .4 || this.NEED[i] > .04 || this.U[1 - i] >= 0)) {
+      // Settle the heel as the other foot comes through. Dropping
+      // it too early makes the knee alternately lock and buckle.
       want = Math.min(this.P[i], this.P[i] * .6 + this.NEED[i]);
-      rate = 3;
+      rate = this.U[1 - i] >= 0 ? 1.35 : 3;
     }
     this.NEED[i] = 0;
     this.P[i] += clamp(want - this.P[i], -rate * dt, rate * dt);
@@ -586,6 +616,27 @@ export class Gait {
     return best;
   }
 
+  // On a bank, the road at the door may be well below the cab.
+  // Shift weight down through the loaded hip before the planted
+  // knee reaches full extension. The foot on the step is still free.
+  doorSupport(f, o) {
+    const s = this.s;
+    let lower = 0;
+    for (let i = 0; i < 2; i++) {
+      const w = this.contacts[i * 5 + 4];
+      if (w <= 0) continue;
+      const side = i ? -HIP_X : HIP_X;
+      const x = f[o + 9] + side * f[o] - HIP_H * f[o + 3] - this.X[i];
+      const z = f[o + 11] + side * f[o + 2] - HIP_H * f[o + 5] - this.Z[i];
+      const y = f[o + 10] + side * f[o + 1] - HIP_H * f[o + 4] - this.Y[i];
+      const reach = Math.sqrt(Math.max(0, (LONGEST * s) ** 2 - x * x - z * z));
+      const gap = y - reach - (ANKLE + this.C[i] + .012) * s;
+      lower = Math.max(lower, smooth(0, .94, w) * gap);
+    }
+    this.doorDrop = Math.min(.19, lower / s);
+    f[o + 10] -= this.doorDrop * s;
+  }
+
   /**
    * Both legs from the pelvis as it is drawn (columns x, y, z and the place, at `o` in `f`) to the feet. For each side: turned out, spread,
    * hip, knee, foot against the shin, foot tilted. `P` with its indices: the angles of the pose, for those who sit or lie.
@@ -595,8 +646,30 @@ export class Gait {
     const was = this.was, keep = !this.cut && this.dt > 0 && this.dt < 0.25 && Math.hypot(f[o + 9] - was[12], f[o + 11] - was[13]) < 0.4 + 8 * this.dt; was.set(this.leg.subarray(0, 12)); was[12] = f[o + 9]; was[13] = f[o + 11]; this.cut = false;
     const out = this.leg, blend = out[12] = this.blend * this.blend * (3 - 2 * this.blend), s = this.s;
     for (let i = 0; i < 2; i++) {
-      const g = i ? -1 : 1, q = i * 6, ph = P[i ? HR : HL], pk = P[i ? KR : KL], pa = P[HA];
+      const g = i ? -1 : 1, q = i * 6;
+      let ph = P[i ? HR : HL], pk = P[i ? KR : KL], pa = P[HA];
       const b = this.held ? this.contacts[5 * i + 4] : blend;
+      if (this.held && this.doorDrop > 0 && b < 1) {
+        // Keep the free boot on its fitted path over the sill. The
+        // floor under the cab can be lower than the road on the far
+        // side. Reaching down with one leg bends the other.
+        const d = this.doorDrop / s;
+        const down = THIGH * Math.cos(ph) + SHANK * Math.cos(ph - pk);
+        const dx = Math.sin(pa) * down + g * d * f[o + 1];
+        const dy = Math.cos(pa) * down - d * f[o + 4];
+        const dz = THIGH * Math.sin(ph) + SHANK * Math.sin(ph - pk) + d * f[o + 7];
+        if (dy > .012) {
+          const sq = dx * dx + dy * dy + dz * dz;
+          const k = Math.acos(clamp((sq - THIGH * THIGH - SHANK * SHANK) / (2 * THIGH * SHANK), -.92, 1));
+          // At a folded, almost horizontal hip there is no unique
+          // sideways bend. Fade back to its authored value.
+          const room = smooth(.012, .055, dy);
+          const hip = Math.atan2(dz, Math.hypot(dx, dy)) + Math.atan2(SHANK * Math.sin(k), THIGH + SHANK * Math.cos(k));
+          pa = mix(pa, clamp(Math.atan2(dx, dy), -.4, .85), room);
+          pk = mix(pk, k, room);
+          ph = mix(ph, clamp(hip, -.75, 2.45), room);
+        }
+      }
       if (b <= 0) { out[31 + i] = 0; out[q] = 0; out[q + 1] = pa; out[q + 2] = ph; out[q + 3] = pk; out[q + 4] = 0; out[q + 5] = 0; continue; }
       const jx = f[o + 9] + f[o] * g * HIP_X - f[o + 3] * HIP_H, jy = f[o + 10] + f[o + 1] * g * HIP_X - f[o + 4] * HIP_H, jz = f[o + 11] + f[o + 2] * g * HIP_X - f[o + 5] * HIP_H;
       const w = this.W[i], sw = Math.sin(w), cw = Math.cos(w), lie = this.LIE[i];
@@ -608,6 +681,11 @@ export class Gait {
       // Choose the support point from the foot anchor. When boarding
       // from an incline, push up over the toe of the last boot on the road.
       let rollForward = this.held && Math.hypot(up, this.SIDE[i]) > .015 || sw * (this.X[i] - jx) + cw * (this.Z[i] - jz) < 0;
+      // On a tight pivot, the instep can still face across the route
+      // as the hips pass it. Roll the trailing foot over the ball before
+      // it rocks back onto its heel and has to reverse the pivot.
+      if (!rollForward && !this.held && this.going && Math.abs(wrap(w - this.yaw)) > .68 &&
+          (this.x - this.X[i]) * this.vx + (this.z - this.Z[i]) * this.vz > .10 * this.v * s) rollForward = true;
       // A loaded boot can face farther around a turn than the hip allows.
       // Fit ankle flex using the same thigh direction as the final solve.
       const face = Math.atan2(f[o + 6], f[o + 8]);
@@ -658,6 +736,15 @@ export class Gait {
         const a = Math.sin(this.yaw), c = Math.cos(this.yaw), h = -(x * a + z * c), e = Math.min(0.16 * s, Math.sqrt(h * h + (LONGEST * LONGEST - D * D) * s * s) - h) * smooth(0, 0.18, this.U[i]) * (1 - smooth(0.80, 1, this.U[i]));
         x -= a * e; z -= c * e; D = Math.sqrt(x * x + y * y + z * z) / s;
       }
+      // An airborne leg should start folding while it is still
+      // trailing behind the hip. A hard reach limit leaves the knee
+      // straight until the target comes back inside the arc, then
+      // bends it in one frame. Taper the reach only off the ground.
+      if (this.U[i] > 0 && !this.held && !this.flight && !this.leans && !this.shuffle[i] && lie < .001) {
+        const u = this.U[i], margin = LONGEST - D;
+        const flex = (.024 + .052 * this.run) * smooth(0, .17, Math.min(u, 1 - u));
+        D = LONGEST - .5 * (margin + Math.sqrt(margin * margin + flex * flex));
+      }
       if (D > LONGEST) { if (this.U[i] < 0 && D > LONGEST + 0.012) this.miss++; D = LONGEST; }
       if (this.U[i] < 0 && lift !== this.P[i]) this.P[i] = lift;
       // into the frame of the pelvis
@@ -666,9 +753,13 @@ export class Gait {
         const gap = jx * this.sillX + jz * this.sillZ - this.sill;
         if (gap < 0.5 * s) {
           t = this._turnKnee(f, o, gap, t, dx / l, dy / l, dz / l, D, keep ? was[q] : t);
-          ct = Math.cos(t); st = Math.sin(t);
         }
       }
+      // Closing a door or turning past the sill changes the preferred
+      // knee direction. Limit the swivel before solving for the foot.
+      // Limiting the thigh afterwards drags the planted boot sideways.
+      if (keep && b > .999) t = clamp(t, was[q] - SWIFT[0] * this.dt, was[q] + SWIFT[0] * this.dt);
+      ct = Math.cos(t); st = Math.sin(t);
       const x1 = (ct * dx - st * dz) / l, z1 = (st * dx + ct * dz) / l, y1 = dy / l;
       const k = Math.acos(clamp((D * D - THIGH * THIGH - SHANK * SHANK) / (2 * THIGH * SHANK), -0.92, 1));
       const be = Math.atan2(SHANK * Math.sin(k), THIGH + SHANK * Math.cos(k)), a = Math.atan2(x1, Math.max(1e-4, -y1)), h = Math.asin(clamp(z1, -1, 1)) + be;

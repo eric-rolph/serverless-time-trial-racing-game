@@ -68,6 +68,7 @@ typedef struct WheelRuntime
 	// Track version 3 with a surface map: material and band byte under the
 	// tyre (sim_tire_material). Output only, 0 elsewhere.
 	uint32_t material;
+	float road_lateral; // metres left of the centreline at the last road query, for sim_tire_texture
 	// Tread wear 0..1 and flat spot 0..1. Both stay 0 unless wear is switched on.
 	float wear;
 	float flat;
@@ -92,6 +93,21 @@ typedef struct Tyre2State
 	float leak; // share lost per second (a puncture), 0 = tight
 } Tyre2State;
 
+// What a stint does to the tread (tyre2_life.c, package 7), per zone: rubber
+// worn off (mm), a layer of torn rubber rolled up on the surface (graining,
+// 0..1) and holes from overheating inside the tread (blistering, 0..1). Per
+// tyre: the depth of a flat spot (mm), damage to the carcass (0..1; at 1 it
+// comes apart) and the sliding power since its last slow step.
+typedef struct Tyre2Life
+{
+	float wear[3];
+	float grain[3];
+	float blister[3];
+	float spot;
+	float ruin;
+	float power;
+} Tyre2Life;
+
 // What the fast tyre code reads, worked out once per tick from the state.
 typedef struct Tyre2Patch
 {
@@ -109,6 +125,7 @@ typedef struct Tyre2Patch
 	float mu1;		// friction and bristle stiffness at level 1
 	float cp1;
 	float dry;		// share of the contact that is dry
+	float flat;		// how far it is on its way from a quarter below the reference pressure to none, 0..1
 } Tyre2Patch;
 
 typedef struct DamageEpisode
@@ -209,6 +226,11 @@ typedef struct Vehicle
 	// and the minimum starting pressure of each axle (bar at 70 deg C).
 	uint8_t t2_trio[3];
 	float t2_min[2];
+	// Package 7 (tyre2_life.c), on tracks with SIM_FEATURE_TYRELIFE only:
+	// state, part of the hash, with the life factor of the session
+	// (`wear_rate`) and the phase of the slow step.
+	Tyre2Life t2l[SIM_WHEEL_COUNT];
+	uint32_t t2l_phase;
 	float recovered; // J harvested this lap
 	float electric_w; // instantaneous deployment at the motor
 	float energy;

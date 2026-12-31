@@ -211,6 +211,26 @@ describe("the body", () => {
       expect(Math.hypot(wx - tx, wy - ty, wz - tz)).toBeLessThan(miss + 0.012);
     }
   });
+  it("lets the elbow swing under a palm braced across the body", () => {
+    const P = new Float32Array(20), C = new Float64Array(CAP_NAMES.length * 7), at = [0, 0, 0];
+    for (const side of [1, -1]) for (const yaw of [-1.4, 0, 2.4]) for (const scale of [.93, 1.05]) {
+      shoulderAt(P, side, 0, 0, 0, yaw, scale, at);
+      for (let i = 0; i <= 40; i++) {
+        // The car rolls another 8 cm toward the other shoulder.
+        const across = -side * (.39 + i * .002);
+        const x = at[0] + scale * (Math.cos(yaw) * across + Math.sin(yaw) * .20);
+        const y = at[1] - scale * .10;
+        const z = at[2] + scale * (Math.cos(yaw) * .20 - Math.sin(yaw) * across);
+        const k = side > 0 ? 5 : 8;
+        expect(armTo(P, side, 0, 0, 0, yaw, scale, x, y, z, .35, true)).toBe(0);
+        expect(P[k + 1]).toBeGreaterThan(-.8);
+        bodyCapsules(P, 0, 0, 0, yaw, scale, C);
+        const wrist = (c) => C[c] + (C[c + 3] - C[c]) * .29 / .23;
+        const o = k * 7;
+        expect(Math.hypot(wrist(o) - x, wrist(o + 1) - y, wrist(o + 2) - z)).toBeLessThan(.001);
+      }
+    }
+  });
   it("knows how much room every pose takes", () => { expect(BODY_KINDS).toContain("kneel"); expect(BODY_KINDS.length).toBeGreaterThan(8); });
 });
 

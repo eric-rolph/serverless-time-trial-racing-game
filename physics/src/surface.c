@@ -26,11 +26,24 @@ typedef struct Material
 {
 	float grip, wet, rolling, roll_v, dig, dig_v, drive, soft, heat;
 	uint32_t flags;
+	float abrasion;
 } Material;
+
+// Wear follows the texture: in the tyre lab the same sliding wore 0.35, 1.0
+// and 1.8 times as much rubber off at texture 0.05, 0.25 and 0.45 (row B16 at
+// 8 degrees) [lab], a slope of 3.6. Loose ground (grass, gravel, sand, dirt)
+// gives way under a sliding tyre instead of rubbing it: a fifth of bedded-in
+// asphalt [E, no measurement; below the 0.35 of the smoothest paved surface
+// of the lab]. Firm ground without a texture figure (artificial turf, the
+// grass grid, cobbles, metal) wears as bedded-in asphalt does [C].
+#define SURFACE_ABRASION_LOOSE 0.2f
+#define SURFACE_ABRASION( texture, flags )                                                                             \
+	( ( ( flags ) & MAT_LOOSE ) != 0u ? SURFACE_ABRASION_LOOSE                                                         \
+									  : ( ( texture ) > 0.0f ? 1.0f + 3.6f * ( ( texture ) - 0.25f ) : 1.0f ) )
 
 #define MAT( ident, name, texture, law, grip, wet, rolling, roll_v, dig, dig_v, drive, soft, heat, flags, pic, pic_s,   \
 			 snd, snd_s )                                                                                              \
-	{ grip, wet, rolling, roll_v, dig, dig_v, drive, soft, heat, flags },
+	{ grip, wet, rolling, roll_v, dig, dig_v, drive, soft, heat, flags, SURFACE_ABRASION( texture, flags ) },
 static const Material kMaterial[SURFACE_MATERIAL_COUNT] = {
 #include "materials.inc"
 };
@@ -95,6 +108,9 @@ struct SurfaceMap
 	uint32_t grid_nx, grid_nz;
 	// Session values of the file, for the packages that read them (3, 6, 9).
 	float air_c, road_c, rubber, dust;
+	// Single things of the road (package 4), 16 bytes each.
+	const unsigned char* features;
+	uint32_t feature_count;
 };
 typedef struct SurfaceMap SurfaceMap;
 
@@ -182,7 +198,9 @@ int32_t surface_load( Road* r, uint32_t format, const unsigned char* body, uint3
 		const unsigned char* s = body + off;
 		uint32_t bands = s[0];
 		int32_t left = sI16( s + 2 ), limit_l = sI16( s + 4 ), limit_r = sI16( s + 6 );
-		if ( bands == 0u || bands > SURFACE_MAX_BANDS || s[1] != 0u || sU16( s + 10 ) != 0u || limit_l <= 0 ||
+		// The two level bytes of a sample belong to the relief of package 4.
+		if ( bands == 0u || bands > SURFACE_MAX_BANDS || s[1] != 0u ||
+			 ( sU16( s + 10 ) != 0u && ( r->features & SIM_FEATURE_RELIEF ) == 0u ) || limit_l <= 0 ||
 			 limit_r <= 0 || left < limit_l || len - off - SURFACE_SAMPLE_BYTES < bands * SURFACE_BAND_BYTES )
 		{
 			free( offsets );
@@ -225,6 +243,17 @@ int32_t surface_load( Road* r, uint32_t format, const unsigned char* body, uint3
 		}
 	}
 
+	for ( uint32_t i = 0; i < feature_count; ++i )
+	{
+		// A single thing of the road: a kind the relief knows, a size, zero in its last byte.
+		const unsigned char* f = body + off + cell_bytes + i * SURFACE_FEATURE_BYTES;
+		if ( f[0] == 0u || f[0] > SURFACE_FEATURE_KINDS || sU16( f + 10 ) == 0u || f[15] != 0u )
+		{
+			free( offsets );
+			return SIM_ERR_BAD_CHUNK;
+		}
+	}
+
 	SurfaceMap* m = (SurfaceMap*)malloc( sizeof( SurfaceMap ) );
 	unsigned char* copy = (unsigned char*)malloc( len );
 	if ( m == NULL || copy == NULL )
@@ -249,6 +278,8 @@ int32_t surface_load( Road* r, uint32_t format, const unsigned char* body, uint3
 	m->road_c = 0.1f * (float)sI16( body + 2 );
 	m->rubber = (float)body[4] / 255.0f;
 	m->dust = (float)body[5] / 255.0f;
+	m->features = copy + off + cell_bytes;
+	m->feature_count = feature_count;
 	r->surface = m;
 	return 0;
 }
@@ -264,6 +295,58 @@ void surface_free( Road* r )
 	r->surface = NULL;
 }
 
+// --- What the relief of package 4 reads (surface_relief.c) ---
+
+uint32_t surface_band_at( const Road* r, uint32_t sample, float l, uint32_t* param )
+{
+	const SurfaceMap* m = r->surface;
+	*param = 0u;
+	if ( m == NULL || sample >= m->count )
+	{
+		return SURFACE_MAT_ASPHALT;
+	}
+	const unsigned char* s = m->body + m->sample_off[sample];
+	uint32_t bands = s[0];
+	const unsigned char* band = s + SURFACE_SAMPLE_BYTES;
+	if ( l >= 0.01f * (float)sI16( s + 2 ) )
+	{
+		return SURFACE_MATERIAL_COUNT; // beyond the bands
+	}
+	for ( uint32_t k = 0; k < bands; ++k, band += SURFACE_BAND_BYTES )
+	{
+		if ( l >= 0.01f * (float)sI16( band ) )
+		{
+			*param = band[3];
+			return band[2];
+		}
+	}
+	return SURFACE_MATERIAL_COUNT;
+}
+
+void surface_relief_levels( const Road* r, uint32_t sample, uint32_t* fine, uint32_t* wave )
+{
+	const SurfaceMap* m = r->surface;
+	*fine = *wave = 0u;
+	if ( m != NULL && sample < m->count )
+	{
+		const unsigned char* s = m->body + m->sample_off[sample];
+		*fine = s[10];
+		*wave = s[11];
+	}
+}
+
+const unsigned char* surface_features( const Road* r, uint32_t* count )
+{
+	const SurfaceMap* m = r->surface;
+	*count = m != NULL ? m->feature_count : 0u;
+	return m != NULL ? m->features : NULL;
+}
+
+float surface_material_abrasion( uint32_t material )
+{
+	return material < SURFACE_MATERIAL_COUNT ? kMaterial[material].abrasion : 1.0f;
+}
+
 // One material into the blend.
 static void sAdd( SurfaceContact* out, uint32_t material, float w )
 {
@@ -277,6 +360,7 @@ static void sAdd( SurfaceContact* out, uint32_t material, float w )
 	out->drive += w * m->drive;
 	out->softness += w * m->soft;
 	out->heat += w * m->heat;
+	out->abrasion += w * m->abrasion;
 	out->hard += ( m->flags & MAT_HARD ) != 0u ? w : 0.0f;
 	out->firm += ( m->flags & MAT_LOOSE ) == 0u ? w : 0.0f;
 	out->line += ( m->flags & MAT_LINE ) != 0u ? w : 0.0f;
@@ -291,6 +375,21 @@ void surface_plain( SurfaceContact* out )
 	out->mu = 1.0f;
 	out->state = 1.0f;
 	out->limit = -1.0f;
+}
+
+void surface_pit( float speed, float wetness, SurfaceContact* out )
+{
+	surface_plain( out );
+	if ( wetness > 0.0f )
+	{
+		GripTerms g = grip_terms_none();
+		g.material = out->grip;
+		g.wet_factor = out->wet_factor;
+		g.wetness = wetness;
+		g.water = road_wet_film_open( speed, wetness );
+		out->water = g.water;
+		out->mu = grip_combine( &g );
+	}
 }
 
 // The outer ground under a point: four cells, weighted by distance.

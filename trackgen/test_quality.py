@@ -108,13 +108,13 @@ class Quality(unittest.TestCase):
         self.assertGreater(Q.measure(q, hill, np.full(len(q), 13.0), corners)["relief"], 23)
 
     def test_tables_match_the_game(self):
+        # The generator draws circuits for the car of 2026, the second one of the game's file
         text = (HERE.parent / "worker/public/js/car-data.js").read_text(encoding="utf-8")
         self.assertIn(f'export const KERNEL = "{Q.KERNEL}";', text)
         self.assertIn(f"export const SPEED_STEP = {Q.STEP};", text)
-        text = text.replace("\r\n", "\n").split("\n  2026: {", 1)[1]       # circuits are judged with the car of 2026
-        self.assertEqual(Q.VMAX, float(text.split("topSpeed: ", 1)[1].split(",", 1)[0]))
-        for name, table in (("accel: ", Q.ACCEL), ("braking: {\n      dry: ", Q.BRAKE), ("lateral: {\n      dry: ", Q.LATERAL)):
-            at = text.split(name, 1)[1]
+        self.assertEqual(Q.VMAX, float(text.split("  2026: {", 1)[1].split("topSpeed: ", 1)[1].split(",", 1)[0]))
+        for name, table in (("    accel: ", Q.ACCEL), ("    braking: {\n      dry: ", Q.BRAKE), ("    lateral: {\n      dry: ", Q.LATERAL)):
+            at = text.replace("\r\n", "\n").split("  2026: {", 1)[1].split(name, 1)[1]
             self.assertEqual(tuple(json.loads(at[:at.index("]") + 1])), tuple(float(x) for x in table), name)
 
     def test_score_prefers_the_better_lap(self):

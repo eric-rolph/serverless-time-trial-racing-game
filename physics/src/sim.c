@@ -237,6 +237,7 @@ static void sFreeTrack( Track* t )
 {
 	roadstate_free( &t->road );
 	surface_free( &t->road );
+	relief_free( &t->road );
 	road_free( &t->road );
 	drs_free( &t->drs );
 	free( t->samples );
@@ -326,6 +327,11 @@ static void sBuildWorld( void )
 	b3Vec3 spawn_pos = b3MulAdd( spawn->pos, 0.9f, spawn->up );
 	vehicle_create( g_sim.world, &g_sim.vehicle, spawn_pos, t->spawn_yaw );
 	g_sim.vehicle.features = t->features;
+	if ( ( t->features & SIM_FEATURE_TYRELIFE ) != 0u )
+	{
+		// Real tyre life, until the session says otherwise: what ranked laps use.
+		g_sim.vehicle.wear_rate = 1.0f;
+	}
 	if ( t->have_tyres )
 	{
 		tyre2_circuit( &g_sim.vehicle, t->tyre_trio, t->tyre_min[0], t->tyre_min[1] );
@@ -488,6 +494,10 @@ int32_t sim_load_track( sim_ptr_t ptr, uint32_t len )
 				have_tyres = 1;
 			}
 			off += 8 + (size_t)chunk_len;
+		}
+		if ( ( features & SIM_FEATURE_TYRELIFE ) != 0u && ( features & SIM_FEATURE_TYRE2 ) == 0u )
+		{
+			return SIM_ERR_BAD_FEATURES; // the life of a tyre that is not there
 		}
 		if ( have_tyres && ( features & SIM_FEATURE_TYRE2 ) == 0u )
 		{
@@ -673,6 +683,10 @@ int32_t sim_load_track( sim_ptr_t ptr, uint32_t len )
 		if ( rc == 0 )
 		{
 			rc = roadstate_load( &t->road );
+		}
+		if ( rc == 0 && ( features & SIM_FEATURE_RELIEF ) != 0u )
+		{
+			rc = relief_build( &t->road );
 		}
 		if ( rc != 0 )
 		{
@@ -1069,6 +1083,13 @@ float sim_tire_set_pressure( uint32_t wheel )
 	return g_sim.track_valid && g_sim.world_valid && wheel < SIM_WHEEL_COUNT &&
 				   ( g_sim.track.features & SIM_FEATURE_TYRE2 ) != 0u
 			   ? tyre2_set_pressure( &g_sim.vehicle, (int)wheel )
+			   : 0.0f;
+}
+
+float sim_tire_life( uint32_t wheel, uint32_t which )
+{
+	return g_sim.track_valid && g_sim.world_valid && wheel < SIM_WHEEL_COUNT
+			   ? tyre2_life_out( &g_sim.vehicle, (int)wheel, which )
 			   : 0.0f;
 }
 
@@ -1503,7 +1524,8 @@ void sim_set_wear( float rate )
 {
 	if ( g_sim.world_valid )
 	{
-		g_sim.vehicle.wear_rate = rate > 0.0f ? b3MinFloat( 20.0f, rate ) : 0.0f;
+		g_sim.vehicle.wear_rate = tyre2_life_on( &g_sim.vehicle ) ? tyre2_life_factor( &g_sim.vehicle, rate )
+																   : rate > 0.0f ? b3MinFloat( 20.0f, rate ) : 0.0f;
 	}
 }
 
@@ -1553,6 +1575,16 @@ uint32_t sim_tire_surface( uint32_t wheel )
 {
 	const WheelRuntime* w = sTelemetryWheel( wheel );
 	return w ? w->surface : SIM_SURFACE_ROAD;
+}
+
+float sim_tire_texture( uint32_t wheel )
+{
+	const WheelRuntime* w = sTelemetryWheel( wheel );
+	if ( w == NULL || !g_sim.track_valid || !w->in_contact || !w->road_hint_valid || w->surface == SIM_SURFACE_GRASS )
+	{
+		return 0.0f;
+	}
+	return relief_texture( &g_sim.track.road, w->road_hint, w->road_lateral );
 }
 
 uint32_t sim_tire_material( uint32_t wheel )

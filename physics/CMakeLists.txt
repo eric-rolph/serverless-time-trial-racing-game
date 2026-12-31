@@ -30,7 +30,9 @@ add_library(sim STATIC
     src/wasm_api.c
     src/car2.c
     src/surface.c
+    src/surface_relief.c
     src/tyre2.c
+    src/tyre2_life.c
     src/roadstate.c
     src/grip_combine.c
 )
@@ -66,6 +68,23 @@ target_link_libraries(test_road PRIVATE sim)
 target_include_directories(test_road PRIVATE src)
 set_target_properties(test_road PROPERTIES C_STANDARD 17 C_STANDARD_REQUIRED YES)
 add_test(NAME road COMMAND test_road)
+
+# test_relief reads the living road of a version 3 track through road_query
+# (docs/ROAD-SURFACE.md §8): levels, single things, the four kinds of kerb.
+add_executable(test_relief tests/test_relief.c)
+target_link_libraries(test_relief PRIVATE sim)
+target_include_directories(test_relief PRIVATE src)
+set_target_properties(test_relief PROPERTIES C_STANDARD 17 C_STANDARD_REQUIRED YES)
+add_test(NAME relief COMMAND test_relief)
+
+# test_ride drives the car on such a road (docs/SUSPENSION.md §1b): slopes,
+# crests, banks, the way off the road, and the matrix of kerbs. ride_vehicle.c
+# is vehicle.c with the one force of the living road led through the test.
+add_executable(test_ride tests/test_ride.c tests/ride_vehicle.c)
+target_link_libraries(test_ride PRIVATE sim)
+target_include_directories(test_ride PRIVATE src)
+set_target_properties(test_ride PROPERTIES C_STANDARD 17 C_STANDARD_REQUIRED YES)
+add_test(NAME ride COMMAND test_ride)
 
 # test_suspension drives vehicle_suspension_step / vehicle_wheel_kinematics /
 # vehicle_camber_thrust_sigma directly (docs/SUSPENSION.md §5.2) plus a full
@@ -188,6 +207,14 @@ target_link_libraries(test_tyre2_car PRIVATE sim)
 target_include_directories(test_tyre2_car PRIVATE src)
 set_target_properties(test_tyre2_car PROPERTIES C_STANDARD 17 C_STANDARD_REQUIRED YES)
 add_test(NAME tyre2_car COMMAND test_tyre2_car)
+
+# What a stint does to that tyre (docs/DRIVING-NEXT.md §8, package 7): wear by
+# zone, graining, blistering, flat spots, the carcass, the life factor.
+add_executable(test_tyre2_life tests/test_tyre2_life.c tests/make_test_track.c)
+target_link_libraries(test_tyre2_life PRIVATE sim)
+target_include_directories(test_tyre2_life PRIVATE src)
+set_target_properties(test_tyre2_life PROPERTIES C_STANDARD 17 C_STANDARD_REQUIRED YES)
+add_test(NAME tyre2_life COMMAND test_tyre2_life)
 
 # Works out the brake migration map from the car's own loads. After a change of
 # the car's weight, wings, springs or tyres write the table again:

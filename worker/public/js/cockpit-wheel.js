@@ -128,7 +128,7 @@ class Part {
     return g;
   }
 }
-const _v = new THREE.Vector3(), _w = new THREE.Vector3(), _n3 = new THREE.Matrix3(), _c = new THREE.Color(), _m = new THREE.Matrix4();
+const _v = new THREE.Vector3(), _w = new THREE.Vector3(), _n3 = new THREE.Matrix3(), _c = new THREE.Color(), _m = new THREE.Matrix4(), _hsl = { h: 0, s: 0, l: 0 };
 const _q = new THREE.Quaternion(), _e = new THREE.Euler(), _s = new THREE.Vector3(1, 1, 1);
 /** A place in the frame of the rim from the driver's u, v and depth in mm, with a turn about the axes. */
 const put = (m, u, v, z, rx = 0, ry = 0, rz = 0) => m.compose(_v.set(-u * MM, v * MM, z * MM), _q.setFromEuler(_e.set(rx, ry, rz)), _s);
@@ -474,10 +474,25 @@ function labels() {
     c.fillStyle = ink; c.textAlign = "center"; c.textBaseline = "middle";
     c.fillText(text, w / 2, h / 2 + size * .04);
   };
-  // Caps
+  // Caps. A gloved thumb rubs the print off: most on the upper four of a side, which it presses on the way
+  let seed = 5381;
+  const rnd = () => (seed = (seed * 1664525 + 1013904223) >>> 0) / 4294967296;
   BUTTONS.forEach((b, k) => {
-    const [u, v, big] = BUTTON_PLACES[k % 6], side = k < 6 ? -1 : 1, d = big ? 12.5 : 9.2;
-    print(side * u, v, Z_POD - 2.75 - .08, d * .9, d * .52, 0, 128, word(b.text, b.ink, 900, .94));
+    const [u, v, big] = BUTTON_PLACES[k % 6], side = k < 6 ? -1 : 1, d = big ? 12.5 : 9.2, used = k % 6 < 4 ? 1 : .4, draw = word(b.text, b.ink, 900, .94);
+    print(side * u, v, Z_POD - 2.75 - .08, d * .9, d * .52, 0, 128, (c, w, h) => {
+      c.globalAlpha = .92;
+      draw(c, w, h);
+      c.globalAlpha = 1;
+      c.globalCompositeOperation = "destination-out";
+      // Never so far that a cap cannot be read from the seat
+      for (let n = 0; n < 70 * used; n++) {
+        // Worn most in the middle, where the thumb's pad lands
+        const x = w * (.5 + (rnd() - .5) * (.5 + .5 * rnd())), y = h * (.5 + (rnd() - .5) * (.6 + .4 * rnd())), r = .5 + 2.2 * rnd() * rnd();
+        c.fillStyle = `rgba(0,0,0,${(.3 + .5 * rnd()).toFixed(2)})`;
+        c.fillRect(x, y, r * (1 + 2 * rnd()), r);
+      }
+      c.globalCompositeOperation = "source-over";
+    });
   });
   // Scales under the four rotaries, each its own
   for (const [u, v, , , , scale] of ROTARIES) print(u, v, Z_PLATE - .1, 34, 34, 0, 192, (c, w) => {
@@ -621,12 +636,50 @@ function rubber() {
   return t;
 }
 
+/** What a season leaves on the display's glass: thumb marks, the arcs of a wiping cloth and dust. Black where the glass is clean. */
+function smudges() {
+  const w = 256, h = 160, sheet = paper(w, h);
+  if (!sheet) return null;
+  const c = sheet.ctx;
+  let seed = 7411;
+  const rand = () => (seed = (seed * 1664525 + 1013904223) >>> 0) / 4294967296;
+  c.fillStyle = "#000"; c.fillRect(0, 0, w, h);
+  // Wiped with a glove: long faint arcs
+  c.lineCap = "round";
+  for (let n = 0; n < 9; n++) {
+    c.strokeStyle = `rgba(255,255,255,${(.012 + .02 * rand()).toFixed(3)})`; c.lineWidth = 6 + 18 * rand();
+    c.beginPath(); c.arc(w * (.2 + .6 * rand()), h * (1.2 + rand()), h * (.9 + .8 * rand()), Math.PI * 1.15, Math.PI * 1.85); c.stroke();
+  }
+  // Thumb marks, mostly near the edges where the wheel is held to take it off
+  for (let n = 0; n < 7; n++) {
+    const x = w * (n < 5 ? (rand() < .5 ? .04 + .16 * rand() : .8 + .16 * rand()) : .2 + .6 * rand()), y = h * (.1 + .8 * rand()), r = 9 + 7 * rand();
+    c.save(); c.translate(x, y); c.rotate(rand() * 3); c.scale(1, .68);
+    // The ridges of a print: rings, each a little broken
+    for (let k = 1; k < 7; k++) {
+      c.strokeStyle = `rgba(255,255,255,${(.03 + .04 * rand()).toFixed(3)})`; c.lineWidth = .8;
+      c.beginPath(); c.arc(0, 0, r * k / 7, rand() * 2, rand() * 2 + 3.2 + 2 * rand()); c.stroke();
+    }
+    const g = c.createRadialGradient(0, 0, 0, 0, 0, r);
+    g.addColorStop(0, "rgba(255,255,255,.035)"); g.addColorStop(1, "rgba(255,255,255,0)");
+    c.fillStyle = g; c.fillRect(-r, -r, 2 * r, 2 * r);
+    c.restore();
+  }
+  // Dust: specks, more of them along the lower edge
+  for (let n = 0; n < 420; n++) {
+    const y = h * (rand() < .45 ? 1 - .3 * rand() * rand() : rand());
+    c.fillStyle = `rgba(255,255,255,${(.03 + .1 * rand()).toFixed(3)})`; c.fillRect(w * rand(), y, .6 + rand(), .6 + rand());
+  }
+  const t = new THREE.CanvasTexture(sheet.cv);
+  t.colorSpace = THREE.SRGBColorSpace; t.anisotropy = 4;
+  return t;
+}
+
 /**
  * Builds the wheel into `rim` (the group that turns with the steering).
  * `screen`: material of the live display. `dress(shader)`: the car's night fill, lamp glow and weather for a material.
  */
 export function buildCockpitWheel({ rim, screen, level = "high", dress = null, lensMaterial }) {
-  const cloth = weave(), ink = labels(), grain = rubber();
+  const cloth = weave(), ink = labels(), grain = rubber(), marks = smudges();
   const physical = typeof THREE.MeshPhysicalMaterial === "function";
   const named = (material, key, patch) => {
     material.customProgramCacheKey = () => "apex_cockpit_wheel_" + key;
@@ -643,15 +696,15 @@ export function buildCockpitWheel({ rim, screen, level = "high", dress = null, l
       roughness: 1, metalness: 0, envMapIntensity: .9 }), "rubber"),
     // Parts that are drawn many times at once need materials of their own
     matte: housing("matte"), knob: housing("knob"), metal: anodised("metal"), thumb: anodised("thumb"),
-    // Glossy caps: every one its own colour, and its own glow when its function is on
-    cap: named(new THREE.MeshStandardMaterial({ roughness: .2, metalness: 0, envMapIntensity: 1 }), "cap", shader => {
+    // Moulded caps, handled all season: a soft sheen, no gloss. Every one its own colour, and its own glow when its function is on
+    cap: named(new THREE.MeshStandardMaterial({ roughness: .56, metalness: 0, envMapIntensity: .45 }), "cap", shader => {
       shader.vertexShader = "attribute float aGlow;\nvarying float vGlow;\n" + shader.vertexShader.replace("#include <begin_vertex>", "#include <begin_vertex>\nvGlow = aGlow;");
       shader.fragmentShader = "varying float vGlow;\n" + shader.fragmentShader.replace("#include <emissivemap_fragment>", "#include <emissivemap_fragment>\ntotalEmissiveRadiance += vColor.rgb * vGlow;");
     }),
     ink: named(new THREE.MeshStandardMaterial({ map: ink.map, color: ink.map ? 0xffffff : 0x000000, transparent: true, opacity: ink.map ? 1 : 0, depthWrite: false, roughness: .62, metalness: 0,
       polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2 }), "ink"),
-    // Clear glass adds only what it mirrors
-    glass: named(new (physical ? THREE.MeshPhysicalMaterial : THREE.MeshStandardMaterial)({ color: 0x000000, roughness: .05, metalness: 0, transparent: true, blending: THREE.AdditiveBlending,
+    // Clear glass adds only what it mirrors, and the light that finger marks and dust on it scatter
+    glass: named(new (physical ? THREE.MeshPhysicalMaterial : THREE.MeshStandardMaterial)({ color: marks ? 0xffffff : 0x000000, map: marks, roughness: .05, metalness: 0, transparent: true, blending: THREE.AdditiveBlending,
       depthWrite: false, envMapIntensity: .32 }), "glass"),
   };
   const root = new THREE.Group();
@@ -709,7 +762,8 @@ export function buildCockpitWheel({ rim, screen, level = "high", dress = null, l
   const glow = new THREE.InstancedBufferAttribute(new Float32Array(12), 1);
   const capPlace = BUTTONS.map((b, k) => { const [u, v, big] = BUTTON_PLACES[k % 6]; return [(k < 6 ? -1 : 1) * u, v, big ? 1.34 : 1]; });
   const setCap = (k, down) => { const [u, v, size] = capPlace[k]; put(_m, u, v, Z_POD + down).scale(_v.set(size, size, 1)); caps.setMatrixAt(k, _m); };
-  BUTTONS.forEach((b, k) => { setCap(k, 0); caps.setColorAt(k, _c.set(b.hex)); });
+  // Dyed plastic is greyer and darker than the same colour on a screen
+  BUTTONS.forEach((b, k) => { setCap(k, 0); _c.set(b.hex).getHSL(_hsl); caps.setColorAt(k, _c.setHSL(_hsl.h, _hsl.s * .70, _hsl.l * .62)); }); // dyed plastic gone dull and dark with use, not pale
   geo.cap.setAttribute("aGlow", glow);
   const knobs = many("wheel rotaries", geo.knob, mats.knob, 4);
   const setKnob = (k, turn) => knobs.setMatrixAt(k, put(_m, ROTARIES[k][0], ROTARIES[k][1], Z_PLATE - 3.6, 0, 0, turn));

@@ -59,6 +59,40 @@ describe("how people walk", () => {
       expect(r.most).toBeLessThan(0.03); expect(r.slides.at(-1)).toBeLessThan(0.055); expect(r.joints).toEqual([]);
     }
   });
+  it.each([30, 60, 120])("runs into a sideways carry without dragging the supporting foot at %i Hz", hz => {
+    const path = new URL("../../assets/tracks/club/track.bin", import.meta.url);
+    const track = m.parseTrack(Uint8Array.from(readFileSync(path)).buffer);
+    const rig = makeRig(m, { track, layout: m.buildWorldLayout(track), seed: 5 });
+    const feet = new Feet(), under = (x, z) => rig.rd.ground(x, z);
+    let last, samples = 0, steps = 0, slip = 0, low = Infinity, fastest = 0;
+    measure(rig, 6, { kind: { ...crashKind(6), fps: hz }, seconds: 26, every: 99, each(t, dt) {
+      if (t < 19) return;
+      const c = rig.rd.crew.find(p => p.phase && p.job === 2 && p.h > 255);
+      if (!c) return;
+      const a = rig.cl._actors[c.h & 255];
+      if (a.gen !== c.h >>> 8 || !a.posed || !a.shown || a.zeroed) return;
+      const g = a.tread;
+      feet.look(F, a, under, dt, step => {
+        if (step.time <= .06) return;
+        steps++;
+        slip = Math.max(slip, step.slide);
+      });
+      low = Math.min(low, feet.left, feet.right);
+      // A fully extended leg used to lock, then fold at the safety
+      // limit of 30 rad/s. Check consecutive airborne samples only.
+      if (last && g.v > 4.3) for (let i = 0; i < 2; i++) {
+        if (g.U[i] <= 0 || last.air[i] <= 0) continue;
+        fastest = Math.max(fastest, Math.abs(g.leg[6*i+3] - last.angle[i]) / dt);
+        samples++;
+      }
+      last = { air: [...g.U], angle: [g.leg[3], g.leg[9]] };
+    } });
+    expect(samples).toBeGreaterThan(20);
+    expect(steps).toBeGreaterThan(6);
+    expect(low).toBeGreaterThan(-.01);
+    expect(slip).toBeLessThan(.03);
+    expect(fastest).toBeLessThan(25);
+  }, 120_000);
   it("both soles follow a slope with waves in it", () => {
     hill = 0.13; // with the waves up to 19 in 100
     for (const dir of [0.4, Math.PI]) {
@@ -83,6 +117,30 @@ describe("how people walk", () => {
     go(lame, 0.8);
     expect(lame.DUTY[1]).toBeGreaterThan(lame.DUTY[0] + 0.05); // the good leg carries longer
   });
+  it("keeps a walking responder in stride while the camera faces away", () => {
+    const { cl, cc } = R, h = cl.castClaim("MARSHAL", 0, 5, 0, 0, { seed: 37, group: 1 });
+    const a = cl._castOf(h), feet = new Feet(), camera = cc.camFwd.clone(), from = cc.camPos.clone();
+    try {
+      cc.camPos.set(0, 7, -22);
+      cl.castWalk(h, 0, 8, 1.5);
+      let worst = 0, hidden = 0;
+      for (let i = 0; i < 330; i++) {
+        cc.camFwd.set(0, 0, i >= 50 && i < 260 ? -1 : 1);
+        cl.update(1 / 60, cc);
+        if (!a.inView) hidden++;
+        feet.look(F, a, ground, 1 / 60, e => {
+          if (e.time > .06) worst = Math.max(worst, e.slide);
+        });
+      }
+      expect(hidden).toBe(210);
+      expect(a.z).toBeGreaterThan(7);
+      expect(worst).toBeLessThan(.03);
+    } finally {
+      cl.castRelease(h, true);
+      cc.camPos.copy(from); cc.camFwd.copy(camera);
+    }
+  });
+
   it.each([30, 60, 120])("keeps walking speed across short queued segments at %i Hz", hz => {
     const { cl } = R;
     const a = { x: 0, y: 5, z: 0, stand: -1, f_delay: 0, deck: 5, yOff: 0, path: new Float32Array(24) };

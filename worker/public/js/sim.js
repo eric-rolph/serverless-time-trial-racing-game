@@ -303,6 +303,10 @@ export class Sim {
   // On a circuit with a surface map: the material under the tyre, bits 0-7 its number in materials.js, bits 8-15 the
   // kind of a kerb (surface-map.js, materialOf). 0 = bedded-in asphalt, also on every older circuit. Output only.
   tireMaterial(i) { return this.e.sim_tire_material?.(i) ?? 0; }
+  // On a circuit with a living road (feature bit 4): how rough the ground under the tyre is to the hand, 1 = bedded-in
+  // asphalt of middle age, 0 off the road, in the air and on every older circuit. For the fine channel of wheel, pad and
+  // sound. Output only.
+  tireTexture(i) { return this.e.sim_tire_texture?.(i) ?? 0; }
   tireCore(i) { return this.e.sim_tire_core?.(i) ?? null; }
   tireUtilization(i) { return this.e.sim_tire_utilization?.(i) ?? null; }
   tireGrip(i) { return this.e.sim_tire_grip?.(i) ?? null; }
@@ -356,8 +360,18 @@ export class Sim {
   setCompound(c) { this.e.sim_set_compound?.(c >>> 0); }
 
   /** Tyre wear for the session: false or 0 = none (ranked laps), true or 1 =
-   *  real, above 1 = faster. */
+   *  real, above 1 = faster. On a circuit with the tyre-life bit (64) this is the one factor of tyre life:
+   *  1 is real and what a loaded circuit starts with, so what ranked laps use there; up to 6 in a short race
+   *  (tyre-life.js). It is part of the state hash. */
   setWear(on) { this.e.sim_set_wear?.(Number(on)); }
+  /** What a stint has done to tyre 0..3 on a circuit with the tyre-life bit, 0 without it. `which` 0..2: share of
+   *  the tread worn off the inner, middle and outer zone; 3..5 graining and 6..8 blistering of those zones (0..1);
+   *  9 graining and 10 blistering of the tyre; 11 depth of the flat spot (mm); 12 damage to the carcass (1 = it has
+   *  come apart); 13 share of the grip that graining and blistering hold back; 14 grip left by the tread that is
+   *  left; 15 the life factor of the session; 16 tread worn off (mm). Outputs only. */
+  tireLife(wheel, which) { return this.e.sim_tire_life?.(wheel >>> 0, which >>> 0) ?? 0; }
+  tireGraining(wheel) { return this.tireLife(wheel, 9); }
+  tireBlistering(wheel) { return this.tireLife(wheel, 10); }
 
   /** Wear of tyre 0..3 (FR FL RR RL), 0 = new, 1 = worn out. */
   tireWear(i) { return this.e.sim_tire_wear ? this.e.sim_tire_wear(i) : 0; }

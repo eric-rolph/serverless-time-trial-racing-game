@@ -13,6 +13,7 @@
 import { fetchPacked } from "./packed.js";
 import { get, sized, startFirst, FOR_EXTRAS } from "./loader.js";
 import { paintSuits } from "./pit-suits.js";
+import { crewContacts, drawContacts } from "./pit-contact.js";
 
 const CAP = 72, WIDE = 128, NB = 31, LOOK = 96;  // rows, texels per row, bones, first texel of the looks
 const FILES = "/models/pit";
@@ -265,7 +266,15 @@ vFigSuit = texelFetch(uFigBones, ivec2(${LOOK}, figRow), 0); vFigTrim = texelFet
   _choose(renderer, camera, light) {
     const mesh = this.mesh, starts = mesh._multiDrawStarts, counts = mesh._multiDrawCounts, view = light || camera;
     mesh._multiDrawCount = this.top;
-    if (!this.top) return;
+    if (!this.top) {
+      // Exercise both passes on the placeholder's three coincident vertices.
+      // Once the kit arrives, these indices belong to a real body.
+      if (this.prewarm && !this.parts) {
+        mesh._multiDrawCount = 1;
+        starts[0] = 0; counts[0] = 3;
+      }
+      return;
+    }
     this._planes.setFromProjectionMatrix(this._pv.multiplyMatrices(view.projectionMatrix, view.matrixWorldInverse));
     if (light) this._seen.setFromProjectionMatrix(this._pv.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse));
     const e = camera.matrixWorld.elements, target = light ? null : renderer.getRenderTarget(), high = target ? target.height : renderer.getDrawingBufferSize(this._size).y;
@@ -310,7 +319,7 @@ vFigSuit = texelFetch(uFigBones, ivec2(${LOOK}, figRow), 0); vFigTrim = texelFet
     const g = new T.BufferGeometry(), add = (name, array, n, norm) => g.setAttribute(name, new T.BufferAttribute(array, n, norm));
     add("position", kit.position, 4, true); add("normal", kit.normal, 4, true); add("uv", kit.uv, 2, true); add("aSkin", kit.skin, 4, false); add("aWeight", kit.weight, 4, true); add("aInfo", kit.info, 4, true);
     g.setIndex(new T.BufferAttribute(kit.index, 1)); g.boundingSphere = new T.Sphere(new T.Vector3(), 2);
-    this._kit = { g, parts: kit.parts };
+    this._kit = { g, parts: kit.parts, contacts: crewContacts(kit) };
     this._layers = { pictures, at: 0, labels: paintSuits(pictures[0].width), color: this._array(pictures[0].width, LAYERS + 1, true), shape: this._array(pictures[1].width, LAYERS, false) };
     this.mesh.visible = true; // the pictures go up from its draw, one a frame
     return true;
@@ -365,8 +374,9 @@ vFigSuit = texelFetch(uFigBones, ivec2(${LOOK}, figRow), 0); vFigTrim = texelFet
     d[o + 3] = look.team ?? 0; d[o + 7] = look.number ?? 0; d[o + 11] = (look.design ?? 0) + Math.min(0.96, Math.max(0.02, look.wear ?? 0.3)); d[o + 12] = kind; d[o + 13] = RED[kind]; this._dirty = true;
   }
 
-  /** x, y, z: how far away from the frame of the mesh the frames were made. */
-  body(i, f, x0 = 0, y0 = 0, z0 = 0) {
+  /** x, y, z: how far away from the frame of the mesh the frames were made.
+   * Give the requested foot heights for the wheel-gun operators. */
+  body(i, f, x0 = 0, y0 = 0, z0 = 0, operator = null, room = null, floor = y0) {
     const r = this.rows[i], d = this.data, B = this._rest;
     let w = i * WIDE * 4;
     for (let a = 0; a < NB * 12; a += 12) for (let c = 0; c < 3; c++) {
@@ -374,6 +384,7 @@ vFigSuit = texelFetch(uFigBones, ivec2(${LOOK}, figRow), 0); vFigTrim = texelFet
       d[w++] = x * B[a] + y * B[a + 1] + z * B[a + 2]; d[w++] = x * B[a + 3] + y * B[a + 4] + z * B[a + 5]; d[w++] = x * B[a + 6] + y * B[a + 7] + z * B[a + 8];
       d[w++] = x * B[a + 9] + y * B[a + 10] + z * B[a + 11] + f[a + 9 + c] + (c === 0 ? x0 : c === 1 ? y0 : z0);
     }
+    if (this._kit?.contacts) drawContacts(this._kit.contacts, r.body, d, i * WIDE * 4, operator, room, x0, floor);
     r.x = f[9] + x0; r.y = f[10] + y0; r.z = f[11] + z0; r.on = true; this._dirty = true;
   }
 

@@ -300,8 +300,16 @@ static void test_loader( void )
 	{
 		Blob b = make_v2();
 		b.p[4] = 3;
-		add_surface( &b, 1, 0, SIM_FEATURE_CONTROLS | SIM_FEATURE_RELIEF, 0 );
+		add_surface( &b, 1, 0, SIM_FEATURE_CONTROLS | SIM_FEATURE_ROADSTATE, 0 );
 		CHECK( load( b ) == SIM_ERR_BAD_FEATURES, "a feature whose package is not built is refused" );
+		free( b.p );
+	}
+	{
+		// The living road needs no map: without one it lies as plain asphalt of middle age.
+		Blob b = make_v2();
+		b.p[4] = 3;
+		add_surface( &b, 1, 0, SIM_FEATURE_CONTROLS | SIM_FEATURE_RELIEF, 0 );
+		CHECK( load( b ) == 0 && sim_features() == ( SIM_FEATURE_CONTROLS | SIM_FEATURE_RELIEF ), "the relief bit without a map loads" );
 		free( b.p );
 	}
 	{

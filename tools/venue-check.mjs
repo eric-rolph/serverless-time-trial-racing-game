@@ -50,7 +50,7 @@ function faults(bytes) {
   for (const wp of layout.pitLane?.waypoints ?? []) {
     boxes.forEach((q, i) => { if (pointGap(q, wp[0], wp[2]) < 1.05) found.add(`${colliders[i].tag ?? colliders[i].kind} blocks the pit lane`); });
   }
-  for (const c of broadcastCameras(track, { wallAt: TOWN_WALL_AT })) {
+  if (layout.city) for (const c of broadcastCameras(track, { wallAt: TOWN_WALL_AT })) {
     const past = Math.min(...track.center.map((p, s) => Math.hypot(p[0] - c.pos[0], p[2] - c.pos[2]) - track.width[s] / 2));
     if (c.archetype !== "helicopter" && past >= TOWN_WALL_AT - 0.2) found.add(`a camera stands ${past.toFixed(2)} m from the road`);
   }

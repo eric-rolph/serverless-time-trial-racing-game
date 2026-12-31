@@ -12,7 +12,7 @@ import { gunzipSync } from "node:zlib";
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 export const STORED = ["club", "gp", "rot-916936", "rot-916937", "rot-916938", "rot-916939"];
-export const FEATURE_CONTROLS = 1, FEATURE_SURFACE = 2, FEATURE_CAR2 = 4;
+export const FEATURE_CONTROLS = 1, FEATURE_SURFACE = 2, FEATURE_CAR2 = 4, FEATURE_TYRE2 = 8, FEATURE_RELIEF = 16;
 
 /** Path of the version 2 file of a circuit. One that has gone over to version 3 since keeps its old file among the fixtures. */
 export function version2(name) {
@@ -23,8 +23,39 @@ export function version2(name) {
 /** The stored chunks of a circuit, as they follow its version 2 bytes. */
 export const surfaceChunk = (name) => new Uint8Array(gunzipSync(readFileSync(join(ROOT, "tools/fixtures/surface", `${name}.srf1.gz`))));
 
-/** The version 2 bytes as version 3 with that chunk behind them, carrying these feature bits. */
+/**
+ * The chunks without what the living road added to the SRF1 chunk (trackgen/surface_map.py, strip_relief): the two level
+ * bytes of every station zero, rumble kerbs flat and sausages plain teeth again, no single things. What is left is, byte
+ * for byte, the map of a circuit without the relief bit, which the kernel would otherwise refuse.
+ */
+export function withoutRelief(chunks) {
+  const dv = new DataView(chunks.buffer, chunks.byteOffset, chunks.byteLength);
+  for (let o = 0; o + 16 <= chunks.length; o += 8 + dv.getUint32(o + 4, true)) {
+    if (dv.getUint32(o, true) !== 0x31465253) continue;
+    const length = dv.getUint32(o + 4, true), body = o + 8, stations = dv.getUint32(body + 16, true), things = dv.getUint32(body + 20, true);
+    const out = new Uint8Array(chunks.length - 16 * things), view = new DataView(out.buffer);
+    out.set(chunks.subarray(0, body + length - 16 * things));
+    out.set(chunks.subarray(body + length), body + length - 16 * things);
+    view.setUint32(o + 4, length - 16 * things, true);
+    view.setUint32(body + 20, 0, true);
+    for (let i = 0, at = body + 40; i < stations; i++) {
+      const bands = out[at];
+      out[at + 10] = out[at + 11] = 0;
+      for (let k = 0; k < bands; k++) {
+        const b = at + 12 + 4 * k;
+        if (out[b + 2] === 6 && out[b + 3] >= 2) out[b + 3] -= 2; // kerb: rumble (2) was flat (0), sausage (3) was teeth (1)
+      }
+      at += 12 + 4 * bands;
+    }
+    return out;
+  }
+  return chunks;
+}
+
+/** The version 2 bytes as version 3 with that chunk behind them, carrying these feature bits. Without the relief bit the
+ *  living road is taken out of the map. */
 export function v3Twin(v2, chunk, features = FEATURE_SURFACE) {
+  if (!(features & FEATURE_RELIEF)) chunk = withoutRelief(chunk);
   const out = new Uint8Array(v2.length + chunk.length), dv = new DataView(out.buffer);
   out.set(v2);
   out.set(chunk, v2.length);

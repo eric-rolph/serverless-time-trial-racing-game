@@ -316,11 +316,12 @@ class Land:
         return h
 
     # ---- road surface
-    def set_bank(self, limit, cross=0.):
+    def set_bank(self, limit, cross=0., bends=()):
         """Bank toward the inside, less where the low shoulder would sink under the ground plane. No part
         of the road lies level across, so that water runs off: a straight falls `cross` toward the lower
         side of the land and keeps that side, and a gentle bend falls at least as much toward its inside.
-        Only the start area stays level: the grid, the pit lane and the boxes stand on one plateau."""
+        `bends`: (first sample, one past the last) of gentle bends within straights; each falls to its own inside,
+        whichever way the straight around it falls. Only the start area stays level: the grid, the pit lane and the boxes stand on one plateau."""
         kap = self.curvature(); kb = smooth(kap, 25); lean = np.tanh(kb / .015); bend = np.abs(lean)
         cap = np.maximum((self.y + .10) / (self.half + SHOULDER), .0045)
         cap = -_soft_cap(-cap, 13); lim = np.minimum(limit, cap); fall = np.minimum(cross, cap)
@@ -329,6 +330,8 @@ class Land:
         for a, m in Q.runs(bend <= .15):
             j = (a + np.arange(m)) % self.n; turned = kb[j].sum() * self.ds
             way[j] = -np.sign(turned) if abs(turned) > .06 else 1. if low[j].sum() >= 0 else -1.       # a straight that bends at all falls to its inside
+        for a, e in bends:
+            j = (a + np.arange((e - a) % self.n)) % self.n; way[j] = np.where(bend[j] <= .15, -np.sign(kb[j].sum()), way[j])
         way[np.minimum(s, s[-1] + self.ds - s) < START_HALF + 60] = 0.
         inside = np.where(lim > 0, np.maximum(lim * bend, fall), lim * bend)                 # a corner that leans the wrong way stays as it is
         self.bank = smooth(np.where(bend > .15, -np.sign(lean) * inside, fall * way), 17)    # sides change over 40 m

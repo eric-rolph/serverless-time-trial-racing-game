@@ -762,15 +762,17 @@ def lay(cand, seed, variant, name, biome, salt=0):
     land = Land(c, C, D.stream(seed, variant, 3, cand["try"], salt), biome)
     if not land.ok:
         return None
-    land.set_bank(c["bank"], C["cross"]); land.frames(); corners = D.corner_list(c, land.n)
+    corners = D.corner_list(c, land.n); bends = [(o["i0"] - 8, o["i1"] + 8) for o in corners if o["type"] == "bend"]
+    land.set_bank(c["bank"], C["cross"], bends); land.frames()
     m = Q.measure(c["xz"], land.y, c["width"], corners); points, parts = Q.score(m, name)
     if _level_fast(c, m["trace"]["v"], land.n):
-        land.set_bank(c["bank"], C["cross"]); land.frames()
+        land.set_bank(c["bank"], C["cross"], bends); land.frames()
     c["features"] = features.measure(c["plans"], c["k"], c["width"], land)
     made = Q.principles(m); made -= {x for x in D.LAND_MARKS if x not in c["marks"] or land.mark_at is None or not Q.signature_held(m, x, land.mark_at * land.ds)}
     if c["steep"] and np.abs(land.bank[(int(c["steep"]["s0"] / c["ds"]) + np.arange(int((c["steep"]["s1"] - c["steep"]["s0"]) / c["ds"]) + 1)) % land.n]).max() > .10:
         made.add("banked")
     c["signature"] = [x for x in c["marks"] if x in made]     # what the seed asked for, and the finished road has as its strongest of the kind
+    c["ambush"] = Q.blind_stops(m) > 0
     c["blind"] = [(2 * a, 2 * k) for a, k in m["trace"]["blind"]]
     c["pair"] = D.taste_for(seed, variant, name)["pair"] and m["pairs"] > 0      # looked at again, because hills change the speeds
     return c, land, corners, m, round(points, 3), parts
@@ -854,7 +856,7 @@ def generate_designer(seed: int, variant: int = 0, character: str | None = None,
     """The best plans of a batch are laid into several landscapes each and driven; those that have both
     principles of the seed's signature are built in the order of what that showed, until one passes every gate and,
     if there is one, `check`: a function that takes the finished track and returns what is wrong with it. If no plan of
-    the first batches has both, the best of the others is taken."""
+    the first batches has both, the best of the others is taken; one with a heavy first stop behind a crest comes last."""
     name = character or D.character_for(seed); biome = D.biome_for(seed, variant, name); attempt = 0; spare = []
     marks = D.signature_for(seed, name); wanted = dict(name=name, blind=3 if "crest" in marks else 2)
     for batch in range(8):
@@ -864,7 +866,7 @@ def generate_designer(seed: int, variant: int = 0, character: str | None = None,
                 laid = lay(cand, seed, variant, name, biome, salt)
                 if laid:
                     worth, good = _worth(laid, cand, wanted)
-                    tries.append((not good, -len(laid[0]["signature"]), -round(worth, 3), cand["try"], salt, laid, cand))
+                    tries.append((not good, (laid[0].get("ambush", False), -len(laid[0]["signature"])), -round(worth, 3), cand["try"], salt, laid, cand))
         spare = sorted(spare + [x for x in tries if x[0]], key=lambda x: x[1:3])[:24]
         dead = set(); order = sorted((x for x in tries if not x[0]), key=lambda x: x[2:5]) + (spare if batch >= SEARCH - 1 else [])
         if batch >= SEARCH - 1:

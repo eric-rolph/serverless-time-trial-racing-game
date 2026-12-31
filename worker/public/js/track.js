@@ -12,14 +12,16 @@
 //     staggered starting grid boxes, and multi-tone mowed alpine turf + grass normal map;
 //   • Crisp broadcast-style Minimap with racing stroke, checkered start bar, heading chevron & ghost.
 import * as THREE from "../vendor/three.module.js";
-import { edgeGeometry, edgeMaterial, EDGE_FACES, gridBoxTexture, marksGeometry, PAINT_ROWS, paintedKerbs, rimRule, tramGeometry, TRAM_FACES } from "./trackside-edge.js";
+import { edgeGeometry, edgeMaterial, EDGE_FACES, gridBoxTexture, marksGeometry, PAINT_ROWS, paintedKerbs, rimRule, SHOULDER_FALL, SLAB_ROWS, tramGeometry, TRAM_FACES } from "./trackside-edge.js";
 import { STONE_GLSL, stoneTexture } from "./trackside-road.js";
 import { tracksideTexture } from "./trackside-tex.js";
 import { BOOK, BOOK_GLSL, roadBook, roadSurfaces, surfaceLook, wornLine } from "./surface-looks.js";
 import { applyWorldAtmosphere, WORLD_ATMO } from "./lighting.js";
 import { nameTurns } from "./corner-names.js";
 import { onlineGridSlot } from "./online-grid-layout.js";
-import { KERB_KAPPA, makeKerbSampler, roadH } from "./kerb-profile.js";
+import { KERB_KAPPA, kerbShare, makeKerbSampler, RIB_PERIOD, roadH } from "./kerb-profile.js";
+import { FEATURE, kerbKinds, parseSurfaceMap } from "./surface-map.js";
+import { roadThingsMesh } from "./road-things.js";
 import { inferCircuitBiome, parseTrackExt, terrainVertexCount, trackChunk } from "./world-colliders.js";
 
 export { inferCircuitBiome };
@@ -446,6 +448,20 @@ export function buildReferenceLine(track, graph, finish = 1, shapes = false) {
 
 export { KERB_KAPPA };
 export const KERB_SMOOTH = 15;
+/** Runs { start, len, sign } of the kerbs of these kinds, from kerbKinds(): sign +1 = left of the road. */
+export function kerbRuns(sides, ...kinds) {
+  const runs = [], n = sides[0].length;
+  sides.forEach((side, k) => {
+    const on = (i) => kinds.includes(side[i % n]);
+    let gap = 0;
+    while (gap < n && on(gap)) gap++;
+    for (let i = gap + 1, from = -1; i <= gap + n; i++) {
+      if (on(i) && from < 0) from = i;
+      else if (!on(i) && from >= 0) { runs.push({ start: from % n, len: i - from, sign: k ? -1 : 1 }); from = -1; }
+    }
+  });
+  return runs.sort((a, b) => a.start - b.start);
+}
 /** m on both sides of the line without painted kerbs: the pit lane leaves and joins the road there. */
 const PAINT_CLEAR = 90;
 
@@ -1296,6 +1312,7 @@ uniform float uTime;
 uniform float uMoabDesert;
 uniform float uTrackLength;
 uniform float uSeamCount;
+uniform float uSeamShow;
 uniform sampler2D uRoadBook;
 uniform sampler2D uPuddleMap;
 uniform sampler2D uStoneMap;
@@ -1305,6 +1322,7 @@ uniform mat4 uMirrorVP;
 uniform vec4 uMirrorPlane;
 uniform float uMirrorStrength;
 uniform vec3 uWetSky;
+uniform vec4 uLampGlint[6];
 uniform vec3 uCarWakePos;
 uniform vec3 uCarWakeFwd;
 uniform float uCarWakeSpeed;
@@ -1461,6 +1479,9 @@ float apexTarJoint   = ( 1.0 - smoothstep( 0.008, 0.022 + apexJointAA, apexJoint
 float apexJointBevel = -sign( apexJointSigned )
   * ( 1.0 - smoothstep( 0.024, 0.095, abs( apexJointSigned ) ) ) * smoothstep( 0.005, 0.020, abs( apexJointSigned ) )
   * apexNear;
+// A living road has its joints where its file lays them (road-things.js), not every 42 m.
+apexTarJoint *= uSeamShow;
+apexJointBevel *= uSeamShow;
 float laneSigned = fract( lane + 0.5 ) - 0.5;
 float seamDist = abs( laneSigned );
 float aa = max( 0.0005, fwidth( lane ) );
@@ -1819,6 +1840,7 @@ if ( apexEffWet > 0.01 ) {
 // tangent plane. Reproject from world space between updates and fall back to
 // the sky probe beyond the flat patch. Render only when water is present.
 const WATER_REFLECTION = /* glsl */ `
+float apexWetFilm = 0.0;
 float apexViewNdv = clamp(abs(dot(normalize(vViewPosition), nonPerturbedNormal)), 0.0, 1.0);
 float apexWaterFresnel = 0.04 + 0.96 * pow(max(0.0, 1.0 - apexViewNdv), 3.8);
 if (apexEffWet > .01) {
@@ -1866,7 +1888,8 @@ if (apexEffWet > .01) {
       // nothing to reflect. Seen flat along the road only the tops of the film show, and those lie nearly level.
       if (apexPuddle < 0.98) {
         float horizon = ndv / sqrt(max(1.0 - ndv * ndv, 1e-3)) * zoom;
-        float reach = zoom * (0.0018 + 0.042 * min(ndv, 0.15)); // looked at from higher up, a car stays a car in it
+        // Under the lamps the night is made of a few bright things on black: boards, tail lights and lit roofs run far down the road
+        float reach = zoom * (0.0018 + 0.042 * min(ndv, 0.15)) * (1.0 + 1.5 * uLampGlint[0].w); // looked at from higher up, a car stays a car in it
         float smearLod = clamp(log2(reach * 230.0) + 14.0 * past, 0.6, 5.0);
         float jog = (apexFine.b - 0.5) * 0.8;
         // and a little to both sides, so that no edge in it stays a ruled line
@@ -1909,7 +1932,30 @@ if (apexEffWet > .01) {
   outgoingLight = mix(outgoingLight, baseDiff * 0.60 + reflectedLight.directSpecular * 0.5, planarCov * apexEffWet * 0.85);
   vec3 wetSoftOut = outgoingLight / (vec3(1.0) + max(outgoingLight - vec3(1.40), vec3(0.0)) * 0.35);
   outgoingLight = mix(outgoingLight, wetSoftOut, apexPuddle * apexEffWet * 0.65);
+  apexWetFilm = wetFilm;
   outgoingLight = mix(outgoingLight, envChoice, reflWeight) + wetLampPreserve;
+}
+// Each lamp near by lies on the road along the line to whoever looks. On water it is a streak: long where the look is
+// flat, narrow, broken by the stones and the rings of the rain (the mirror above is too coarse to hold a lamp). Dry, the
+// polished stones of the line give a wide soft sheen, which is what makes a lit road look lit.
+if (uLampGlint[0].w > 0.003) {
+  vec3 glN = normalize(inverseTransformDirection(mix(nonPerturbedNormal, normal, 0.5), viewMatrix) + vec3(apexRippleSlope.x, 0.0, apexRippleSlope.y) * 0.6);
+  vec3 glV = normalize(cameraPosition - vWorldPos);
+  float glLine = 1.0 - smoothstep(0.10, 0.60, apexTire); // where the tyres polish the stones
+  float glRough = mix(0.30 - 0.08 * glLine, mix(0.10, 0.036, apexPuddle), apexWetFilm);
+  float glSum = 0.0;
+  for (int k = 0; k < 6; k++) {
+    vec3 glTo = uLampGlint[k].xyz - vWorldPos;
+    float glFar = length(glTo);
+    vec3 glH = normalize(glTo / glFar + glV);
+    float glNh = dot(glN, glH), glA = glRough * glRough + 0.8 / (glFar * glFar); // the lamp has a size of its own
+    float glD = glA / (glNh * glNh * (glA - 1.0) + 1.0);
+    glSum += uLampGlint[k].w * glD * glD * (0.02 + 0.98 * pow(1.0 - max(dot(glV, glH), 0.0), 5.0));
+  }
+  // seen flat along a dry road the stones stand before each other and hide their polished tops
+  glSum *= mix(mix(0.25, 1.0, smoothstep(0.0, 0.22, apexViewNdv)), 1.0, apexWetFilm);
+  outgoingLight += vec3(1.0, 0.965, 0.90) * (glSum
+ * (0.45 + 0.55 * apexFine.a) * mix(0.6 * (0.5 + 0.5 * glLine), 9.0 * mix(0.5, 1.0, apexPuddle), apexWetFilm));
 }
 // Fast analytic red rear-rain-light broken puddle glint (wet) + subtle localized
 // dry-night crimson taillight grazing asphalt sheen directly 0.4..3.2 m behind diffuser (0 extra lights)
@@ -2167,11 +2213,13 @@ function roadReflection(track, group, ribbonMesh, mirror, vp, strength, mirrorPl
     const prevMirrorTex = mirror.value;
     const prevMirrorStr = strength.value;
     const prevFastShadow = WORLD_ATMO?.uFastShadow ? WORLD_ATMO.uFastShadow.value : 0.0;
+    const prevLampAim = WORLD_ATMO?.uLampAim ? WORLD_ATMO.uLampAim.value : 0.0;
     try {
       renderer.shadowMap.autoUpdate = renderer.shadowMap.needsUpdate = false;
       renderer.autoClear = true;
       if ("toneMapping" in renderer) renderer.toneMapping = THREE.NoToneMapping;
       if (WORLD_ATMO?.uFastShadow) WORLD_ATMO.uFastShadow.value = 1.0;
+      if (WORLD_ATMO?.uLampAim) WORLD_ATMO.uLampAim.value = 0.0; // the blurred mirror does not show where a lamp stands: the plain light is cheaper
       scene?.userData?.setFastSky?.(true);
       mirror.value = dummyMirror;
       strength.value = 0;
@@ -2182,6 +2230,7 @@ function roadReflection(track, group, ribbonMesh, mirror, vp, strength, mirrorPl
       renderer.render(scene, eye);
     } finally {
       if (WORLD_ATMO?.uFastShadow) WORLD_ATMO.uFastShadow.value = prevFastShadow;
+      if (WORLD_ATMO?.uLampAim) WORLD_ATMO.uLampAim.value = prevLampAim;
       mirror.value = prevMirrorTex || target.texture;
       strength.value = prevMirrorStr;
       if (ribbonMesh) ribbonMesh.visible = ribbonVis;
@@ -2424,6 +2473,15 @@ export function* buildTrackSections(track) {
   const { brake, lineOff, distance } = guide;
   group.userData.lineOff = lineOff; // Same racing groove for rubber on the road and on the tyres.
   const microSync = computeRoadMicroSync(track, kappa);
+  // A circuit with a living road (feature bit 4 of its surface map): its single things come from the file.
+  let surfaceMap = null;
+  try { surfaceMap = parseSurfaceMap(track.bytes); } catch { surfaceMap = null; }
+  const livingRoad = !!surfaceMap?.stations && (surfaceMap.features & FEATURE.relief) !== 0;
+  const fileKerbs = livingRoad ? kerbKinds(surfaceMap) : null; // left, right
+  if (livingRoad) {
+    const things = roadThingsMesh(THREE, track, surfaceMap);
+    if (things) group.add(things);
+  }
   group.userData.microSync = microSync;
   if (!track.corners && guide.turns) track.corners = guide.turns;
   if (!Number.isFinite(track.totalLength)) track.totalLength = microSync.totalLen;
@@ -2766,6 +2824,7 @@ export function* buildTrackSections(track) {
     uMoabDesert: { value: biome === "moab" ? 1.0 : 0.0 },
     uTrackLength: { value: Math.max(1, microSync.totalLen || 1000) },
     uSeamCount: { value: microSync.seamCount },
+    uSeamShow: { value: livingRoad ? 0 : 1 },
     uRoadBook: { value: roadBookTex },
     uPuddleMap: { value: pbrMaps.puddleMap },
     uStoneMap: { value: stoneTexture() },
@@ -2775,6 +2834,7 @@ export function* buildTrackSections(track) {
     uCarWakeSpeed: { value: 0.0 },
     uHeadlightInt: WORLD_ATMO.uHeadlightInt,
     uWetSky: WORLD_ATMO.uSkyHorizonColor,
+    uLampGlint: WORLD_ATMO.uLampGlint,
   };
   const mirror = { value: null }, mirrorVP = { value: new THREE.Matrix4() };
   const mirrorPlane = { value: new THREE.Vector4(0, 1, 0, 0) }, strength = { value: 0 };
@@ -3019,8 +3079,9 @@ varying float vMarkFraction;`,
     return { x, z, roadY, terrY: exactY !== null ? exactY : linTerrY };
   };
 
-  // Flat painted kerbs where a corner is too fast for the raised ones of the physics; none by the pit entry and exit
-  const painted = paintedKerbs({
+  // Flat painted kerbs where a corner is too fast for the raised ones of the physics; none by the pit entry and exit.
+  // On a living road the kernel drives over them, so there they lie where the file lays them.
+  const painted = fileKerbs ? kerbRuns(fileKerbs, 0, 2) : paintedKerbs({
     n, distance, kappa, turns: guide.turns, raised: (s) => Math.abs(kappa[s]) > KERB_KAPPA,
     clear: (s) => distance[s] < PAINT_CLEAR || distance[n] - distance[s] < PAINT_CLEAR,
   });
@@ -3047,7 +3108,7 @@ varying float vMarkFraction;`,
     ribbon.renderOrder = 3;
     ribbon.receiveShadow = true;
     group.add(cullIndexedLoop(ribbon, EDGE_FACES * 12));
-    const flat = marksGeometry({ n, distance, half, on, rim, city: town, turns: guide.turns, grid: gridPlaces(track), lineOff: guide.lineOff, seed: n });
+    const flat = marksGeometry({ n, distance, half, on, rim, kerb: kerbAt, joints: !livingRoad, city: town, turns: guide.turns, grid: gridPlaces(track), lineOff: guide.lineOff, seed: n });
     if (flat) {
       marksMat = new THREE.MeshStandardMaterial({
         map: tracksideTexture("marks"), vertexColors: true, transparent: true, depthWrite: false, roughness: 0.74, metalness: 0, envMapIntensity: 0.45,
@@ -3105,19 +3166,19 @@ varying float vMarkFraction;`,
     envMapIntensity: 0.95,
     side: THREE.DoubleSide,
   });
-  kerbMat.customProgramCacheKey = () => "TracksideKerb_5";
+  kerbMat.customProgramCacheKey = () => "TracksideKerb_6";
   kerbMat.onBeforeCompile = (shader) => {
     shader.uniforms.uKerbNoise = { value: pbrMaps.puddleMap };
     shader.uniforms.uKerbWetness = asphaltUniforms.uWetness;
     shader.uniforms.uRoadRain = asphaltUniforms.uRoadRain;
     shader.uniforms.uAtmoWetness = WORLD_ATMO.uWetness;
     shader.vertexShader = shader.vertexShader
-      .replace("#include <common>", "#include <common>\nvarying vec3 vKerbWorld;\nvarying vec2 vKerbUv;")
-      .replace("#include <begin_vertex>", "#include <begin_vertex>\nvKerbWorld = (modelMatrix * vec4(transformed, 1.0)).xyz;\nvKerbUv = uv;");
+      .replace("#include <common>", "#include <common>\nattribute vec3 aKerb;\nvarying vec3 vKerbWorld;\nvarying vec2 vKerbUv;\nvarying vec3 vKerbKind;")
+      .replace("#include <begin_vertex>", "#include <begin_vertex>\nvKerbWorld = (modelMatrix * vec4(transformed, 1.0)).xyz;\nvKerbUv = uv;\nvKerbKind = aKerb;");
     shader.fragmentShader = shader.fragmentShader
       .replace(
         "#include <common>",
-        `#include <common>\n${ROAD_WATER}\nuniform sampler2D uKerbNoise;\nuniform float uKerbWetness;\nuniform float uAtmoWetness;\nvarying vec3 vKerbWorld;\nvarying vec2 vKerbUv;`,
+        `#include <common>\n${ROAD_WATER}\nuniform sampler2D uKerbNoise;\nuniform float uKerbWetness;\nuniform float uAtmoWetness;\nvarying vec3 vKerbWorld;\nvarying vec2 vKerbUv;\nvarying vec3 vKerbKind; // 1 teeth, 0 flat, -1 sausage; share of ribs; ribs along`,
       )
       .replace(
         "#include <color_fragment>",
@@ -3125,6 +3186,10 @@ varying float vMarkFraction;`,
         vec2 kerbWp = vKerbWorld.xz;
         vec4 kMacro = texture2D(uKerbNoise, kerbWp * 0.048 + vec2(0.19, 0.37));
         vec4 kFine  = texture2D(uKerbNoise, kerbWp * 0.24 - vec2(0.41, 0.13));
+        float kRaised = clamp(vKerbKind.x, 0.0, 1.0), kSausage = step(vKerbKind.x, -0.5);
+        // The ribs of a rumble strip, at the kernel's own phase; far away they run together into a grey
+        float kRibPx = fwidth(vKerbKind.z), kRibShow = vKerbKind.y * (1.0 - smoothstep(0.25, 0.60, kRibPx)) * smoothstep(0.05, 0.13, vKerbUv.y) * (1.0 - smoothstep(0.78, 0.84, vKerbUv.y));
+        float kGroove = 0.5 - 0.5 * cos(6.2831853 * vKerbKind.z);
         // Painted before every race: clean blocks with a straight cut, 24 teeth to four of them, bare concrete behind
         float kBlock = vKerbUv.x * 2.0, kCut = clamp((0.25 - abs(fract(kBlock) - 0.25)) / max(fwidth(kBlock), 1e-4) + 0.5, 0.0, 1.0);
         kCut = mix(kCut, 0.5, smoothstep(0.25, 0.5, fwidth(kBlock)));
@@ -3134,7 +3199,7 @@ varying float vMarkFraction;`,
         float kSeam = 1.0 - smoothstep(0.006, 0.010 + fwidth(kBlock), abs(fract(kBlock + 0.5) - 0.5));
         kPaint = mix(kPaint, vec3(0.33, 0.315, 0.285) * (0.62 + 0.76 * texture2D(uKerbNoise, vec2(vKerbUv.x * 1.9, vKerbUv.y * 2.3 + 0.6)).a) * (1.0 - 0.55 * kSeam), kBack);
         float kStep = vKerbUv.x * 24.0, kPx = fwidth(kStep), kTooth = 0.5 + 0.5 * sin(kStep * 6.2831853), kTeethShow = 1.0 - smoothstep(0.12, 0.45, kPx);
-        float kRidged = kTeethShow * smoothstep(0.04, 0.10, vKerbUv.y) * (1.0 - smoothstep(0.66, 0.74, vKerbUv.y));
+        float kRidged = kTeethShow * smoothstep(0.04, 0.10, vKerbUv.y) * (1.0 - smoothstep(0.66, 0.74, vKerbUv.y)) * kRaised;
         // A ridge climbs slowly and drops in one short step: the step lies in shade and has a dark foot
         float kPhase = fract(kStep - 0.25), kRiser = smoothstep(0.02, 0.02 + kPx, kPhase) * (1.0 - smoothstep(0.17, 0.19 + kPx, kPhase)), kFoot = smoothstep(0.12, 0.17, kPhase) * (1.0 - smoothstep(0.18, 0.40, kPhase));
         // Concrete under the paint: grain of sand, and chips where the paint is thinnest, along the crests and at the cut of a block
@@ -3157,19 +3222,29 @@ varying float vMarkFraction;`,
         float kRubber = clamp(kSmear * (0.30 + 0.90 * kStroke + 0.6 * (kSand.a - 0.5) * kNear) + (0.12 + 0.30 * kUsed) * kStroke * (1.0 - smoothstep(0.15, 0.75, vKerbUv.y)), 0.0, 1.0) * kCrest * (1.0 - smoothstep(0.74, 0.84, vKerbUv.y));
         diffuseColor.rgb = mix(kPaint, diffuseColor.rgb, 0.10) * (1.0 + (kMacro.g - 0.5) * 0.20 + (kFine.a - 0.5) * 0.10);
         diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.034, 0.033, 0.033), kRubber * 0.80);
+        // A groove lies in its own shade and holds rubber and dirt
+        diffuseColor.rgb = mix(diffuseColor.rgb, diffuseColor.rgb * 0.22 + vec3(0.010, 0.009, 0.008), kRibShow * smoothstep(0.30, 0.95, kGroove * kGroove));
+        diffuseColor.rgb *= 1.0 - 0.24 * vKerbKind.y * smoothstep(0.25, 0.60, kRibPx);
+        // A sausage is one yellow roll: scraped to the concrete along its back, black where tyres have climbed it
+        float kScrape = smoothstep(0.50, 0.66, kStroke * 0.62 + kSand.b * 0.38) * (1.0 - smoothstep(0.10, 0.34, abs(vKerbUv.y - 0.5)));
+        vec3 kRoll = mix(vec3(0.78, 0.44, 0.022), vec3(0.34, 0.32, 0.29), 0.75 * kScrape) * (0.86 + 0.28 * kFine.a);
+        kRoll = mix(kRoll, vec3(0.034, 0.033, 0.033), 0.55 * smoothstep(0.42, 0.62, texture2D(uKerbNoise, vec2(kAlong * 0.031, 0.61)).g) * kStroke * (1.0 - smoothstep(0.30, 0.75, vKerbUv.y)));
+        diffuseColor.rgb = mix(diffuseColor.rgb, kRoll, kSausage);
         // Dust settles between the ridges and along the back
-        diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.20, 0.165, 0.12), (0.22 * (1.0 - kTooth) * kTeethShow + 0.20) * smoothstep(0.30, 0.70, kFine.g) + 0.22 * kBack * kMacro.b);
+        diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.20, 0.165, 0.12), (1.0 - 0.6 * kSausage) * (0.22 * (1.0 - kTooth) * kTeethShow * kRaised + 0.20) * smoothstep(0.30, 0.70, kFine.g) + 0.22 * kBack * kMacro.b);
         // Phase-locked sawtooth flute trough mask (24 teeth per UV repeat) for wet pooling
         float kWet = clamp(max(uKerbWetness, uAtmoWetness), 0.0, 1.0);
         float kSawPhi = vKerbUv.x * 24.0 * 6.2831853;
         float kSawWave = 0.50 + 0.46 * sin(kSawPhi) - 0.10 * sin(2.0 * kSawPhi);
         float kFluteTrough = (1.0 - smoothstep(0.16, 0.56, kSawWave))
-          * smoothstep(0.04, 0.14, vKerbUv.y) * (1.0 - smoothstep(0.68, 0.84, vKerbUv.y));
+          * smoothstep(0.04, 0.14, vKerbUv.y) * (1.0 - smoothstep(0.68, 0.84, vKerbUv.y)) * kRaised;
         // Flutes break up reflections inside the same basins as the road.
         float kTroughPool = roadWaterDepth(kerbWp, 1.0) * (0.72 + 0.28 * kFluteTrough);
         // Wet darkening of porous concrete, painted bevels & standing water pooled inside fluted troughs
         diffuseColor.rgb *= mix(1.0, 0.58 - 0.10 * kMacro.r, kWet) * (1.0 - kTroughPool * 0.22);`,
       )
+      // The picture of the slope: ridges for a kerb with teeth only, the ribs from their own shape
+      .replace("#include <normal_fragment_maps>", THREE.ShaderChunk.normal_fragment_maps.replace("mapN.xy *= normalScale;", "mapN.xy *= normalScale * mix( 0.2, 1.0, kRaised );\n\tmapN.x += 0.42 * kRibShow * kGroove * sin( 6.2831853 * vKerbKind.z );"))
       .replace(
         "#include <roughnessmap_fragment>",
         `#include <roughnessmap_fragment>
@@ -3236,6 +3311,7 @@ varying float vMarkFraction;`,
     const kerbPos = [];
     const kerbUv = [];
     const kerbIdx = [];
+    const kerbKind = []; // per corner: what the shader has to draw on it, see vKerbKind
 
     const astroPos = [];
     const astroUv = [];
@@ -3244,7 +3320,8 @@ varying float vMarkFraction;`,
     const astroIdx = [];
     const A = 4; // 4-point terrain-hugging Astroturf cross-section with feathered outer edge
 
-    const sampleV2 = track.bytes[4] === 2 ? makeKerbSampler(track, kappa, pos, R, sampleExactTerrY) : null;
+    // Version 3 has the kerbs of version 2 (road.c), and more on a living road
+    const sampleV2 = track.bytes[4] >= 2 ? makeKerbSampler(track, kappa, pos, R, sampleExactTerrY) : null;
     const sampleLegacyKerb = (sA, frac, sign, sawAmp, wScale, hScale) => {
       const pts = [];
       for (let p = 0; p < P; p++) {
@@ -3283,9 +3360,11 @@ varying float vMarkFraction;`,
       anchor.y = Math.min(ring[0].y, ring[P - 1].y) - 0.08;
       kerbPos.push(anchor.x, anchor.y, anchor.z);
       kerbUv.push(uVal, 0.5);
+      kerbKind.push(1, 0, 0);
       for (let p = 0; p < P; p++) {
         kerbPos.push(ring[p].x, ring[p].y, ring[p].z);
         kerbUv.push(uVal, PROF_V[p]);
+        kerbKind.push(1, 0, 0);
       }
       const flip = (sign > 0) !== isEnd;
       for (let p = 0; p < P - 1; p++) {
@@ -3345,6 +3424,8 @@ varying float vMarkFraction;`,
         const kerbPts = kerbSegs + 1;
         const rings = [];
         const uVals = [];
+        const humps = []; // the sausage on the back of this kerb, ring by ring: null where there is none
+        const kinds = fileKerbs?.[sign > 0 ? 0 : 1];
         let sUnwrapped = 0;
         let prevSPos = 0;
 
@@ -3386,6 +3467,8 @@ varying float vMarkFraction;`,
           rings.push(sampleV2 ? sampleV2(sA, frac, sign, saw, wScale)
             : sampleLegacyKerb(sA, frac, sign, saw, wScale, hScale));
           uVals.push(uCoord);
+          const share = kinds && sampleV2 ? kerbShare(kinds, sA, frac, 3) : 0;
+          humps.push(share > 0 ? sampleV2.hump(sA, frac, sign, saw, share) : null);
         }
 
         // Emit kerb strip with continuous shared rings along each run
@@ -3396,8 +3479,19 @@ varying float vMarkFraction;`,
           for (let p = 0; p < P; p++) {
             kerbPos.push(ring[p].x, ring[p].y, ring[p].z);
             kerbUv.push(u, PROF_V[p]);
+            kerbKind.push(1, 0, 0);
           }
         }
+        humps.forEach((ring, k) => {
+          if (!ring) return;
+          const H = ring.length, a = kerbPos.length / 3;
+          ring.forEach((q, p) => { kerbPos.push(q.x, q.y, q.z); kerbUv.push(uVals[k], p / (H - 1)); kerbKind.push(-1, 0, 0); });
+          if (!humps[k + 1]) return;
+          for (let p = 0; p < H - 1; p++) {
+            const a0 = a + p, a1 = a0 + 1, b0 = a0 + H, b1 = a1 + H;
+            if (sign > 0) kerbIdx.push(a0, b0, a1, b0, b1, a1); else kerbIdx.push(a0, a1, b0, b0, a1, b1);
+          }
+        });
         for (let k = 0; k < kerbSegs; k++) {
           const rA = kBase + k * P;
           const rB = kBase + (k + 1) * P;
@@ -3418,21 +3512,25 @@ varying float vMarkFraction;`,
     }
 
     // The painted ones go into the same mesh: no draw call more
-    const PAINT_SUB = 2, PR = PAINT_ROWS.length, paintWidth = (end) => 0.12 + 0.88 * smooth01(end / 3);
-    for (const { start, len, sign } of painted) {
-      if (track.ext?.character !== "street") layTurf({ start, count: len, closed: false, sign, lip: (end) => 1.08 * paintWidth(end), width: 0.92 }); // a town has setts there
+    // On a living road they keep their width to the end and sink into the ground over the last 2.5 m: so the wheel feels them
+    const PAINT_SUB = fileKerbs ? 4 : 2, PROFILE = fileKerbs ? SLAB_ROWS : PAINT_ROWS, PR = PROFILE.length, paintWidth = (end) => fileKerbs ? 1 : 0.12 + 0.88 * smooth01(end / 3);
+    for (const run of painted) {
+      const { sign } = run, kinds = fileKerbs?.[sign > 0 ? 0 : 1], more = fileKerbs ? 1 : 0, start = (run.start - more + n) % n, len = run.len + 2 * more;
+      if (track.ext?.character !== "street") layTurf({ start: run.start, count: run.len, closed: false, sign, lip: (end) => 1.08 * paintWidth(end), width: 0.92 }); // a town has setts there
       const count = (len - 1) * PAINT_SUB + 1, base = kerbPos.length / 3;
-      let along = 0, before = 0;
+      let along = 0, before = 0, first = 0;
       for (let k = 0; k < count; k++) {
         const kf = k / PAINT_SUB, whole = Math.floor(kf), frac = kf - whole, s = (start + whole) % n, s0 = microSync.sCum[s];
         const here = s0 + frac * (microSync.sCum[s + 1] - s0);
-        if (k === 0) along = here; else along += here - before < -kerbTotalLen / 2 ? here - before + kerbTotalLen : here - before;
+        if (k === 0) { along = here; first = Math.floor(here / RIB_PERIOD); } else along += here - before < -kerbTotalLen / 2 ? here - before + kerbTotalLen : here - before;
         before = here;
         const wide = paintWidth(Math.min(kf, len - 1 - kf)), u = kerbCyclesLoop * (along / kerbTotalLen) / 24;
-        for (const [d, h, v] of PAINT_ROWS) {
-          const p = sampleShoulderFrac(s, frac, sign, d <= 0.07 ? d : d * wide, d < 0 ? 0.35 : 0.85), ground = d < 0 ? p.roadY : Math.max(p.terrY, p.roadY * (1 - 0.5 * d) + p.terrY * 0.5 * d);
-          kerbPos.push(p.x, ground + h, p.z);
+        for (const [d, h, v, stands = 1] of PROFILE) {
+          const p = sampleShoulderFrac(s, frac, sign, d <= 0.07 ? d : d * wide, d < 0 ? 0.35 : 0.85), ground = d < 0 ? p.roadY : fileKerbs ? Math.max(p.terrY, p.roadY - SHOULDER_FALL * d) : Math.max(p.terrY, p.roadY * (1 - 0.5 * d) + p.terrY * 0.5 * d);
+          const share = kinds ? stands * kerbShare(kinds, s, frac, 0, 2) : 1; // how far it has come out of the ground
+          kerbPos.push(p.x, kinds ? p.terrY + (ground + h - p.terrY) * share - 0.012 * (1 - share) ** 4 : ground + h, p.z);
           kerbUv.push(u, v);
+          if (kinds) kerbKind.push(0, kerbShare(kinds, s, frac, 2), along / RIB_PERIOD - first); else kerbKind.push(1, 0, 0);
         }
         if (k === 0) continue;
         for (let p = 0; p < PR - 1; p++) {
@@ -3446,6 +3544,7 @@ varying float vMarkFraction;`,
       const kg = new THREE.BufferGeometry();
       kg.setAttribute("position", new THREE.BufferAttribute(new Float32Array(kerbPos), 3));
       kg.setAttribute("uv", new THREE.BufferAttribute(new Float32Array(kerbUv), 2));
+      kg.setAttribute("aKerb", new THREE.BufferAttribute(new Float32Array(kerbKind), 3));
       kg.setIndex(kerbIdx);
       kg.computeVertexNormals();
       const km = new THREE.Mesh(kg, kerbMat);

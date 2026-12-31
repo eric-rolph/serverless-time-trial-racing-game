@@ -2,7 +2,7 @@
 // Plays the public game as a visitor would and fails when something is broken: it loads, one lap can be finished, and a
 // race is still running after six minutes. Runs every day (.github/workflows/live-check.yml) and before a release.
 //
-//   node tools/live_check.mjs [--url https://...] [--out folder] [--channel chrome] [--race-seconds 375] [--only load|lap|race] [--gpu]
+//   node tools/live_check.mjs [--url https://...] [--out folder] [--channel chrome] [--race-seconds 375] [--only load|lap|race|grid] [--gpu]
 //
 // It only reads. Every request that is not a GET, and every connection to the referee, is stopped inside the browser,
 // so no lap, no name and no race request ever reaches the site.
@@ -20,7 +20,7 @@ const { values: options } = parseArgs({ options: {
   out: { type: "string", default: join(tmpdir(), "apex-live-check") }, channel: { type: "string" }, only: { type: "string", default: "" },
   "race-seconds": { type: "string", default: "375" }, gpu: { type: "boolean" },
 } });
-const LOAD_MS = 180_000, LAP_TRIES = 3, LAP_SECONDS = 290, STILL_MS = 20_000;
+const LOAD_MS = 180_000, LAP_TRIES = 3, RACE_TRIES = 2, LAP_SECONDS = 290, STILL_MS = 20_000;
 const wait = (ms) => new Promise((next) => setTimeout(next, ms));
 
 /** Runs in the page before the game: a gamepad that the pilot below moves. */
@@ -139,7 +139,49 @@ async function lap(page, faults) {
   throw new Error(`no lap was finished in ${LAP_TRIES} tries, the last one ended ${why}`);
 }
 
-async function race(page, faults, seconds) {
+/** Inspect the actual shader inputs as soon as the grid is ready, before the lights go out. */
+async function gridPaint() {
+  const { aiRace, postFx, startAIRace } = window.__sttr;
+  const { properties } = postFx.renderer;
+  const names = ["uLiveryTop", "uLiverySide", "uLiverySpecTop", "uLiverySpecSide"];
+  const results = [];
+  for (const phase of ["start", "restart"]) {
+    // Shader preparation yields to the browser. A frame can upload a map before
+    // startAIRace resolves, so remember its state at the first lookup on this grid.
+    const previous = aiRace.cars, first = new Map(), get = properties.get;
+    properties.get = function (object) {
+      const entry = get.call(this, object);
+      if (aiRace.cars !== previous && object.isTexture && !first.has(object)) first.set(object, entry.__version === object.version);
+      return entry;
+    };
+    try { await startAIRace(); } finally { properties.get = get; }
+    if (aiRace.cars === previous) throw new Error(`${phase}: no new grid`);
+    if (aiRace.cars.length !== 5) throw new Error(`${phase}: expected five rivals, found ${aiRace.cars.length}`);
+    let ready = 0;
+    for (const car of aiRace.cars) {
+      const maps = new Set();
+      car.mesh.traverse(({ material }) => {
+        for (const m of material ? [material].flat() : []) {
+          const uniforms = properties.get(m).uniforms;
+          for (const key of names) {
+            const texture = uniforms?.[key]?.value;
+            if (texture?.isTexture) maps.add(texture);
+          }
+        }
+      });
+      if (maps.size !== names.length) throw new Error(`${phase}: a rival has ${maps.size} paint maps instead of four`);
+      for (const texture of maps) {
+        if (first.get(texture) !== false && properties.get(texture).__version === texture.version) ready++;
+      }
+    }
+    const total = names.length * aiRace.cars.length;
+    if (ready !== total) throw new Error(`${phase}: ${total - ready} of ${total} rival paint maps were late`);
+    results.push(`${phase} ${ready}/${total}`);
+  }
+  return results.join(", ");
+}
+
+async function race(page, faults, seconds, attempt = 1) {
   await page.evaluate(() => { void window.__sttr.startAIRace(); });
   await page.waitForFunction(() => window.__sttr.aiRace.cars.length > 0 && window.__sttr.info().started, null, { timeout: LOAD_MS });
   await page.evaluate(letPilotDrive);
@@ -148,14 +190,22 @@ async function race(page, faults, seconds) {
     await wait(2000);
     if (faults.length) throw new Error(`after ${last.toFixed(0)} s of racing: ${faults[0]}`);
     const now = await page.evaluate(() => {
-      const { raceElapsedMs, phase, cars } = window.__sttr.aiRace;
-      return { seconds: raceElapsedMs / 1000, phase, leader: Math.max(...cars.map((c) => c.lap)), menu: document.querySelector("#menu[open] #verdict")?.textContent ?? "" };
+      const { raceElapsedMs, phase, cars, _redRows } = window.__sttr.aiRace;
+      return { seconds: raceElapsedMs / 1000, phase, red: Boolean(_redRows), leader: Math.max(...cars.map((c) => c.lap)), menu: document.querySelector("#menu[open] #verdict")?.textContent ?? "" };
     });
+    // An accident can stop a race by the rules of the game, and its result page may be open already. That is no fault, but it
+    // proves nothing either: race again.
+    if (now.red && (now.menu || now.phase === "finished") && attempt < RACE_TRIES) {
+      console.log(`race: stopped by a red flag after ${now.seconds.toFixed(0)} s, once more`);
+      return race(page, faults, seconds, attempt + 1);
+    }
     if (now.menu) throw new Error(`the race was interrupted after ${now.seconds.toFixed(0)} s: ${now.menu}`);
     if (now.seconds !== last) { last = now.seconds; moved = Date.now(); }
     for (const mark of [60, 180, 360]) if (last > mark && !marks.includes(mark)) { marks.push(mark); console.log(`race: ${mark} s passed, leader in lap ${now.leader}`); }
     if (last >= seconds) return { seconds: last, leader: now.leader };
-    if (now.phase === "finished") throw new Error(`the race was over after ${last.toFixed(0)} s, too early to prove anything`);
+    if (now.phase === "finished") {
+      throw new Error(`the race was over after ${last.toFixed(0)} s, ${now.red ? `red flag in ${attempt} tries` : "too early to prove anything"}`);
+    }
     if (Date.now() - moved > STILL_MS) throw new Error(`the race froze after ${last.toFixed(0)} s`);
   }
 }
@@ -186,6 +236,12 @@ const check = async (name, work) => {
   } finally { await Promise.race([game?.context.close(), wait(10_000)]); }
 };
 try {
+  // Opt in to two rendered starts separately from the daily software-rendered race.
+  if (options.only === "grid") await check("grid", async ({ page }, faults) => {
+    const summary = await page.evaluate(gridPaint);
+    if (faults.length) throw new Error(faults[0]);
+    return summary;
+  });
   await check("load", async ({ page, counted, seconds }) => {
     const value = await contrast(page, await photograph(page, "menu"));
     if (value < 4) throw new Error(`the start screen is blank (contrast ${value.toFixed(1)})`);

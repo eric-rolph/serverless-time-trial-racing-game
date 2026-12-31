@@ -383,6 +383,10 @@ export function planCity(ctx) {
     return true;
   };
   seek(at(Math.floor(n * between(0.1, 0.24))), 200, 7, (i, out) => deep(i, out, 38, "garage", LOW ? 3 : 5, { roof: "flat" }));
+  // Every town has a church, a town hall or a multi-storey car park. Where the searches above found no place for one,
+  // every station of the lap is tried, and if even that fails the largest house of the rows becomes the town hall (below).
+  const landmark = () => buildings.some((b) => b.kind === "church" || b.kind === "hall" || b.kind === "garage");
+  if (!landmark() && !seek(centreAt, n >> 1, 1, (i, out) => square(i, out, "church"))) seek(centreAt, n >> 1, 1, (i, out) => deep(i, out, 38, "garage", LOW ? 3 : 5, { roof: "flat" }));
   {
     const far = [];
     for (let i = 0; i < n; i += 24) far.push({ i, e: dist(X[i] - coreX, Z[i] - coreZ) });
@@ -527,6 +531,13 @@ export function planCity(ctx) {
         k = e + 1;
       }
     }
+  }
+
+  if (!landmark()) {
+    const count = (kind) => buildings.filter((b) => b.kind === kind).length, many = { office: count("office") > 1, flats: count("flats") > 1, house: true };
+    let best = null;
+    for (const b of buildings) if (many[b.kind] && b.floors < 7 && (!best || b.band < best.band || (b.band === best.band && b.hx > best.hx))) best = b;
+    if (best) Object.assign(best, { kind: "hall", floors: LOW ? 2 : 4, roof: "hip", shop: false });
   }
 
   // ------------------------------------------- Streets: only where houses stand along them

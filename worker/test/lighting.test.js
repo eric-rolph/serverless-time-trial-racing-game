@@ -23,8 +23,15 @@ function lampAt(x, z) {
   if (!(b.z > 0)) return [0, 0, 0];
   const u = Math.floor((x - b.x) * b.z * width), v = Math.floor((z - b.y) * b.w * height);
   if (u < 0 || v < 0 || u >= width || v >= height) return [0, 0, 0];
-  const t = data[v * width + u], s = 2 ** ((t >>> 27) - 24) * 8;
-  return [(t & 511) * s, ((t >>> 9) & 511) * s, ((t >>> 18) & 511) * s];
+  const light = THREE.DataUtils.fromHalfFloat(data[(v * width + u) * 4]) * 8;
+  return [light, light, light];
+}
+
+/** Where that light comes from: a unit arrow x, y, z towards the lamps, as the shader reads it. */
+function lampWay(x, z) {
+  const map = WORLD_ATMO.uCircuitLightMap.value, b = WORLD_ATMO.uCircuitBounds.value, { data, width, height } = map.image;
+  const o = (Math.floor((z - b.y) * b.w * height) * width + Math.floor((x - b.x) * b.z * width)) * 4, f = THREE.DataUtils.fromHalfFloat;
+  return new THREE.Vector3(f(data[o + 1]), f(data[o + 3]), f(data[o + 2]));
 }
 
 function rig(sites = [], road = null, lampPerPanel = false) {
@@ -124,8 +131,8 @@ describe("circuit lighting", () => {
     expect([-200, 0, 200].map((x) => lampAt(x, 20))).toEqual([lit[0], [0, 0, 0], lit[2]]);
     expect(map.version).toBeGreaterThan(uploads);
     let darker = 0, brighter = 0;
-    const red = (t) => (t & 511) * 2 ** (t >>> 27);
-    texels.forEach((v, i) => { if (red(v) < red(mapLit[i])) darker++; else if (red(v) > red(mapLit[i])) brighter++; });
+    const light = THREE.DataUtils.fromHalfFloat;
+    for (let i = 0; i < texels.length; i += 4) { if (light(texels[i]) < light(mapLit[i])) darker++; else if (light(texels[i]) > light(mapLit[i])) brighter++; }
     expect(darker).toBeGreaterThan(20);
     expect(brighter).toBe(0);
     expect(lamp.position.distanceTo(car.position) > 100 || lamp.intensity === 0).toBe(true); // the moving lamp does not stand in for it
@@ -211,7 +218,13 @@ describe("circuit lighting", () => {
     expect(side[0]).toBeGreaterThan(0.5);
     expect(behind[0]).toBeLessThan(ahead[0] * 0.05);
     expect(lampAt(150, 60)).toEqual([0, 0, 0]); // out of reach
-    expect(ahead[0]).toBeGreaterThan(ahead[2]); // the first mast has a warm lamp
+    // the map also says where the light comes from: up and back to the panel, and nearly all of it from that one lamp
+    const way = lampWay(150, 20);
+    expect(way.z).toBeLessThan(-0.4);
+    expect(way.y).toBeGreaterThan(0.3);
+    expect(Math.abs(way.x)).toBeLessThan(0.1);
+    expect(way.length()).toBeGreaterThan(0.95);
+    expect(way.length()).toBeLessThan(1.01);
     // neighbouring texels differ by little: no steps on the road
     for (let z = 10; z < 40; z += 0.25) expect(Math.abs(lampAt(150, z)[0] - lampAt(150, z + 0.25)[0])).toBeLessThan(0.12);
 

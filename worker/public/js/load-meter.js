@@ -20,7 +20,7 @@ const named = (folder, type, names) => names.split(" ").map((n) => `${folder}/${
 export const FILES = [
   ...named("models", "glb", "ar01_body f1_helmet"),
   ...named("textures", "webp", "tree_leaf tree_leaf_n tree_bark tree_far_dry_s tree_far_dry_n_s ground_strip ground_props"),
-  ...named("textures", "webp", "rail rail_n zinc edge marks kerb kerb_n tram concrete concrete_n wall wall_n"),
+  ...named("textures", "webp", "rail rail_n zinc edge marks kerb kerb_n tram concrete concrete_n wall wall_n suit_folds"),
 ];
 /** One of these landscapes besides, or one of its size from the same country. The dry one does without the green woods. */
 export const landFiles = (site) => [`textures/land/${site}_land.bin`, `textures/land/${site}_color.webp`, `textures/land/${site}_shape.webp`,

@@ -4,6 +4,7 @@
 
 import { planCity } from "./city-layout.js";
 import { PIT_APPROACHES, planPitApproach } from "./pit-route.js";
+import { FEATURE, kerbKinds, parseSurfaceMap } from "./surface-map.js";
 
 export const COLLIDER_KIND = Object.freeze({
   TIRE_STACK: 0,
@@ -3895,6 +3896,12 @@ function planWorld(trackOrBytes, hash, standFirst, previewVariants) {
 
   // ------------------------------------------- 7. Apex bollards placement (registered at step 11)
   const apexBollardPos = [];
+  // A living road may have a sausage on the back of its kerb: the bollards stand clear of it there, on the turf behind
+  let sausages = null;
+  try {
+    const map = parseSurfaceMap(track.bytes);
+    if (map?.stations && map.features & FEATURE.relief) sausages = kerbKinds(map);
+  } catch { sausages = null; }
   for (const z of zones) {
     if (z.len < 3) continue;
     const sampleIdxs = z.peak > 0.032 && z.len >= 6
@@ -3903,7 +3910,8 @@ function planWorld(trackOrBytes, hash, standFirst, previewVariants) {
     for (const idx of sampleIdxs) {
       const f = frame(idx);
       const inSgn = insideSign(idx);
-      const lat = inSgn * (track.width[idx] * 0.5 + 1.24);
+      const kinds = sausages?.[inSgn > 0 ? 0 : 1];
+      const lat = inSgn * (track.width[idx] * 0.5 + (kinds && [-1, 0, 1].some((k) => kinds[(idx + k + n) % n] === 3) ? 1.62 : 1.24));
       const bx = f.c[0] + f.side[0] * lat;
       let by = f.c[1] + f.side[1] * lat;
       const bz = f.c[2] + f.side[2] * lat;

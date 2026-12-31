@@ -61,19 +61,20 @@ export class PitCrew {
   /** sideX: +1 when the garages are on the left of the cars. reel: heights and places the hoses hang from. */
   constructor(seed, sideX, spare = false) {
     this.side = sideX; this.spare = spare; this.turn = Math.round(seed * 3);
-    this.people = Array.from({ length: spare ? CREW + 4 : CREW }, (_, i) => new Body(seed + i * 1.37));
-    this.kinds = this.people.map((_, i) => ((i * 7 + seed * 3) % 5 < 2 ? CREW_B : CREW_A));
+    this.kinds = Array.from({ length: spare ? CREW + 4 : CREW }, (_, i) => ((i * 7 + seed * 3) % 5 < 2 ? CREW_B : CREW_A));
+    this.people = this.kinds.map((kind, i) => new Body(seed + i * 1.37, kind === CREW_B));
+    this.signal = { turn: 0, rate: 0, face: 0, rollRate: 0, curl: new Float64Array(3), recalled: false };
     this.rows = null; this.guns = null; this.jacks = null;
     // corners as the pit lane counts them: front left, front right, rear left, rear right
     this.corners = [0, 1, 2, 3].map((k) => ({ g: k % 2 ? -1 : 1, e: k < 2 ? 1 : -1, x: 0, y: REST, z: 0, p: 0, sx: 0, sz: 0, keep: 1,
-      gun: new Float64Array(12), old: { x: 0, y: 0, z: 0, yaw: 0, shift: 0 }, fresh: { x: 0, y: 0, z: 0, yaw: 0, flat: 0 }, fire: 0, warm: 1, taken: 1, cover: { x: 0, y: 0, z: 0, yaw: 0, flat: 0 } }));
+      gun: new Float64Array(12), old: { x: 0, y: 0, z: 0, yaw: 0, shift: 0 }, fresh: { x: 0, y: 0, z: 0, yaw: 0, flat: 0 }, fire: 0, warm: 1, taken: 1, carry: 1, letGo: 0, cover: { x: 0, y: 0, z: 0, yaw: 0, flat: 0 } }));
     this.jack = [new Float64Array(12), new Float64Array(12)]; this.pads = [new Float64Array(12), new Float64Array(12)]; this.pull = [0, 0]; // how far down the handles are
     this.mode = "wait"; this.t = 0; this.ax = this.gx = 0; this.az = this.gz = 0; this.ayaw = this.gyaw = 0; this.v = 0; this.near = false;
-    this.brakes = 8.5; this.serve = -1; this.gone = -1; this.dur = 2.4; this.prog = 0; this.lift = 0; this.under = 0; this.behind = 0; this.fresh = true; this.hoses = new Float64Array(4 * 6);
+    this.brakes = 8.5; this.serve = -1; this.gone = -1; this.dur = 2.4; this.prog = 0; this.lift = 0; this.under = 0; this.behind = 0; this.fresh = true; this.holdingClear = false; this.hoses = new Float64Array(4 * 6);
     this.driver = new Float64Array([0, 0.9, 0]);
     // the nose with its front wing: `on` it is changed in this stop, `w` how far that has come, `side` the jack stands at the side for it
     this.wing = { on: false, w: 0, dur: 5, side: false, way: 0, pivot: [0.6, -0.12, 2.1], torn: [false, false, false], half: [0.97, 0.97], old: { x: 0, y: 0, z: 0, yaw: 0 }, neu: { x: 0, y: 0, z: 0, yaw: 0 } };
-    this.room = new PitRoom(sideX); this.home = false; this.hot = false; this.parked = [0, 0]; // the garage they sit in between two stops, and how far the jacks are parked there
+    this.room = new PitRoom(sideX, this.kinds); this.home = false; this.hot = false; this.parked = [0, 0]; // the garage they sit in between two stops, and how far the jacks are parked there
     this.stand = [3.55, 4.3];                     // where the new one waits: in the garage, and ahead
   }
 
@@ -102,7 +103,21 @@ export class PitCrew {
     this.v = car.v;
     if (car.released && was !== "wait") this.mode = "go"; else if (car.serving) this.mode = "serve"; else if (was === "go" && !car.unseen) this.mode = "go"; // nothing is put back while somebody looks
     else if (car.coming) this.mode = "ready"; else this.mode = "wait";
-    if (was === "go" && this.mode !== "go") { this.fresh = true; for (const b of this.people) b.fresh = true; for (const q of this.corners) q.tx = q.ty = q.tz = q.zy = undefined; this.fx = this.fz = this.bx = this.bz = undefined; }
+    // Traffic can take the release back after all four wheels are secure.
+    // The car stays down. The jack operators finish clearing the lane
+    // while the signaller raises the stop hand again.
+    this.holdingClear = !this.fresh && !car.unseen && this.mode === "serve" && (was === "go" || this.holdingClear)
+      && car.prog >= 0.95 && (1 - car.prog) * (car.serviceDuration || this.dur) < 0.13 && car.corner.every(p => p === 1);
+    const revoked = was === "go" && this.holdingClear;
+    if (was === "go" && this.mode !== "go" && !revoked) {
+      // A driver can be stopped again while the signaller is still visible.
+      // Keep that arm in motion while the box resets for the next service.
+      const visible = !this.fresh && !car.unseen;
+      this.fresh = true;
+      for (const b of this.people) if (!visible || b !== this.people[14]) b.fresh = true;
+      for (const q of this.corners) q.tx = q.ty = q.tz = q.zy = undefined;
+      this.fx = this.fz = this.bx = this.bz = undefined;
+    }
     if (this.mode === "serve" && was !== "serve") { this.serve = 0; this.gone = -1; this.dur = 2.4; this.prog = 0; this.startY = car.y; }
     if (this.mode === "go" && was !== "go") { this.gone = 0; if (was !== "serve") this.serve = 9; }
     if (this.mode === "serve" && car.serviceDuration > 0) {
@@ -152,7 +167,8 @@ export class PitCrew {
     // and the one at the rear walks in behind the tyre once it has passed him
     const past = car.near && car.z - 1.72 > this.az + mix(REAR[1], TAIL, brisk(this.behind)) - (this.behind < 0.15 ? 0.13 : 0), swing = this.mode === "serve" || (this.mode === "ready" && past && car.v < 9);
     this.behind = clamp(this.behind + (swing && !fall ? dt / 0.62 : fall && this.gone > 0.5 ? -dt / 1.3 : fall || this.mode === "serve" || (this.mode === "ready" && car.near && car.z > -9) ? 0 : -dt / 1.3), 0, 1);
-    if (this.fresh) { this.under = this.behind = 0; }
+    // Revoke the lift command immediately. The jack positions keep moving.
+    if (this.fresh || revoked) { this.under = this.behind = 0; }
     const c = Math.cos(this.ayaw), s = Math.sin(this.ayaw);
     for (let k = 0; k < 4; k++) {
       const q = this.corners[k], w = car.wheels?.[k];
@@ -189,26 +205,53 @@ export class PitCrew {
 
     // ---- the gun: on the nut, loosen, back, on the nut again, tighten, back
     const inn = Math.max(early, after(p, 0.06, 0.08)), out = after(p, BACK_OFF, 0.10) * (1 - after(p, 0.655, 0.08)) + after(p, 0.90, 0.10), far = clamp(1 - inn + out, 0, 1);
-    const fire = q.met && ((p >= LOOSEN && p < BACK_OFF) || (p >= TIGHTEN && p < RELEASE)) ? 1 : 0; q.fire = fire; q.pull = far;
+    const fire = q.met && q.carry === 1 && ((p >= LOOSEN && p < BACK_OFF) || (p >= TIGHTEN && p < RELEASE)) ? 1 : 0; q.fire = fire; q.pull = far;
     const sh = fire * 0.0025, a = this.t * 190 + k * 2, dn = 0.05 + (wait ? 0.55 : 0) * far;
     const G = this.people[k * 3 + GUNNER], up = go ? after(this.gone, 0.1, 0.5) : p > 0.97 ? after(p, 0.97, 0.03) * 0.4 : 0;
     let gx, gy, gz, zx = -ox, zy, zz = -oz;
-    const gi = k * 3 + GUNNER; q.taken = !this.home && this.room.ways[gi].there ? 1 : 0; // until somebody holds it the gun lies beside the mark
-    if (!q.taken) { gx = X(0.98, 0.10 * e); gy = 0.062; gz = Z(0.98, 0.10 * e); zy = 0; } else if (wait) { gx = X(NUT + GUN_OUT, 0.02); gy = q.y - 0.02; gz = Z(NUT + GUN_OUT, 0.02); zy = -0.42; } else {
+    // The gun stays on the floor until the right glove closes on the handle.
+    // Reverse the same lift on recall and let the hand clear before walking.
+    const gi = k * 3 + GUNNER, there = this.room.ways[gi].there, hand = G.hands[1];
+    if (this.fresh) { q.carry = this.home ? 0 : 1; q.letGo = 0; }
+    const lowering = there && this.home && (q.carry > 0 || q.letGo > 0);
+    if (lowering) {
+      if (q.carry > 0) { q.carry = Math.max(0, q.carry - dt / 0.56); q.letGo = 0.46; }
+      else q.letGo -= dt;
+    } else if (there && !this.home && (q.carry > 0 || (hand.key === "gun" && hand.t === 1 && hand.miss < 0.004))) {
+      q.carry = Math.min(1, q.carry + dt / (this.hot ? 0.36 : 0.56));
+    }
+    const close = smooth(q.carry);
+    q.taken = q.carry > 0 ? 1 : 0;
+    if (wait) { gx = X(NUT + GUN_OUT, 0.02); gy = q.y - 0.02; gz = Z(NUT + GUN_OUT, 0.02); zy = -0.42; } else {
       gx = X(NUT + GUN_OUT * far + sh * Math.sin(a), 0.02 * far) + gX; gy = q.y + 0.06 * far + sh * Math.cos(a * 1.3) + up * 0.12; gz = Z(NUT + GUN_OUT * far, 0.02 * far) + gZ; zy = -0.16 * far + up * 0.35;
     }
-    const f = q.gun, m = this.fresh ? 1 : 1 - Math.exp(-(serve ? 60 : wait ? 12 : 26) * dt);
+    if (close < 1) {
+      // Inside reach of the kneeling operator, trigger facing the right hand.
+      // A late car can miss the marks. An unattended gun belongs to the box.
+      gx = mix(g * (HUB_X + 0.66), gx, close);
+      gz = mix(e * HUB_Z - 0.08 * g, gz, close);
+      zx = mix(-g, zx, close); zz *= close;
+      gy = mix(0.065, gy, close) + 0.105 * Math.sin(Math.PI * close);
+      zy *= close;
+    }
+    const f = q.gun, m = this.fresh || close < 1 ? 1 : 1 - Math.exp(-(serve ? 60 : wait ? 12 : 26) * dt);
     let vx = (gx - (q.tx ?? gx)) * m, vy = (gy - (q.ty ?? gy)) * m, vz = (gz - (q.tz ?? gz)) * m; const go1 = Math.hypot(vx, vy, vz);
-    if (!serve) q.met = false; else if (Math.hypot(gx - (q.tx ?? gx), gy - (q.ty ?? gy), gz - (q.tz ?? gz)) < 0.05) q.met = true; // from here on the gun follows the nut
+    if (!serve || q.carry < 1) q.met = false; else if (Math.hypot(gx - (q.tx ?? gx), gy - (q.ty ?? gy), gz - (q.tz ?? gz)) < 0.05) q.met = true; // from here on the gun follows the nut
     const most = ((q.met && this.serve > 0.55) || go ? 9 : SOFT) * dt; if (go1 > most && !this.fresh) { vx *= most / go1; vy *= most / go1; vz *= most / go1; }
     q.tx = (q.tx ?? gx) + vx; q.ty = (q.ty ?? gy) + vy; q.tz = (q.tz ?? gz) + vz; const tip = most > 0.1 || this.fresh ? 9 : 0.8 * dt; q.zy = (q.zy ?? zy) + clamp((zy - (q.zy ?? zy)) * m, -tip, tip);
-    q.roll = this.fresh ? 1 - q.taken : clamp((q.roll ?? 0) + (q.taken ? -dt / 0.35 : dt / 0.35), 0, 1);
-    frame(f, q.tx, q.ty, q.tz, zx, q.zy, zz); if (q.roll > 0) spin(f, 1.48 * smooth(q.roll)); if (fire) spin(f, 0.045 * Math.sin(a * 0.7));
+    q.roll = 1 - close;
+    frame(f, q.tx, q.ty, q.tz, zx, q.zy, zz); if (q.roll > 0) spin(f, -1.48 * q.roll); if (fire) spin(f, 0.045 * Math.sin(a * 0.7));
     G.haste = haste;
-    if (this.room.guide(gi, G, dt, this.home, this.hot, X(1.25, 0.02), Z(1.25, 0.02), this.people)) G.solve(dt); else {
+    if (!lowering && this.room.guide(gi, G, dt, this.home, this.hot, X(1.25, 0.02), Z(1.25, 0.02), this.people)) G.solve(dt); else {
     if (wait) { G.place(X(1.25, 0.02), Z(1.25, 0.02), inward + 0.10 * e, KNEEL); this._aim(G, this.driver[0], 1.0, this.driver[2]); }
     else { G.place(X(1.25, 0.02) + sX, Z(1.25, 0.02) + sZ, inward, KNEEL); this._aim(G, serve ? q.x : mix(q.x, this.driver[0], this.v > 5 ? 0.7 : 0), serve ? q.y : 0.6, serve ? q.z : mix(q.z, this.driver[2], this.v > 5 ? 0.7 : 0)); if (go) this._aim(G, this.driver[0], 0.8, this.driver[2]); }
-    this._tool(G, 1, f, "gun", -0.022, -0.115, -0.205, 0.85, 0, 0.5, 0, -0.25, 1);
+    if (close < 1) {
+      const reach = (1 - close) * (lowering && q.carry === 0 ? smooth(q.letGo / 0.40) : 1);
+      G.leanTo += reach * 1.04;
+      this._aim(G, q.tx, q.ty, q.tz);
+    }
+    if (lowering && q.carry === 0 && q.letGo < 0.4) G.rest(1);
+    else this._tool(G, 1, f, "gun", -0.022, -0.115, -0.205, 0.85, 0, 0.5, 0, -0.25, 1);
     if (wait) G.rest(0, k % 3 ? "knee" : "side");
     else if (!go && p <= 0.985) this._tool(G, 0, f, "gun", 0, 0.146, -0.166, 0, -1, 0, -1, 0, 0.25);
     else if (!wait && (go ? this.gone < 1.3 : true)) G.hold(0, "up", G.hip[0] - ox * 0.12 + lx * 0.05 + (-oz) * 0.30, 1.42, G.hip[2] - oz * 0.12 + lz * 0.05 + ox * 0.30, -ox, 0, -oz, 0, 1, 0, GRIP.OPEN, 0.36);
@@ -373,7 +416,7 @@ export class PitCrew {
 
   _front(dt) {
     if (this.wing.way > 0) { this._aside(dt, this.people[12]); return; }
-    const b = this.people[12], G = this.side, c = Math.cos(this.ayaw), s = Math.sin(this.ayaw), go = this.mode === "go", wait = this.mode === "wait";
+    const b = this.people[12], G = this.side, c = Math.cos(this.ayaw), s = Math.sin(this.ayaw), go = this.mode === "go" || this.holdingClear, wait = this.mode === "wait";
     // out of the way of the car as soon as it is down again
     const flee = go ? after(this.fall, 0.10, 0.45) : 0, beta = mix(0.62, 1.15, flee), back = (1 - smooth(this.under)) * 0.35, dx = -G * Math.sin(beta - this.ayaw * G), dz = -Math.cos(beta - this.ayaw * G);
     const px = this.ax + s * NOSE - dx * back + G * (wait ? 0.9 : 0) + G * 1.10 * flee, pz = this.az + c * NOSE - dz * back + 0.35 * flee + (wait ? 0.3 : 0);
@@ -388,7 +431,7 @@ export class PitCrew {
 
   _rear(dt) {
     const b = this.people[13], G = this.side, c = Math.cos(this.ayaw), s = Math.sin(this.ayaw), r = brisk(this.behind), beta = REAR[2] - this.ayaw * G, dx = -G * Math.sin(beta), dz = Math.cos(beta);
-    const back = this.mode === "go" ? (1 - smooth(this.under)) * 0.35 : 0, px = mix(this.ax + G * REAR[0], this.ax + s * TAIL, r) - dx * back, pz = mix(this.az + REAR[1], this.az + c * TAIL, r) - dz * back;
+    const back = this.mode === "go" || this.holdingClear ? (1 - smooth(this.under)) * 0.35 : 0, px = mix(this.ax + G * REAR[0], this.ax + s * TAIL, r) - dx * back, pz = mix(this.az + REAR[1], this.az + c * TAIL, r) - dz * back;
     const free = this.fresh || this.bx === undefined; let mx = px - (this.bx ?? px), mz = pz - (this.bz ?? pz); const m = Math.hypot(mx, mz), most = free ? 1e9 : SOFT * dt; if (m > most) { mx *= most / m; mz *= most / m; }
     this.bx = (this.bx ?? px) + mx; this.bz = (this.bz ?? pz) + mz;
     const lift = clamp(this.lift, 0, 1.05) * (1 - smooth((m - 0.03) / 0.10)); if (this.parked[1] > 0) { this._parked(1, b, this.bx, this.bz, dx, dz, dt); return; }
@@ -403,18 +446,109 @@ export class PitCrew {
     // on the side of the garages: across the lane he would stand before the camera that shows the stop
     const b = this.people[14], G = this.side, go = this.mode === "go", wait = this.mode === "wait", x = G * 1.55, aim = this.az + (this.wing.side ? 9.6 : 4.4), z = this.rz = this.fresh || this.rz === undefined ? aim : this.rz + clamp(aim - this.rz, -1.9 * dt, 1.9 * dt);
     if (this.room.guide(14, b, dt, this.home, this.hot, x, z, this.people)) { b.solve(dt); return; }
-    b.haste = 9; b.place(x, z, Math.PI + G * 0.45, wait ? EASY : STAND); this._aim(b, this.driver[0], go ? 1.0 : 0.9, this.driver[2]);
-    const arm = G > 0 ? 1 : 0, other = 1 - arm, hx = b.hip[0], hz = b.hip[2]; // the arm on the side of the lane
-    if (wait) { b.rest(0); b.rest(1); } else if (go && this.gone < 1.6) {
-      const t = after(this.gone, 0, 0.28), a = mix(-0.4, 2.2, t); b.hold(arm, "wave", hx - G * (0.34 + 0.12 * Math.sin(t * Math.PI)), 1.34 + 0.08 * Math.sin(t * Math.PI), hz - 0.34 * Math.cos(a), -G * 0.2, -0.5, 0.3, -G * 0.5, 0.05, -Math.cos(a), GRIP.POINT, 0.12); b.rest(other);
-    } else { b.hold(arm, "halt", hx - G * 0.27, 1.36 + 0.01 * Math.sin(b.clock * 1.9), hz - 0.40, 0, 0.12, -1, 0, 1, 0, GRIP.OPEN, 0.3); b.rest(other); }
-    b.solve(dt); void car;
+    // The box can remain in its previous GO pose until it is out of view.
+    // A new request to stop takes priority, even over a visible old release.
+    const s = this.signal;
+    if (!go || car.released || car.unseen || b.fresh) s.recalled = false;
+    if (go && (car.coming || car.home) && !car.released) s.recalled = true;
+    const stop = (!wait && !go) || (s.recalled && car.coming);
+    const direct = go && !s.recalled && (this.gone < 1.12 || (car.near && !car.unseen && car.z < z + 0.5));
+    b.haste = 9; b.place(x, z, Math.PI + G * 0.45, wait ? EASY : STAND);
+    const follow = go && !s.recalled ? smooth(car.z / 4) : 0;
+    this._aim(b, this.driver[0] - G * 1.6 * Math.sin(Math.PI * follow), go ? 1.0 : 0.9,
+      mix(this.driver[2], z + 2.5, follow));
+
+    // Facing the arriving driver reverses left and right. Use the shoulder
+    // nearest the lane. Wait for a slow car to pass before lowering the arm.
+    const arm = G > 0 ? 0 : 1, hand = b.hands[arm];
+    b.rest(1 - arm);
+    const active = hand.key === "wave" || hand.key === "halt" || hand.key === "lower";
+    if (!stop && !direct && !active) {
+      b.rest(arm); b.solve(dt); return;
+    }
+
+    // The arc runs from -1 (down in front) to 0 (halt), 1 (release) and
+    // 2 (down behind). A cancelled halt returns in front. Brake before
+    // reversing a sweep interrupted by a new order.
+    const target = stop ? 0 : direct ? 1 : s.turn < 0.5 ? -1 : 2;
+    const key = stop ? "halt" : direct ? "wave" : "lower";
+    if (!active || b.fresh) {
+      s.turn = b.fresh ? target : stop ? -1 : 2;
+      s.rate = 0; s.face = smooth(s.turn); s.rollRate = 0;
+    } else {
+      hand.key = key; // continue this reach, without starting a second blend in hold()
+      const step = Math.min(dt, 0.05), remaining = target - s.turn;
+      // A restrained release can still be recalled quickly from full reach.
+      const speed = (s.turn < 0 || target < 0 ? 1.54 : stop ? 2.18 : 1.8) * Math.sign(remaining);
+      // A new stop brakes the outward sweep in about 33 milliseconds.
+      // Ease back along the same arc with the normal acceleration.
+      if (stop && s.turn > 0 && s.rate > 0) s.rate = Math.max(0, s.rate - 55 * step);
+      else s.rate += clamp(speed - s.rate, -25 * step, 25 * step);
+      const delta = s.rate * step;
+      s.turn = remaining * (remaining - delta) <= 0 ? target : s.turn + delta;
+      if (s.turn === target) s.rate = 0;
+      // Turn the palm toward the driver while the forearm brakes. Keep
+      // the wrist within a short arc of the arm on a second change of mind.
+      const bend = smooth(s.turn), aim = stop ? 0 : bend;
+      const pace = 2.75 * step;
+      const angle = clamp(aim - s.face, -pace, pace);
+      // Retain a fraction of the wrist momentum on short frames.
+      const change = 226 * step;
+      const d = stop ? Math.max(angle, (s.rollRate - change) * step)
+        : Math.min(angle, Math.max(0, s.rollRate + change) * step);
+      const face = clamp(s.face + d, bend - 0.13, bend + 0.13);
+      s.rollRate = step ? (face - s.face) / step : 0;
+      s.face = face;
+    }
+
+    // The open glove clears the front jack operator on approach. Fold the
+    // elbow slightly through the sweep and let the torso follow it.
+    const a = smooth(s.turn), rest = smooth(Math.max(-s.turn, s.turn - 1));
+    const phase = a * Math.PI * 0.5 + rest * (s.turn < 0 ? -Math.PI : Math.PI * 0.5);
+    const face = s.face, point = phase + (face - a) * Math.PI * 0.5;
+    const roll = mix(mix(-0.21, Math.PI * 0.5, face), 2.13, rest), up = Math.cos(point), out = Math.sin(point), c = Math.cos(roll);
+    // The planted knee can lower the pelvis on a short stop. Let the
+    // raised hand travel with the solved hips instead of pulling it up.
+    const hip = b.fresh ? b.hipTo : b.at;
+    const raised = (1 - a) * (1 - rest), reach = phase - 0.33 * raised;
+    const arc = Math.sin(a * Math.PI);
+    // Clear the thigh while the glove turns from the lane back to the hip.
+    const side = 0.075 + 0.15 * Math.sin(reach) ** 2 + 0.038 * rest;
+    const radius = Math.sqrt((0.54 - 0.018 * arc ** 2) ** 2 - side ** 2);
+    b.sideTo = G * 0.085 * raised;
+    b.twistTo = G * 0.38 * a * (1 - rest);
+    b.leanTo += 0.03 * arc;
+    for (let k = 0; k < 3; k++) {
+      const curl = mix(GRIP.OPEN[k], GRIP.FLAT[k], smooth((a - 0.10 * k) / 0.8));
+      s.curl[k] = mix(curl, GRIP.LOOSE[k], rest);
+    }
+    // Convert the wrist arc to the centre of the palm, as in Body._hands.
+    const palm = 0.078, skin = 0.030;
+    const nx = G * Math.sin(roll), ny = c * out, nz = -c * up;
+    b.hold(arm, key, hip[0] - G * (0.18 + side) + skin * nx,
+      hip[1] + 0.48 + 0.019 * raised + radius * Math.cos(reach) + palm * up + skin * ny,
+      hip[2] + 0.08 + radius * Math.sin(reach) + palm * out + skin * nz,
+      nx, ny, nz, 0, up, out, s.curl, 0.21);
+    if (key === "lower" && s.turn === target) b.rest(arm);
+    b.solve(dt);
   }
 
   /** Hand everything over to the common draw. */
   draw(figures, x = 0, z = 0, y = 0) {
     const r = this.rows; if (!r) return;
-    const n = this.people.length; for (let i = 0; i < n; i++) figures.body(r[i], this.people[i].f, x, y + this.room.floor(this.people[i].at[0]), z);
+    const n = this.people.length;
+    for (let i = 0; i < n; i++) {
+      const b = this.people[i], gunner = i < 12 && i % 3 === 0;
+      let height = this.room.floor(b.at[0]);
+      if (gunner) {
+        // Use the same height as the gun before reaching for it. Its owner
+        // can be straddling the threshold even when both hands are at work.
+        const w = this.room.ways[i];
+        if (w.there) height = 0;
+        else if (w.len > 0) height *= smooth((w.len - w.s) / 0.45);
+      }
+      figures.body(r[i], b.f, x, y + height, z, gunner ? b : null, this.room, y);
+    }
     for (let k = 0; k < 4; k++) figures.tool(r[n + k], this.corners[k].gun, x, y, z);
     for (let k = 0; k < 2; k++) figures.tool(r[n + 4 + k], this.jack[k], x, y, z, this.pads[k]);
   }

@@ -34,7 +34,7 @@
     { "id": 9, "name": "run-off-abrasive", "texture": 0.4, "law": false, "grip": 0.95, "wet": 1, "rolling": 0.03, "rollV": 0,
       "dig": 0, "digV": 0, "drive": 1, "soft": 1, "heat": 2, "hard": true, "line": false, "loose": false, "painted": false,
       "picture": "run-off", "pictureStandIn": true, "sound": ["abrasiveRunoff"], "soundStandIn": false },
-    { "id": 10, "name": "grass", "texture": 0, "law": false, "grip": 0.55, "wet": 0.62, "rolling": 0.095, "rollV": 12,
+    { "id": 10, "name": "grass", "texture": 0, "law": false, "grip": 0.45, "wet": 0.62, "rolling": 0.05, "rollV": 0,
       "dig": 0, "digV": 0, "drive": 1, "soft": 0.82, "heat": 1, "hard": false, "line": false, "loose": true, "painted": false,
       "picture": "grass", "pictureStandIn": false, "sound": ["grass"], "soundStandIn": false },
     { "id": 11, "name": "gravel", "texture": 0, "law": false, "grip": 0.48, "wet": 0.9, "rolling": 0.0135, "rollV": 0,

@@ -501,7 +501,9 @@ uint32_t sim_limits( uint32_t which );
 #define SIM_FEATURE_WEATHER ( 1u << 8 )	  // weather timeline, wind (package 9)
 // What this kernel has built. A track that asks for anything else is refused
 // with SIM_ERR_BAD_FEATURES, so a bit can never mean two things.
-#define SIM_FEATURE_READY ( SIM_FEATURE_CONTROLS | SIM_FEATURE_SURFACE | SIM_FEATURE_CAR2 | SIM_FEATURE_TYRE2 )
+#define SIM_FEATURE_READY                                                                                              \
+	( SIM_FEATURE_CONTROLS | SIM_FEATURE_SURFACE | SIM_FEATURE_CAR2 | SIM_FEATURE_TYRE2 | SIM_FEATURE_RELIEF |            \
+	  SIM_FEATURE_TYRELIFE )
 
 uint32_t sim_features( void ); // of the loaded track, 0 without one
 
@@ -551,6 +553,37 @@ float sim_tire_set_pressure( uint32_t wheel );
 // pit stop and a reset fit tight tyres. A session event like the wetness:
 // not part of a lap log, so never in a ranked lap. Returns 1 when taken.
 int32_t sim_tire_leak( uint32_t wheel, float rate );
+
+// ABI 1.15 (additive): what a stint does to the tyre (SIM_FEATURE_TYRELIFE;
+// docs/DRIVING-NEXT.md §8, package 7): wear by zone, graining, blistering,
+// flat spots, a carcass that fails. On such a track sim_set_wear sets the
+// life factor of the session: 1 is real life and what a new track starts
+// with, so what ranked laps use; a short race may run up to 6 (wear,
+// graining, blistering and the clearing of graining that much faster; heat
+// and pressure stay real); 0 switches all of it off. The factor is part of
+// the state hash. sim_tire_wear is then the zone that is furthest gone and
+// sim_tire_flat the flat spot against one 4 mm deep.
+// sim_tire_life: outputs only, 0 on a track without the bit; they leave the
+// state hash alone. `which` 0..2: share of the tread worn off the inner,
+// middle and outer zone (0 new .. 1 down to the cords); 3..5 graining and
+// 6..8 blistering of the same zones (0..1); then per tyre:
+#define SIM_LIFE_GRAINING 9u	// graining, mean of the zones, 0..1 (a full layer costs 6 % of the grip)
+#define SIM_LIFE_BLISTERING 10u // blistering, mean of the zones, 0..1 (full costs 10 %)
+#define SIM_LIFE_SPOT_MM 11u	// depth of the flat spot (mm)
+#define SIM_LIFE_CARCASS 12u	// damage to the carcass, 0..1; at 1 it has come apart
+#define SIM_LIFE_HELD 13u		// share of the grip that graining and blistering hold back now, by the load on the zones
+#define SIM_LIFE_TREAD 14u		// grip left by the tread that is left, by the load on the zones
+#define SIM_LIFE_FACTOR 15u		// the life factor of the session
+#define SIM_LIFE_WEAR_MM 16u	// tread worn off, mean of the zones (mm)
+float sim_tire_life( uint32_t wheel, uint32_t which );
+
+// ABI 1.16 (additive): the living road (SIM_FEATURE_RELIEF; docs/ROAD-SURFACE.md
+// §8). How rough the ground under a tyre is to the hand: 0 on a track without
+// the bit, off the road and in the air, 1 on bedded-in asphalt of middle age,
+// less on new asphalt and paint, more on coarse and old asphalt. For the fine
+// channel of wheel, pad and sound, which the reports of a wheel cannot carry
+// as torque. Output only; it leaves the state hash alone.
+float sim_tire_texture( uint32_t wheel );
 
 // Where a control stands now (SIM_CTL_*). Output only.
 int32_t sim_control( uint32_t which );

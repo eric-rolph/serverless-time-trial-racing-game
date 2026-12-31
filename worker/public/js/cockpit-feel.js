@@ -4,7 +4,7 @@
 // allocations; zero effect on physics or replay determinism.
 import { contactPulse, travelSlip } from "./wheel-contact.js";
 import { roadContactMask } from "./haptics.js";
-import { heldRim, headLean, headLook, wheelForBend } from "./onboard-motion.js";
+import { gazeInto, heldRim, leanFelt, wheelForBend } from "./onboard-motion.js";
 import * as THREE from "../vendor/three.module.js";
 
 const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
@@ -14,6 +14,8 @@ const finite = (v, fallback = 0) => (Number.isFinite(v) ? v : fallback);
 // further than a driver can look through.
 const headLoad = (g) => g / Math.sqrt(1 + (g / 3.6) * (g / 3.6));
 const applyDeadzone = (v, dz) => (Math.abs(v) < dz ? 0 : v - Math.sign(v) * dz);
+
+const GAZE = 4.4, LEAN = 3.4; // 1/s, both without overshoot: the view needs about a second from one corner to the next
 
 // Scratch math objects (module-level, never allocated per frame)
 const _fwd = new THREE.Vector3();
@@ -97,7 +99,7 @@ export class CockpitFeel {
     this.lonPos = 0;
     this.lonVel = 0;
     this.lookYaw = 0;
-    this.eyeYaw = this.eyeLean = 0;
+    this.eyeYaw = this.eyeYawVel = this.eyeLean = this.eyeLeanVel = 0;
     this.rackKick = 0;
     this.rackKickVel = 0;
     this.gravelPhase = 0;
@@ -611,7 +613,7 @@ export class CockpitFeel {
     const sLat = clamp(finite(latG), -3.5, 3.5);
     const hLat = headLoad(sLat);
     const hLon = headLoad(clamp(finite(lonG), -4, 4));
-    const targetLat = -hLat * 0.0115 * gGain;
+    const targetLat = -hLat * 0.0065 * gGain;
     const targetLon = -hLon * 0.0145 * gGain;
 
     // Rack-torque high-pass delta -> tiny visual steering-rim kick (kerb teeth & bumps)
@@ -653,8 +655,8 @@ export class CockpitFeel {
       this.shiftZVel += aShift * h;
       this.shiftZ = clamp(this.shiftZ + this.shiftZVel * h, -0.026, 0.026);
 
-      // Lateral & longitudinal G-inertia (wn = 11 rad/s, zeta = 0.88 -> smooth, zero nausea)
-      const aLat = 121 * (targetLat - this.latPos) - 19.4 * this.latVel;
+      // Sideways load: a body pressed into the seat gives way once and stays (wn = 7 rad/s, no overshoot). Along the car it is quicker.
+      const aLat = 49 * (targetLat - this.latPos) - 14 * this.latVel;
       this.latVel += aLat * h;
       this.latPos = clamp(this.latPos + this.latVel * h, -0.030, 0.030);
 
@@ -705,11 +707,17 @@ export class CockpitFeel {
     const apexRate = turningIn ? 10.5 : 7.2;
     this.lookYaw += (apexTarget - this.lookYaw) * (1 - Math.exp(-apexRate * dt));
 
-    // The driver's own eyes: into the corner ahead of the hands, the head tilted inwards with them. In a slide both stay with the corner.
-    const held = heldRim(st), lean = held * (1 - counterBlend) + clamp(sLat, -2, 2) * 22 * counterBlend;
-    const eyeTo = headLook(0.45 * held + 0.55 * wheelForBend(rawApexCurv)) * (1 - counterBlend) * moving * gGain + apexTarget * counterBlend;
-    this.eyeYaw += (eyeTo - this.eyeYaw) * (1 - Math.exp(-7 * dt));
-    this.eyeLean += (headLean(lean) * moving * gGain - this.eyeLean) * (1 - Math.exp(-9 * dt));
+    // What the driver perceives, which is not what a camera on his helmet records: his brain takes the movement of his own
+    // head out of the picture. The world stays upright and calm, the gaze lies in the bend ahead and not on the hands, and a
+    // quick flick from left to right does not swing the view. The tilt follows the load that is felt, never the wheel.
+    const eyeTo = gazeInto(0.15 * heldRim(st) + 0.85 * wheelForBend(rawApexCurv)) * (1 - counterBlend) * moving * gGain + apexTarget * counterBlend;
+    const leanTo = leanFelt(hLat) * moving * gGain;
+    for (let s = 0; s < steps; s++) {
+      this.eyeYawVel += (GAZE * GAZE * (eyeTo - this.eyeYaw) - 2 * GAZE * this.eyeYawVel) * h;
+      this.eyeYaw += this.eyeYawVel * h;
+      this.eyeLeanVel += (LEAN * LEAN * (leanTo - this.eyeLean) - 2 * LEAN * this.eyeLeanVel) * h;
+      this.eyeLean += this.eyeLeanVel * h;
+    }
 
     // Clamp outputs tightly inside helmet visor clearance box
     this.out.headX = clamp(this.latPos, -0.028, 0.028);
