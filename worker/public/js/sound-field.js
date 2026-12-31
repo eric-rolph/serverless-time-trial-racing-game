@@ -295,10 +295,10 @@ export class Field {
       // pipe settles. Keep the same source and crank clock through it.
       const settling = unit(coast*3)*unit(1-a._prevSpeed/8);
       const mount = still*unit(1-a._prevSpeed/8)*(1-.33*load+.82*settling);
-      if (mount) this.loop("mount","mount",t,(1.7555+(5+9*this.blipHeat)*tail+2.6*bark)*idle*mount,
+      if (mount) this.loop("mount","mount",t,(2.18+(5+7*this.blipHeat)*tail+2.6*bark)*idle*mount,
         .71*rate+.29*(a.noteTarget == null ? rpm/900 : note/3600),.31,a.channels.gears,.073);
-      this.loop("rest","rest",t,idle*still*(5.37-3.68*unit(a._prevSpeed/12))*
-        (1-.51*load-.42*settling+4.8*bark+(.64+1.18*this.blipHeat)*tail),
+      this.loop("rest","rest",t,idle*still*(4.61-2.92*unit(a._prevSpeed/12))*
+        (1-.51*load-.42*settling+3.67*bark+(.64+1.18*this.blipHeat)*tail),
         (a.noteTarget == null ? rpm/760 : note/3040),0,a.channels.exhaust,bark>.03 ? .016 : .048);
     } else {
       this.resetBlip();
@@ -307,7 +307,7 @@ export class Field {
     // Cutting ignition does not stop the crank. The lower firing order
     // also comes through the crankcase while the pipe goes quiet.
     const carried = rotating*(a._cutting ? .36*(1-.44*this.cutFlow) : .43*gap*(1-.74*held));
-    this.loop("power","power",t,idle+carried+flow*(tv ? 1.29+1.34*away : cabin ? 1.81-.27*loaded-.08*hard+pumping*(.51+1.17*(1-coast)**2*(1-level)) : 1.14)*(1-.47*level)*(1-(.83-.74*held)*shift),
+    this.loop("power","power",t,idle+carried+flow*(tv ? 1.29+1.34*away : cabin ? 1.81-.27*loaded-.08*hard+.21*push+pumping*(.51+1.17*(1-coast)**2*(1-level)) : 1.14)*(1-.47*level)*(1-(.83-.74*held)*shift),
       note/6000,0,a.channels.exhaust);
     // Structure-borne strain persists while the shafts spin. The
     // donor's pitched lines were removed before the loop was cut.
