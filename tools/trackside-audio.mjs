@@ -196,8 +196,11 @@ async function checkAdvice(page, report, failed) {
     }, { capture: true, once: true });
   });
   await page.keyboard.press("F3");
-  report.gap = await page.evaluate(() => ({ ...window.advice, answer: document.querySelector("#rrText").textContent }));
+  report.gap = await page.evaluate(() => ({ ...window.advice,
+    tag: document.querySelector("#raceRadio .rrTag").textContent,
+    answer: document.querySelector("#rrText").textContent }));
   assert.equal(report.gap.pos, 8);
+  assert.equal(report.gap.tag, "Engineer");
   assert.ok(report.gap.answer.includes(report.gap.code + " is " + report.gap.gap + " ahead"), JSON.stringify(report.gap));
 
   if (!failed) await page.waitForFunction(() => fieldTrace.decodes.some(b => b.key === "v_strategy"), null, { timeout: 9000 });
@@ -223,7 +226,7 @@ async function checkAdvice(page, report, failed) {
       "Understood. We're staying out.";
     const fallback = stop ? `Come in this lap. New ${wet ? "full wets" : "mediums"} are ready.` : "Understood, stay out.";
     assert.equal(state.answer, failed ? fallback : spoken);
-    assert.equal(state.tag, failed ? "Engineer" : "Pit wall");
+    assert.equal(state.tag, "Engineer");
     const expected = stop ? (wet ? "v_strategy_box_wet" : "v_strategy_box_medium") : "v_strategy_plan_off_b";
     if (!failed) await page.waitForFunction(id => fieldTrace.plays.some(p => p.id === id), expected, { timeout: 3000 });
   }
