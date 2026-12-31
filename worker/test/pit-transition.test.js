@@ -90,11 +90,11 @@ describe("wheel gun handoff", () => {
     });
   }
 
-  for (const [side, hz, hurry] of [[1, 60, true], [1, 24, false], [-1, 50, true], [-1, 25, false], [1, 50, false], [-1, 30, true]]) {
+  for (const [side, hz, hurry] of [[1, 60, true], [1, 24, false], [-1, 50, true], [-1, 25, false], [1, 50, false], [-1, 30, true], [-1, 48, true]]) {
     it(`keeps the knees and ankles apart through the turns at ${hz} Hz in garage ${side}`, () => {
       const crew = new PitCrew(1, side, true), car = start(), dt = 1 / hz;
       crew.room.open = true;
-      let knees = Infinity, ankles = Infinity, walking = Infinity;
+      let knees = Infinity, ankles = Infinity, walking = Infinity, reach = Infinity;
       for (let i = 0; i < 25 * hz; i++) {
         car.home = i < hz * 0.5 || i >= 14 * hz;
         car.hurry = hurry && !car.home;
@@ -108,12 +108,17 @@ describe("wheel gun handoff", () => {
           };
           knees = Math.min(knees, separation(3));
           ankles = Math.min(ankles, separation(4));
+          // A wide last plant must not fold the trailing knee against the hip.
+          for (const j of [BONE.LEG, BONE.LEG + BONE.SIDE]) {
+            reach = Math.min(reach, distance(point(f, j + 1, 0, 0), point(f, j + 4, 0, 0)));
+          }
         }
       }
       expect(Number.isFinite(walking)).toBe(true);
       expect(walking).toBeGreaterThan(0.55);
       expect(knees).toBeGreaterThan(0.12);
       expect(ankles).toBeGreaterThan(0.11);
+      expect(reach).toBeGreaterThan(0.23);
     });
   }
 
