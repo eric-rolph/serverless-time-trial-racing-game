@@ -3,9 +3,10 @@
 // A camera on a helmet records every movement of the head. The driver does not see them: his brain takes them out, and the
 // world stands still. What he notices is load, belts, kerbs and speed. So here the body moves IN THE CAR, by millimetres:
 // wheel and cockpit come nearer or slide aside against a road that stays put. The view itself turns only for a slow bend and
-// tilts by half a degree: a view that turned and leaned from side to side in a fast left-right was what players called wobbly. Rules, held by seat-body.test.js: every movement goes in quickly, is held, goes out slowly
-// and never beyond its aim; hardly anything is left between 0.5 and 3 swings a second, which is what makes people sick; and
-// it is the same at 30, 60 and 144 pictures a second. Every effect names the sensation it stands for. Read-only, no allocations.
+// tilts by half a degree: a view that turned and leaned from side to side in a fast left-right was what players called wobbly.
+// Rules, held by seat-body.test.js: every movement goes in quickly, is held, goes out slowly and never beyond its aim; hardly
+// anything is left between 0.5 and 3 swings a second, which is what makes people sick; and it is the same at 30, 60 and 144
+// pictures a second. Every effect names the sensation it stands for. Read-only, no allocations.
 
 const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
 const num = (v) => (Number.isFinite(v) ? v : 0);
@@ -156,8 +157,9 @@ export class SeatBody {
     // Corners: pressed to the outside and held. When the rear lets go, so does the seat: that is the first sign of a slide
     const x = this.side.step(-4.6 * Math.tanh(side / 2.2), ASIDE, ASIDE_OUT, dt) * (1 - 0.5 * this.loose.step(clamp(num(slide), 0, 1), 14, 6, dt));
     // Speed. The hum of the road, 11 and 14 times a second, growing with speed and with the roughness of the road: the steering
-    // wheel trembles with it, not the eye, which would shake the whole picture or, kept small, show nothing. It stops while the car floats over a crest, and it is quieter in a fast corner, where the air
-    // holds the car down: drivers say that it feels best there.
+    // wheel trembles with it, not the eye, which would shake the whole picture or, kept small, show nothing. It stops while the
+    // car floats over a crest, and it is quieter in a fast corner, where the air holds the car down: drivers say that it feels
+    // best there.
     this.time = (this.time + dt) % 1000; // both sines start again there
     const pace = clamp(num(speed) / FAST, 0, 1.1), grip = smooth(0.45, 0.85, carried) * (1 - 0.45 * smooth(1, 3, Math.abs(side)));
     const hum = this.hum.step(pace * Math.sqrt(pace) * (0.5 + 0.5 * clamp(num(rough), 0, 1)) * grip, 30, 16, dt);
