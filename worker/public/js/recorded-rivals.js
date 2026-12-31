@@ -1,5 +1,6 @@
 import { clamp, inside, side } from "./field-sound.js";
 import { airCutoff, rivalGain, rivalVoiceOf } from "./rival-loops.js";
+import { soundRpm } from "./sound-rpm.js";
 
 // Measured steady firing orders in the cuts. Hand over between load bands
 // with hysteresis, without restarting the engine at every frame or sort.
@@ -37,10 +38,13 @@ class NearbyCar {
     const dt = t - this.last, dist = r.dist;
     const doppler = Number.isFinite(r.doppler) ? clamp(r.doppler, .72, 1.32) : 1;
     const pan = tv && Number.isFinite(r.pan) ? clamp(r.pan, -.95, .95) : side(ear, r.x, r.y, r.z, dist);
-    const load = clampLoad(r), rpm = clamp(r.rpm, 900, 8000);
+    const load = clampLoad(r), rpm = r.rpm;
     const blocked = field.barriers?.blocked(ear, r);
     const mix = (tv ? 1.35 : inside(camera) ? .56 : 1) * (blocked ? .42 : 1) * (Number.isFinite(r.level) ? clamp(r.level) : 1);
     const speed = Number.isFinite(r.rate) ? clamp(r.rate, .2, 2.5) : 1;
+    // Selection and fades use simulation values. The donor speeds are
+    // already measured in real RPM, including when the previous cut is held.
+    const heardRpm = soundRpm(rpm) * doppler * speed;
     const hz = airCutoff(dist) * (inside(camera) ? .46 : .94) * (blocked ? .22 : 1);
     const id = engineCut(this.motor?.id, rpm, load, r.brake);
     if (rpm < (this.motor ? 1750 : 1950)) {
@@ -51,12 +55,12 @@ class NearbyCar {
       if (cut) {
         this.motor?.stop(t);
         this.motor = field.play(cut, true, { loop: true, offset: cut.duration * this.voice.start,
-          rate: rpm / RPM[id] * doppler * speed, highpass: 105 });
+          rate: heardRpm / RPM[id], highpass: 105 });
         this.changed = t;
       }
     }
     if (this.motor) {
-      const rate = clamp(rpm / RPM[this.motor.id] * doppler * this.voice.detune, .42, 2) * speed;
+      const rate = heardRpm / RPM[this.motor.id];
       this.blend = clamp((rpm - 1900) / 950);
       const gain = 1.48 * mix * rivalGain(dist) * (.39 + .61 * load) * this.blend;
       this.motor.place(t, gain, pan, hz, rate);

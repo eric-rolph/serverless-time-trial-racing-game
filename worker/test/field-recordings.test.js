@@ -601,6 +601,33 @@ describe("public address at the front of the race", () => {
 });
 
 describe("nearby engines", () => {
+  it.each([
+    ["l_drive_a", 4680, 4300, 6880, .9],
+    ["l_full_a", 7140, 6950, 11120, .9],
+    ["l_over_a", 5200, 6000, 9600, 0],
+  ])("starts and retunes %s against its measured firing order through a replay speed change", async (id, donor, rpm, physical, throttle) => {
+    const { a, f, warm, frame } = stage();
+    const car = { ...rival(-4, 0, 0), gear: 4, rpm, throttle };
+    await warm([car]);
+    const play = vi.spyOn(f, "play");
+    frame([car]);
+    const motor = f.rivals.cars[0].motor;
+    expect(motor.id).toBe(id);
+    const start = play.mock.calls.find(([clip]) => clip.id === id);
+    expect(start[2].rate * donor).toBeCloseTo(physical, 6);
+    expect(motor.source.playbackRate.value * donor).toBeCloseTo(physical, 6);
+    // Stay inside the 160 ms cut hold. Even the lowest donor must remain
+    // in tune as an approaching car reaches 13,000 RPM.
+    for (const rate of [1, .5, 2]) {
+      frame([{ ...car, rate, rpm: 8125, doppler: 1.32 }]);
+      expect(f.rivals.cars[0].motor).toBe(motor);
+      const data = a._field.data;
+      expect(data[2 + CAR_FIELDS.rpm]).toBe(13000);
+      expect(data[2 + CAR_FIELDS.pitch]).toBeCloseTo(1.32 * rate, 6);
+      expect(motor.source.playbackRate.value * donor).toBeCloseTo(13000 * 1.32 * rate, 6);
+    }
+  });
+
   it("uses actual oriented wall geometry for both synthesized and recorded cars, excluding posts and overhead bridges", async () => {
     const { a, f, frame, warm } = stage();
     const r = rival(10, 0);

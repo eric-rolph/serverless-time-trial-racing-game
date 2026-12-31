@@ -1,3 +1,4 @@
+import { soundRpm } from "../public/js/sound-rpm.js";
 import { readFileSync } from "node:fs";
 import { flatOval } from "../../tools/car_table.mjs";
 import { straightOval } from "../../tools/straight-oval.mjs";
@@ -6,6 +7,7 @@ import { Sim, FLAG } from "../public/js/sim.js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { CRASH_MATERIAL, EngineAudio, MIX } from "../public/js/audio.js";
 import { BrakeSynth } from "../public/js/brakes.js";
+import { Detail } from "../public/js/sound-detail.js";
 import { Combustion, GEAR_RATIOS, gearTeeth } from "../public/js/combustion.js";
 import { CrowdCheerSynth } from "../public/js/crowd-audio.js";
 import { TiresRoadSynth } from "../public/js/tires-road.js";
@@ -90,6 +92,159 @@ afterEach(() => {
 });
 
 describe("AR-01 sound", () => {
+  it.each([[900,3600],[4300,6880],[6000,9600],[6950,11120],[7500,12000],[8125,13000]])(
+    "clocks the car and its replay at the same crank speed for kernel %i", (raw,actual)=>{
+      const params=new Map(["rpm","redline","pitchFactor"].map(k=>[k,new Param()]));
+      sound.engine={parameters:params};
+      sound.setStill(false);
+      for (const scene of ["drive","replay"]) for(const rate of [1,.5]){
+        sound.setScene(scene);
+        state.tick+=12;
+        sound.ctx.currentTime+=.03;
+        sound.update(state,.4,{...sim,rpm:()=>raw},30,false,false,0,"cockpit",0,null,rate,null,0,null,{redlineRpm:raw>7500?8125:7500});
+        expect(params.get("rpm").value).toBeCloseTo(actual,5);
+        expect(params.get("redline").value).toBe(raw>7500?13000:12000);
+        expect(params.get("pitchFactor").value).toBeCloseTo(rate);
+        expect(sound.noteTarget).toBeCloseTo(actual*rate);
+      }
+    });
+
+  it("uses one conversion at pit and grid idle and none for already physical recordings",()=>{
+    const params=new Map(["rpm","redline"].map(k=>[k,new Param()]));
+    sound.engine={parameters:params};
+    const at=(rpm,grid,pit,extras)=>{
+      sound.ctx.currentTime+=.08;
+      sound.update({...state,speed:0},0,{...sim,rpm:()=>rpm},80,grid,pit,0,"cockpit",0,null,1,null,0,null,extras);
+      return params.get("rpm").value;
+    };
+    expect(at(900,true,false,{})).toBe(3600);
+    expect(at(900,false,true,{})).toBe(3600);
+    expect(at(900,true,false,{allowRevOnGrid:true,gridRpm:6000})).toBe(9600);
+    expect(at(13098,false,false,{physicalRpm:true,redlineRpm:13500})).toBe(13098);
+    expect(params.get("redline").value).toBe(13500);
+  });
+
+  it("does not unload the player's engine when someone else hits a barrier", () => {
+    sound.detail = new Detail(sound);
+    sound.setStill(false);
+    sound.setScene("drive");
+    sound.worldCrash("barrier",1,null,17);
+    expect(sound.detail.field.unload(sound.ctx.currentTime+.03)).toBe(0);
+    vi.spyOn(sound.contacts,"impact").mockReturnValue(.43);
+    sound.vehicleImpact({colliderKind:9,material:1,approachSpeed:9.5,flags:0},9.5/22,state);
+    expect(sound.detail.field.unload(sound.ctx.currentTime+.03)).toBeGreaterThan(.02);
+  });
+
+  it("transmits a strike in moving reverse and leaves stationary neutral alone",()=>{
+    const load = new Param();
+    gear=0;
+    sound.engine={parameters:new Map([["load",load]])};
+    sound.detail=new Detail(sound);
+    sound.setStill(false);
+    sound.setScene("drive");
+    const step = speed => {
+      state.speed=speed;
+      state.tick+=16;
+      sound.ctx.currentTime+=.04;
+      sound.update(state,.8,sim,40,false,false,0,"cockpit");
+      return load.value;
+    };
+    step(8);
+    sound.vehicleImpact({colliderKind:2,material:2,approachSpeed:18,flags:0},18/22,state);
+    expect(step(8)).toBeLessThan(.6);
+    expect(step(0)).toBeCloseTo(.8);
+  });
+
+  it("hears the breathing motor at zero pedal only at cockpit idle with a worklet", () => {
+    const crank = new Param(), load = new Param();
+    const at = (rpm, camera) => {
+      sound.ctx.currentTime += .04;
+      sound.update({...state,speed:0},0,{...sim,rpm:()=>rpm},40,false,false,0,camera);
+      return sound.induction.value;
+    };
+    expect(at(900, "cockpit")).toBe(0);
+    sound.engine = {parameters:new Map([["rpm",crank],["load",load]])};
+    sound._voice = true;
+    const idle = at(900, "cockpit");
+    expect(idle).toBeGreaterThan(0);
+    expect(crank.value).toBe(3600);
+    expect(load.value).toBe(0);
+    expect(at(1400, "cockpit")).toBeLessThan(idle);
+    expect(at(1850, "cockpit")).toBe(0);
+    expect(at(900, "chase")).toBe(0);
+  });
+
+  it("keeps a quarter-speed 900 rpm idle below the running layers", () => {
+    const rpm = new Param();
+    sound.engine = {parameters:new Map([["rpm",rpm]])};
+    sound.detail = new Detail(sound);
+    const field = sound.detail.field;
+    field.buffers.contact={};
+    const loop=vi.spyOn(field,"loop").mockImplementation(()=>{});
+    sound.setStill(false);
+    sound.setScene("replay");
+    sound.update({...state,speed:0},0,{...sim,rpm:()=>900},16,false,false,0,"cockpit",0,null,.25);
+    expect(rpm.value).toBe(3600);
+    expect(sound.revTarget).toBe(225);
+    const active=loop.mock.calls.filter(v=>v[3]>.003).map(v=>v[1]);
+    expect(active).toContain("rest");
+    expect(active).not.toContain("case");
+    expect(active).not.toContain("block");
+    expect(loop.mock.calls.find(v=>v[1]==="rest")[4]).toBeCloseTo(225/760);
+  });
+
+  it("releases an unfinished ignition cut when fast replay bypasses shift detection",()=>{
+    const up=new Param();
+    sound.engine={parameters:new Map([["upshift",up]])};
+    const frame=rate=>{
+      state.tick+=8;
+      sound.ctx.currentTime+=.02;
+      sound.update(state,.91,sim,20,false,false,0,"cockpit",0,null,rate);
+    };
+    sound.setStill(false);
+    sound.setScene("replay");
+    frame(1);
+    sound._cutting=true;
+    sound._cutGear=gear;
+    up.value=1;
+    frame(2);
+    expect(sound._cutting).toBe(false);
+    expect(up.value).toBe(0);
+    frame(1);
+    expect(up.value).toBe(0);
+  });
+
+  it("transmits a hard strike to engine load and shaft lash without bending measured rpm", () => {
+    const params = new Map(["rpm","load","drivetrainLash"].map(k => [k,new Param()]));
+    sound.engine = {parameters:params};
+    sound.detail = new Detail(sound);
+    sound.setStill(false);
+    sound.setScene("drive");
+    const update = dt => {
+      state.tick += Math.round(dt*400);
+      sound.ctx.currentTime += dt;
+      sound.update(state,.82,sim,1000*dt,false,false,0,"cockpit");
+      return [...params.values()].map(p=>p.value);
+    };
+    expect(update(.02)).toEqual([9600,.82,0]);
+    vi.spyOn(sound.contacts,"impact").mockReturnValue(.115);
+    sound.vehicleImpact({colliderKind:2,material:2,approachSpeed:16,flags:0},.97,state);
+    const [rpm,load,lash] = update(.035);
+    expect(rpm).toBe(9600);
+    expect(load).toBeLessThan(.5);
+    expect(lash).toBeGreaterThan(.5);
+    for(let i=0;i<12;i++) update(.045);
+    // The gain controller coalesces changes below 0.5 percent.
+    const [recoveredRPM,recoveredLoad,recoveredLash] = update(.02);
+    expect(recoveredRPM).toBe(9600);
+    expect(Math.abs(recoveredLoad-.82)).toBeLessThan(.82*.005);
+    expect(recoveredLash).toBe(0);
+    sound.impact(.96,2,14);
+    expect(update(.035)[1]).toBeLessThan(.5);
+    sound.resetMotion();
+    expect(update(.035)).toEqual([9600,.82,0]);
+  });
+
   it("keeps the gearbox resonances in range through reverse and eighth, with the stationary transmission quiet", () => {
     const teeth = gearTeeth(GEAR_RATIOS);
     const fullLoad = [880, 910, 1070, 1230, 1410, 1610, 1830, 1920, 2090];
@@ -236,6 +391,18 @@ describe("AR-01 sound", () => {
     expect(turn([0,0,-60,-60])[0]).toBeCloseTo(.75 * gearTeeth(ratios)[0] * 600 / (2*Math.PI));
   });
 
+  it("puts the exhaust behind the airbox at the driver's ear and clears that path outside", () => {
+    // This minimal context omits DelayNode. Observe the actual
+    // automation when its optional outlet parameter is available.
+    sound.outlet = new Param();
+    for (const camera of ["cockpit","tcam","helmet","chase","cockpit","tv"]) {
+      state.tick += 7;
+      sound.update(state, 1, sim, 16, false, false, 0, camera);
+      const seated = camera === "cockpit" || camera === "helmet";
+      expect(sound.outlet.value).toBeCloseTo(seated ? .0028 : 0, 6);
+    }
+  });
+
   it("softens the upper-gear cockpit resonance most on lift without moving the mesh note", () => {
     const teeth = gearTeeth(GEAR_RATIOS);
     state.speed = 68;
@@ -263,10 +430,10 @@ describe("AR-01 sound", () => {
     }
   });
 
-  it("locks the intake to the same four-pulse cycle and changes the load and cockpit balance", () => {
+  it("locks the intake to the physical engine cycle and changes the load and cockpit balance", () => {
     sound.update(state, 1, sim);
     expect(sound.playbackRates).toHaveLength(2);
-    for (const rate of sound.playbackRates) expect(rate.value).toBeCloseTo(6000 / 3600);
+    for (const rate of sound.playbackRates) expect(rate.value).toBeCloseTo(9600 / 3600);
     const pipe = sound.pipeLevel.value, induction = sound.induction.value;
     sound.update(state, 1, sim, 16, false, false, 0, "cockpit");
     expect(sound.pipeLevel.value).toBeLessThan(pipe);
@@ -937,6 +1104,27 @@ describe("Grip at each contact patch", () => {
     sound.update(state, gas, sim, 16, false, false, brake, camera, wet, null, 1, null, 0, null, extras);
     return Array.from(sound._cornerBite);
   }
+  it("makes room for the motor under sustained combined rear spin without burying a new front warning", () => {
+    sound.setScene("drive");
+    const gas=.8;
+    for(const w of state.wheels.slice(2)) {
+      w.slipAngle=.126;
+      w.slipRatio=.115;
+    }
+    expect(frame({gas,brake:0})[2]).toBeGreaterThan(.2);
+    const early=sound.tyreTrim.gain.value;
+    for(const w of state.wheels.slice(2)) w.slipRatio=.315;
+    const spinning=frame({gas,brake:0});
+    expect(spinning.slice(2)).toEqual([0,0]);
+    expect(sound.tyreTrim.gain.value).toBeLessThan(.65*early);
+    state.wheels[0].slipRatio=-.115;
+    frame({gas,brake:.4});
+    expect(sound.tyreTrim.gain.value).toBeCloseTo(early);
+    expect(sound._cornerPreLocks[1]).toBeGreaterThan(0);
+    for(const w of state.wheels) w.slipRatio=0;
+    expect(frame({gas,brake:0})[2]).toBeGreaterThan(.4);
+  });
+
   it("routes a single measured lock onset after filtering unsupported corners in driver order", () => {
     sound.setScene("drive");
     sound.events.primed = true;
@@ -2687,6 +2875,27 @@ describe("material-aware crash, part-detach, debris & continuous damage audio", 
     expect(audio.steamGain.value).toBe(0);
   });
 
+  it("anchors the first gain ramp at engagement without resetting an overlapping cut", () => {
+    const {StrictContext} = makeStrictContext();
+    vi.stubGlobal("AudioContext",StrictContext);
+    const audio=new EngineAudio();
+    audio.start();
+    const duck=audio.engineDuck.gain;
+    duck.cancelAndHoldAtTime=vi.fn();
+    audio.ctx.currentTime=12;
+    audio.shiftCut(false);
+    expect(duck.events[0]).toEqual({op:"set",v:1,t:12});
+    expect(duck.events[1].t).toBeCloseTo(12.002);
+    duck.events.length=0;
+    audio._duckEngine(.7,.125,12.01);
+    expect(duck.cancelAndHoldAtTime).toHaveBeenLastCalledWith(12.01);
+    expect(duck.events[0].op).toBe("lin");
+    expect(duck.events[0].v).toBeCloseTo(.7);
+    duck.events.length=0;
+    audio._duckEngine(.72,.125,13);
+    expect(duck.events[0]).toEqual({op:"set",v:1,t:13});
+  });
+
   it("clamps shiftCut() duck safely in [0, 1] and clamps update() filter frequencies strictly within nyquistCap(ctx)", () => {
     // Test low sample rate (16000 Hz -> nyquistCap = 7200 Hz) to verify strict upper clamps
     const { StrictContext } = makeStrictContext(16000, true);
@@ -4187,6 +4396,8 @@ describe("gear changes as they are heard", () => {
     const rotors = new RotorTelemetry(), up = new Param(), rpm = new Param();
     sound.engine = { parameters: new Map([["rpm", rpm], ["upshift", up]]) };
     const shift = vi.spyOn(sound, "shiftCut");
+    sound._voice = true;
+    const hit = vi.spyOn(sound.events, "hit");
     let cutBeforeEngagement = false, peakSlip = 0;
     for (let tick = 1; tick <= request + 120; tick++) {
       // Down from first while moving must be refused. Only the later
@@ -4203,13 +4414,17 @@ describe("gear changes as they are heard", () => {
       else {
         if (tick < request) peakSlip = Math.max(peakSlip, s.wheels[3].slipRatio);
         expect(up.value).toBe(0);
-        // Consecutive RPM targets within 0.1 percent are coalesced.
-        expect(Math.abs(rpm.value - car.rpm())).toBeLessThan(car.rpm() * .00101);
       }
+      // Follow each crank reading through the cut too. Only targets
+      // within 0.1 percent may be coalesced.
+      expect(Math.abs(rpm.value - soundRpm(car.rpm()))).toBeLessThan(soundRpm(car.rpm()) * .00101);
     }
     expect(car.gear()).toBe(2);
     expect(peakSlip).toBeGreaterThan(.08);
     expect(cutBeforeEngagement).toBe(true);
+    const names = hit.mock.calls.map(([name]) => name);
+    expect(names.filter(name => name === "shiftup")).toHaveLength(1);
+    expect(names).not.toContain("cut");
     expect(shift).toHaveBeenCalledExactlyOnceWith(false);
   });
 
@@ -4266,11 +4481,11 @@ describe("gear changes as they are heard", () => {
       [6940, 4, 6950], [6860, 4, 6950], [6780, 4, 6950], [6700, 4, 6950], [6500, 5, next], [6380, 5, next], [6240, 5, next], [6100, 5, next], [6000, 5, next], ...Array(12).fill([next, 5, next])];
     const h = play(frames, 1), named = frames.findIndex((f) => f[1] === 5);
     expect(h[named - 3].up).toBe(1);
-    expect(h[named - 1].rpm).toBeLessThan(next * 1.02); // the kernel still tells 6640
-    expect(h[named + 1].rpm).toBeLessThan(next * 1.02); // and slides on for five frames
+    expect(h[named - 1].rpm).toBeLessThan(soundRpm(next) * 1.02); // the kernel still tells 6640
+    expect(h[named + 1].rpm).toBeLessThan(soundRpm(next) * 1.02); // and slides on for five frames
     expect(h[named + 1].up).toBe(0);
     expect(h[named + 1].load).toBeGreaterThan(0.8);
-    expect(h.at(-1).rpm).toBeCloseTo(next, 0);
+    expect(h.at(-1).rpm).toBeCloseTo(soundRpm(next), 0);
   });
 
   it("drums on a kerb by where the wheels are, not by what the suspension shows in one frame", () => {
@@ -4310,4 +4525,90 @@ describe("gear changes as they are heard", () => {
     expect(h.at(-1).load).toBeLessThan(0.5);
     expect(h.every((e) => e.up === 0)).toBe(true);
   });
+});
+
+it("gives a prepared gravel rebound the same pitch sweep, lifetime and disposal as a fresh knock",()=>{
+  const source=node(), envelope=node(), dest=node();
+  source.start=vi.fn();source.stop=vi.fn();source.connect=vi.fn();
+  source.disconnect=vi.fn();envelope.disconnect=vi.fn();
+  const make=vi.spyOn(sound.ctx,"createOscillator");
+  sound.knock(240,.2,.048,dest,{source,envelope});
+  expect(make).not.toHaveBeenCalled();
+  expect(source.connect).not.toHaveBeenCalled();
+  expect(source.start).toHaveBeenCalledWith(sound.ctx.currentTime);
+  expect(source.stop.mock.calls[0][0]).toBeCloseTo(sound.ctx.currentTime+.052,5);
+  expect(source.frequency.value).toBeCloseTo(.43*240,5);
+  expect(envelope.gain.value).toBeCloseTo(.0001,6);
+  source.onended();
+  expect(source.disconnect).toHaveBeenCalledOnce();
+  expect(envelope.disconnect).toHaveBeenCalledOnce();
+});
+
+it.each([true,false])("keeps a single exhaust release with the primary voice active=%s",primary=>{
+  sound.engine = {parameters:new Map()};
+  sound._voice = primary;
+  const lift = vi.spyOn(sound.events,"lift");
+  sim.rpm = ()=>6360;
+  for (const pedal of [1,1,0,0]) {
+    state.tick += 7;
+    sound.ctx.currentTime += 1/60;
+    sound.update(state,pedal,sim,1000/60,false,false,0,"cockpit");
+  }
+  expect(lift).toHaveBeenCalledTimes(primary ? 0 : 1);
+});
+
+it("keeps the tooth order audible but eases the second harmonic as power comes off",()=>{
+  gear=4;
+  const run=gas=>{
+    state.tick+=7;
+    sound.update(state,gas,sim,16,false,false,0,"cockpit");
+    expect(sound.gear2Pitch.value).toBeCloseTo(2*sound.gearPitch.value);
+    return sound.gear2Level.value;
+  };
+  const pull=run(1),coast=run(0);
+  expect(coast).toBeGreaterThan(0);
+  expect(coast).toBeLessThan(pull*.6);
+});
+
+it("keeps the shared collision channels connected after the last voice ends",()=>{
+  const ctx=sound.ctx, sources=[];
+  ctx.createOscillator=ctx.createBufferSource=()=>{
+    const v=node();
+    sources.push(v);
+    return v;
+  };
+  const shared=[sound.impactBus,sound.metalClipL,sound.metalClipR,sound.chassisClipL,sound.chassisClipR];
+  for (const v of shared) vi.spyOn(v,"disconnect");
+  const make=vi.spyOn(sound,"_makeEventBus");
+  sound.impact(.9,1,24,-.72);
+  const bus=make.mock.results[0].value;
+  expect(bus.nodes.length).toBeGreaterThanOrEqual(4);
+  for(const v of bus.nodes) vi.spyOn(v,"disconnect");
+  expect(sources.length).toBeGreaterThan(1);
+  for(const v of sources) v.onended?.();
+  expect(bus.count).toBe(0);
+  for(const v of bus.nodes) expect(v.disconnect).toHaveBeenCalledTimes(1);
+  for(const v of shared) expect(v.disconnect).not.toHaveBeenCalled();
+});
+
+it.each([1,.115])("scales all three wet wall layers at the TV microphone with blend %f",mix=>{
+  sound.detail=new Detail(sound);
+  sound.setStill(false);
+  sound.setScene("drive");
+  sound._lastCam="tv";
+  sound._wet=1;
+  Object.assign(sound._pose,{set:true,x:0,y:0,z:0});
+  const f=sound.detail.field;
+  f.buffers.storm={};
+  const layers=vi.spyOn(f,"hit").mockReturnValue(true);
+  vi.spyOn(sound.contacts,"impact").mockReturnValue(mix);
+  function collide(z) {
+    sound.ctx.currentTime+=1;
+    layers.mockClear();
+    sound.vehicleImpact({colliderKind:2,material:2,approachSpeed:18,worldPos:[0,0,z],flags:0},.93,state);
+    expect(layers.mock.calls.map(c=>c[0])).toEqual(["crumple","rattle","sheet"]);
+    return layers.mock.calls.map(c=>c[2]);
+  }
+  const near=collide(14),far=collide(140);
+  far.forEach((v,i)=>expect(v).toBeCloseTo(.1*near[i],6));
 });
