@@ -193,13 +193,17 @@ async function race(page, faults, seconds, attempt = 1) {
       const { raceElapsedMs, phase, cars, _redRows } = window.__sttr.aiRace;
       return { seconds: raceElapsedMs / 1000, phase, red: Boolean(_redRows), leader: Math.max(...cars.map((c) => c.lap)), menu: document.querySelector("#menu[open] #verdict")?.textContent ?? "" };
     });
+    // An accident can stop a race by the rules of the game, and its result page may be open already. That is no fault, but it
+    // proves nothing either: race again.
+    if (now.red && (now.menu || now.phase === "finished") && attempt < RACE_TRIES) {
+      console.log(`race: stopped by a red flag after ${now.seconds.toFixed(0)} s, once more`);
+      return race(page, faults, seconds, attempt + 1);
+    }
     if (now.menu) throw new Error(`the race was interrupted after ${now.seconds.toFixed(0)} s: ${now.menu}`);
     if (now.seconds !== last) { last = now.seconds; moved = Date.now(); }
     for (const mark of [60, 180, 360]) if (last > mark && !marks.includes(mark)) { marks.push(mark); console.log(`race: ${mark} s passed, leader in lap ${now.leader}`); }
     if (last >= seconds) return { seconds: last, leader: now.leader };
     if (now.phase === "finished") {
-      // An accident can stop a race by the rules of the game. That is no fault, but it proves nothing either: race again.
-      if (now.red && attempt < RACE_TRIES) { console.log(`race: stopped by a red flag after ${last.toFixed(0)} s, once more`); return race(page, faults, seconds, attempt + 1); }
       throw new Error(`the race was over after ${last.toFixed(0)} s, ${now.red ? `red flag in ${attempt} tries` : "too early to prove anything"}`);
     }
     if (Date.now() - moved > STILL_MS) throw new Error(`the race froze after ${last.toFixed(0)} s`);
