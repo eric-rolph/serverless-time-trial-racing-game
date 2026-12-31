@@ -150,7 +150,10 @@ for (const [seed, hz, surface] of [[137, 24, ground], [39, 60, bank], [43, 120, 
       assert(a.dodge && a.propR === -1 && ball.owner === -1 && ball.active);
       cl._stepProps(dt);
       assert(Math.hypot(ball.x - x, ball.y - before[13], ball.z - z) < 3.2 * dt);
-      for (let i = 0; i < 12; i++) assert(Math.abs(matrix[i] - before[i]) < .4);
+      const rotation = m => new THREE.Quaternion().setFromRotationMatrix(new THREE.Matrix4().fromArray(m)).normalize();
+      const dx = ball.x - x, dz = ball.z - z;
+      const roll = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(dz, 0, -dx).normalize(), Math.hypot(dx, dz) / .21);
+      assert(roll.multiply(rotation(before)).angleTo(rotation(matrix)) < .001);
       // A second warning and another system taking the same person
       // must leave the released object alone.
       const age = ball.t;
@@ -199,6 +202,17 @@ it("a direct takeover without a dodge still clears the held prop", () => {
     cl.update(1 / 60, ctx);
     assert.equal(ball.owner, a.i);
     cl._take(a, 2);
+    assert(!ball.active && ball.owner === -1 && a.propR === -1);
+  });
+});
+
+it("a hidden carrier leaves no stale ball behind on a dodge", () => {
+  pickup(137, 0, 0, 60, (cl, ctx, a, ball) => {
+    cl.update(1 / 60, ctx);
+    a.zeroed = true;
+    cl._stepProps(1 / 60);
+    assert(ball.zeroed && ball.owner === a.i);
+    jumpClear(cl, a);
     assert(!ball.active && ball.owner === -1 && a.propR === -1);
   });
 });

@@ -9986,7 +9986,7 @@ export class CrowdLife {
           const drag = 2.5, decay = Math.exp(-drag * dt);
           const dx = p.vx * (1 - decay) / drag, dz = p.vz * (1 - decay) / drag;
           p.x += dx; p.z += dz; p.vx *= decay; p.vz *= decay;
-          p.rx += dz / BALL_RADIUS; p.rz -= dx / BALL_RADIUS;
+          p.gait += Math.hypot(dx, dz) / BALL_RADIUS;
           p.floorY = this._ground(p.x, p.z, p.floorY);
           const floor = p.floorY + BALL_RADIUS * p.scale;
           if (p.still) p.y = floor;
@@ -9999,6 +9999,15 @@ export class CrowdLife {
               if (!p.vy) p.still = 1;
             }
           }
+          // Roll about the axis across its path. Adding the two Euler
+          // rates would spin the stripes faster on diagonal releases.
+          const tmp = this._tmp, yaw = Math.atan2(p.vx, p.vz);
+          fInit(tmp, 0, p.scale, p.x, p.y, p.z);
+          fRotY(tmp, 0, yaw); fRotX(tmp, 0, p.gait); fRotY(tmp, 0, -yaw);
+          fRotX(tmp, 0, p.rx); fRotY(tmp, 0, p.ry); fRotZ(tmp, 0, p.rz);
+          fWrite(tmp, 0, arr, i * 16);
+          p.zeroed = false;
+          continue;
         } else if (p.sim === 2 && p.kind === P_SNACK) {
           if (!fallSnack(p, dt, this._stands[p.stand])) { this._freeProp(p); continue; }
         } else if (p.sim === 2 && p.placed && p.kind === P_CUP && p.sub !== NAPKIN) {
