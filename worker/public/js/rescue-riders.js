@@ -80,8 +80,27 @@ export class RescueRiders {
     return true;
   }
 
+  /** Somebody beside whoever is taken along, on the rear seat behind this door (2 left, 3 right). v null: nobody any more. */
+  guest(v, door = 2, role = "MEDIC", seed = 0.4) {
+    const g = this.extra ??= { v: null, door: 2, look: null, row: -1 };
+    if (g.v === v && g.door === door) return;
+    if (g.row >= 0) this.cast?.figures?.drop(g.row, false);
+    g.row = -1; g.v = v; g.door = door; g.role = role; g.seed = seed;
+  }
+  back(v, camPos, dt) {
+    const g = this.extra, F = this.cast?.figures; if (!g || g.v !== v || !F?.ready) return;
+    const dx = camPos.x - v.x, dz = camPos.z - v.z;
+    if (!v.state || v.fade > 0.4 || dx * dx + dz * dz > FAR * FAR) { if (g.row >= 0) F.drop(g.row, false); g.row = -1; return; }
+    if (g.row < 0) g.row = F.wear(crewLook(g.role, g.seed, -1, F.rows));
+    const w = boardWay(v.kind, g.door), hip = v.spec.entry.doors[1]?.hip; if (g.row < 0 || !w || !hip) return;
+    const e = v.body.elements, f = this._f, P = this._p, s = g.door & 1 ? -1 : 1, x = s * w.V[0], y = w.V[1], z = w.V[2], fl = v.spec.entry.doors[1].floor.y;
+    boardAt(w, v.body, v.yaw, g.door, 0, 1, this._flat, P, this._o); P[HY] = -s * (0.45 + 0.2 * Math.sin((this.t = (this.t || 0) + dt) * 0.4)); P[SR] += clamp(v.v * v.yawRate * 0.016, -0.10, 0.10); // he looks at the one beside him
+    for (let n = 0; n < 3; n++) { f[n] = e[n]; f[3 + n] = f[15 + n] = e[4 + n]; f[6 + n] = e[8 + n]; f[9 + n] = e[n] * x + e[4 + n] * y + e[8 + n] * z + e[12 + n]; f[21 + n] = e[4 + n] * fl + e[12 + n]; }
+    F.pose(g.row, f, 0, 12, P, HANDS.LOOSE, HANDS.LOOSE, 0, 0, dt); F.boneTex.needsUpdate = F.mesh.visible = true;
+  }
+
   leave(v) { for (let s = 0; s < 2; s++) this._drop(v.index * 2 + s); }
-  clear() { for (let i = 0; i < this.rows.length; i++) this._drop(i); this.ease.fill(0); }
+  clear() { this.guest(null); for (let i = 0; i < this.rows.length; i++) this._drop(i); this.ease.fill(0); }
   _drop(i) { if (this.rows[i] >= 0) this.cast?.figures?.drop(this.rows[i], false); this.rows[i] = -1; }
 
   /** Whoever gets out by this door is the one who sat beside it. */

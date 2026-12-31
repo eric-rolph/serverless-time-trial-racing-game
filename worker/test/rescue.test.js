@@ -957,7 +957,7 @@ describe("traffic, queues and housekeeping", () => {
     const { pos } = crash(r, 500, 1, { byPlayer: true, carIndex: -1, quat: ctx.carQuat });
     ctx.carPos.copy(pos);
     r.run(3);
-    P.at(512, 6); ctx.carPos.set(P.x, rd.ground(P.x, P.z), P.z); // pushed on, still rolling
+    P.at(552, 6); ctx.carPos.set(P.x, rd.ground(P.x, P.z), P.z); // pushed on, still rolling, too far for its first crew (rescue-rolling.test.js has the shorter ways)
     ctx.carVel.set(3, 0, 0);
     r.run(1);
     expect(rd.scenes.some((s) => s.on && s.hasCar)).toBe(false);
