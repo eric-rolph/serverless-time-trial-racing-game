@@ -202,7 +202,10 @@ export class PitCrew {
     if (this.mode === "wait" || this.mode === "ready") { this.serve = this.gone = -1; this.prog = 0; }
     this.lift = this.mode === "serve" || (this.mode === "go" && this.gone < 0.4) ? clamp((car.lift ?? 0) / LIFT, 0, 1.1) : 0;
     // where the car will stand: where it is, and the way it still needs to stop
-    if (this.mode !== "go" || staging) {
+    // An unannounced car can still pass the box. Follow its line
+    // without sending the wheel and wing carriers across the lane.
+    const passing = prep && this.mode === "go" && !prep.called && car.hurry && car.z > -36 && Math.abs(car.x) < 2.35;
+    if (this.mode !== "go" || staging || passing) {
       // They wait at the marks. Only when he will miss them by more than an arm's length do they walk to where he is going to stop.
       const serve = this.mode === "serve"; let ga = 0;
       // Reserve the last few metres for small adjustments to the
@@ -223,6 +226,9 @@ export class PitCrew {
         const x = car.z > -36 && Math.abs(car.x) < 2.35 ? car.x : 0;
         if (Math.abs(x - this.gx) > .05) this.gx = x;
         if (car.near) ga = this.gyaw = clamp(car.yaw, -.13, .13);
+      } else if (passing) {
+        this.gx = car.x;
+        this.gz = 0;
       } else if (serve) { this.gx = car.x; this.gz = car.z; ga = this.gyaw = car.yaw; } else if (this.mode === "ready" && car.near && car.v < 9) {
         // nobody knows yet how hard he will brake: they only move when he is past the marks, or short of them, either way
         const first = car.z + car.v * car.v / (2 * Math.max(this.brakes, 9.5)), last = car.z + car.v * car.v / (2 * Math.min(this.brakes, 8)), stop = first > 0.35 ? first : last < -0.35 ? last : 0;
@@ -235,7 +241,7 @@ export class PitCrew {
       let pace = prep ? 3.45 : WALK;
       if (this.mode === "wait") pace = 1.1;
       else if (staging && car.z < -5 && W.way > .28 && W.way < .76) pace = .45;
-      else if (staging && car.z < -9) pace = 1.25;
+      else if (passing || (staging && car.z < -9)) pace = 1.25;
       else if (staging && car.v < 5 && !brakingInBox && car.z < -1.25) pace = 3.04;
       const step = pace * dt;
       const lateral = staging ? Math.min(WALK * dt, step) : step;
@@ -254,7 +260,7 @@ export class PitCrew {
     // While the previous release is still visible, walk the pad
     // around the approaching rear tyre independently of the lift.
     if (prep) {
-      const pacing = staging && car.v < 5 && !brakingInBox;
+      const pacing = staging && car.v >= 1.35 && car.v < 5 && !brakingInBox;
       prep.crawl = staging && car.v < 5 && W.way > .95 && car.z < -.3;
       // The operator can normally pivot in place. Take a longer step
       // if the car rolls through the marks or the stop has moved more
@@ -648,7 +654,7 @@ export class PitCrew {
   _rear(dt) {
     const b = this.people[13], G = this.side, c = Math.cos(this.ayaw), s = Math.sin(this.ayaw), prep = this.reentry;
     const r = brisk(Math.max(this.behind, prep?.trail || 0));
-    const turn = prep ? smooth(prep.age / .62) * (this.mode === "go" ? 1 : 1 - smooth((this.serve - .3) / .65)) : 0;
+    const turn = prep ? smooth(prep.age / .62) * (this.mode === "go" ? 1 - smooth(prep.clear) : 1 - smooth((this.serve - .3) / .65)) : 0;
     const beta = mix(REAR[2], -.055 + .86 * r, turn) - this.ayaw * G, dx = -G * Math.sin(beta), dz = Math.cos(beta);
     // Stand outside the passing slick with the bar nearly straight.
     // Swing the pad inward around the operator, then square up again

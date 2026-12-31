@@ -217,7 +217,7 @@ function approach(side, hz, firstWing, wing, speed, stop, offset = 0, entry = 25
     model.position.z = z;
     lane._track(car, model, dt, 0, 0);
     // The explicit order can overrule damage in either direction.
-    const coming = z > -entry && z < 6 && !(stop === "cancel" && z >= -15);
+    const coming = stop !== "unannounced" && z > -entry && z < 6 && !(stop === "cancel" && z >= -15);
     Object.assign(car, { coming, hurry: z > -sight && z < 8 && car.v > 4,
       wingSwap: coming ? wing : undefined, hurt: !wing });
     crew.update(dt, car);
@@ -284,6 +284,10 @@ describe("visible returns with a change of plan", () => {
     it("keeps the pad outside the tyre with a short warning on side " + side, () => {
       approach(side, 60, false, true, 22.2, 0, 0, 25, 47);
       approach(side, 24, false, false, 22.2, 3, .5);
+    });
+    it("clears the line even without a service call on side " + side, () => {
+      approach(side, 30, false, true, 20, "unannounced", .5);
+      approach(side, 60, true, false, 20, "cancel", .5);
     });
     it("turns the rear jack clear of the passing slick on side " + side, () => {
       approach(side, 24, false, true, 22.2, 0, .5);
