@@ -8524,7 +8524,9 @@ export class CrowdLife {
             tg[LR] = .06; tg[LA] = .16; tg[LE] = .8; tg[LT] = .2;
             tg[RR] = .44; tg[RA] = .23; tg[RE] = 1.67; tg[RT] = .4;
           }
-          osc[HY] = 0.12 * Math.sin(t * 0.9 + s * 5);
+          // A resting fan crossing their arms already has the idle gaze.
+          // A second turn here would vanish on the first walking tick.
+          if (!folded) osc[HY] = 0.12 * Math.sin(t * 0.9 + s * 5);
           break;
         }
         tg[RR] = 0.46; tg[RA] = -0.13; tg[RE] = 1.66; tg[RT] = 1.42; tg[LR] = 0.51; tg[LA] = -0.08; tg[LE] = 1.54; tg[LT] = 1.42; tg[SB] = -0.05;
@@ -8732,7 +8734,8 @@ export class CrowdLife {
 
     else if (!a.cast && !a.own && !a.taken && !a.set && !a.dodge && !a.panicStage && a.attachTo < 0 && G.walk < 0.99 && FEEL[act] === undefined && act !== A_LIE && act !== A_LEAP && act !== A_FALL && act !== A_GETUP && act !== A_NAP) {
       // Those who watch stand and sit as filmed people do, not like posts that breathe
-      sway(osc, tg[SB] > 0.28 ? "lean" : "wait", t, s % 1, (legsSet ? 0.45 : act === A_IDLE ? 0.85 : 0.6) * (1 - G.walk), freeArms ? 0.8 : act === A_IDLE ? 0.25 : 0.12);
+      const idle = act === A_IDLE || folded;
+      sway(osc, tg[SB] > 0.28 ? "lean" : "wait", t, s % 1, (legsSet ? 0.45 : idle ? 0.85 : 0.6) * (1 - G.walk), freeArms ? 0.8 : idle ? 0.25 : 0.12);
     }
 
     // Locomotion legs (and arm swing when the arms are free)
