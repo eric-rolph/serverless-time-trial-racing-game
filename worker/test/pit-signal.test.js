@@ -38,6 +38,18 @@ describe("the signaller in front of the box", () => {
       expect(hand.now[1]).toBeLessThan(1);
     });
 
+    it(`clears the thigh as the glove falls below the belt, garage ${side}`, () => {
+      const { actor, hand, advance } = stop(side);
+      advance(0.7, go);
+      advance(0.8, { z: 8, v: 9 });
+      // On the +X high-detail mesh the inner glove clips the trousers
+      // at 1.57–1.60 s if the palm sweeps within 23 cm of the pelvis.
+      for (let i = 0; i < 7; i++) {
+        advance(1 / 60);
+        expect(side * (actor.at[0] - hand.now[0])).toBeGreaterThan(0.255);
+      }
+    });
+
     it(`never renews the halt after a normal departure, garage ${side}`, () => {
       const { crew, hand, advance } = stop(side);
       advance(0.7, go);

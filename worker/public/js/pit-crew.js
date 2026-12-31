@@ -487,7 +487,9 @@ export class PitCrew {
     // raised hand travel with the solved hips instead of pulling it up.
     const hip = b.fresh ? b.hipTo : b.at;
     const raised = (1 - a) * (1 - rest), reach = phase - 0.33 * raised;
-    const arc = Math.sin(a * Math.PI), side = 0.075 + 0.15 * Math.sin(reach) ** 2;
+    const arc = Math.sin(a * Math.PI);
+    // Clear the thigh while the glove turns from the lane back to the hip.
+    const side = 0.075 + 0.15 * Math.sin(reach) ** 2 + 0.038 * rest;
     const radius = Math.sqrt((0.54 - 0.018 * arc ** 2) ** 2 - side ** 2);
     b.sideTo = G * 0.085 * raised;
     b.twistTo = G * 0.38 * a * (1 - rest);
