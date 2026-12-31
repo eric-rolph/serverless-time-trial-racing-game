@@ -438,11 +438,11 @@ export class EngineVoice {
           // load, especially where it excites the case near 2 kHz.
           const upper = fourth - 2*lowCam*highCam;
           const pull = .5+.5*contact;
-          const train = sin(5*angle)*(.31+.51*this.bankPressure) + sin(9*angle)*(.18+.40*release);
-          const caseRing = (.21+.23*this.rock)*fourth + (.18+.44*push)*eighth;
+          const train = sin(5*angle)*(.42+.66*this.bankPressure) + sin(9*angle)*(.24+.56*release);
+          const caseRing = (.21+.23*this.rock)*fourth + (.26+.64*push)*eighth;
           // The loaded flank carries this mode. It dies out under
           // torque interruption, even when crank speed stays high.
-          const ring = contact*contact*(.06+.23*smooth(9500,11600,rpm))*
+          const ring = contact*contact*(.08+.27*smooth(9500,11600,rpm))*
             (.29+.71*smooth(4,7,gear))*(.74+this.bankPressure+.43*push);
           small += high*strain*(train + pull*caseRing + .13*lift*secondary + ring*upper);
         }
