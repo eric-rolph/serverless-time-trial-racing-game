@@ -332,6 +332,16 @@ describe("Crank motion and ignition overlap",()=>{
     }
   });
 
+  it("retains the driven orders after the inlet empties, without a free-rev drone",()=>{
+    function level(gear,speed) {
+      const aux = run(.7,()=>({load:0,gear,speed,rpm:5700,deploy:0,recover:0,engineBrake:.35}))[2];
+      return db(near(aux.subarray(SR*.35),190));
+    }
+    const fifth = level(5,52);
+    expect(fifth-level(0,52)).toBeGreaterThan(6);
+    expect(fifth-level(5,0)).toBeGreaterThan(6);
+  });
+
   it("makes a smaller relight after a closer ratio change on the same gear pair",()=>{
     function catchLevel(rpm) {
       const engine = new EngineVoice(SR);

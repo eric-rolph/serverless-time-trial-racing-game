@@ -274,7 +274,7 @@ export class Field {
       // through the gears bus, independent of the exhaust duck.
       const driven = unit((a._prevSpeed-7)/22);
       const caseLevel = awake*balance*(.17+.18*this.charge+.13*push+.18*pumping+
-        driven*(.61+.09*(1-load))+.92*movement)*
+        driven*(.49+.06*(1-load))+.92*movement)*
         (1-.46*impact)*(1-.24*gap)*(a._misfireMul ?? 1);
       const side = -.12+.59*movement*(right-left)/(left+right+.02);
       this.loop("case","case",t,caseLevel,rate*(.51+.10*level+.41*unit(a._prevSpeed/60)),side,a.channels.gears,movement>.23 ? .021 : .095);
@@ -311,7 +311,7 @@ export class Field {
       const pressure = unit(x.load/1900)*unit(x.speed/7)*(1+unit(1-rate)*2);
       // Keep a rolling floor underneath a slide or rear wheelspin.
       const asphalt = x.material === "freshAsphalt";
-      const rolling = asphalt ? 1.62+2.64*v+.31*unit(x.slip-.7) : 1;
+      const rolling = asphalt ? 1.42+1.85*v+.31*unit(x.slip-.7) : 1;
       this.loop(c,road[0],t,pressure * mix * road[1] * (.5+v) * rolling,
         (.48+.94*v)*rate*road[2]*(1+c*.021),side,a.channels.road);
     }

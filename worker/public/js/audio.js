@@ -56,7 +56,7 @@ const CHEERS = {
   finish:      [1.42,1.02,1.18,.95,.48,.95],
   other:       [.75,.46,.75,.54,.62,0],
 };
-const MENU_EAR = { set: false, x: 0, y: 0, z: 0, fx: 0, fy: 0, fz: -1, rx: 1, ry: 0, rz: 0 };
+const MENU_EAR = { set: false, x: 0, y: 0, z: 0, fx: 0, fy: 0, fz: -1, rx: 1, ry: 0, rz: 0, ux: 0, uy: 1, uz: 0 };
 const MENU_CAR = { id: "menu", dist: 200, rpm: 5000, throttle: 1, gear: 4, speed: 60, pan: 0, doppler: 1 };
 const MENU_CARS = [MENU_CAR];
 const FADE = 0.05; // time constant: 95 % after 150 ms
@@ -513,6 +513,16 @@ class Branch {
   }
 }
 
+// Snap on cuts. Interpolate all three axes during normal motion.
+function listenerVector(x, y, z, vx, vy, vz, t, snap) {
+  if (snap) {
+    cancel(x, t); cancel(y, t); cancel(z, t);
+    setParamAt(x, vx, t); setParamAt(y, vy, t); setParamAt(z, vz, t);
+  } else {
+    target(x, vx, t, .015); target(y, vy, t, .015); target(z, vz, t, .015);
+  }
+}
+
 function transient(ctx, source, destination, t, level, duration, offset = 0, extraNode = null, prepared = null) {
   const peak = clamp(finite(level, 0), 0, 2);
   if (!(peak > 0.0002)) {
@@ -673,7 +683,7 @@ export class EngineAudio {
     this._teeth = gearTeeth();
     this._ratios = GEAR_RATIOS;
     this._air = new Breeze(7);
-    this._lastRpm = this._blip = this._gripAt = this._cutAt = this._cutGear = 0; this._cutting = false; // see _hearShift()
+    this._cutAt = this._cutGear = 0; this._cutting = false; // see _hearShift()
     this._field = new RivalField(); // the other cars
     this.trackside = new TracksideRecordings(this);
     this.contacts = new ContactRecordings(this);
@@ -694,7 +704,6 @@ export class EngineAudio {
     this._cornerComps = new Float32Array(4);
     this._cornerDComps = new Float32Array(4);
     this._cornerTemps = new Float32Array([80, 80, 80, 80]);
-    this._marbleLevel = 0;
     this.kerbThudAfter = new Float64Array(2);
     // Pre-allocated crash / detach / debris rate-limiting & voice-cap buffers (zero hot-loop allocs)
     this._impactSlots = new Float64Array(6);
@@ -702,11 +711,6 @@ export class EngineAudio {
     this._detachSlots = new Float64Array(4);
     this._detachAfter = new Float64Array(2);
     this._debrisSlots = new Float64Array(4);
-    this._debrisAfter = 0;
-    this._blowoutAfter = 0;
-    this._sparkTickAfter = 0;
-    this._steamSputterAfter = 0;
-    this._fireCrackleAfter = 0;
     this._noiseSalt = 0;
     this._damageScrape = 0;
     this._damageRadiator = 0;
@@ -718,10 +722,7 @@ export class EngineAudio {
     this._scrapeZeroPending = false;
     this._steamZeroPending = false;
     this._fireZeroPending = false;
-    this._misfirePhase = 0;
     this._stall = 0; // seconds a broken engine has stood still
-    this._misfireMul = 1;
-    this._misfirePopAfter = 0;
     this._crowdBurst = 0;
     this._crowdBurstApplause = 0;
     this._crowdBurstDecay = 0.45;
@@ -740,43 +741,12 @@ export class EngineAudio {
     this._crowdGaspKick = false;
     this._crowdDismayKick = false;
     this._radioPreviewOpen = false;
-    this._prevSpeed = 0;
-    this._decelG = 0;
-    this._shiftLash = 0;
-    this._prevOpening = 0;
-    this.lastPopIntensity = 0;
-    this._exhaustPopAfter = 0;
-    this._gridRpm = 900;
-    this._gridLimDrop = false;
     this._radioClickAfter = 0;
-    this._prevDrsOpen = false;
-    this._drsClickAfter = 0;
-    this._shiftPipArmed = true;
-    this._shiftPipAfter = 0;
-    this._overRevPipAfter = 0;
-    this._shiftPipGear = null;
     this._radioDuckActive = false;
-    this._carContactAfter = 0;
     this._pitCrowdDipEnd = 0;
     this._cornerGunAfter = new Float64Array(4);
-    this._pitKlaxonAfter = 0;
-    this._radioChimeAfter = 0;
     this._rainDropAfter = new Float64Array(2);
-    this._rainPatterActive = false;
-    this._lx = 0;
-    this._ly = 0;
-    this._lz = 0;
-    this._lfx = 0;
-    this._lfy = 0;
-    this._lfz = -1;
-    this._lux = 0;
-    this._luy = 1;
-    this._luz = 0;
-    this._lrx = 1;
-    this._lry = 0;
-    this._lrz = 0;
-    this._listenerSet = false;
-    this._pose = { set: false, x: 0, y: 0, z: 0, fx: 0, fy: 0, fz: -1, rx: 1, ry: 0, rz: 0 };
+    this._pose = { set: false, x: 0, y: 0, z: 0, fx: 0, fy: 0, fz: -1, rx: 1, ry: 0, rz: 0, ux: 0, uy: 1, uz: 0 };
     this._ear = { x: 0, y: 0, z: 0 };
     this._ownHitAt = -1;
     this.incident = null; // crash and trackside processors, once their module has loaded
@@ -785,6 +755,7 @@ export class EngineAudio {
     this._campRadios = [];
     this._emitterLists = [null, this._campRadios];
     this._crowdMood = { hush: 0, worry: 0, hushFrom: -1, hushTo: -1, glad: 0, gladIn: 0, gladLeft: 0, gladPan: 0, gladPos: null };
+    // Initialize transient state in the same place as a rewind.
     this.resetMotion();
   }
 
@@ -1719,11 +1690,11 @@ export class EngineAudio {
     if (!hasWorklet) { this._buildRoadVoices(); this._buildBrakeVoices(); }
     yield;
     this.master.gain.linearRampToValueAtTime(this.muted ? 0 : MASTER, ctx.currentTime + 0.35);
-    if (this._listenerSet) {
+    if (this._pose.set) {
       this.setListenerPose(
-        this._lx, this._ly, this._lz,
-        this._lfx, this._lfy, this._lfz,
-        this._lux, this._luy, this._luz,
+        this._pose.x, this._pose.y, this._pose.z,
+        this._pose.fx, this._pose.fy, this._pose.fz,
+        this._pose.ux, this._pose.uy, this._pose.uz,
       );
     }
     this._built = true;
@@ -2652,8 +2623,8 @@ export class EngineAudio {
     if (rLen > 1e-5) { rx /= rLen; ry /= rLen; rz /= rLen; }
     else { rx = 1; ry = 0; rz = 0; }
 
-    const wasSet = this._listenerSet;
-    const jumpDist = wasSet ? Math.hypot(px - this._lx, py - this._ly, pz - this._lz) : Infinity;
+    const pose = this._pose, wasSet = pose.set;
+    const jumpDist = wasSet ? Math.hypot(px - pose.x, py - pose.y, pz - pose.z) : Infinity;
     if (wasSet && jumpDist > 25) {
       this.trackside.clear();
       this.contacts.clear();
@@ -2662,12 +2633,7 @@ export class EngineAudio {
       // A camera cut resets spatial voices. Keep the race's in-flight bank downloads.
       this.events.clear(false);
     }
-    this._lx = px; this._ly = py; this._lz = pz;
-    this._lfx = fx; this._lfy = fy; this._lfz = fz;
-    this._lux = ux; this._luy = uy; this._luz = uz;
-    this._lrx = rx; this._lry = ry; this._lrz = rz;
-    this._listenerSet = true;
-    const pose = this._pose;
+    pose.ux = ux; pose.uy = uy; pose.uz = uz;
     pose.set = true; pose.x = px; pose.y = py; pose.z = pz;
     pose.fx = fx; pose.fy = fy; pose.fz = fz; pose.rx = rx; pose.ry = ry; pose.rz = rz;
 
@@ -2677,44 +2643,14 @@ export class EngineAudio {
     const snap = !wasSet || jumpDist > 25;
     try {
       if (L.positionX && typeof L.positionX.setValueAtTime === "function") {
-        if (snap) {
-          cancel(L.positionX, t);
-          cancel(L.positionY, t);
-          cancel(L.positionZ, t);
-          setParamAt(L.positionX, px, t);
-          setParamAt(L.positionY, py, t);
-          setParamAt(L.positionZ, pz, t);
-        } else {
-          target(L.positionX, px, t, 0.015);
-          target(L.positionY, py, t, 0.015);
-          target(L.positionZ, pz, t, 0.015);
-        }
+        listenerVector(L.positionX, L.positionY, L.positionZ, px, py, pz, t, snap);
       } else if (typeof L.setPosition === "function") {
         L.setPosition(px, py, pz);
       }
       if (L.forwardX && typeof L.forwardX.setValueAtTime === "function"
           && L.upX && typeof L.upX.setValueAtTime === "function") {
-        if (snap) {
-          cancel(L.forwardX, t);
-          cancel(L.forwardY, t);
-          cancel(L.forwardZ, t);
-          cancel(L.upX, t);
-          cancel(L.upY, t);
-          cancel(L.upZ, t);
-          setParamAt(L.forwardX, fx, t);
-          setParamAt(L.forwardY, fy, t);
-          setParamAt(L.forwardZ, fz, t);
-          setParamAt(L.upX, ux, t);
-          setParamAt(L.upY, uy, t);
-          setParamAt(L.upZ, uz, t);
-        } else {
-          target(L.forwardX, fx, t, 0.015);
-          target(L.forwardY, fy, t, 0.015);
-          target(L.forwardZ, fz, t, 0.015);
-          target(L.upX, ux, t, 0.015);
-          target(L.upY, uy, t, 0.015);
-          target(L.upZ, uz, t, 0.015);
-        }
+        listenerVector(L.forwardX, L.forwardY, L.forwardZ, fx, fy, fz, t, snap);
+        listenerVector(L.upX, L.upY, L.upZ, ux, uy, uz, t, snap);
       } else if (typeof L.setOrientation === "function") {
         L.setOrientation(fx, fy, fz, ux, uy, uz);
       }
@@ -2735,7 +2671,7 @@ export class EngineAudio {
     const own = listener && Number.isFinite(listener.x);
     this._emitterLists[0] = list;
     this.incident.emitters(
-      this._emitterLists, own ? listener.x : this._lx, own ? listener.y : this._ly, own ? listener.z : this._lz,
+      this._emitterLists, own ? listener.x : this._pose.x, own ? listener.y : this._pose.y, own ? listener.z : this._pose.z,
       clamp(this.mix.crowd / MIX.crowd),
     );
   }
@@ -2761,17 +2697,17 @@ export class EngineAudio {
         return;
       }
       // The player's own crash into the same thing already carries part of its voice
-      const near = Math.hypot(p.x - this._lx, p.y - this._ly, p.z - this._lz) < 25;
+      const near = Math.hypot(p.x - this._pose.x, p.y - this._pose.y, p.z - this._pose.z) < 25;
       const k = kind === "collapse" && near && t - this._ownHitAt < 0.4 ? 0.6 : 1;
-      this.incident.at(kind, struct, sev * k, speed, p.x, p.y, p.z, this._lx, this._ly, this._lz, delay);
+      this.incident.at(kind, struct, sev * k, speed, p.x, p.y, p.z, this._pose.x, this._pose.y, this._pose.z, delay);
       return;
     }
     if (kind === "tail") return;
     let level = 1, pan = 0;
     if (p) {
-      const dx = p.x - this._lx, dy = p.y - this._ly, dz = p.z - this._lz, d = Math.hypot(dx, dy, dz);
+      const dx = p.x - this._pose.x, dy = p.y - this._pose.y, dz = p.z - this._pose.z, d = Math.hypot(dx, dy, dz);
       level = Math.min(1, 14 / Math.max(1, d));
-      pan = clamp((dx * this._lrx + dy * this._lry + dz * this._lrz) / Math.max(1, d), -0.85, 0.85);
+      pan = clamp((dx * this._pose.rx + dy * this._pose.ry + dz * this._pose.rz) / Math.max(1, d), -0.85, 0.85);
     }
     if (sev * level > 0.04) this.impact(sev * level, 2, speed, pan, null, 1, false);
   }
@@ -2914,7 +2850,7 @@ export class EngineAudio {
           rx = px; ry = py; rz = pz; hasWorldPos = true;
         }
       }
-      const use3dWorldAtten = !!(v.panner3d && hasWorldPos && this._listenerSet);
+      const use3dWorldAtten = !!(v.panner3d && hasWorldPos && this._pose.set);
       const effProx = (blocked ? .42 : 1) * (use3dWorldAtten
         ? fade(maxDist - r.dist, 0, isTv ? 20 : 12) * (0.85 + 0.15 * prox)
         : prox);
@@ -3034,9 +2970,9 @@ export class EngineAudio {
           // Listener-relative HRTF azimuth projection at refDistance = 7 m (unity distance gain, full binaural width)
           const pAz = clamp(finite(r.pan, 0), -0.95, 0.95);
           const fAz = Math.sqrt(Math.max(0.04, 1 - pAz * pAz));
-          px = this._lx + (this._lrx * pAz + this._lfx * fAz) * 7;
-          py = this._ly + (this._lry * pAz + this._lfy * fAz) * 7;
-          pz = this._lz + (this._lrz * pAz + this._lfz * fAz) * 7;
+          px = this._pose.x + (this._pose.rx * pAz + this._pose.fx * fAz) * 7;
+          py = this._pose.y + (this._pose.ry * pAz + this._pose.fy * fAz) * 7;
+          pz = this._pose.z + (this._pose.rz * pAz + this._pose.fz * fAz) * 7;
         }
         const snapPos = !sameRival || !v.hasPrevPos
           || Math.hypot(px - v.prevPosX, py - v.prevPosY, pz - v.prevPosZ) > 25;
@@ -3705,7 +3641,7 @@ export class EngineAudio {
     target(this.terrace.gain, 1 + local * (.52 + .52*applause), t, local ? .24 : .035);
     if (this.places && !this.still) {
       const stir = Math.max(excite, 0.7 * burst);
-      this.places.update(this._lx, this._ly, this._lz,
+      this.places.update(this._pose.x, this._pose.y, this._pose.z,
         active ? clamp(0.62 + 0.35 * stir, 0, 1) * (1 - 0.93 * mood.hush) : 0, Math.max(mood.worry, mood.hush),
         clamp(applause * 0.9, 0, 1), clamp((stir - 0.3) * 1.1, 0, 1) * talk, cockpit);
       for (const radio of this._campRadios) radio.level = 1 - mood.hush;
@@ -4810,14 +4746,10 @@ export class EngineAudio {
     const dtSec = dt * 0.001;
     const playbackRate = clamp(finite(rate, 1), 0.2, 2.5);
     const allowRevOnGrid = !!(idle && (extras?.allowRevOnGrid || extras?.gridRev));
-    if (allowRevOnGrid) {
-      if (this.wasDriving || (this.prevTick !== null && state.tick < this.prevTick)) {
-        this.resetMotion(true); // keep rival voices alive during standing-start grid revs!
-        this.brakeHeat[0] = this.brakeHeat[1] = 0.18;
-        this.brakeHeat[2] = this.brakeHeat[3] = 0.14;
-      }
-    } else if (idle || state.tick < this.prevTick) {
-      this.resetMotion(false, !(this.prevTick !== null && state.tick < this.prevTick));
+    const rewound = this.prevTick !== null && state.tick < this.prevTick;
+    if (allowRevOnGrid ? this.wasDriving || rewound : idle || state.tick < this.prevTick) {
+      if (allowRevOnGrid) this.resetMotion(true); // keep grid rivals alive
+      else this.resetMotion(false, !rewound);
       this.brakeHeat[0] = this.brakeHeat[1] = 0.18;
       this.brakeHeat[2] = this.brakeHeat[3] = 0.14;
     }
@@ -5047,11 +4979,11 @@ export class EngineAudio {
         const camBodyHz = cockpit ? 105 : tcam ? 125 : bumper ? 145 : tv ? 135 : 118;
         const camBodyDb = cockpit ? 4.3 : tcam ? 0.6 : bumper ? -2.2 : tv ? (0.5 * tvRecede - 1.2 * distNorm) : 2.0;
         target(this.cameraBodyEq.frequency, clampHz(camBodyHz, 80, 400, nyq), t, 0.04);
-        target(this.cameraBodyEq.gain, clamp(camBodyDb, -12, 12), t, 0.04);
+        target(this.cameraBodyEq.gain, camBodyDb, t, 0.04);
       }
       if (this.cameraAirShelf) {
-        const camShelfHz = cockpit ? 5400 : tcam ? 3800 : bumper ? 3800 : tv ? 1900 : 4200;
-        const camShelfDb = cockpit ? -4.7 : tcam ? 1.6 : bumper ? 2.4 : tv ? (-4.7 - 2 * distNorm + 1.3 * rear - 2.2 * front + sway * this._air.b) : 3.4;
+        const camShelfHz = cockpit ? 5400 : tcam || bumper ? 3800 : tv ? 1900 : 4200;
+        const camShelfDb = cockpit ? -2.6 : tcam ? 1.6 : bumper ? 2.4 : tv ? (-4.7 - 2 * distNorm + 1.3 * rear - 2.2 * front + sway * this._air.b) : 3.4;
         target(this.cameraAirShelf.frequency, clampHz(camShelfHz, 1200, 6000, nyq), t, 0.04);
         target(this.cameraAirShelf.gain, clamp(camShelfDb, -12, 12), t, 0.04);
       }
@@ -5121,7 +5053,7 @@ export class EngineAudio {
     const camBodyGainOff = cockpit ? 0.2 : tcam ? 0.0 : bumper ? -1.2 : tv ? (1.5 * tvRecede) : 1.5;
     const camPresGainOff = cockpit ? -3.0 : tcam ? 0.4 : bumper ? -1.6 : tv ? (1.6 * rear - 3.4 * front) : 2.4;
     const camCutoffMul = cockpit ? .56 : tcam ? .88 : bumper ? .66 : tv ? clamp(pitch, .78, 1.28) : .95;
-    const camPipeMul = (cockpit ? .57 : tcam ? .86 : bumper ? .50 : tv ? (.56 + .46 * tvRecede) : .94)
+    const camPipeMul = (cockpit ? .52 : tcam ? .86 : bumper ? .50 : tv ? (.56 + .46 * tvRecede) : .94)
       * (1 + .42 * fade(1-playbackRate, 0, .6) + (cockpit ? .32 * clamp(finite(extras?.weather?.waterDepth, finite(wetness))) : 0));
     const camIndBase = cockpit ? .63 : tcam ? .61 : bumper ? .53 : tv ? (.25 - .08 * tvRecede) : .23;
     // Support the gap before the recorded high-load layer spins up.
@@ -5146,7 +5078,7 @@ export class EngineAudio {
     target(this.induction, camIndBase * (load * (0.45 + rev) * pull + (cockpit && !loop ? .24*idleBoost + .83*overrun : 0)) * (0.65 + 0.35 * misfireMul) * (1-.84*shock), t, cockpit && overrun > .25 && !shock ? .14 : .035);
     // Camera-voiced Output 2 (`aux`): sits organically beneath the soaring V6 roar & straight-cut gearbox whine!
     if (this.auxLevel) {
-      const camAuxMul = cockpit ? .50 : tcam ? .30 : bumper ? .22 : tv ? (.21 + .13 * front - .08 * tvRecede) : .20;
+      const camAuxMul = cockpit ? .53 : tcam ? .30 : bumper ? .22 : tv ? (.21 + .13 * front - .08 * tvRecede) : .20;
       target(this.auxLevel, camAuxMul * (0.75 + 0.25 * misfireMul), t, 0.03);
     }
     // Keep limiter + depth === 1; sine-wave AM chop runs ONLY in fallback-loop mode
@@ -5718,7 +5650,7 @@ export class EngineAudio {
       const idxRR = order?.[3] ?? 3;
       const posSpin = Math.max(0, cornerLoads[2] > 0 ? travelSlip(state, state.wheels[idxRL]) : 0,
         cornerLoads[3] > 0 ? travelSlip(state, state.wheels[idxRR]) : 0);
-      const wheelSpin = idle ? 0 : clamp(fade(posSpin, 0.06, 0.36) * fade(opening, 0.15, 0.55), 0, 1);
+      const wheelSpin = idle ? 0 : fade(posSpin, 0.06, 0.36) * fade(opening, 0.15, 0.55);
       const rearBumpShock = this.wasDriving
         ? fade(Math.max(Math.abs(this._cornerDComps[2]), Math.abs(this._cornerDComps[3])), 0.75, 2.8) * fade(speed, 8, 25)
         : 0;
@@ -5726,7 +5658,7 @@ export class EngineAudio {
         ? fade(Math.abs(opening - this._prevOpening), 0.35, 0.85) * fade(rpm, 1800, 4200) * 0.7
         : 0;
       const drivetrainLash = idle ? 0 : clamp(Math.max(this._shiftLash, rearBumpShock, tipStepLash, shock), 0, 1);
-      const engineBrake = idle ? 0 : clamp((1 - load) * fade(rpm, 2400, 5800) * (0.35 + 0.65 * clamp(brake + this._decelG * 0.25, 0, 1)), 0, 1);
+      const engineBrake = idle ? 0 : (1 - load) * fade(rpm, 2400, 5800) * (.35 + .65 * clamp(brake + this._decelG * .25));
       setParam(ep, "wheelSpin", wheelSpin, t, 0.015);
       setParam(ep, "drivetrainLash", drivetrainLash, t, 0.010);
       setParam(ep, "engineBrake", engineBrake, t, 0.020);

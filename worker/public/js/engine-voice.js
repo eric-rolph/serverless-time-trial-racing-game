@@ -337,7 +337,11 @@ export class EngineVoice {
       // per 720 degrees keep winding down even with the fuel shut off.
       // Drive the sound from the actual crank angle, never re-trigger
       // an oscillator on gear engagement. Back torque loads the mounts.
-      const strain = strokes * (.43*open + .33*this.recentLoad + .53*back);
+      // With the car in gear the wheels drive the crank even after
+      // plenum pressure has decayed. A rolling lift is distinct from
+      // free revving, and heavy engine braking already loads the case.
+      const driven = gear >= 1 ? release*clamp(this.speed/32,0,1)*(1-back) : 0;
+      const strain = strokes * (.43*open + .33*this.recentLoad + .53*back + .44*driven);
       if (strain > .001) {
         const angle = TAU*this.phase;
         const secondary = sin(4*angle);
@@ -345,8 +349,8 @@ export class EngineVoice {
         // cover at odd orders of the cam. Retain mechanical contact
         // on the overrun, while combustion pressure bleeds away.
         const lift = sin(7*angle) + .85*sin(15*angle);
-        small += strain * (secondary * (.49 + .25*this.rock + .22*push)
-          + lift*(.18+.06*open+.13*back+.18*this.lash+.07*secondary)
+        small += strain * (secondary * (.48 + .26*this.rock + .22*push + .12*driven)
+          + lift*(.18+.06*open+.12*back+.17*this.lash+.07*secondary+.11*driven)
           + (.32+.36*this.lash)*hard + 1.68*knock);
       }
       this.hp[2] += this.kHp * (small - this.hp[2]); aux[i] = tanh((small - this.hp[2]) * 1.4) * 0.88;
