@@ -155,7 +155,7 @@ export class LiftRig {
       else { const q = 0.04 * Math.sin(t * 6); fx = p[3] * me + 0.10; fy = p[4] + 0.10 + q; fz = p[5] + 0.05; rx = fx; ry = p[4] + 0.08 - q; rz = p[5] - 0.07; w = ramp(0.7, 1.4, t) * (1 - ramp(3.3, 3.9, t)); }
     }
     S.toWorld(i, me * fx, fy, fz, T0); S.toWorld(i, me * rx, ry, rz, T1); const l = front ? T0 : T1, r = front ? T1 : T0;
-    const miss = this.reach(c, l, r, w, 0.12, 1.28, 0.05), gap = w > 0.98 ? Math.max(this._gap(c, "L", l), this._gap(c, "R", r)) : 0;
+    const miss = this.reach(c, l, r, w, 0.12, Math.abs(S.wrecks[i].R[7]) > 0.12 ? 0.8 : 1.28, 0.05), gap = w > 0.98 ? Math.max(this._gap(c, "L", l), this._gap(c, "R", r)) : 0;
     this._fingers(c, t < AWAY ? "GRIP" : "OPEN"); c.act = "RIGS"; c.hold = -1;
     if (k) { this.miss1 = miss; this.gap1 = gap; this.seen1 = rd.time; } else { this.miss0 = miss; this.gap0 = gap; this.seen0 = rd.time; }
     if (k && !this.single) return; // he keeps the time for both

@@ -127,7 +127,7 @@ export class CraneCrew {
         if (j > 31) return 0;
         if (!G.sideOk) { S.toCar(sc.index, v.x, sc.gy + 1, v.z, T0); G.side = T0[0] > 0 ? 1 : -1; G.sideOk = true; G.look(); } // the one with the strap on the side of the truck
         const me = (c.arg ? -1 : 1) * G.side; rd._near = true; rd._ct = 0.19;
-        S.toWorld(sc.index, me * (1.12 + (j >> 2 & 3) * 0.05), j < 16 ? 0.5 : 0, -0.76 + ALONGSIDE[j & 3], T0); // on a car that stands crooked there is more room now at its hips, now at its feet
+        S.toWorld(sc.index, me * (1.12 + (j & 3) * 0.04), j >> 3 & 1 ? 0 : 0.5, -0.76 + ALONGSIDE[(j >> 3 & 2) + (j >> 2 & 1)], T0); // on a car that stands crooked there is more room now at its hips, now at its feet
         if (G.three && c.arg) S.toWorld(sc.index, me * (1.26 + (j >> 1) * 0.05), 0, 0.98 + (j & 1 ? -0.1 : 0), T0); // the front suspension from beside the wheel
         rd._cx = T0[0]; rd._cz = T0[2]; rd._cw = sc.yaw - me * Math.PI / 2; return 1;
       }
