@@ -79,7 +79,7 @@ export class EngineVoice {
     this.open = 0; this.rev = 900; this.boost = 0; this.heat = 0.4; this.wander = 0; this.wanderTo = 0; this.wanderIn = 0; this.blip = 0; this.dop = 1; this.spin = 0; this.lash = 0; this.lashPh = 0; this.brake = 0; this.speed = 0;
     this.recentLoad = 0;
     this.residual = 0;
-    this.catchGain = 1; this.cutRpm = 0; this.charge = 1; this.cutOn = false; this.cutIn = 0; this.unburnt = 0; this.pitPh = 0; this.shiftCut = 0; this.cutAge=0; this.lastUp = 0; this.lastBlip = 0; this.lastGear = -1; this.surge = 0; this.surgePh = 0; this.ventOpen=false; this.clunkEnv = 0;
+    this.takeup = 0; this.catchGain = 1; this.cutRpm = 0; this.charge = 1; this.cutOn = false; this.cutIn = 0; this.unburnt = 0; this.pitPh = 0; this.shiftCut = 0; this.cutAge=0; this.lastUp = 0; this.lastBlip = 0; this.lastGear = -1; this.surge = 0; this.surgePh = 0; this.ventOpen=false; this.clunkEnv = 0;
     this.motor = 0; this.motorPh = 0; this.regen = 0; this.regenPh = 0; this.spinPh = 0; this.hp = [0, 0, 0, 0]; this.pre = 0;
     this.t15 = coef(0.015, rate); this.t30 = coef(0.030, rate); this.t4 = coef(0.004, rate); this.t100 = coef(0.1, rate); this.t400 = coef(0.4, rate); this.kHp = coef(1 / (TAU * 32), rate);
     this.ctl = 0; this.every = Math.max(1, Math.round(rate / 1500));
@@ -158,6 +158,7 @@ export class EngineVoice {
         if(upshift-this.lastUp>.2) {
           this.cutRpm = rpm;
           this.catchGain = 1;
+          this.takeup = 0;
           this.shiftCut=.034-.012*clamp((gear-1)/5,0,1);
         }
         if(this.shiftCut>0)this.shiftCut-=1/r;
@@ -230,6 +231,7 @@ export class EngineVoice {
                 // Reduce the short mount tap as shaft speeds converge.
                 // Neither the gear event nor the next firing moves.
                 this.catchGain = .8 + .2*loss;
+                this.takeup = loss*open;
               }
               this.pop = Math.max(this.pop, catchLoad*Math.min(1.25, .5 + .5 * this.unburnt));
               this.unburnt = 0;
@@ -303,8 +305,8 @@ export class EngineVoice {
       // Closing the butterfly sheds flow noise. The cam still opens each
       // port against the manifold vacuum on every induction stroke.
       // Keep that pulsation out of the turbulent part of the signal.
-      const admission = (this.shiftCut > 0 ? .68 : 1) * (.1 + .9*open + (.24*this.recentLoad + .14*high)*rev*release);
-      const flowIn = admission * suck * this.charge;
+      const admission = (this.shiftCut > 0 ? .79 : 1) * (.1 + .9*open + (.24*this.recentLoad + .14*high)*rev*release);
+      const flowIn = admission * suck * (.21+.79*this.charge);
       // Subtract the mean of six 0.30-cycle half sines. Scale by
       // piston speed and engine braking. Free rolling is quieter
       // than driving the engine from the wheels at the same rpm.
@@ -321,9 +323,14 @@ export class EngineVoice {
       // Inlet turbulence varies with each draw. At the top of a pull
       // the pressure waves reach the driver through the ports and walls,
       // with less of the coherent trumpet resonance.
-      const draw = .51*breath + wB*(.22*flowIn + .8*settle) + admission * (.35*(a-b) + .38*rush);
+      // A large step unloads the intake before the airbox fills.
+      // Dampen the hollow port note for one pressure recovery. Retain
+      // the low order through the cut and let the rush return first.
+      if (this.takeup > .001) this.takeup -= this.takeup*this.t100;
+      else this.takeup = 0;
+      const draw = .51*breath + wB*((.22+.19*this.takeup)*flowIn + .8*settle) + admission * (.35*(a-b) + .38*rush);
       const box0 = this.box[0], box1 = this.box[1], z0 = box0.x[box0.i], z1 = box1.x[box1.i];
-      let air = this.snorkel.step(breath + knockLoad + .25*pipeEnd) + this.trumpet.step(draw + (.93-.44*rev)*push) + .69*this.airRush.step(draw * (.5 + .8*open));
+      let air = this.snorkel.step(breath + knockLoad + .25*pipeEnd) + this.trumpet.step((1-.34*this.takeup)*(draw + (.93-.44*rev)*push)) + .69*this.airRush.step(draw * (.5 + .8*open));
       box0.x[box0.i] = air - 0.45 * z1; box1.x[box1.i] = air + 0.45 * z0; if (++box0.i >= box0.x.length) box0.i = 0; if (++box1.i >= box1.x.length) box1.i = 0;
       air = tanh((air + .32 * (z0 + z1)) * .54); this.hp[1] += this.kHp * 3 * (air - this.hp[1]); air -= this.hp[1]; this.hp[3] += this.kHp * 3 * (air - this.hp[3]);
       inlet[i] = (air - this.hp[3]) * 1.28;
