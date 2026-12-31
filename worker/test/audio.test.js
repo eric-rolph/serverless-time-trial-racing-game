@@ -1,3 +1,4 @@
+import { soundRpm } from "../public/js/sound-rpm.js";
 import { readFileSync } from "node:fs";
 import { flatOval } from "../../tools/car_table.mjs";
 import { straightOval } from "../../tools/straight-oval.mjs";
@@ -91,6 +92,38 @@ afterEach(() => {
 });
 
 describe("AR-01 sound", () => {
+  it.each([[900,3600],[4300,6880],[6000,9600],[6950,11120],[7500,12000],[8125,13000]])(
+    "clocks the car and its replay at the same crank speed for kernel %i", (raw,actual)=>{
+      const params=new Map(["rpm","redline","pitchFactor"].map(k=>[k,new Param()]));
+      sound.engine={parameters:params};
+      sound.setStill(false);
+      for (const scene of ["drive","replay"]) for(const rate of [1,.5]){
+        sound.setScene(scene);
+        state.tick+=12;
+        sound.ctx.currentTime+=.03;
+        sound.update(state,.4,{...sim,rpm:()=>raw},30,false,false,0,"cockpit",0,null,rate,null,0,null,{redlineRpm:raw>7500?8125:7500});
+        expect(params.get("rpm").value).toBeCloseTo(actual,5);
+        expect(params.get("redline").value).toBe(raw>7500?13000:12000);
+        expect(params.get("pitchFactor").value).toBeCloseTo(rate);
+        expect(sound.noteTarget).toBeCloseTo(actual*rate);
+      }
+    });
+
+  it("uses one conversion at pit and grid idle and none for already physical recordings",()=>{
+    const params=new Map(["rpm","redline"].map(k=>[k,new Param()]));
+    sound.engine={parameters:params};
+    const at=(rpm,grid,pit,extras)=>{
+      sound.ctx.currentTime+=.08;
+      sound.update({...state,speed:0},0,{...sim,rpm:()=>rpm},80,grid,pit,0,"cockpit",0,null,1,null,0,null,extras);
+      return params.get("rpm").value;
+    };
+    expect(at(900,true,false,{})).toBe(3600);
+    expect(at(900,false,true,{})).toBe(3600);
+    expect(at(900,true,false,{allowRevOnGrid:true,gridRpm:6000})).toBe(9600);
+    expect(at(13098,false,false,{physicalRpm:true,redlineRpm:13500})).toBe(13098);
+    expect(params.get("redline").value).toBe(13500);
+  });
+
   it("does not unload the player's engine when someone else hits a barrier", () => {
     sound.detail = new Detail(sound);
     sound.setStill(false);
@@ -134,7 +167,7 @@ describe("AR-01 sound", () => {
     sound._voice = true;
     const idle = at(900, "cockpit");
     expect(idle).toBeGreaterThan(0);
-    expect(crank.value).toBe(900);
+    expect(crank.value).toBe(3600);
     expect(load.value).toBe(0);
     expect(at(1400, "cockpit")).toBeLessThan(idle);
     expect(at(1850, "cockpit")).toBe(0);
@@ -151,7 +184,7 @@ describe("AR-01 sound", () => {
     sound.setStill(false);
     sound.setScene("replay");
     sound.update({...state,speed:0},0,{...sim,rpm:()=>900},16,false,false,0,"cockpit",0,null,.25);
-    expect(rpm.value).toBe(900);
+    expect(rpm.value).toBe(3600);
     expect(sound.revTarget).toBe(225);
     const active=loop.mock.calls.filter(v=>v[3]>.003).map(v=>v[1]);
     expect(active).toContain("rest");
@@ -193,23 +226,23 @@ describe("AR-01 sound", () => {
       sound.update(state,.82,sim,1000*dt,false,false,0,"cockpit");
       return [...params.values()].map(p=>p.value);
     };
-    expect(update(.02)).toEqual([6000,.82,0]);
+    expect(update(.02)).toEqual([9600,.82,0]);
     vi.spyOn(sound.contacts,"impact").mockReturnValue(.115);
     sound.vehicleImpact({colliderKind:2,material:2,approachSpeed:16,flags:0},.97,state);
     const [rpm,load,lash] = update(.035);
-    expect(rpm).toBe(6000);
+    expect(rpm).toBe(9600);
     expect(load).toBeLessThan(.5);
     expect(lash).toBeGreaterThan(.5);
     for(let i=0;i<12;i++) update(.045);
     // The gain controller coalesces changes below 0.5 percent.
     const [recoveredRPM,recoveredLoad,recoveredLash] = update(.02);
-    expect(recoveredRPM).toBe(6000);
+    expect(recoveredRPM).toBe(9600);
     expect(Math.abs(recoveredLoad-.82)).toBeLessThan(.82*.005);
     expect(recoveredLash).toBe(0);
     sound.impact(.96,2,14);
     expect(update(.035)[1]).toBeLessThan(.5);
     sound.resetMotion();
-    expect(update(.035)).toEqual([6000,.82,0]);
+    expect(update(.035)).toEqual([9600,.82,0]);
   });
 
   it("keeps the gearbox resonances in range through reverse and eighth, with the stationary transmission quiet", () => {
@@ -4384,7 +4417,7 @@ describe("gear changes as they are heard", () => {
       }
       // Follow each crank reading through the cut too. Only targets
       // within 0.1 percent may be coalesced.
-      expect(Math.abs(rpm.value - car.rpm())).toBeLessThan(car.rpm() * .00101);
+      expect(Math.abs(rpm.value - soundRpm(car.rpm()))).toBeLessThan(soundRpm(car.rpm()) * .00101);
     }
     expect(car.gear()).toBe(2);
     expect(peakSlip).toBeGreaterThan(.08);
@@ -4448,11 +4481,11 @@ describe("gear changes as they are heard", () => {
       [6940, 4, 6950], [6860, 4, 6950], [6780, 4, 6950], [6700, 4, 6950], [6500, 5, next], [6380, 5, next], [6240, 5, next], [6100, 5, next], [6000, 5, next], ...Array(12).fill([next, 5, next])];
     const h = play(frames, 1), named = frames.findIndex((f) => f[1] === 5);
     expect(h[named - 3].up).toBe(1);
-    expect(h[named - 1].rpm).toBeLessThan(next * 1.02); // the kernel still tells 6640
-    expect(h[named + 1].rpm).toBeLessThan(next * 1.02); // and slides on for five frames
+    expect(h[named - 1].rpm).toBeLessThan(soundRpm(next) * 1.02); // the kernel still tells 6640
+    expect(h[named + 1].rpm).toBeLessThan(soundRpm(next) * 1.02); // and slides on for five frames
     expect(h[named + 1].up).toBe(0);
     expect(h[named + 1].load).toBeGreaterThan(0.8);
-    expect(h.at(-1).rpm).toBeCloseTo(next, 0);
+    expect(h.at(-1).rpm).toBeCloseTo(soundRpm(next), 0);
   });
 
   it("drums on a kerb by where the wheels are, not by what the suspension shows in one frame", () => {

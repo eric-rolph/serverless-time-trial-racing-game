@@ -1,3 +1,4 @@
+import { soundRpm } from "../public/js/sound-rpm.js";
 import { describe, expect, it } from "vitest";
 import { cycleHz, EngineVoice } from "../public/js/engine-voice.js";
 
@@ -409,3 +410,34 @@ it.each([12000,13000])("changes bank balance at a held %i rpm without adding or 
   expect(Math.abs(engine.strokes-rpm*.6/20)).toBeLessThanOrEqual(2);
   expect(engine.lit).toBe(engine.strokes);
 });
+
+it("blends the sound of an idling engine continuously into the unrounded display scale",()=>{
+  let last=soundRpm(900);
+  expect(last).toBeGreaterThanOrEqual(3500);
+  expect(last).toBeLessThanOrEqual(4000);
+  for(let rpm=901;rpm<=8125;rpm++){
+    const value=soundRpm(rpm);
+    if(value<=last || value-last>1.601)throw new Error("Discontinuity at "+rpm);
+    last=value;
+  }
+  expect(soundRpm(3200)-soundRpm(3199.99)).toBeCloseTo(.016,5);
+  expect(soundRpm(6157)).toBeCloseTo(9851.2);
+});
+
+it.each([[4300,344],[6000,480],[6950,556],[7500,600],[8125,650]])(
+  "fires at the V6 third order for kernel %i", (raw,hz)=>{
+    const engine=new EngineVoice(SR);
+    engine.open=1;
+    engine.even=true;
+    const rpm=soundRpm(raw),redline=soundRpm(Math.max(7500,raw));
+    const [pipe]=run(1,()=>({rpm,redline,load:1,speed:47,gear:4}),{engine});
+    // A limiter skips sparks, but cannot change the rotating assembly.
+    expect(Math.abs(engine.strokes-hz)).toBeLessThan(.01*hz);
+    expect(engine.cutIn>0).toBe(raw>=7500);
+    const steady=pipe.subarray(SR/5);
+    // Measure the actual pipe on both sides of the predicted order.
+    // A narrowband fit rejects an engine running at the old frequency.
+    const center=near(steady,hz,1);
+    expect(center).toBeGreaterThan(near(steady,hz*.97,1));
+    expect(center).toBeGreaterThan(near(steady,hz*1.03,1));
+  });

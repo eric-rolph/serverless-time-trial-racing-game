@@ -10,6 +10,7 @@
  */
 
 import { Breeze, roadBounce, cycleHz } from "./sound-math.js";
+import { soundRpm } from "./sound-rpm.js";
 export { cycleHz };
 
 /** How far other cars can be heard, in metres: one constant for the race, the replay and the sound. */
@@ -19,13 +20,16 @@ export const RIVAL_PACK_M = 150;
 export const RIVAL_NEAR_M = 7;
 
 export const LOOP_RATE = 48000;
-export const LOOP_RPM = Object.freeze([900, 1900, 2900, 3900, 4700, 5400, 6000, 6600, 7000, 7400]);
+// Bake steady loads just below the cut. Higher live speeds keep advancing the
+// crank at their own rate, using the top loop for its tone.
+export const LOOP_RPM = Object.freeze([900, 1900, 2900, 3900, 4700, 5400, 6000, 6600, 7000, 7400].map(soundRpm));
+const LOOP_REDLINE = soundRpm(7500);
 export const MAX_CARS = 10;
 const LOOP_SEC = 0.9;
 const LOADS = Object.freeze([1, 0]);
 
 const FIELDS = Object.freeze(["on", "rpm", "pitch", "load", "gain", "cut", "near", "az", "air", "airHz", "screech",
-  "screechHz", "spray", "tilt", "shift", "pop", "popLevel", "detune", "bounce"]);
+  "screechHz", "spray", "tilt", "shift", "pop", "popLevel", "start", "bounce"]);
 const NF = FIELDS.length;
 const F = Object.freeze(Object.fromEntries(FIELDS.map((k, i) => [k, i])));
 export const CAR_FIELDS = F;
@@ -51,10 +55,10 @@ function hash(id, fallback = 0) {
   return h >>> 0;
 }
 
-/** Small lasting differences between the cars: pitch within 1.5 %, tone within 2 dB, own start in the loop. */
+/** Each car has its own tone and starting phase at the same crank speed. */
 export function rivalVoiceOf(id, fallback = 0) {
   const h = hash(id, fallback);
-  return { detune: 1 + (((h & 1023) / 1023) * 2 - 1) * 0.012, tilt: (((h >>> 10) & 1023) / 1023) * 2 - 1, start: (h >>> 20) / 4096 };
+  return { tilt: (((h >>> 10) & 1023) / 1023) * 2 - 1, start: (h >>> 20) / 4096 };
 }
 
 /** The player's own engine, or the older one where that does not load. */
@@ -71,7 +75,7 @@ export function* renderRivalLoops(Engine, rate = LOOP_RATE) {
   const block = 64, pipe = new Float32Array(block), inlet = new Float32Array(block), aux = new Float32Array(block);
   const rpm = new Float32Array(1), load = new Float32Array(1), gear = new Float32Array(1), speed = new Float32Array(1);
   const brake = new Float32Array(1);
-  const extras = { gear, speed, engineBrake: brake, deploy:[0], recover:[0] };
+  const extras = { gear, speed, redline: [LOOP_REDLINE], engineBrake: brake, deploy:[0], recover:[0] };
   const bank = { rate, rpm: LOOP_RPM.slice(), cycles: [], power: [], coast: [] };
   for (const pedal of LOADS) {
     const engine = new Engine(rate);
@@ -174,10 +178,10 @@ class CarVoice {
     this.shL = 0; this.shR = 0; this.shXL = 0; this.shXR = 0;
   }
 
-  begin(src, o, start) {
+  begin(src, o) {
     this.now.set(src.subarray(o, o + NF)); this.want.set(this.now);
     this.now[F.gain] = 0; this.now[F.air] = 0; this.now[F.spray] = 0; this.now[F.screech] = 0;
-    this.cycle = start * 97; this.shiftSeq = this.want[F.shift]; this.popSeq = this.want[F.pop];
+    this.cycle = this.now[F.start] * 97; this.shiftSeq = this.want[F.shift]; this.popSeq = this.want[F.pop];
     this.shift = this.popEnv = this.relight = 0;
     this.line.fill(0); this.road.fill(0); this.roadLp = 0;
     this.lp1 = this.lp2 = this.tiltLp = this.bpA = this.bpB = this.airA = this.airB = this.popA = this.popB = this.sprLo = this.sprHi = 0;
@@ -225,7 +229,7 @@ export class RivalSynth {
     for (let c = 0; c < MAX_CARS; c++) {
       const v = this.cars[c], o = c * NF, on = data[o + F.on];
       if (!on) { v.want[F.on] = 0; v.want[F.gain] = v.want[F.air] = v.want[F.spray] = v.want[F.screech] = 0; continue; }
-      if (!v.on || v.want[F.on] !== on) v.begin(data, o, (on * 0.6180339887) % 1);
+      if (!v.on || v.want[F.on] !== on) v.begin(data, o);
       else for (let k = 0; k < NF; k++) v.want[k] = data[o + k];
     }
   }
@@ -282,8 +286,8 @@ export class RivalSynth {
       const mix0 = clamp((rpm0 - list[j]) / (list[j + 1] - list[j])), mix1 = clamp((rpm1 - list[j]) / (list[j + 1] - list[j]));
       const pa = bank.power[j], ca = bank.coast[j], pb = bank.power[j + 1], cb = bank.coast[j + 1];
       const na = pa.length, nb = pb.length, za = 1 / bank.cycles[j], zb = 1 / bank.cycles[j + 1];
-      const inc0 = cycleHz(rpm0) * pitch0 * now[F.detune] / rate, inc1 = cycleHz(rpm1) * now[F.pitch] * now[F.detune] / rate;
-      const lev = (r, l) => (0.55 + 0.45 * clamp((r - 900) / 6600)) * (0.40 + 0.60 * l);
+      const inc0 = cycleHz(rpm0) * pitch0 / rate, inc1 = cycleHz(rpm1) * now[F.pitch] / rate;
+      const lev = (r, l) => (0.55 + 0.45 * clamp((r - LOOP_RPM[0]) / (LOOP_REDLINE - LOOP_RPM[0]))) * (0.40 + 0.60 * l);
       const lev0 = lev(rpm0, load0), lev1 = lev(rpm1, now[F.load]);
       const kCut = 1 - Math.exp(-2 * Math.PI * Math.min(now[F.cut], rate * 0.42) / rate), kTilt = 1 - Math.exp(-2 * Math.PI * 1400 / rate);
       const tilt = Math.pow(10, (5.5 + now[F.tilt] * 2) / 20) - 1; // a car seen from outside is brighter than its exhaust alone
@@ -484,7 +488,7 @@ export class RivalField {
         let closer = 0;
         for (let k = 0; k < count; k++) if (k !== i && list[k] && (list[k].dist < dist || (list[k].dist === dist && k < i))) closer++;
         s.near = dist < RIVAL_PACK_M * (s.near > 0.5 ? 1.05 : 0.95) && closer < this.maxNear + (s.near > 0.5 ? 1 : 0) ? 1 : 0;
-        const rpm = clamp(finite(r.rpm, 3200), 900, 7600), load = clamp(finite(r.throttle, 0.5)), speed = clamp(finite(r.speed), 0, 120), brake = clamp(finite(r.brake));
+        const rpm = finite(r.rpm, 3200), load = clamp(finite(r.throttle, 0.5)), speed = clamp(finite(r.speed), 0, 120), brake = clamp(finite(r.brake));
         const gear = Number.isFinite(r.gear) ? r.gear | 0 : null;
         if (s.gear > 0 && gear > 0 && gear !== s.gear) s.shift = (s.shift + 1) & 4095;
         const lift = s.load > 0.5 && load < 0.24 && rpm > 3600, pop = Math.max(finite(r.pop), lift ? 0.7 : 0);
@@ -506,7 +510,7 @@ export class RivalField {
         s.rush = Math.max(clamp(Math.abs(doppler - 1) / 0.12), s.rush - clamp(t - s.at, 0, 0.1) * 1.5); s.at = t;
         const lock = Math.max(clamp(finite(r.lockup)), brake > 0.62 && speed > 18 ? 0.3 * fade(brake, 0.62, 0.96) : 0);
         d[o + F.on] = s.serial;
-        d[o + F.rpm] = rpm;
+        d[o + F.rpm] = soundRpm(rpm);
         d[o + F.pitch] = doppler * clamp(finite(r.rate, 1), .2, 2.5);
         d[o + F.load] = load;
         d[o + F.gain] = gain * (field ? field.rivals.motorLevel(r.id) : 1);
@@ -518,7 +522,8 @@ export class RivalField {
         d[o + F.screechHz] = (1500 + 700 * clamp(speed / 65)) * d[o + F.pitch];
         d[o + F.spray] = wet > 0.05 ? presence * wet * fade(speed, 10, 55) * Math.pow(clamp(1 - (dist - 6) / 36), 0.6) * 0.70 * level * (tv ? 0.6 : 1) : 0;
         d[o + F.tilt] = s.voice.tilt - 1.9 * Math.max(0, nose) + 0.5 * Math.max(0, -nose) + 0.5 * sway * s.wind.b;
-        d[o + F.bounce] = tv ? roadBounce(dist, (seen && Number.isFinite(r.y) ? ear.y - r.y : 2.5) + 0.35) : 0; d[o + F.detune] = s.voice.detune;
+        d[o + F.start] = s.voice.start;
+        d[o + F.bounce] = tv ? roadBounce(dist, (seen && Number.isFinite(r.y) ? ear.y - r.y : 2.5) + 0.35) : 0;
         d[o + F.shift] = s.shift; d[o + F.pop] = s.pop;
         let side, ahead;
         if (seen) {

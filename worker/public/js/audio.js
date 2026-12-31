@@ -1,5 +1,6 @@
 // The AR-01 follows the live drivetrain and hubs. The wheels, nearby traffic,
 // spectators and body contact can also play recorded sounds.
+import { soundRpm } from "./sound-rpm.js";
 import { TracksideRecordings } from "./trackside-recordings.js";
 import { ContactRecordings } from "./contact-recordings.js";
 import { PANEL_DAMAGE_SPEED, isPanelRub } from "./contact-motion.js";
@@ -239,9 +240,7 @@ function stereoLoop(ctx, rawL, rawR, length, overlap) {
       if (outR) outR[i] = rawR[i];
     }
   }
-  const src = ctx.createBufferSource();
-  src.buffer = buf;
-  src.loop = true;
+  const src = loopSource(ctx, buf);
   return src;
 }
 
@@ -312,6 +311,13 @@ function gain(ctx, level = 0) {
 
 // Return the input to a fixed stereo position. On a mono graph
 // leave the destination in the same branch with no extra nodes.
+function loopSource(ctx, buffer) {
+  const src = ctx.createBufferSource();
+  src.buffer = buffer;
+  src.loop = true;
+  return src;
+}
+
 function fixedSide(ctx, dest, pan) {
   if (typeof ctx.createStereoPanner !== "function") return dest;
   const side = ctx.createStereoPanner();
@@ -628,9 +634,7 @@ function shapedNoise(ctx, buffer, bus, hz, q, t, level, duration, offset, attack
   const start = Math.max(0, finite(t, ctx.currentTime));
   const dur = clamp(finite(duration, 0.06), 0.006, 2.2);
   const atk = Math.min(clamp(finite(attack, 0.002), 0.001, 0.12), dur * 0.35);
-  const src = ctx.createBufferSource();
-  src.buffer = buffer;
-  src.loop = true;
+  const src = loopSource(ctx, buffer);
   const bp = filter(ctx, "bandpass", hz, q);
   const env = gain(ctx);
   setParamAt(env.gain, 0, start, 0, 2);
@@ -1162,6 +1166,7 @@ export class EngineAudio {
     this.auxLevel = auxLevel.gain;
     this._lastCam = "chase";
     this.revTarget = 900;
+    this.voiceRpm = soundRpm(900);
     this.loadTarget = 0;
     this.brakeBus = gain(ctx, 1.38);
     const brakeTrim = gain(ctx, 0.36); // the engine and its downshifts lead in a braking zone, the discs growl below
@@ -1332,9 +1337,7 @@ export class EngineAudio {
     }
 
     // Subtle oil-damped straight-cut tooth-mesh mechanical texture fed upstream of gearShaper (zero harsh 3.1 kHz crackle buzz!)
-    const gearGritSrc = ctx.createBufferSource();
-    gearGritSrc.buffer = pinkBuf;
-    gearGritSrc.loop = true;
+    const gearGritSrc = loopSource(ctx, pinkBuf);
     const gearGritBp = filter(ctx, "bandpass", 1750, 1.35);
     const gearGritGain = gain(ctx, 0.34);
     gearGritSrc.connect(gearGritBp).connect(gearGritGain).connect(gearAmMod);
@@ -1451,9 +1454,7 @@ export class EngineAudio {
       const walls = gain(ctx, 1);
       this.wallBranch = this._branch(walls, ch.road);
       const makeWallWhoosh = (panVal, offSec) => {
-        const src = ctx.createBufferSource();
-        src.buffer = pinkBuf;
-        src.loop = true;
+        const src = loopSource(ctx, pinkBuf);
         const bp = filter(ctx, "bandpass", 520, 0.85);
         const g = gain(ctx, 0);
         src.connect(bp).connect(g).connect(fixedSide(ctx, walls, panVal));
@@ -1465,9 +1466,7 @@ export class EngineAudio {
 
     // Subtle open-air circuit atmosphere breeze bed (gentle outdoor breath on grid / pit lane; 0 at speed or muted)
     {
-      const ambSrc = ctx.createBufferSource();
-      ambSrc.buffer = pinkBuf;
-      ambSrc.loop = true;
+      const ambSrc = loopSource(ctx, pinkBuf);
       const ambBp = filter(ctx, "bandpass", 320, 0.62);
       const ambG = gain(ctx, 0);
       ambSrc.connect(ambBp).connect(ambG);
@@ -1481,9 +1480,7 @@ export class EngineAudio {
 
     // Pre-allocated Player Broadcast TV Aerodynamic Flyby Shock-Whoosh (routed through vehiclePan -> playback; 0 outside TV)
     {
-      const tvWhooshSrc = ctx.createBufferSource();
-      tvWhooshSrc.buffer = pinkBuf;
-      tvWhooshSrc.loop = true;
+      const tvWhooshSrc = loopSource(ctx, pinkBuf);
       const tvWhooshBp = filter(ctx, "bandpass", 420, 0.82);
       const tvWhooshGain = gain(ctx, 0);
       tvWhooshSrc.connect(tvWhooshBp).connect(tvWhooshGain);
@@ -1518,15 +1515,11 @@ export class EngineAudio {
     const scrapeRasp = this.scrapeRasp = ctx.createWaveShaper();
     scrapeRasp.curve = transfer(1025, x => Math.tanh(x * 2.8 + 0.38 * x * x));
     scrapeRasp.oversample = "2x";
-    const scrapeCrackleSrc = ctx.createBufferSource();
-    scrapeCrackleSrc.buffer = crackleBuf;
-    scrapeCrackleSrc.loop = true;
+    const scrapeCrackleSrc = loopSource(ctx, crackleBuf);
     scrapeCrackleSrc.playbackRate.value = 1;
     scrapeCrackleSrc.connect(gain(ctx, 0.92)).connect(scrapeRasp);
     scrapeCrackleSrc.start(t, 0.19);
-    const scrapePinkSrc = ctx.createBufferSource();
-    scrapePinkSrc.buffer = pinkBuf;
-    scrapePinkSrc.loop = true;
+    const scrapePinkSrc = loopSource(ctx, pinkBuf);
     scrapePinkSrc.connect(gain(ctx, 0.24)).connect(scrapeRasp);
     scrapePinkSrc.start(t, 0.61);
     const scrapeRaspOsc = ctx.createOscillator();
@@ -1560,9 +1553,7 @@ export class EngineAudio {
     steamLfo1.connect(gain(ctx, 0.075)).connect(steamAmGain.gain);
     steamLfo2.connect(gain(ctx, 0.045)).connect(steamAmGain.gain);
 
-    const steamSrc = ctx.createBufferSource();
-    steamSrc.buffer = buffer;
-    steamSrc.loop = true;
+    const steamSrc = loopSource(ctx, buffer);
     const steamHp = filter(ctx, "highpass", 3200, 0.85);
     const steamPeak = filter(ctx, "peaking", 5400, 1.1);
     steamPeak.gain.value = 2.2;
@@ -1599,9 +1590,7 @@ export class EngineAudio {
 
     // Saturate the rumble, but let the sharper crackle and hiss bypass it.
     const fireBand = (buffer, dest, offset, hz, q, level, type = "bandpass") => {
-      const src = ctx.createBufferSource();
-      src.buffer = buffer;
-      src.loop = true;
+      const src = loopSource(ctx, buffer);
       const band = filter(ctx, type, hz, q);
       src.connect(band).connect(gain(ctx, level)).connect(dest);
       src.start(t, offset);
@@ -1934,27 +1923,15 @@ export class EngineAudio {
     // Pre-allocated stereo pack-roar chorus voice on rivalBus (activates when >= 3 rivals are within 35 m)
     {
       const makePackSide = (panVal, offA, offB, fLo, fHi) => {
-        const sLo = ctx.createBufferSource();
-        sLo.buffer = pinkBuf;
-        sLo.loop = true;
+        const sLo = loopSource(ctx, pinkBuf);
         const bpLo = filter(ctx, "bandpass", fLo, 0.85);
-        const sHi = ctx.createBufferSource();
-        sHi.buffer = crackleBuf;
-        sHi.loop = true;
+        const sHi = loopSource(ctx, crackleBuf);
         const bpHi = filter(ctx, "bandpass", fHi, 1.05);
         const hiTrim = gain(ctx, 0.42);
         const g = gain(ctx, 0);
-        if (typeof ctx.createStereoPanner === "function") {
-          const p = ctx.createStereoPanner();
-          p.pan.value = panVal;
-          sLo.connect(bpLo).connect(g);
-          sHi.connect(bpHi).connect(hiTrim).connect(g);
-          g.connect(p).connect(this.rivalBus);
-        } else {
-          sLo.connect(bpLo).connect(g);
-          sHi.connect(bpHi).connect(hiTrim).connect(g);
-          g.connect(this.rivalBus);
-        }
+        sLo.connect(bpLo).connect(g);
+        sHi.connect(bpHi).connect(hiTrim).connect(g);
+        g.connect(fixedSide(ctx, this.rivalBus, panVal));
         sLo.start(t, offA);
         sHi.start(t, offB);
         return { gain: g.gain, freqLo: bpLo.frequency, freqHi: bpHi.frequency };
@@ -1990,7 +1967,7 @@ export class EngineAudio {
         try {
           const src = new AudioWorkletNode(ctx, "ar01-four", {
             numberOfInputs: 0, numberOfOutputs: 3, outputChannelCount: [1, 1, 1],
-            parameterData: {rpm: this.revTarget, load: this.loadTarget},
+            parameterData: {rpm: this.voiceRpm, load: this.loadTarget},
           });
           src.connect(pipe, 0);
           src.connect(intake, 1);
@@ -2711,14 +2688,12 @@ export class EngineAudio {
         packRpmSum += rpm;
         packProxSum += prox;
       }
-      // Stable r.id hash personality detune & five kinds of engine
+      // Identity controls tone and timbre, never the firing rate.
       // (deep and gritty, sharp, singing upper-mid, industrial, deep thump)
       const idHash = hashRivalId(r.id, i);
       const mfgIdx = idHash % 5;
-      const detune = 1 + (((idHash % 41) - 20) * 0.0009);
       const tbR = clamp((rpm - 900) / 6700, 0, 1.15);
-      const f1RpmR = 4050 + 9650 * Math.pow(tbR, 0.96);
-      const fBank = clampHz((f1RpmR / 60) * 3.0 * doppler * detune, 110, 960, nyq);
+      const fBank = clampHz(soundRpm(rpm) / 20 * doppler, 26, 2400, nyq);
       const mfgBp = [920, 1380, 1240, 1080, 840][mfgIdx];
       const mfgTailHz = [480, 620, 580, 530, 450][mfgIdx];
       target(v.oscA.frequency, fBank, t, 0.028);
@@ -4909,7 +4884,14 @@ export class EngineAudio {
     const opening = this._cutting ? throttle : Math.max(throttle, 0.82 * blipRem * blipRem, this._blip);
     // Approach and replay speed bend the pitch only. The engine is told its true speed, or it would hit its limiter.
     const pitchAll = clamp(pitch * playbackRate, 0.15, 3.5);
-    // The 600 rpm floor applies to physical RPM, never to replay pitch.
+    // Recorded telemetry can already be in engine rpm. The game and
+    // replays supply kernel units, including the grid and pit lane.
+    const crank = extras?.physicalRpm ? turning : soundRpm(turning);
+    const limit = extras?.physicalRpm ? redline : soundRpm(redline);
+    this.voiceRpm = crank;
+    // The field retains control units for gates, history and lift.
+    // Send its pitched loops the same clock as the worklet.
+    this.noteTarget = crank * pitchAll;
     this.revTarget = Math.min(turning * pitchAll, 24000);
     const isNeutralGear = allowRevOnGrid || (idle && speed < 0.8) || (gear === 0 && speed < 1.2);
     const shock = idle || gear == null || isNeutralGear ? 0 : this.detail?.field.unload(t) || 0;
@@ -4917,15 +4899,12 @@ export class EngineAudio {
     this.loadTarget = opening;
     if (this.engine) {
       const ep = this.engine.parameters;
-      // The backup processor has a fixed 7500 limiter. Translate its
-      // controls and undo the translation at its acoustic clock only.
-      const backup = this._voice || scale === 1 ? 1 : scale;
-      discrete(parameter(ep,"redline"), redline, t);
-      setParam(ep, "rpm", turning / backup, t, 0.017, 0.001);
-      setParam(ep, "pitchFactor", pitchAll * backup, t, 0.020, 0.001);
+      discrete(parameter(ep,"redline"), limit, t);
+      setParam(ep, "rpm", crank, t, 0.017, 0.001);
+      setParam(ep, "pitchFactor", pitchAll, t, 0.020, 0.001);
       setParam(ep, "load", opening*(1-.76*shock), t, opening < prevLoadTgt || shock ? .014 : .022);
     } else if (this.playbackRates) {
-      for (const r of this.playbackRates) target(r, this.revTarget / 3600, t, 0.017, 0.001);
+      for (const r of this.playbackRates) target(r, this.noteTarget / 3600, t, 0.017, 0.001);
     }
     // A hard impact unloads the mesh and intake until the shafts
     // take up torque again. The crank and wheel speeds stay physical.

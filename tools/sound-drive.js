@@ -52,7 +52,7 @@ export async function init({mask = false} = {}) {
         tireSurface:i=>surface[i],tireTemp:i=>temp[i]};
       a.update(state,gas,sim,dt*1000,false,false,brake,cabin,1,null,1,null,frame.wallProx ?? 0,null,{
         draftLevel:frame.draftLevel,draftPan:frame.draftPan,
-        rotors,partFlags:frame.partFlags,redlineRpm:o.redline,wheelSurfaces:surface,
+        rotors,partFlags:frame.partFlags,redlineRpm:o.redline,physicalRpm:o.redline>=10000,wheelSurfaces:surface,
         weather:o.dry ? {rain:0,waterDepth:0,wind:2,direction:.5,spray:0} : {rain:.72,waterDepth:1,wind:8,direction:.5,spray:.72}
       });
       return rpm;
@@ -106,7 +106,7 @@ export async function init({mask = false} = {}) {
         w.slipRatio = -brake*(i===0 ? .205+.82*lockup : i===1 ? .16 : .059);
       }
     });
-    const extras = {absEnabled:o.abs ?? !stop,redlineRpm:o.redline || 12000,deploy:gas,recover:brake,manifold:gas,vent:coast && t>=1.73 && t<1.84 ? .78 : power && t>=4 && t<4.1 ? .95 : 0,camRight:{x:1,y:0,z:0},
+    const extras = {absEnabled:o.abs ?? !stop,redlineRpm:o.redline || 12000,physicalRpm:!o.redline || o.redline>=10000,deploy:gas,recover:brake,manifold:gas,vent:coast && t>=1.73 && t<1.84 ? .78 : power && t>=4 && t<4.1 ? .95 : 0,camRight:{x:1,y:0,z:0},
       wheelSurfaces:[0,0,0,0],materials:Array(4).fill(o.material || materials[0]),tyres:Array(4).fill(condition),
       weather:{rain,waterDepth,wind:rain*17,direction:Math.sin(t)*1.4,spray:.72,
         flash:rain===1 ? o.flash ?? 1 : null,stormDistance:380,stands:.8}};

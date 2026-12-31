@@ -16,7 +16,7 @@ Object.assign(extras, {
   })),
   weather: {rain: .32, waterDepth: .46, wind: 12, direction: -.8,
     stormDistance: 1210, flash: 4, spray: .25},
-  redlineRpm: 12000,
+  redlineRpm: 7500,
   deploy: .7, recover: 0, manifold: .85, vent: 0,
   rimAngle: -.46, drs: 0,
   control: {kind: "thumb", side: -1, id: 75}
@@ -39,7 +39,17 @@ Keep signed slipAngle in radians, slipRatio dimensionless, compression in m, whe
 
 ## Power unit and wheel
 
-Use `sim.rpm()` in actual rpm, with `extras.redlineRpm` equal to the HUD maximum, 5,000–14,000, default 7,500. The voice accepts up to 15,000 rpm. The car and display in this base remain at 7,500. The room drives a separate 12,000 rpm scenario. Do not multiply reported rpm a second time. Supply gear, throttle and brake as before. Deploy, recover, manifold pressure fraction and vent opening are 0–1. Deployment and recovery infer from load or existing boost and rotor channels when absent. Send explicit zero for inactive controls. The fallback processor has a fixed limiter with pitch compensation and is less accurate.
+Pass `sim.rpm()`, `gridRpm`, `shiftCueRpm`, and `redlineRpm` in the same kernel units. Leave `physicalRpm` unset in the game, including replays. The kernel default is 7,500. A producer already using physical RPM must explicitly set `physicalRpm: true` and provide its matching redline. This is how the listening room feeds real car data without a second conversion. Inputs to `updateRivals` stay in kernel units.
+
+`sound-rpm.js` imports the display scale, without rounding. The acoustic crank at kernel 900 is 3,600 rpm. It blends smoothly into the display scale at 3,200, above which every 1,000 kernel units adds 1,600 rpm. The sound intentionally runs faster than the displayed idle. A 7,500 limit becomes 12,000, or 8,125 becomes 13,000. Both processors use the scaled crank and limiter. Doppler and replay rate change the sound after this step. They do not trigger a limiter. The powertrain, dash, ratios and gear choice are unchanged.
+
+| Unit | Signals and decisions |
+| --- | --- |
+| Kernel | Gear-pair matching, wheel speeds, clutch slip, grid smoothing, shift and over-rev warnings, pit control, lift/pop gates, stationary detection, idle texture history and opponent cut selection |
+| Acoustic rpm | Combustion, third order, fixed-ratio motor whine, fuel cut in either engine processor, synthesized opponent loop anchors, nearby recorded motor rate |
+| Playback | Listener motion, replay speed, source playback rates. The structural rattle stays near its measured band. Neither engine speed nor the user’s shift setting is multiplied by replay speed. |
+
+Deploy, recover, manifold pressure fraction and vent opening are 0–1. Deployment and recovery infer from load or existing boost and rotor channels when absent. Send explicit zero for inactive controls.
 
 Use `audio.playControl(kind, side = 0)` for an audible cockpit or helmet event, or pass `extras.control = {kind, side, id}`. Id changes once per event, even for two identical detents. Side is −1…1. Kinds in listening order are button, thumb, rotary, paddle, glove, belt, release, visor, raise, radio, drink. An accepted event returns true. Regular cooldown 36 ms, glove 620 ms and drink 800 ms. Maximum five simultaneous voices. A late bank uses filtered noise for the missed event. No delayed double click. Positive gear changes already trigger a paddle, DRS rising over .5 a button and accumulated rim movement above .82 radians a glove rub. Avoid duplicating those. The pump is a filtered oil pump edit. Keep radio speech on the engineer bus.
 

@@ -185,7 +185,7 @@ export class Field {
     this.heat += (unit(load*4)-this.heat)*unit(dt*(this.tapOpen ? 3 : .36));
   }
   motor(t,load,rate,cabin,tv,balance,dt = 1/60) {
-    const a = this.a, rpm = a.revTarget, awake = unit((rpm/rate-1650)/2100);
+    const a = this.a, rpm = a.revTarget, note = a.noteTarget ?? rpm, awake = unit((rpm/rate-1650)/2100);
     // The exhaust outlasts the intake on lift. Store the most recent
     // charge, then let it run down in playback time, including replays.
     const coast = Math.max(0, this.charge - load) * Math.exp(-dt*rate/.31);
@@ -214,7 +214,7 @@ export class Field {
       this.prevGear = a.prevGear;
       this.prevLoad = load;
       this.lastRPM = rpm;
-      this.loop("power","power",t,.72*pressure,rpm/6000,0,a.channels.exhaust);
+      this.loop("power","power",t,.72*pressure,note/6000,0,a.channels.exhaust);
       return;
     }
     const level = unit((rpm/rate-3900)/7400);
@@ -268,16 +268,16 @@ export class Field {
     // back that band once the rate of climb settles.
     const hard = cabin ? loaded*unit(1-push)*unit(level*3) : 0;
     const grit = this.loop("rasp","rasp",t,edge*(.52+1.03*chest+.34*slow+.39*push+.14*shift+.36*pumping+.73*impact)*(tv ? 2.4 : cabin ? .67+.14*loaded+.16*level+.11*inletTail-.29*hard+.31*pumping : 1.46),
-      rpm/6000,.05,a.channels.exhaust,inletTail > .07 ? .105 : .026);
+      note/6000,.05,a.channels.exhaust,inletTail > .07 ? .105 : .026);
     // Exhaust pressure falls on lift. The rotating assembly still
     // excites the upper wall modes as the motor brakes the car.
     if (grit?.tone) {
       const wall = cabin ? 990+1830*pumping : 1250-185*pumping;
       set(grit.tone,wall+810*chest+550*push-530*impact+390*inletTail-260*hard,t,.055);
     }
-    // The neutral V6 has a broad pair near 76 and 152 Hz. Follow
-    // the crank's sixth order at idle, fading into the running motor
-    // before the measured rise would pitch the rattle out of range.
+    // The idle recording has a broad pair near 76 and 152 Hz.
+    // Follow the two engine banks (1.5 and 3 orders) at physical
+    // idle. Keep the structural rattle close to its natural pitch.
     const idle = cabin && awake<1 && !a._stall && !a.carDead
       ? (1-awake)*unit((rpm/rate-620)/260)*balance*(.031+.172*unit(a._prevSpeed/12))*
         (1-.46*gap)*(a._misfireMul ?? 1) : 0;
@@ -296,10 +296,10 @@ export class Field {
       const settling = unit(coast*3)*unit(1-a._prevSpeed/8);
       const mount = still*unit(1-a._prevSpeed/8)*(1-.33*load+.82*settling);
       if (mount) this.loop("mount","mount",t,(1.7555+(5+9*this.blipHeat)*tail+2.6*bark)*idle*mount,
-        .71*rate+.29*rpm/900,.31,a.channels.gears,.073);
+        .71*rate+.29*(a.noteTarget == null ? rpm/900 : note/3600),.31,a.channels.gears,.073);
       this.loop("rest","rest",t,idle*still*(5.37-3.68*unit(a._prevSpeed/12))*
         (1-.51*load-.42*settling+4.8*bark+(.64+1.18*this.blipHeat)*tail),
-        rpm/760,0,a.channels.exhaust,bark>.03 ? .016 : .048);
+        (a.noteTarget == null ? rpm/760 : note/3040),0,a.channels.exhaust,bark>.03 ? .016 : .048);
     } else {
       this.resetBlip();
     }
@@ -308,7 +308,7 @@ export class Field {
     // also comes through the crankcase while the pipe goes quiet.
     const carried = rotating*(a._cutting ? .36*(1-.44*this.cutFlow) : .43*gap*(1-.74*held));
     this.loop("power","power",t,idle+carried+flow*(tv ? 1.29+1.34*away : cabin ? 1.81-.27*loaded-.08*hard+pumping*(.51+1.17*(1-coast)**2*(1-level)) : 1.14)*(1-.47*level)*(1-(.83-.74*held)*shift),
-      rpm/6000,0,a.channels.exhaust);
+      note/6000,0,a.channels.exhaust);
     // Structure-borne strain persists while the shafts spin. The
     // donor's pitched lines were removed before the loop was cut.
     if (cabin && awake && !a._stall && !a.carDead) {
@@ -339,7 +339,7 @@ export class Field {
     this.loop("block","block",t,caseFlow*(cabin ? 1.14-.33*this.charge-.25*slow+.04*shift+.29*pumping*(1-load)*(1-coast)**2+.96*impact : tv ? 1.46+1.9*away : .95),
       // The short case resonance drops under the impulse. Keep the
       // combustion order on measured RPM throughout.
-      rpm/10200*(1-.105*impact),0,a.channels.exhaust);
+      note/10200*(1-.105*impact),0,a.channels.exhaust);
   }
   // Keep hysteresis current even while recorded layers are suspended.
   lockEdge(c,lock,scuff) {

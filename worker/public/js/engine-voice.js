@@ -81,7 +81,7 @@ export class EngineVoice {
     this.residual = 0;
     this.bankPressure = 0;
     this.takeup = 0; this.catchGain = 1; this.cutRpm = 0; this.charge = 1; this.cutOn = false; this.cutIn = 0; this.unburnt = 0; this.pitPh = 0; this.shiftCut = 0; this.cutAge=0; this.lastUp = 0; this.lastBlip = 0; this.lastGear = -1; this.surge = 0; this.surgePh = 0; this.ventOpen=false; this.clunkEnv = 0;
-    this.motor = 0; this.motorPh = 0; this.regen = 0; this.regenPh = 0; this.spinPh = 0; this.hp = [0, 0, 0, 0]; this.pre = 0;
+    this.motor = 0; this.motorPh = 0; this.regen = 0; this.spinPh = 0; this.hp = [0, 0, 0, 0]; this.pre = 0;
     this.t15 = coef(0.015, rate); this.t30 = coef(0.030, rate); this.t4 = coef(0.004, rate); this.t100 = coef(0.1, rate); this.t400 = coef(0.4, rate); this.kHp = coef(1 / (TAU * 32), rate);
     this.ctl = 0; this.every = Math.max(1, Math.round(rate / 1500));
     this.hold = { header: new Float64Array(6), collector: new Float64Array(2), tail: 40, cyc: 40 };
@@ -126,7 +126,8 @@ export class EngineVoice {
       this.blip += (blipIn - this.blip) * (blipIn > this.blip ? this.t4 : this.t30);
       const want = Math.max(load, 0.5 * this.blip), was = this.open;
       this.open += (want - this.open) * (want > this.open ? this.t15 : this.t30);
-      const open = this.open, rev = clamp((rpm - 900) / (redline - 800), 0, 1.15), idle = clamp(1 - (rpm - 900) / 900, 0, 1);
+      const idleRpm = redline >= 10000 ? 3600 : 900;
+      const open = this.open, rev = clamp((rpm - idleRpm) / (redline - idleRpm + 100), 0, 1.15), idle = clamp(1 - (rpm - idleRpm) / 900, 0, 1);
       this.recentLoad += (open - this.recentLoad) * (open > this.recentLoad ? this.t100 : this.t400);
       const manifold=at(x.manifold,i,-1),vent=at(x.vent,i,-1);
       if(manifold>=0)this.boost+=(clamp(manifold,0,1)-this.boost)*this.t4;
@@ -316,7 +317,7 @@ export class EngineVoice {
       // Subtract the mean of six 0.30-cycle half sines. Scale by
       // piston speed and engine braking. Free rolling is quieter
       // than driving the engine from the wheels at the same rpm.
-      const strokes = clamp((rpm-900)/7200, 0, 1);
+      const strokes = clamp((rpm-idleRpm)/7200, 0, 1);
       const pumping = strokes * release * (.36 + .61*back + .12*this.recentLoad - .22*high) * (suck - 3.6/Math.PI);
       const breath = flowIn + pumping;
       // Moving the column of air and shaking the case are distinct.
@@ -369,8 +370,8 @@ export class EngineVoice {
       const harvest=recovered>=0?Math.min(1,recovered):Math.max(this.brake,.45*back)*smooth(10,26,this.speed);
       this.motor += (deploy - this.motor) * this.t100; this.regen += (harvest - this.regen) * this.t100;
       this.motorPh += (cyc * 15.6) / r; if (this.motorPh >= 1) this.motorPh -= Math.floor(this.motorPh);
-      this.regenPh += ((this.speed * 20.5 + 90) * this.dop) / r; if (this.regenPh >= 1) this.regenPh -= Math.floor(this.regenPh);
-      const m = TAU * this.motorPh, q = TAU * this.regenPh;
+      // Generating and deploying use the same shaft, including through shifts.
+      const m = TAU * this.motorPh, q = m;
       const hum = this.motor * 0.033 * (sin(m) + 0.45 * sin(2 * m + 0.4)) + this.regen * 0.034 * (sin(q) + 0.4 * sin(2 * q + 0.6) + 0.18 * sin(3 * q));
       small += this.motorBody.step(hum * (1 + 0.5 * wA)) + (.43 + high * .36) * hum;
       // Secondary motion of the reciprocating assembly. Four reversals
