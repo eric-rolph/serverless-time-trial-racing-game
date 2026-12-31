@@ -270,7 +270,7 @@ class Barriers:
             if o["type"] == "bend" or o["vApex"] > 50 or (drop < 12 and o["r"] > 30):
                 continue
             m = (o["i1"] - o["i0"]) % n; side = -o["dir"]; heavy = drop > 26
-            off = 4.6 if self.street else 9.9 if heavy else 7.4
+            off = 9.9 if heavy and not self.street else 7.4   # nearer, and the game's floodlights behind a street's tyres stand in its fence
             first = int(.22 * m); count = int(np.clip((m - first) * ds / 3.7 + (4 if heavy else 1), 5, 16))
             self._along(0, TYRE, (o["i0"] + first) % n, min(m - first + 14, n // 8), side, off, 3.7, count)
 

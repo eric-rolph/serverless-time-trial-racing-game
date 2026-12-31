@@ -120,8 +120,12 @@ Measured on 30 finished circuits (seeds 941012 to 941035 and one of each charact
   grow from 1.2 to 1.9 MB to 2.0 to 2.8 MB. What the larger land costs to draw on the slowest
   supported computer has not been measured. The referee's limit is far away: guide laps take 83 to
   108 s of the 135 s the gate allows.
-- **Street circuits and floodlights.** The venue rule "floodlight overlaps a rail" rejects some
-  street circuits. It did so before this work as well (one of three from the old generator).
+- **The venue rules** (`worker/test/race-day-and-pits.test.ts`) passed 20 of 24 finished circuits
+  that had passed the world gate. The rotation builds six variants for this reason. Street circuits
+  failed four times in five at first: the game's floodlights behind a tyre row 4.6 m from the road
+  stood in its own fence. Street tyre rows now stand 7.4 m out like the others, and five of five pass.
+  How often the old generator's circuits failed these rules was measured on three street circuits
+  only (one failed).
 - Gravel within 2 to 3 m of fast exits, walls within half a metre of the line and a road with a past
   belong to the surface work (docs/DRIVING-NEXT.md sections 5 to 9), not to the plan.
 
