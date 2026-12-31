@@ -30,7 +30,7 @@ import { feel, feelTime } from "./crowd-feel.js";
 import { Casualties } from "./casualties.js";
 import { CrewFigures, HANDS, THING, crewLook } from "./crew-figures.js";
 import { securityWindow, freeConcourse, obstructed, followRun, arrestStep, holdSleeve, releaseSleeve } from "./security-run.js";
-import { armTo, headBalance, SCREEN } from "./crew-space.js";
+import { armTo, headBalance, SCREEN, shoulderAt, wristFrame } from "./crew-space.js";
 import { filledWrap } from "./concession-food.js";
 import { offPickupPath, pickupRow } from "./concession-windows.js";
 import { BUN, POPCORN, SODA, orders, snackGeometry, rideSnack, scatterSnack, fallSnack } from "./aisle-snacks.js";
@@ -60,6 +60,9 @@ const CHAIN = [null, null, [1.10, 0.82], [1.25, 0.76], [1.00, 0.62], [0.82, 0.56
 const EASY = 0.82; // how much more calmly than their own rate says
 const CHAIN_WORK = [null, null, [1.05, 0.97], [1.20, 0.85], [1.00, 0.99], [1.00, 0.99]]; // and at a wreck an arm goes where it has to and no farther, also when it lets go
 const QUICK = [7, 5, 7, 8, 8, 14, 14, 16, 14, 14, 16, 12, 15, 12, 15, 2.5, 6, 8, 12, 12]; // how fast people turn each joint at most [rad/s], in the order of the pose
+// Turning through a crouch moves the wrist with the knees, back
+// and elbows together. Allow time to tuck the arms in on the rail.
+const RAIL_RATE = [4, 4, 5, 8, 8, 6, 7, 8, 6, 7, 8, 8, 10, 8, 10, 2.5, 6, 8, 8, 8];
 const MAX_PATH = 8;      // queued waypoints per walker
 const WAVE_WIDTH = 4.0;  // Mexican-wave crest half-width [m]; keep equal to uCrowdWave.w in ambience.js
 
@@ -164,6 +167,89 @@ const V_MASK = [
 ];
 const V_DROPS_ON_CAUTION = [false, true, false, false, false, true, true, true, true, false, false, true, false, false,
   false, false, false, false, false, false, false];
+
+// Fixed stations upstream of the finish group on the raised walkway.
+const PIT_WALL = [-4.78, -3.58, -2.90];
+// When there is room the finish party stands nearer the box. Keep
+// the physical order in both directions through a retreat and return.
+const railOrder = (pit, slot) => pit.flagsFirst && slot >= 3 && slot < 9 ? slot - 9 : slot;
+
+// Bring both right palms to one point. Their shoulders start at different
+// heights, and each torso is still settling from its own step along the rail.
+const highFiveShoulder = new Float64Array(3), highFiveFrame = new Float64Array(12);
+const flatWrist = [0, 0];
+function meetPalms(a, b, t, interrupt) {
+  if (t <= .09 || t >= 1.06 || interrupt >= 1 || !b || b.act !== A_HIGHFIVE || b.panicStage || b.dodge || b.taken) return;
+  const dx = b.x - a.x, dz = b.z - a.z, d = Math.hypot(dx, dz);
+  if (d < .35 || d > .94) return;
+  const active = 1 - smooth01(interrupt);
+  const release = active * smooth01((1.06 - t) / .36);
+  const amount = release * smooth01((t - .14) / .32);
+  // Bring the open fingers and palm pads onto the same plane.
+  const ny = .001, k = Math.sqrt(1 - ny * ny) / d;
+  const nx = dx * k, nz = dz * k;
+  const pad = .0345 + .01342 * (a.skinGirth || 0);
+  const reach = smooth01((t - .31) / .22) * smooth01((.83 - t) / .25);
+  const gap = (.092 + .059 * (1 - smooth01((t - .34) / .18))) * (1 - reach);
+  const px = (a.x + b.x) * .5 - nx * gap, pz = (a.z + b.z) * .5 - nz * gap;
+  const py = (a.y + b.y) * .5 + Math.min(a.scale, b.scale) * (1.68 + .02 * reach - .045 * smooth01((t - .61) / .31));
+  const P = a.fin, s = a.scale, f = a.fr, root = highFiveShoulder, F = highFiveFrame;
+  const lift = P[RR], out = P[RA], elbow = P[RE], twist = P[RT];
+  shoulderAt(P, -1, 0, 0, 0, a.yaw, s, root);
+  for (let k = 0; k < 3; k++)
+    root[k] = f[F_TORSO + 9 + k] - SH_X * f[F_TORSO + k] + SH_Y * f[F_TORSO + 3 + k] - root[k];
+
+  // The forearm ends at the palm centre for a straight wrist. Bending
+  // at the cuff moves that centre, so feed the offset back to the elbow.
+  let x = px, y = py, z = pz, roll = 0, bend = 0;
+  for (let i = 0; i < 4; i++) {
+    armTo(P, -1, root[0], root[1], root[2], a.yaw, s, x, y, z, .24, true);
+    wristFrame(a, P, -1, flatWrist, F);
+    roll = Math.atan2(-nx * F[6] - ny * F[7] - nz * F[8], nx * F[0] + ny * F[1] + nz * F[2]);
+    bend = Math.asin(clamp((nx * F[3] + ny * F[4] + nz * F[5]) / s, -1, 1));
+    const r = Math.tan(bend * .5);
+    x = px - pad * nx * s - .05 * (s * nx + F[0] * Math.cos(roll) - F[6] * Math.sin(roll)) * r;
+    y = py - pad * ny * s - .05 * (s * ny + F[1] * Math.cos(roll) - F[7] * Math.sin(roll)) * r;
+    z = pz - pad * nz * s - .05 * (s * nz + F[2] * Math.cos(roll) - F[8] * Math.sin(roll)) * r;
+  }
+  P[RR] = lift + amount * wrapPi(P[RR] - lift);
+  P[RA] = mix(out, P[RA], amount);
+  P[RE] = mix(elbow, P[RE], amount);
+  P[RT] = twist + amount * wrapPi(P[RT] - twist);
+  // Keep the forearm folded until the hand has come up past the chest.
+  const fold = active * smooth01((t - .09) / .183) * smooth01((.425 - t) / .18);
+  P[RE] = mix(P[RE], 2.53, fold);
+  P[RR] -= .33 * fold;
+  P[RT] += .42 * fold;
+  P[RA] -= .17 * fold;
+
+  // Open the palm during the lift. The elbow still has a little
+  // way to travel when the fingers come up past the chin.
+  const turn = release * smooth01((t - .09) / .255);
+  a.cupWrist[2] = roll * turn;
+  a.cupWrist[3] = (bend - .62 * fold) * turn;
+  a.cupWrist[4] |= 2;
+  a.cupWrist[5] = turn;
+
+  // The partner can leave the scene on any tick. Cache the solved
+  // pose so an interrupted reach can follow its own shoulder to cover.
+  const arm = a.releasePalm;
+  arm[8] = .23 * Math.max(fold, turn);
+  arm[0] = a.time + arm[8];
+  arm[1] = P[RR]; arm[2] = P[RA]; arm[3] = P[RE]; arm[4] = P[RT];
+  arm[5] = a.cupWrist[2]; arm[6] = a.cupWrist[3]; arm[7] = turn;
+}
+
+function withdrawPalm(a) {
+  const arm = a.releasePalm, P = a.fin;
+  const keep = smooth01((arm[0] - a.time) / arm[8]);
+  P[RR] += keep * wrapPi(arm[1] - P[RR]);
+  P[RA] = mix(P[RA], arm[2], keep);
+  P[RE] = mix(P[RE], arm[3], keep);
+  P[RT] += keep * wrapPi(arm[4] - P[RT]);
+  a.cupWrist[2] = keep * arm[5]; a.cupWrist[3] = keep * arm[6];
+  a.cupWrist[4] |= 2; a.cupWrist[5] = keep * arm[7];
+}
 
 const TAU = Math.PI * 2;
 // Blankets, cool boxes and hats; coats of dogs
@@ -344,7 +430,8 @@ class Actor {
     this.anchor = null;
     this.lift = 0; // height above the ground while dropping off someone's shoulders
     this.onScreen = false;
-    this.inPit = false;
+    this.inPit = false; this.railSlot = -1; this.releasePalm = null;
+    this.railWait = 0; // positive while sheltered, -1 on the way back
     // Per-scene scratch flags
     this.f_delay = 0; this.f_fall = 0; this.f_ground = 0; this.f_hf = 0; this.f_evacStop = NaN;
     this.seed = 0; this.time = 0;
@@ -354,7 +441,7 @@ class Actor {
     this.leftHand = new Float32Array(5); this.rightHand = new Float32Array(5);
     this.lipY = 0.112; this.lipZ = 0.108;
     // Two wrist angles per hand. The last flag turns the left palm up.
-    this.cupWrist = new Float32Array(5);
+    this.cupWrist = new Float32Array(6);
     this.breath = this.effort = 0; this.speaking = false;
     this.fig = -1; this.look = -1; this.hands = null; this.simple = false; this.figT = 0; // the body from crew-figures.js
     this.pose = new Float32Array(NPOSE); this.speeds = new Float32Array(NPOSE); this.aim = new Float32Array(NPOSE); this.eased = false; this.wasV = this.wasYaw = this.wasSpun = 0; this.wasDt = 0; this.worked = -9;
@@ -1818,7 +1905,31 @@ export class CrowdLife {
     if (pl && pl.base && pl.th0 && pl.fwdOut && Array.isArray(pl.boxes) && pl.boxes.length) {
       let playerIdx = 0;
       for (let i = 0; i < pl.boxes.length; i++) if (pl.boxes[i].isPlayer) playerIdx = i;
+      // The command stands face the road from the raised walkway.
+      // Leave room for the case on the right of the first stand
+      // and the end posts beside the other (ambience.paddock).
+      const width = pl.pitL || 62, along = pl.th0[0] * pl.fwdOut[2] > pl.th0[2] * pl.fwdOut[0];
+      const board = this._amb.getObjectByName?.("Pit staff")?.userData.people?.find(p => p.board != null);
+      const first = width * .185 - 3.55;
+      const last = Math.min(width * .31 - 3, board?.x > 0 ? board.x - 1.22 : Infinity);
+      const minRail = along ? -first : -last, maxRail = along ? last : first;
+      // The driver is already rolling when the hands meet. Leave the
+      // camera on the car and put the gesture downstream of the box.
+      const box = pl.boxes[playerIdx].along;
+      const flagsFirst = maxRail - minRail > 13 && maxRail > box + 11;
+      const end = PIT_WALL[2] + (flagsFirst ? 1 : 7) * .72;
+      const station = Math.max(minRail - PIT_WALL[0], Math.min(box + 16.75, maxRail - end));
+      const photo = Math.min(maxRail, Math.max(box + 5.7, station + end));
+      // Keep each finish place fixed across a podium, a win and an
+      // interrupted cheer. A shorter group uses the same first spots.
+      const lower = flagsFirst ? minRail : station + PIT_WALL[2];
+      const upper = flagsFirst ? station + PIT_WALL[0] : photo;
+      const flagCount = clamp(Math.floor((upper - lower) / .72 + .0001) - 1, 0, 6);
+      const flagStart = clamp(box - .5, lower + .72, upper - flagCount * .72);
       this._pit = {
+        minRail, maxRail, station, photo, flagsFirst, flagCount, flagStart,
+        // Reserve both interrupted reaches before the first stop.
+        palms: [new Float64Array(9), new Float64Array(9)],
         bx: pl.base[0], by: pl.base[1], bz: pl.base[2], walkwayY: ud.pitWalkwayY, wallShift: pl.wallShift ?? 0,
         tx: pl.th0[0], tz: pl.th0[2], fx: pl.fwdOut[0], fz: pl.fwdOut[2],
         boxes: pl.boxes.map((b) => b.along),
@@ -2332,7 +2443,7 @@ export class CrowdLife {
       a.faceMode = FM_LOOK;
     } else if (a.dodge === 3 && a.dodgeT > (a.cast ? 0.9 + a.seed * 0.8 : 1.6 + a.seed * 1.4)) {
       a.dodge = 0;
-      if (a.cast) { a.lookMode = L_NONE; a.faceMode = FM_YAW; a.faceYaw = a.yaw; }
+      if (a.cast || a.railWait) { a.lookMode = L_NONE; a.faceMode = FM_YAW; a.faceYaw = a.yaw; }
       else { this._setAct(a, a.seed < 0.5 ? A_HANDS_HEAD : A_IDLE); this._dismiss(a); a.leaveWait = 6 + a.seed * 8; }
     }
   }
@@ -2353,7 +2464,7 @@ export class CrowdLife {
     a.panicStage = 0; a.reply = 0;
     a.startle = 0; a.f_evacStop = NaN;
     if (!a.cast) {
-      if (a.vig >= 0) { const o = this._vigs[a.vig]; if (o.active) this._detachFromVig(a, o); }
+      if (a.vig >= 0) { const o = this._vigs[a.vig]; if (o.active && !this._holdRail(a, o)) this._detachFromVig(a, o); }
       a.busy = true; a.react = 0; a.reactT = 0; a.leaving = false;
     }
     a.f_ground = 0; a.f_delay = 0;
@@ -2371,6 +2482,15 @@ export class CrowdLife {
       this._moveTo(a, a.x + st.rx * to, a.y, a.z + st.rz * to, clamp(Math.abs(to) / Math.max(0.15, t - 0.05), 4.6, 8.5));
     } else if (a.inPit && this._pit) {
       const along = (a.x - this._pit.bx) * this._pit.tx + (a.z - this._pit.bz) * this._pit.tz;
+      if (a.railSlot >= 0) {
+        // No passing on the narrow deck. Take one step away from
+        // the lane and get low, keeping the next person's place free.
+        this._pitPt(along, -5.54, p);
+        this._moveTo(a, p.x, p.y, p.z, 1.65);
+        a.faceMode = FM_YAW; a.faceYaw = a.yaw;
+        a.lookMode = L_NONE;
+        return;
+      }
       this._pitPt(along + side * 0.8, 2.4, p);
       this._moveTo(a, p.x, p.y, p.z, 6.2);
     } else {
@@ -3043,6 +3163,25 @@ export class CrowdLife {
         }
       }
     }
+    if (v.type === V_PIT_HIGHFIVE && v.f[4] === this._pit?.vig) {
+      const home = this._vigs[this._pit.vig];
+      for (let k = 0; k < v.n; k++) {
+        const a = this._A(v, k), i = v.f[1 + k];
+        if (!a || a.taken || a.dodge || a.panicStage || home.a[i] >= 0) continue;
+        a.vig = home.i;
+        home.a[i] = a.i;
+        a.faceMode = FM_YAW; a.faceYaw = this._pit.garageYaw;
+        // They are still on duty. A race cue may turn their heads,
+        // but another scene cannot borrow them from the rail.
+        a.busy = true;
+        this._setAct(a, A_IDLE);
+        // A distant camera can retire a scene during the step in.
+        if (!completed) {
+          this._pitPt(this._pit.station + PIT_WALL[k], -5.20, this._v2);
+          this._moveTo(a, this._v2.x, this._v2.y, this._v2.z, .85);
+        }
+      }
+    }
     if (v.type === V_VENDOR) this._cancelSale(v);
     for (let k = 0; k < v.n; k++) {
       const ai = v.a[k];
@@ -3142,11 +3281,13 @@ export class CrowdLife {
     a.leaving = false; a.leaveT = 0; a.leaveWait = 0; a.exiting = false;
     a.attachTo = -1;
     a.stand = v ? v.stand : -1; // anyone cast into a stand scene stands on its tiers
+    a.railSlot = -1; a.railWait = 0;
     a.inPit = !!v && (v.type === V_PIT || v.type === V_PIT_CHEER || v.type === V_PIT_HIGHFIVE);
     a.f_delay = 0; a.f_fall = 0; a.f_ground = 0; a.f_hf = 0; a.f_evacStop = NaN;
     a.anchor = null; a.lift = 0; a.onScreen = false;
     a.seed = this._rand();
     a.tread.is(a.seed); a.tread.heavy = role === R_FIRE ? 1 : 0; a.brace = false; a.gait = 0;
+    a.releasePalm = null;
     a.time = a.seed * 40; a.breath = a.seed * TAU; a.effort = a.calm = 0;
     a.leftHand.set(HANDS.LOOSE); a.rightHand.set(HANDS.LOOSE);
     a.propR = -1; a.propL = -1; a.capProp = -1;
@@ -3492,7 +3633,14 @@ export class CrowdLife {
 
   // ================================================================ reactions
   /** Free people react; so do the crew leaning on the pit wall. */
-  _canReact(a) { return !a.busy || a.act === A_LEAN_WALL; }
+  _canReact(a) {
+    return !a.busy || a.act === A_LEAN_WALL || this._atRail(a);
+  }
+
+  _atRail(a) {
+    return a.railSlot >= 0 && !a.railWait && a.role === R_MECH && a.act === A_IDLE &&
+      a.vig >= 0 && a.vig === this._pit?.vig && !a.panicStage && !a.dodge;
+  }
 
   /** Nearby flying pieces may prompt a flinch, never a guessed strike.
    * Leave the timing of a jump, family escape or actual care untouched. */
@@ -3592,7 +3740,8 @@ export class CrowdLife {
   // conversation may have become occupied in the meantime.
   _raceGesture(a, act) {
     if (a.moving || a.attachTo >= 0 || a.act === A_TALK || a.act === A_CARRY_KID || a.act === A_SELFIE) return 0;
-    if (a.role === R_PHOTOG || isRescueRole(a.role) || (a.inPit && a.act !== A_LEAN_WALL)) return 0;
+    if (a.role === R_PHOTOG || isRescueRole(a.role)) return 0;
+    if (a.inPit && a.act !== A_LEAN_WALL && !this._atRail(a)) return 0;
     const disappointed = act === A_HANDS_HEAD || act === A_LETDOWN;
     if (a.act === A_SIT) return a.propR < 0 && a.propL < 0 && !disappointed && act !== A_PHONE ? A_SIT_CHEER : 0;
     if (a.propR >= 0) return this._props[a.propR].kind === P_PHONE ? A_PHONE : 0;
@@ -3713,7 +3862,7 @@ export class CrowdLife {
     // Hero actors inside the radius: duck/shield -> (stumble, fall, get up) -> flee, the nearest first
     for (let i = 0; i < MAX_ACTORS; i++) {
       const a = this._actors[i];
-      if (!a.active || a.taken || isRescueRole(a.role) || a.panicStage || a.dodge || Number.isFinite(a.deck)) continue;
+      if (!a.active || a.taken || isRescueRole(a.role) || a.panicStage || a.dodge || (Number.isFinite(a.deck) && a.railSlot < 0)) continue;
       if (a.set && a.y > this._ground(a.x, a.z, a.y) + DECK_H) continue;
       const dx = a.x - px, dz = a.z - pz;
       const dist = Math.sqrt(dx * dx + dz * dz);
@@ -3746,6 +3895,22 @@ export class CrowdLife {
       .05 * (1 - facing) + (busy ? .14 : 0);
   }
 
+  _holdRail(a, v) {
+    if (a.railSlot < 0) return false;
+    // A danger overrides a gesture immediately. Return the duty
+    // assignment first, so a clear track can recall the same person.
+    if (v.type === V_PIT_HIGHFIVE && v.f[4] === this._pit?.vig) {
+      const duty = this._vigs[this._pit.vig], k = a.railSlot;
+      if (k >= 0 && k < v.n && v.a[k] === a.i && duty.a[v.f[1 + k]] < 0) {
+        duty.a[v.f[1 + k]] = a.i; v.a[k] = -1;
+        a.vig = duty.i; v = duty;
+      }
+    }
+    if (v.type !== V_PIT) return false;
+    a.railWait = 1.1 + .35 * a.seed;
+    return true;
+  }
+
   _scare(a, px, py, pz, dist, delay = 0) {
     if (a.role === R_VENDOR) this._offCounter(a);
     // A scripted spectator may have been sitting at an exact point. Release the
@@ -3753,7 +3918,7 @@ export class CrowdLife {
     if (a.set && !isRescueRole(a.role)) { a.set = false; a.roll = 0; a.tread.contacts.fill(0); }
     if (a.vig >= 0) {
       const v = this._vigs[a.vig];
-      if (v.active && v.type !== V_MARSHAL) this._detachFromVig(a, v);
+      if (v.active && v.type !== V_MARSHAL && !this._holdRail(a, v)) this._detachFromVig(a, v);
     }
     if (a.attachTo >= 0) this._dismount(a);
     const wait = Math.max(0, dist - FRIGHT_R0) / FRIGHT_V;
@@ -3762,6 +3927,7 @@ export class CrowdLife {
     a.f_delay = 0; // interrupt a queued entrance too
     a.f_evacStop = NaN;
     a.panicX = px; a.panicZ = pz;
+    if (a.railSlot >= 0) a.leaving = false;
     a.hazard = null;
     a.homeX = a.x; a.homeZ = a.z;
     a.reply = 0; a.react = 0; a.reactT = 0;
@@ -3784,6 +3950,8 @@ export class CrowdLife {
     for (let k = 0; k < this._props.length; k++) {
       const q = this._props[k];
       if (!q.active || q.owner !== a.i) continue;
+      // The pit photographer wears the camera on its strap.
+      if (a.railWait && q.kind === P_CAMERA) { this._attachProp(q.gi, a.i, AT_TORSO); continue; }
       if (q.kind !== P_CUP && q.kind !== P_SNACK && q.kind !== P_TRAY && q.kind !== P_LAPTOP && q.kind !== P_TYRE && q.kind !== P_CAMERA) continue;
       const inv = 0.6 / (dist || 1);
       this._releaseProp(k, 2, (a.x - px) * inv, q.kind === P_CUP ? 1.2 : 0.6, (a.z - pz) * inv);
@@ -4265,7 +4433,7 @@ export class CrowdLife {
       const a = this._actors[k];
       if (!a.active || a.taken || a.dodge || isRescueRole(a.role)) continue;
       const galley = a.role === R_VENDOR && a.anchor?.booth?.truck && Number.isFinite(a.deck);
-      if (Number.isFinite(a.deck) && !galley) continue;
+      if (Number.isFinite(a.deck) && !galley && a.railSlot < 0) continue;
       const leaving = a.panicStage && a.hazard?.active && a.hazard !== this._wreck;
       if (leaving && this._stats.fires === 1) continue;
       let danger = null, gap = Infinity, dist = 0;
@@ -4273,11 +4441,29 @@ export class CrowdLife {
         const f = this._hazards[i];
         if (!f.active || (f === this._wreck && a.panicStage) || Math.abs(a.y - f.y) > 2.8) continue;
         const d2 = (a.x - f.x) ** 2 + (a.z - f.z) ** 2;
-        if (d2 > (f.clear + 0.75) ** 2) continue;
+        if (d2 > (f.clear + .75) ** 2) {
+          if (a.railSlot < 0) continue;
+          // The people farther along the same walkway have to make
+          // room too. Test the stretch occupied by the whole team.
+          const p = this._pit;
+          const along = (f.x - p.bx) * p.tx + (f.z - p.bz) * p.tz;
+          const x = clamp(along, p.flagsFirst ? p.flagStart : p.station + PIT_WALL[0], p.photo);
+          const z = (f.x - p.bx) * p.fx + (f.z - p.bz) * p.fz - p.wallShift;
+          if ((along - x) ** 2 + (z + 5.2) ** 2 > (f.clear + .75) ** 2) continue;
+        }
         const d = Math.sqrt(d2);
         if (d - f.clear < gap) { gap = d - f.clear; dist = d; danger = f; }
       }
       if (!danger) continue;
+      // A short walkway can end inside the warning margin. Watching
+      // from cover is safer than starting the same run over and over.
+      if (a.railSlot >= 0 && (a.leaving || a.railWait > 0) && !a.panicStage && !a.moving && Math.hypot(danger.x - a.panicX, danger.z - a.panicZ) < .4) {
+        // There may be no clear standing place between the two
+        // command stands. Stay low until the warning passes.
+        if (gap < 0 && a.railWait) this._setAct(a, A_DUCK);
+        else if (gap < 0) { a.react = A_DUCK; a.reactT = .42; a.reply = 0; }
+        continue;
+      }
       if (galley && a.anchor.booth.available()) {
         if (a.vig >= 0) this._endVignette(this._vigs[a.vig], false);
         a.react = A_DUCK; a.reactT = 1.2;
@@ -4324,7 +4510,7 @@ export class CrowdLife {
       if (ai < 0) continue;
       const a = this._actors[ai];
       if (a.role === R_PHOTOG) {
-        this._pitPt(along + 5.7, -5.12, this._v1); // beside the camera of the stop, not in its picture
+        this._pitPt(this._pit.photo, -5.12, this._v1); // beside the camera of the stop, not in its picture
         this._moveTo(a, this._v1.x, this._v1.y, this._v1.z, 1.8);
         a.lookMode = L_CAR;
       } else {
@@ -4961,7 +5147,7 @@ export class CrowdLife {
 
   _startPit() {
     const pit = this._pit;
-    if (!pit || pit.vig >= 0) return -1;
+    if (!pit || pit.vig >= 0 || this._alarmed) return -1;
     const v = this._allocVig(V_PIT, false);
     if (!v) return -1;
     pit.vig = v.i;
@@ -5001,22 +5187,27 @@ export class CrowdLife {
       this._actors[eng].busy = true;
     }
     // Pit photographer on the wall side near box 27, beside the camera of the stop and not in its picture
-    this._pitPt(alongP + 5.7, -5.12, p);
+    this._pitPt(pit.photo, -5.12, p);
     const ph = this._spawn(R_PHOTOG, p.x, p.y, p.z, pit.garageYaw - 0.6, v);
     if (ph >= 0) {
       const c = this._allocProp(P_CAMERA, ph, AT_HEAD);
       if (c >= 0) this._vigProp(v, c);
       this._actors[ph].busy = true;
       this._actors[ph].faceMode = FM_LOOK;
+      this._actors[ph].deck = p.y;
+      this._actors[ph].railSlot = 9;
     }
-    // Two of our crew leaning on the pit wall
+    // Watch the garage over the low rail. On sloped tracks the
+    // concrete wall behind them can be higher than their heads.
     this._teamIdx = 0;
-    for (let k = 0; k < 2; k++) {
-      this._pitPt(alongP - 2.2 + k * 0.85, -5.16, p);
-      const c = this._spawn(R_MECH, p.x, p.y, p.z, pit.trackYaw, v);
+    for (let k = 0; k < PIT_WALL.length; k++) {
+      this._pitPt(pit.station + PIT_WALL[k], -5.20, p);
+      const c = this._spawn(R_MECH, p.x, p.y, p.z, pit.garageYaw, v);
       if (c < 0) break;
-      this._setAct(this._actors[c], A_LEAN_WALL);
+      this._actors[c].deck = p.y;
+      this._actors[c].railSlot = k;
       this._actors[c].busy = true;
+      this._setAct(this._actors[c], A_IDLE);
     }
     this._beginVig(v);
     return v.i;
@@ -5026,46 +5217,92 @@ export class CrowdLife {
     return this._abortVig(v);
   }
 
+  _pitAlert(x, z) {
+    const cue = this._cue;
+    return this._subdued || this._alarmed || this._solemnAt(x, z) ||
+      (cue.radius > 0 && cue.strength < 0 && cue.age < cue.duration &&
+        (x - cue.x) ** 2 + (z - cue.z) ** 2 < cue.radius ** 2);
+  }
+
   _startPitHighFive(grade) {
     const pit = this._pit;
-    if (!pit) return -1;
+    if (!pit || this._vCount[V_PIT_HIGHFIVE]) return -1;
+    const centre = this._v1;
+    this._pitPt(pit.station - 4.18, -5.20, centre);
+    if (this._pitAlert(centre.x, centre.z)) return -1;
+    if (pit.vig < 0 && this._pitCd <= 0) this._startPit();
+    const home = this._vigs[pit.vig];
+    if (!home?.active) return -1;
     const v = this._allocVig(V_PIT_HIGHFIVE, false);
     if (!v) return -1;
-    const along = pit.boxes[pit.playerIdx];
-    const p = this._v1;
-    this._teamIdx = 0;
+    // Find both partners before transferring either. Keep the standing
+    // order on the walkway and leave anyone dealing with an incident alone.
+    const along = pit.station, p = this._v1;
     const n = grade >= 2 ? 3 : 2;
-    for (let k = 0; k < n; k++) {
-      this._pitPt(along + (k - (n - 1) * 0.5) * 1.6, 1.8, p);
-      const ai = this._spawn(R_MECH, p.x, p.y, p.z, pit.trackYaw, v);
-      if (ai < 0) break;
-      const a = this._actors[ai];
-      this._pitPt(along + (k - (n - 1) * 0.5) * 0.55, 0.35, p);
-      this._moveTo(a, p.x, p.y, p.z, 1.6);
-      a.busy = true;
+    let found = 0;
+    for (let i = 2; i < home.n && found < n; i++) {
+      const a = this._A(home, i);
+      if (!a || a.role !== R_MECH || a.railWait || a.taken || a.dodge || a.panicStage || a.moving) continue;
+      this._pitPt(along + PIT_WALL[found], -5.20, p);
+      if (Math.hypot(a.x - p.x, a.z - p.z) < .05) v.f[1 + found++] = i;
     }
-    if (v.n < 2) return this._abortVig(v);
-    v.x = p.x; v.y = p.y; v.z = p.z;
+    if (found < 2) return this._abortVig(v);
     v.f[0] = grade;
+    v.f[4] = pit.vig;
+    for (let k = 0; k < found; k++) {
+      const i = v.f[1 + k], ai = this._vigAdd(v, home.a[i]), a = this._actors[ai];
+      home.a[i] = -1;
+      a.busy = true;
+      a.lookMode = L_NONE;
+      a.react = a.reactT = 0;
+      this._setAct(a, A_IDLE);
+      if (k < 2) {
+        a.releasePalm = pit.palms[k];
+        a.releasePalm[0] = 0;
+        this._pitPt(along + (k ? -3.84 : -4.52), -5.20, p);
+        this._moveTo(a, p.x, p.y, p.z, .92);
+        a.faceMode = FM_MOVE;
+      }
+    }
+    v.x = p.x; v.y = p.y; v.z = p.z;
     this._beginVig(v);
     return v.i;
   }
 
   _startPitCheer(win) {
     const pit = this._pit;
-    if (!pit) return -1;
+    if (!pit || this._alarmed) return -1;
+    for (const a of this._actors) if (a.active && a.railSlot >= 0 &&
+        (a.railWait || a.panicStage || a.dodge || a.moving && a.vig === pit.vig)) return -1;
     for (let i = 0; i < MAX_VIG; i++) if (this._vigs[i].active && this._vigs[i].type === V_PIT_CHEER) return -1;
     const v = this._allocVig(V_PIT_CHEER, false);
     if (!v) return -1;
-    const along = pit.boxes[pit.playerIdx];
     const p = this._v1;
     this._teamIdx = 0;
-    const n = win ? 6 : 3;
+    const n = Math.min(win ? 6 : 3, pit.flagCount);
+    const first = pit.flagStart;
     for (let k = 0; k < n; k++) {
-      this._pitPt(along - 0.5 + k * 0.72, -5.16, p); // clear of the two already leaning at the wall
-      const ai = this._spawn(R_MECH, p.x, p.y, p.z, pit.trackYaw, v);
-      if (ai < 0) break;
-      const a = this._actors[ai];
+      this._pitPt(first + k * .72, -5.16, p); // clear of the mechanics at the rail
+      // A crew member who saw the previous finish can still be
+      // in view after the cheer. Keep one person per place.
+      let a = null, blocked = false;
+      for (const o of this._actors) {
+        if (!o.active || o.railSlot < 0) continue;
+        if (o.railSlot === 3 + k) a = o;
+        else if (Math.hypot(p.x - o.x, p.z - o.z) < .56) blocked = true;
+      }
+      if (a) {
+        if (!a.leaving || a.moving || a.taken || a.vig >= 0) break;
+        a.leaving = false; a.react = a.reply = 0;
+        this._vigAdd(v, a.i);
+        this._setAct(a, A_IDLE);
+      } else {
+        if (blocked) break;
+        const ai = this._spawn(R_MECH, p.x, p.y, p.z, pit.trackYaw, v);
+        if (ai < 0) break;
+        a = this._actors[ai];
+        a.railSlot = 3 + k; a.deck = p.y;
+      }
       // One notices the flag first. The others finish watching the line
       // before joining in, and the quickest celebrations give way to claps.
       const pick = hash2(a.seed, 53);
@@ -5077,7 +5314,7 @@ export class CrowdLife {
       a.lookMode = L_CAR;
     }
     if (v.n === 0) return this._abortVig(v);
-    this._pitPt(along, -5.16, p);
+    this._pitPt(first + .36 * (v.n - 1), -5.16, p);
     v.x = p.x; v.y = p.y; v.z = p.z;
     v.f[0] = win ? 22 : 10;
     this._beginVig(v);
@@ -5676,6 +5913,8 @@ export class CrowdLife {
   }
 
   _retireFar(v) {
+    // Borrowed wall staff go back to their own scene in _endVignette.
+    if (v.type === V_PIT_HIGHFIVE) return this._endVignette(v, false);
     for (let k = 0; k < v.n; k++) {
       const ai = v.a[k];
       if (ai >= 0 && this._actors[ai].vig === v.i) this._freeActor(this._actors[ai]);
@@ -6485,7 +6724,33 @@ export class CrowdLife {
     // Engineer glances up at the cars every so often
     for (let k = 2; k < v.n; k++) {
       const a = this._A(v, k);
-      if (!a) continue;
+      if (!a || a.taken || a.dodge || a.panicStage) continue;
+      if (a.railWait) {
+        const pit = this._pit;
+        if (a.railWait > 0) {
+          if (this._pitAlert(a.x, a.z)) continue;
+          if (a.railWait > dt) { a.railWait -= dt; continue; }
+          const photo = a.role === R_PHOTOG;
+          this._pitPt(photo ? pit.photo : pit.station + PIT_WALL[a.railSlot], photo ? -5.12 : -5.20, p);
+          // Walk back in file. The person behind takes their first
+          // step after the neighbour has started to make room.
+          const dir = Math.sign((p.x - a.x) * pit.tx + (p.z - a.z) * pit.tz);
+          let blocked = false;
+          for (let j = 2; j < v.n; j++) {
+            const o = this._A(v, j);
+            if (!o || o.railSlot < 0 || (railOrder(pit, o.railSlot) - railOrder(pit, a.railSlot)) * dir <= 0) continue;
+            if (o.railWait > 0 && ((o.x - p.x) * pit.tx + (o.z - p.z) * pit.tz) * dir < .65) blocked = true;
+          }
+          if (blocked) continue;
+          a.faceMode = FM_MOVE; a.lookMode = L_NONE; a.react = a.reply = 0;
+          this._setAct(a, A_IDLE);
+          this._moveTo(a, p.x, p.y, p.z, 1.55);
+          a.railWait = -1;
+        }
+        if (a.moving) continue;
+        a.railWait = 0;
+        a.faceMode = FM_YAW; a.faceYaw = pit.garageYaw;
+      }
       if (a.role === R_ENGINEER) {
         const ph = (v.total + a.seed * 9) % 9;
         a.lookMode = ph > 7 ? L_CAR : L_NONE;
@@ -6498,7 +6763,7 @@ export class CrowdLife {
           const want = near ? AT_HEAD : AT_TORSO;
           if (this._props[cam].attach !== want) this._attachProp(cam, a.i, want);
         }
-      } else if (a.act === A_LEAN_WALL) {
+      } else if (a.role === R_MECH) {
         const near = this._hasCar && this._carDist2(a.x, a.z) < 90 * 90;
         a.lookMode = near ? L_CAR : L_NONE;
       }
@@ -6518,36 +6783,69 @@ export class CrowdLife {
     let alive = 0, moving = 0;
     for (let k = 0; k < v.n; k++) {
       const a = this._A(v, k);
-      if (!a) continue;
+      if (!a || a.panicStage || a.dodge || a.taken) continue;
       alive++;
       if (a.moving) moving++;
     }
     if (alive === 0) return true;
-    if (v.phase === 0 && moving === 0) {
+    // Keep the crew at work through a caution. Ease a raised hand
+    // down instead of dropping the wrist correction on one tick.
+    if (v.f[5] || this._pitAlert(v.x, v.z) ||
+        !this._A(v, 0) || !this._A(v, 1)) {
+      v.f[5] = Math.min(1, v.f[5] + dt / .22);
+      if (v.phase < 3 && v.f[5] < 1) return false;
+    }
+    if (v.phase === 0 && !v.f[5] && moving === 0) {
       for (let k = 0; k < v.n; k++) {
         const a = this._A(v, k);
-        if (!a) continue;
+        if (!a || a.panicStage || a.dodge || a.taken) continue;
         const o = this._A(v, k === 0 ? 1 : 0);
-        this._setAct(a, A_HIGHFIVE, true);
-        if (o) { a.faceMode = FM_YAW; a.faceYaw = Math.atan2(o.x - a.x, o.z - a.z); }
+        this._setAct(a, k < 2 && o ? A_HIGHFIVE : A_FIST, true);
+        a.faceMode = FM_YAW;
+        a.faceYaw = k < 2 && o ? Math.atan2(o.x - a.x, o.z - a.z) : this._pit.garageYaw;
       }
       v.phase = 1; v.t = 0;
-    } else if (v.phase === 1 && v.t > 1.1) {
+    } else if (v.phase === 1 && !v.f[5] && v.t > 1.1) {
       for (let k = 0; k < v.n; k++) {
         const a = this._A(v, k);
-        if (a) { this._setAct(a, v.f[0] >= 2 ? A_JUMP : A_FIST); a.faceMode = FM_YAW; a.faceYaw = this._pit.trackYaw; }
+        if (!a || a.panicStage || a.dodge || a.taken) continue;
+        this._setAct(a, k === 2 ? A_POINT : A_FIST);
+        a.faceMode = FM_YAW;
+        if (k !== 1) a.faceYaw = this._pit.garageYaw;
       }
       v.phase = 2; v.t = 0;
-    } else if (v.phase === 2 && v.t > 2.6) {
-      const along = this._pit.boxes[this._pit.playerIdx];
+    } else if (v.phase < 3 && (v.f[5] || (v.phase === 2 && v.t > 2.14))) {
+      v.phase = 3; v.t = 0;
+    }
+    if (v.phase === 2 && !v.f[5]) {
+      // The observer follows the car first. One partner still has
+      // the other's eye before looking back down the lane.
       for (let k = 0; k < v.n; k++) {
         const a = this._A(v, k);
-        if (!a) continue;
-        this._setAct(a, A_IDLE);
-        this._pitPt(along + (k - 1) * 1.4, 2.6, this._v2);
-        this._dismiss(a, this._v2.x, this._v2.y, this._v2.z);
+        if (!a || a.panicStage || a.dodge || a.taken) continue;
+        if (k === 1 && v.t > .19) a.faceYaw = this._pit.garageYaw;
+        if (this._hasCar && v.t > (k === 2 ? .22 : k ? 1.88 : 1.15) &&
+            this._carDist2(a.x, a.z) < 90 * 90) a.lookMode = L_CAR;
       }
-      return true;
+    }
+    if (v.phase === 3) {
+      // The first to finish turns back to work. The partner follows
+      // a quarter step later. The observer never left the station.
+      let waiting = false;
+      for (let k = 0; k < v.n; k++) {
+        const a = this._A(v, k);
+        if (!a || a.panicStage || a.dodge || a.taken || (v.f[6] & (1 << k))) continue;
+        if (k === 1 && !v.f[5] && v.t < .28) { waiting = true; continue; }
+        v.f[6] |= 1 << k;
+        a.faceMode = FM_YAW; a.faceYaw = this._pit.garageYaw;
+        this._setAct(a, A_IDLE);
+        if (k < 2) {
+          this._pitPt(this._pit.station + PIT_WALL[k], -5.20, this._v2);
+          this._moveTo(a, this._v2.x, this._v2.y, this._v2.z, k ? .76 : .84);
+          moving++;
+        }
+      }
+      if (!moving && !waiting) return true;
     }
     return v.total > 20;
   }
@@ -6862,6 +7160,7 @@ export class CrowdLife {
           a.react = 0;
           this._look(a, L_POINT, a.panicX, a.y, a.panicZ);
           a.faceMode = FM_LOOK;
+          if (a.railWait && a.vig === this._pit?.vig) { a.busy = true; break; }
           this._dismiss(a);
           a.solemn = 0;
           a.leaveWait = 9 + a.seed * 6 + (this._inc.on ? 40 : 0); // stand back and watch before leaving
@@ -6891,6 +7190,44 @@ export class CrowdLife {
     o.moving = false;
     o.faceMode = FM_YAW; o.faceYaw = Math.atan2(-dx, -dz);
     o.lookMode = L_NONE;
+  }
+
+  _alongRail(a, along, crash, p) {
+    const pit = this._pit;
+    // Keep the same order in the file even if the person in front
+    // is still taking cover. The end slots stay clear of the cabinets.
+    let before = 0, after = 0;
+    for (const o of this._actors) {
+      if (!o.active || o === a || o.railSlot < 0) continue;
+      if (railOrder(pit, o.railSlot) < railOrder(pit, a.railSlot)) before++; else after++;
+    }
+    const tight = pit.maxRail - pit.minRail < 13;
+    const pitch = tight ? .55 : .69;
+    const lo = pit.minRail + pitch * before, hi = pit.maxRail - pitch * after;
+    const reach = (a.hazard?.clear ?? 4) + 1;
+    const left = crash - lo, right = hi - crash;
+    const back = left >= reach && right >= reach ? along < crash : left > right;
+    // A second fire can close the route. Where the two warning
+    // areas meet, split the remaining width between the people
+    // already there. Never aim for the other side of a fire.
+    let lower = -Infinity, upper = Infinity;
+    for (const f of this._hazards) {
+      if (!f.active || Math.abs(f.y - a.y) > 2.8) continue;
+      const x = (f.x - pit.bx) * pit.tx + (f.z - pit.bz) * pit.tz;
+      const z = (f.x - pit.bx) * pit.fx + (f.z - pit.bz) * pit.fz - pit.wallShift + 5.2;
+      const square = (f.clear + .75) ** 2 - z * z;
+      if (square <= 0) continue;
+      if (x <= along) lower = Math.max(lower, x + Math.sqrt(square));
+      else upper = Math.min(upper, x - Math.sqrt(square));
+    }
+    if (lower > pit.minRail && upper < pit.maxRail) {
+      const middle = .5 * (lower + upper + pitch * (before - after));
+      this._pitPt(clamp(middle, lo, hi), -5.54, p);
+      return;
+    }
+    const target = back ? Math.min(along - 4, crash - reach - 1.5) - pitch * after
+      : Math.max(along + 4, crash + reach + 1.5) + pitch * before;
+    this._pitPt(clamp(target, lo, hi), tight ? -5.54 : -5.20, p);
   }
 
   _startFlee(a) {
@@ -6924,7 +7261,11 @@ export class CrowdLife {
       // Crew run into the garages, never out onto the lane or the track
       const along = (a.x - this._pit.bx) * this._pit.tx + (a.z - this._pit.bz) * this._pit.tz;
       const crash = (a.panicX - this._pit.bx) * this._pit.tx + (a.panicZ - this._pit.bz) * this._pit.tz;
-      this._pitPt(along + (along > crash ? 5 : -5), 2.4, p);
+      if (a.railSlot >= 0) {
+        // Stay on the raised walkway. Running to the garage would mean
+        // going through the rail and straight across the fast lane.
+        this._alongRail(a, along, crash, p);
+      } else this._pitPt(along + (along > crash ? 5 : -5), 2.4, p);
       this._moveTo(a, p.x, p.y, p.z, 2.95 + 1.98 * pace);
       return;
     }
@@ -7042,15 +7383,37 @@ export class CrowdLife {
     if (a.stand >= 0 || a.inPit) for (const o of this._actors) {
       if (!o.active || o === a || o.stand !== a.stand || o.inPit !== a.inPit || Math.abs(o.y - a.y) > 0.75) continue;
       const file = Number.isFinite(a.f_evacStop) && Number.isFinite(o.f_evacStop) && !a.hazard && !o.hazard;
+      const onRail = a.railSlot >= 0 && o.railSlot >= 0;
+      // The deck has no passing lane. Respect a neighbour even
+      // during the first flinch, at rest or heading the other way.
+      if (onRail) {
+        const pit = this._pit;
+        const dir = Math.sign((a.tx - a.sx) * pit.tx + (a.tz - a.sz) * pit.tz);
+        const ahead = dir * ((o.x - a.x) * pit.tx + (o.z - a.z) * pit.tz);
+        if (ahead > 0 && ahead < 3) {
+          const gap = Math.max(0, ahead - .51);
+          room = Math.min(room, gap);
+          const forward = o.panicStage === 4 && o.moving &&
+            ((o.tx - o.sx) * pit.tx + (o.tz - o.sz) * pit.tz) * dir > 0;
+          pace = Math.min(pace, (forward ? o.fleeSpeed : 0) + gap * 4);
+        }
+        continue;
+      }
       const waiting = file && stairs && (o.panicStage === 1 || o.panicStage === 5);
       if (!waiting && (o.panicStage !== 4 || !o.moving)) continue;
       const x = o.x - a.x, z = o.z - a.z, ahead = x * dx + z * dz;
       if (ahead <= 0 || ahead > 3 || Math.abs(x * dz - z * dx) >= (file && stairs ? .48 : .39)) continue;
       const alignment = waiting ? 0 : ((o.tx - o.sx) * dx + (o.tz - o.sz) * dz) / o.moveLen;
-      if (alignment < .85 && !(file && stairs)) continue;
+      if (!waiting && alignment < .85 && !(file && stairs)) continue;
       const gap = Math.max(0, ahead - (file ? .55 : .49));
       room = Math.min(room, gap);
       pace = Math.min(pace, (waiting ? 0 : o.fleeSpeed * alignment) + (gap - 0.25) * 2);
+    }
+    // At a dead end between two warnings stop under cover. Once
+    // clear, the same people need to be able to turn back to work.
+    if (a.railSlot >= 0 && a.fleeAge > 1.4 && room < .02 && v < .08 && pace < .05) {
+      a.moving = false;
+      return 0;
     }
     a.fleeSpeed = Math.max(0, v + clamp(pace - v, -brake * dt, a.fleePush * dt));
     const step = (v + a.fleeSpeed) * 0.5 * dt;
@@ -7202,7 +7565,9 @@ export class CrowdLife {
       }
     } else if (a.faceMode === FM_MOVE && !a.moving) want = a.yaw;
     const diff = wrapPi(want - a.yaw);
-    const rate = a.panicStage ? 13 : a.moving ? 7 : 4.5, most = (a.panicStage ? 9 : this.turnRate[a.moving ? 1 : 0]) * dt; // it takes steps to turn round
+    const rate = a.panicStage ? 13 : a.moving ? 7 : 4.5;
+    const turn = a.railSlot >= 0 ? 5.6 : 9;
+    const most = (a.panicStage ? turn : this.turnRate[a.moving ? 1 : 0]) * dt; // it takes steps to turn round
     a.yaw = wrapPi(a.yaw + clamp(diff * (1 - Math.exp(-rate * dt)), -most, most));
   }
 
@@ -7320,7 +7685,8 @@ export class CrowdLife {
     const tg = a.tgt, osc = this._osc;
     for (let k = 0; k < NPOSE; k++) { tg[k] = 0; osc[k] = 0; }
     let act = a.own ? A_POSE : a.act;
-    if (a.dodge) act = a.dodge === 1 ? A_LEAP : a.dodge === 2 ? A_RUN : A_HANDS_HEAD;
+    if (a.dodge && a.railSlot >= 0) act = a.moving ? A_WALK : A_DUCK;
+    else if (a.dodge) act = a.dodge === 1 ? A_LEAP : a.dodge === 2 ? A_RUN : A_HANDS_HEAD;
     else if (a.panicStage) {
       switch (a.panicStage) {
         case 1:
@@ -7343,6 +7709,8 @@ export class CrowdLife {
     const t = a.time;
     const s = a.seed;
     const G = a.tread;
+    const rail = a.railSlot >= 0 && this._vigs[a.vig]?.type === V_PIT_HIGHFIVE ? this._vigs[a.vig] : null;
+    G.sideStep = rail?.phase === 3 && !a.panicStage && !a.dodge;
     G.clock(a.x, a.z, a.yaw, a.scale, dt);
     if (G.flight) G.ph = G.flight.phase + (G.flight.step + G.flight.first) * .5;
     let freeArms = false, legsSet = false, rate = a.fast ? 14 : 7;
@@ -7354,8 +7722,8 @@ export class CrowdLife {
         freeArms = true;
         if (act === A_IDLE && !(a.moving && a.f_delay <= 0) && !this._vigs[a.vig]?.response &&
             !this._hasNapkin(a.propR) && !this._hasNapkin(a.propL)) {
-          if (s < 0.25) { tg[RR] = 0.46; tg[RA] = -0.13; tg[RE] = 1.66; tg[RT] = 1.42; tg[LR] = 0.51; tg[LA] = -0.08; tg[LE] = 1.54; tg[LT] = 1.42; freeArms = false; } // arms crossed
-          else if (s < 0.45) { tg[LR] = -0.12; tg[RR] = -0.12; tg[LA] = 0.2; tg[RA] = 0.2; tg[LE] = 0.5; tg[RE] = 0.5; } // hands in pockets
+          if (s < 0.25 && a.railSlot < 0) { tg[RR] = 0.46; tg[RA] = -0.13; tg[RE] = 1.66; tg[RT] = 1.42; tg[LR] = 0.51; tg[LA] = -0.08; tg[LE] = 1.54; tg[LT] = 1.42; freeArms = false; } // arms crossed
+          else if (s < 0.45 && a.railSlot < 0) { tg[LR] = -0.12; tg[RR] = -0.12; tg[LA] = 0.2; tg[RA] = 0.2; tg[LE] = 0.5; tg[RE] = 0.5; } // hands in pockets
           osc[SR] = 0.03 * Math.sin(t * 0.55 + s * 9);
           osc[HL] = 0.04 * Math.sin(t * 0.55 + s * 9);
           osc[HR] = -osc[HL];
@@ -7415,6 +7783,14 @@ export class CrowdLife {
         osc[HY] = 0.2 * Math.sin(t * 0.3 + s * 4);
         break;
       case A_POINT:
+        if (rail && !a.react && !a.panicStage) {
+          // Open the hand towards the departing driver.
+          const wave = smooth01(a.actT / .42) * smooth01((1.87 - a.actT) / .65);
+          tg[RR] = .24 + 1.19 * wave; tg[RA] = .12 + .27 * wave;
+          tg[RT] = .1 * wave; tg[RE] = .4 + (.74 + .18 * Math.sin(a.actT * 8)) * wave;
+          tg[LE] = .35; tg[SB] = -.04 * wave;
+          break;
+        }
         tg[RR] = 1.75; tg[RA] = 0.1; tg[RE] = 0.08; tg[SB] = -0.03;
         osc[RR] = 0.05 * Math.sin(t * 3);
         break;
@@ -7503,6 +7879,22 @@ export class CrowdLife {
         osc[SR] = 0.05 * Math.sin(t * 2.0); osc[SY] = 0.06 * Math.sin(t * 2.0);
         break;
       case A_HIGHFIVE: {
+        if (this._vigs[a.vig]?.type === V_PIT_HIGHFIVE) {
+          // Lead with the elbow. Wind the wrist up once, draw the
+          // forearm back into the next gesture after the palms part.
+          const lift = smooth01((a.actT - .025 * s) / .135);
+          const recoil = smooth01((a.actT - .56) / .32);
+          const lead = a.railSlot === 0;
+          tg[RR] = -.78 * lift + 2.54 * smooth01((a.actT - .30) / .25) - (lead ? .73 : .36) * recoil;
+          tg[RE] = .36 + 2.10 * lift - .78 * smooth01((a.actT - .30) / .25) + (lead ? .37 : .165) * recoil;
+          tg[RA] = .12 + .10 * lift - .38 * recoil;
+          tg[RT] = .29 * recoil;
+          tg[LR] = -.12 * lift; tg[LE] = .42 + .22 * recoil;
+          tg[SB] = -.076 * lift - .026 * recoil;
+          tg[SY] = .04 * lift - .10 * recoil;
+          rate = 10;
+          break;
+        }
         const u = clamp(a.actT / 0.5, 0, 1);
         tg[RR] = 2.2 + 0.5 * u; tg[RA] = 0.3; tg[RE] = 0.25; tg[SB] = -0.05;
         osc[BOB] = 0.04 * Math.max(0, Math.sin(a.actT * 6));
@@ -7608,6 +8000,36 @@ export class CrowdLife {
         tg[HL] = 0.12; tg[KL] = 0.12; tg[HR] = -0.05; legsSet = true;
         break;
       case A_FIST:
+        if (rail && !a.react && !a.panicStage) {
+          // Keep the elbow bent, then lift and retract the forearm.
+          // Wait for the shoulder to turn clear of the partner.
+          const partner = a.railSlot === 1;
+          // Carry the bent elbow from the high five into the cheer.
+          // Keep the hand near the chest as the shoulders turn out.
+          const held = a.railSlot < 2 ? 1 - smooth01(a.actT / (partner ? .67 : .53)) : 0;
+          // The partner tucks the fist in, drawing the elbow back.
+          // A short nod answers the punch towards the lane.
+          const u = a.actT - (a.railSlot === 2 ? .13 : partner ? .49 : .27);
+          const up = smooth01(u / .38) * smooth01((1.62 - u) / .62);
+          const punch = smooth01((u - .18) / .29) * smooth01((.87 - u) / .38);
+          if (partner) {
+            const pull = smooth01(u / .31) * smooth01((1.25 - u) / .52);
+            tg[RR] = .17 + .67 * pull - .35 * punch + .97 * held;
+            tg[RE] = .36 + 1.23 * pull + .32 * punch + 1.26 * held;
+            tg[RA] = .16 + .16 * pull; tg[RT] = .26 * pull;
+            tg[LE] = .36 + .32 * pull; tg[LR] = .10 * pull;
+            tg[SY] = .15 * punch; tg[SB] = .05 * pull + .09 * punch;
+            tg[HP] = .14 * punch; tg[KL] += .12 * punch;
+            break;
+          }
+          tg[RR] = .12 + 1.13 * up + .59 * punch + 1.10 * held;
+          tg[RA] = .16 + .28 * up; tg[RE] = .42 + 1.03 * up - .41 * punch + 1.08 * held;
+          tg[RT] = -.17 * up; tg[LE] = .33 + .22 * up;
+          tg[SY] = -.09 * up; tg[SB] = .025 * up - .07 * punch;
+          tg[HL] += .08 * (up - punch); tg[KL] += .14 * (up - punch);
+          tg[HP] = -.09 * punch;
+          break;
+        }
         tg[RR] = 2.4; tg[RE] = 1.45; tg[RA] = 0.15; tg[SB] = -0.05;
         { // the punch starts in the hips; the elbow opens as the fist goes up
           const f = t * (7.4 + 1.8 * s) + s * 4, g = 0.65 + 0.35 * Math.sin(t * 0.9 + s * 13);
@@ -7855,6 +8277,16 @@ export class CrowdLife {
       osc[HL] = osc[HR] = osc[KL] = osc[KR] = 0;
       if (freeArms) { const O = carry(this._own, a.seed, G.ph, G.run, G.v / Math.sqrt(a.scale)); for (let c = 0; c < 8; c++) tg[ARMS[c]] = O[13 + c]; }
       rate = Math.max(rate, 10);
+    }
+    if (G.sideStep && !rail.f[5] && a.moving && freeArms) {
+      // Counterbalance the sideways step with the outside arm.
+      const lead = a.railSlot ? -1 : 1, shift = Math.sin(Math.PI * a.moveD / a.moveLen);
+      tg[LA] = .12 + (lead > 0 ? .23 : .08) * shift;
+      tg[RA] = .15 + (lead < 0 ? .32 : .11) * shift;
+      tg[LR] = -.08 * lead * shift; tg[RR] = .23 * lead * shift;
+      tg[RE] = .39 + .43 * shift; tg[LE] = .28 + .16 * shift;
+      tg[SR] = .09 * lead * shift; tg[SY] = -.15 * lead * shift;
+      freeArms = false;
     }
     a.gait = TAU * G.ph + Math.PI / 2;
     if (G.walk > 0.01 && a.attachTo < 0 && !a.set) {
@@ -8111,8 +8543,9 @@ export class CrowdLife {
     }
     // No limb is somewhere else from one picture to the next, whoever changed his mind about the pose
     const was = a.was;
+    const tucked = a.railSlot >= 0 && (a.panicStage || a.railWait || a.leaving || rail?.f[5]);
     if (a.posed && !a.zeroed && !a.taken && dt > 0 && dt < 0.25 && (isCrew(a.role) || !(a.own && a.ownRate > 1e3))) for (let c = 0; c < NPOSE; c++) {
-      const most = QUICK[c] * dt, d = c === LR || c === RR || c === LT || c === RT ? wrapPi(fin[c] - was[c]) : fin[c] - was[c];
+      const most = (tucked ? RAIL_RATE[c] : QUICK[c]) * dt, d = c === LR || c === RR || c === LT || c === RT ? wrapPi(fin[c] - was[c]) : fin[c] - was[c];
       if (d > most) fin[c] = was[c] + most; else if (d < -most) fin[c] = was[c] - most;
     }
     this._hands(a, act, dt);
@@ -8394,8 +8827,12 @@ export class CrowdLife {
         }
         const scene = this._vigs[a.vig];
         if (scene?.response && scene.phase >= 2 && a.role === R_FAN) reactionPose(scene, a);
+        if (scene?.type === V_PIT_HIGHFIVE && scene.phase === 1 && a.act === A_HIGHFIVE && !a.react)
+          meetPalms(a, this._A(scene, scene.a[0] === a.i ? 1 : 0), scene.t, scene.f[5]);
       }
     }
+    if (a.releasePalm && a.releasePalm[0] > a.time && !(a.cupWrist[4] & 2) &&
+        !a.taken && !a.own && !a.cast) withdrawPalm(a);
     // arms (L = +X side, R = -X side)
     for (let side = 0; side < 2; side++) {
       const sg = side === 0 ? 1 : -1;
