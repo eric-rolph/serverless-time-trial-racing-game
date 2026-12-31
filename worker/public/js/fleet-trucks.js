@@ -5,7 +5,7 @@
 import { AMBER, BLUE, C, CLEAR, CODE, SHUTTER_TOP, beacon, both, clamp, curve, mix, tinted } from "./fleet-kit.js";
 import { LOOK } from "./fleet-look.js";
 import { dome, hung, lashRing, sceneLight, wedge } from "./fleet-gear.js";
-import { SUIT, aerial, arrows, bars, archFlare, battenburg, beaconPot, bumper, cab, chevrons, cones, doorCard, doorHandle, doorLeaf, doorMirror, firstAid, flasher, hull, lampUnit, lightBar, marker, mud, mudFlap, numberPlate, paneSeal, shut, sticker, underbody, wheel, wiper, workLight } from "./fleet-parts.js";
+import { SUIT, aerial, arrows, bars, archFlare, battenburg, beaconPot, bumper, cab, chevrons, cones, cornerLamp, doorCard, doorHandle, doorLeaf, doorMirror, firstAid, flasher, hull, lampUnit, lightBar, marker, mud, mudFlap, numberPlate, paneSeal, shut, sticker, underbody, wheel, wiper, workLight } from "./fleet-parts.js";
 import { apron, arch, cabin, lampBox, doorIron, glazing, grille, grip, headLamp, lid, lining, mirrorPod, rocker, shell, spline, tailStack, upper } from "./fleet-body.js";
 import "./fleet-build.js"; // shares its paints
 
@@ -108,7 +108,7 @@ export function ambulance(M, S) {
   shut(M, "H", [[-0.84, -2.28], [-0.82, -2.48], [-0.76, -2.64], [-0.64, -2.74], [-0.36, -2.79], [0.36, -2.79], [0.64, -2.74], [0.76, -2.64], [0.82, -2.48], [0.84, -2.28]], { miss: 1.2 }); M.decals(3, () => M.text("H", "AMBULANCE", 0, -2.58, 0.125, INK, { miss: 1.2, gap: 2, cut: 2 })); M.decals(3, () => { M.text("T", "A1", 0, -2.62, 0.62, INK, { miss: 2.55, gap: 4 }); M.text("F", "AMBULANCE", 0, 2.385, 0.075, INK, { miss: 1.5, gap: 3 }); });
   vanFace(M, v, 0, "A1"); M.shell(0); glazing(M, up, v.g, { wipers: [[[0.58, 1.44], [0.38, 1.70], 1.1], [[-0.10, 1.44], [-0.30, 1.70], 1.1]], cowl: [v.bonnet, 0.09], len: 0.66 });
   both((s) => {
-    M.box(s * 0.72, 2.40, -2.985, 0.24, 0.085, 0.05, C.blackGloss, { ch: 0.008 }); M.box(s * 0.72, 2.40, -3.012, 0.21, 0.06, 0.02, beacon(BLUE, s > 0 ? 1 : 0), { ch: 0.005 });
+    cornerLamp(M, s * 0.72, 2.40, -2.990, 0.23, 0.080, 0.060, BLUE, s > 0 ? 1 : 0, -1);
     M.box(s * 0.94, 0.36, 0.325, 0.14, 0.05, 2.27, C.plastic, { ch: 0.015 }); if (!M.far) M.tiled([s * 0.945, 0.387, 0.325], [0, 0, s], [s, 0, 0], 2.21, 0.10, C.alloyStep, "checker", 0.1); mudFlap(M, s * 0.85, 0.28, -2.20, 0.25, 0.26);
   });
   both((s) => { for (const z of [-0.10, -1.75]) sceneLight(M, s * (hw(2.10, z) - 0.066), 2.245, z, 0.30, s); }); sceneLight(M, 0, 2.425, -2.972, 0.46, 0); dome(M, 0, 2.545, -2.55, 0.05);
@@ -124,7 +124,7 @@ export function ambulance(M, S) {
 }
 C.roomFloor = tinted(C.floor, { r: 0.10, g: 0.13, b: 0.16, rough: 0.5 });
 /** Slim side flasher under the roof edge. */
-function flasher2(M, s, x, y, z, n) { M.flat().box(s * (x + 0.004), y, z, 0.022, 0.05, 0.16, C.blackGloss, { ch: 0.005 }); M.box(s * (x + 0.016), y, z, 0.012, 0.034, 0.14, beacon(BLUE, n)); }
+function flasher2(M, s, x, y, z, n) { M.flat().box(s * (x + 0.004), y, z, 0.022, 0.05, 0.16, C.blackGloss, { ch: 0.005 }); M.box(s * (x + 0.014), y, z, 0.012, 0.036, 0.142, C.bucketDark); if (M.far) M.box(s * (x + 0.02), y, z, 0.004, 0.03, 0.13, beacon(BLUE, n)); else M.decals(1, () => M.sheet([s * (x + 0.0215), y, z], [0, 0, -s], [0, 1, 0], 0.136, 0.032, beacon(BLUE, n), "beacon", { crop: [0, 0, 1, 0.34] })); }
 
 // ---------------------------------------------------------------- 4. rescue truck
 /**
@@ -200,11 +200,11 @@ export function rescueTruck(M, S) {
     for (const z of [0.93, -1.17, -3.22]) { M.box(s * (X + 0.005), 2.415, z, 0.02, 0.045, 0.10, C.lensTurn, { ch: 0.005 }); marker(M, f, d * z, 0.67, 0.028, "roundAmber", C.lensTurnPic, X); }
     sticker(M, f, d * -2.33, 1.45, 0.075, "extinguisher", { miss: X }); sticker(M, f, d * -0.16, 1.45, 0.075, "aid", { miss: X }); sticker(M, f, d * -1.175, 1.45, 0.075, "ears", { miss: X });
     mud(M, f, d * -2.62, 0.70, 0.56, 0.30, d, { miss: X });
-    M.box(s * 0.98, 2.80, 0.80, 0.18, 0.02, 0.26, C.plastic); M.box(s * 0.98, 2.815, 0.80, 0.18, 0.09, 0.24, beacon(BLUE, s > 0 ? 0 : 1), { ch: 0.022 }); M.box(s * 0.98, 2.80, -3.12, 0.18, 0.02, 0.26, C.plastic); M.box(s * 0.98, 2.815, -3.12, 0.18, 0.09, 0.24, beacon(BLUE, s > 0 ? 1 : 0), { ch: 0.022 });
+    M.box(s * 0.98, 2.80, 0.80, 0.18, 0.02, 0.26, C.plastic); cornerLamp(M, s * 0.98, 2.835, 0.80, 0.17, 0.085, 0.24, BLUE, s > 0 ? 0 : 1); M.box(s * 0.98, 2.80, -3.12, 0.18, 0.02, 0.26, C.plastic); cornerLamp(M, s * 0.98, 2.835, -3.12, 0.17, 0.085, 0.24, BLUE, s > 0 ? 1 : 0);
     M.box(s * 0.95, 0.42, 1.42, 0.15, 0.05, 0.48, C.plastic, { ch: 0.012 }); if (!M.far) M.tiled([s * 0.955, 0.4465, 1.42], [0, 0, s], [s, 0, 0], 0.46, 0.10, C.alloyStep, "checker", 0.11);
     mudFlap(M, s * 0.93, 0.30, -2.32, 0.42, 0.34);
   });
-  both((s) => { for (const z of [0.38, -1.66]) sceneLight(M, s * (X + 0.012), 2.700, z, 0.46, s); wedge(M, s * 1.02, 0.44, -0.10, 1, 1.15); wedge(M, s * 1.02, 0.44, -0.40, -1, 1.15); if (!M.far) M.box(s * 1.02, 0.43, -0.25, 0.14, 0.02, 0.62, C.steel); }); sceneLight(M, 0, 2.665, -3.290, 0.60, 0); dome(M, 0.62, 2.745, -3.10, 0.055);
+  both((s) => { for (const z of [0.38, -1.66]) sceneLight(M, s * (X + 0.012), 2.700, z, 0.46, s); wedge(M, s * 1.00, 0.49, -0.13, 1, 0.9); wedge(M, s * 1.00, 0.49, -0.36, -1, 0.9); if (!M.far) M.box(s * 1.00, 0.48, -0.245, 0.12, 0.016, 0.50, C.chassis); }); sceneLight(M, 0, 2.665, -3.290, 0.60, 0); dome(M, 0.62, 2.745, -3.10, 0.055);
   tailStack(M, 1.0, 0.95, -3.292, 0.115, 0.44);
   // tail: roller shutter between chevron panels, step, ladder up the side
   M.flat(); const tq = (x0, x1, y0, y1, pt) => M.quad([x1, y0, z0], [x0, y0, z0], [x0, y1, z0], [x1, y1, z0], pt); tq(0.69, X - k, yb, yt - k, W); tq(-X + k, -0.69, yb, yt - k, W); tq(-0.69, 0.69, yb, 0.88, W); tq(-0.69, 0.69, 2.44, yt - k, W);
@@ -295,6 +295,7 @@ function craneStand(M, P, O) {
       M.box(s * (S.x - 0.07), S.y + 0.366, S.z, 0.18, 0.030, 0.39, O, { ch: 0.010 }); M.box(s * (S.x - 0.07), S.y + 0.347, S.z, 0.05, 0.010, 0.30, C.drlWork); for (const e of [1, -1]) M.box(s * (S.x - 0.12), S.y + 0.20, S.z + e * 0.182, 0.05, 0.31, 0.012, O); // the hood, a hand's height over the knobs
       M.box(s * (S.x - 0.022), S.y - 0.13, S.z, 0.008, 0.11, 0.31, C.letterWhite); for (let k = 0; k < 4; k++) M.box(s * (S.x - 0.016), S.y - 0.13, S.z + (1.5 - k) * S.pitch, 0.006, k & 1 ? 0.06 : 0.022, k & 1 ? 0.018 : 0.045, C.ink);
       M.box(s * (S.x - 0.018), S.y - 0.215, S.z - 0.12, 0.014, 0.055, 0.055, C.plantYellow); M.smooth().cyl(s * (S.x + 0.004), S.y - 0.215, S.z - 0.12, 0.021, 0.034, "x", C.red, 8); M.cyl(s * (S.x - 0.012), S.y - 0.215, S.z + 0.11, 0.014, 0.022, "x", C.lensTurnPic ?? C.plantYellow, 6); M.flat();
+      M.fine(() => { M.smooth(); for (const e of [0.055, -0.035]) { M.cyl(s * (S.x - 0.012), S.y - 0.055, S.z + e, 0.030, 0.026, "x", C.chrome, 12); M.cyl(s * (S.x + 0.0015), S.y - 0.055, S.z + e, 0.025, 0.002, "x", C.white2, 12); } M.tube([[s * (S.x - 0.08), S.y - 0.24, S.z + 0.10], [s * (S.x - 0.07), S.y - 0.42, S.z + 0.08], [s * (S.x - 0.20), S.y - 0.56, S.z - 0.02]], 0.014, C.cable, 5); M.tube([[s * (S.x - 0.08), S.y - 0.24, S.z + 0.05], [s * (S.x - 0.08), S.y - 0.44, S.z + 0.04], [s * (S.x - 0.20), S.y - 0.60, S.z - 0.05]], 0.012, C.cable, 5); M.flat(); both((e) => M.box(s * (S.x + 0.0030), S.y - 0.052 + e * 0.003, S.z + 0.010 + e * 0.045, 0.002, 0.004, 0.018, C.red, { rx: 0.7 * e })); }); // two gauges, hoses down to the pump
     }
     M.box(s * 1.13, 0.30, P.climb.z, 0.16, 0.03, 0.34, C.aluDull); M.box(s * 1.15, 0.66, P.climb.z, 0.12, 0.03, 0.34, C.aluDull); for (const e of [1, -1]) M.box(s * 1.10, 0.64, P.climb.z + e * 0.165, 0.035, 0.72, 0.018, C.steel);
     if (f) for (const y of [0.3165, 0.6765]) M.tiled([s * 1.14, y, P.climb.z], [0, 0, s], [s, 0, 0], 0.31, 0.11, C.alloyStep, "checker", 0.08);

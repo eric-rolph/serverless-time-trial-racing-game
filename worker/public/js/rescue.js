@@ -37,6 +37,7 @@ import { LINE, SLOT } from "./lift-load.js";
 import { DONE as STRAP_ON, HOOK_UP, LiftRig } from "./rescue-rig.js";
 import { CraneCrew, T_GETW, T_GUIDE, T_LASH, T_SETW, T_SIGNAL, T_UNHOOK } from "./crane-crew.js";
 import { PostBuggies, buggyPlaces } from "./fleet-posts.js";
+import { planThings } from "./trackside-things.js";
 import { NGLOW, RescueLights } from "./rescue-lights.js";
 import { WreckRest } from "./wreck-rest.js";
 import { Approach, T_CHECK, T_CLEAR, T_WEDGE } from "./rescue-approach.js";
@@ -993,7 +994,8 @@ export class RescueDirector {
       this.posts.push({ x: p[0], z: p[2], s: this.plan.s, lat: this.plan.lat });
     }
     if (this.layout.marshalSites?.length && !this.posted) { // the marshals came in something
-      const P = this.plan, drawn = P.drawn ??= new DrawnSolids(this.ambience), at = buggyPlaces(this.layout.marshalSites, this.ground, (x, z, m) => { drawn.near(x, z); return P.hit(x, z, m); }), S = vehicleSpec("marshalBuggy");
+      const P = this.plan, drawn = P.drawn ??= new DrawnSolids(this.ambience), S = vehicleSpec("marshalBuggy"), built = planThings(this.track, this.layout); // platforms, camera towers, generators: drawn only
+      const at = buggyPlaces(this.layout.marshalSites, this.ground, (x, z, m) => { drawn.near(x, z); return P.hit(x, z, m) || built.some((b) => Math.hypot(b.at.x - x, b.at.z - z) < Math.max(1.4, b.r + 0.5)); });
       for (const p of at) drawn._add(p.x, p.z, Math.cos(p.yaw), Math.sin(p.yaw), S.W / 2, S.L / 2);
       this.posted = new PostBuggies(this.root, at, { applyWorldAtmosphere: this.applyWorldAtmosphere });
     }

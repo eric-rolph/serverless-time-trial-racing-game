@@ -6,7 +6,7 @@ import { createParkedVehicle, vehicleSpec } from "./rescue-models.js";
 
 const KIND = "marshalBuggy", MOST = 8, FAR = 240; // vehicles; metres from which it is worth a draw
 /** Places beside the post: metres along the road, metres further away from it. */
-const PLACES = [[4.2, 1.2], [-4.2, 1.2], [4.8, 2.4], [-4.8, 2.4], [6.5, 1.6], [-6.5, 1.6], [6.5, 3.4], [-6.5, 3.4]];
+const PLACES = [[4.2, 1.2], [-4.2, 1.2], [4.8, 2.4], [-4.8, 2.4], [6.5, 1.6], [-6.5, 1.6], [6.5, 3.4], [-6.5, 3.4], [8.5, 1.8], [-8.5, 1.8], [11, 2.6], [-11, 2.6]];
 
 /** [{ x, y, z, yaw, tilt, lean }] on this circuit. blocked(x, z, m): does something stand there? */
 export function buggyPlaces(sites, ground, blocked) {

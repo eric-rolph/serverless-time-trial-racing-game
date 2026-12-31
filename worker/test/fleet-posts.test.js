@@ -4,6 +4,7 @@ import * as THREE from "../public/vendor/three.module.js";
 import { parseTrack } from "../public/js/track.js";
 import { buildWorldLayout } from "../public/js/world-colliders.js";
 import { RescueDirector, _test } from "../public/js/rescue.js";
+import { planThings } from "../public/js/trackside-things.js";
 import { vehicleSpec } from "../public/js/rescue-models.js";
 
 vi.setConfig({ testTimeout: 120_000 });
@@ -16,7 +17,7 @@ function director(name) {
 
 describe("the marshals' buggies", () => {
   it.each(["gp", "club", "rot-916937", "rot-916939"])("%s: they stand behind the barrier, in nobody's way, on the ground", (name) => {
-    const { rd, layout } = director(name), P = rd.plan, S = vehicleSpec("marshalBuggy"), all = rd.posted.meshes; expect(all.length).toBeLessThanOrEqual(8);
+    const { rd, layout, track } = director(name), built = planThings(track, layout), P = rd.plan, S = vehicleSpec("marshalBuggy"), all = rd.posted.meshes; expect(all.length).toBeLessThanOrEqual(8);
     if (layout.marshalSites.length > 5) expect(all.length).toBeGreaterThan(0);
     for (const m of all) {
       const { x, z } = m.position, yaw = m.rotation.y; P.locate(x, z);
@@ -24,6 +25,7 @@ describe("the marshals' buggies", () => {
       // further out than the first solid thing beside the road: a car would have to go through it
       const g = P.lat > 0 ? 1 : 0; for (const e of [-1.4, 0, 1.4]) expect(Math.abs(P.lat) - S.W / 2, `${name} at ${P.s.toFixed(0)}`).toBeGreaterThan(P.read(P.room[g], P.s + e) - 0.05);
       for (const v of rd.vehicles) { P.at(P.s, (g ? 1 : -1) * P.read(P.lanes[g][v.lane], P.s)); expect(boxesTouch(x, z, Math.cos(yaw), Math.sin(yaw), S.W / 2, S.L / 2, P.x, P.z, Math.cos(Math.atan2(P.fx, P.fz)), Math.sin(Math.atan2(P.fx, P.fz)), v.spec.W / 2, v.spec.L / 2)).toBe(false); P.locate(x, z); }
+      for (const b of built) expect(Math.hypot(b.at.x - x, b.at.z - z), b.kind).toBeGreaterThan(1.4 + S.W / 2); // not under a platform
       expect(P.hit(x, z, 0)).not.toBe(0); // but people know it is there
     }
   });

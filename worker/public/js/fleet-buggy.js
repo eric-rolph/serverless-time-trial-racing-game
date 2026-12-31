@@ -8,11 +8,11 @@ import { bag, jerry, longTools, wedge } from "./fleet-gear.js";
 import { beaconPot, cones, extinguisher, mudFlap, numberPlate, shut, underbody, wheel, workLight } from "./fleet-parts.js";
 
 export function marshalBuggy(M, S) {
-  const { body: W, letter: INK } = LOOK.truck, f = !M.far, cage = C.blackGloss, X = 0.66; M.clean = 1.15;
+  const { body: W, letter: INK } = LOOK.truck, f = !M.far, cage = C.blackGloss, X = 0.66; M.clean = 0.95;
   // nose: a wedge of plastic between the wheels, its lid, a bar before it
   const nose = [[1.42, 0.52], [1.44, 0.78], [1.30, 0.94], [0.62, 1.06], [0.52, 0.98], [0.52, 0.40], [1.24, 0.38]];
   M.flat().plate("x", nose, -0.44, 0.44, W); both((s) => { // wings over the front wheels
-    const q = [[1.38, 0.76], [1.30, 0.86], [0.98, 0.93], [0.70, 0.90], [0.56, 0.78]], rows = q.map(([z, y]) => [[s * 0.43, y + 0.035, z], [s * 0.62, y + 0.020, z], [s * 0.735, y - 0.030, z], [s * 0.75, y - 0.080, z]]); M.smooth(); M.loft(rows, W, { flip: s > 0 }); M.loft(rows.map((r) => r.map(([x, y, z]) => [x, y - 0.012, z])), C.plastic, { flip: s < 0 }); M.flat();
+    const q = [[1.38, 0.76], [1.30, 0.86], [0.98, 0.93], [0.70, 0.90], [0.56, 0.78]], rows = q.map(([z, y]) => [[s * 0.43, y + 0.035, z], [s * 0.62, y + 0.020, z], [s * 0.735, y - 0.030, z], [s * 0.75, y - 0.080, z]]); M.smooth(); M.loft(rows, W, { flip: s < 0 }); M.loft(rows.map((r) => r.map(([x, y, z]) => [x, y - 0.012, z])), C.plastic, { flip: s > 0 }); M.flat();
   });
   M.shell(0);
   if (f) {

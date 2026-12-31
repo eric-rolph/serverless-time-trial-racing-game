@@ -201,11 +201,18 @@ export function beaconPot(M, x, y, z, hex, n, r = 0.065, h = 0.13) {
   M.smooth().lathe(x, y - 0.026, z, "y", [[r * 1.18, 0], [r * 1.18, 0.028], [r * 0.9, 0.032]], 12, C.plastic); const p = beacon(hex, n), dome = [[r, 0], [r * 0.97, h * 0.40], [r * 0.90, h * 0.80], [r * 0.62, h * 0.96], [0, h]];
   if (M.far) M.lathe(x, y, z, "y", dome, 10, p); else { M.lathe(x, y, z, "y", [[r * 0.56, 0.004], [r * 0.56, h * 0.66]], 10, p, { uvAt: (i, t) => M.uv("beacon", (t * 2) % 1, 0.64 - i * 0.62) }); M.lathe(x, y, z, "y", [[r * 0.60, h * 0.66], [0, h * 0.70]], 10, C.ink); M.lathe(x, y, z, "y", dome, 12, lens(hex)); } M.flat();
 }
+/** Low square lamp for a corner of the roof or tail: diodes all round under one coloured hood. face: 0 on top of something, -1 on the tail, looking back. */
+export function cornerLamp(M, x, y, z, w, h, d, hex, n, face = 0) {
+  const p = beacon(hex, n); M.flat(); if (M.far) { M.box(x, y, z, w, h, d, p); return; }
+  M.box(x, y - (face ? 0 : h * 0.36), z + (face ? d * 0.36 : 0), w + 0.012, face ? h + 0.012 : h * 0.28, face ? d * 0.28 : d + 0.012, C.plastic, { ch: 0.006 }); M.box(x, y, z, w * 0.74, h * 0.62, d * 0.74, C.bucketDark);
+  M.decals(1, () => { const e = 0.002; for (const s of [1, -1]) if (!face || s === face) M.sheet([x, y, z + s * (d * 0.37 + e)], [s, 0, 0], [0, 1, 0], w * 0.72, h * 0.58, p, "beacon", { crop: [0, 0, 1, 0.66] }); if (!face) for (const s of [1, -1]) M.sheet([x + s * (w * 0.37 + e), y, z], [0, 0, -s], [0, 1, 0], d * 0.72, h * 0.58, p, "beacon", { crop: [0, 0, 1, 0.66] }); });
+  M.box(x, y, z, w, h, d, lens(hex, 0.36), { ch: Math.min(0.02, h * 0.3), skip: face ? "Z" : "y" });
+}
 /** Tinted clear plastic in the colour of a lamp. */
 export const lens = (hex, cover = 0.42) => paint(hex, 0.06, 0, { code: CODE.GLASS, dirt: 0, ao: cover });
 Object.assign(C, { lid: paint(0x202428, 0.5, 0, { dirt: 0.5 }), bucketDark: paint(0x0b0d0f, 0.35, 0.3, { dirt: 0, ao: 0.5 }), barShell: paint(0x090b0d, 0.05, 0, { code: CODE.GLASS, dirt: 0, ao: 0.20 }) });
 /** Small flashing lamp set in a face. */
-export function flasher(M, x, y, z, w, h, hex, n, dir = 1, d = 0.035) { M.flat().box(x, y, z, w + 0.024, h + 0.02, d * 0.6, C.blackGloss, { ch: 0.006 }); const p = beacon(hex, n); M.box(x, y, z + dir * d * 0.3, w, h, d * 0.7, p, { ch: 0.006 }); if (!M.far) M.decals(2, () => M.sheet([x, y, z + dir * (d * 0.65 + 0.002)], [dir, 0, 0], [0, 1, 0], w - 0.012, h - 0.01, p, "beacon", { crop: [0, 0, 1, 0.34] })); }
+export function flasher(M, x, y, z, w, h, hex, n, dir = 1, d = 0.035) { M.flat().box(x, y, z, w + 0.024, h + 0.02, d * 0.6, C.blackGloss, { ch: 0.006 }); const p = beacon(hex, n); M.box(x, y, z + dir * d * 0.3, w, h, d * 0.7, M.far ? p : C.bucketDark, { ch: 0.006 }); if (!M.far) M.decals(2, () => M.sheet([x, y, z + dir * (d * 0.65 + 0.002)], [dir, 0, 0], [0, 1, 0], w - 0.012, h - 0.01, p, "beacon", { crop: [0, 0, 1, 0.34] })); }
 export function marker(M, face, u, v, r, cell, pt, miss) { M.decals(3, () => M.rect(face, u, v, r * 2, r * 2, pt, { cell, miss, lift: 0.004 })); }
 /** Work light on a bracket, looking along dir (+Z or -Z turned by ry). */
 export function workLight(M, x, y, z, w, h, dir = 1) { M.flat().box(x, y, z, w, h, 0.075, C.ink); M.decals(1, () => M.sheet([x, y, z + dir * 0.0385], [dir, 0, 0], [0, 1, 0], w * 0.98, h * 0.98, C.work, "work")); M.box(x, y - h * 0.62, z - dir * 0.01, w * 0.3, h * 0.35, 0.03, C.ink); }
