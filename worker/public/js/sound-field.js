@@ -259,7 +259,7 @@ export class Field {
     // Cutting ignition does not stop the crank. The lower firing order
     // also comes through the crankcase while the pipe goes quiet.
     const carried = rotating*(a._cutting ? .57*(1-.51*this.cutFlow) : .59*gap*(1-.63*held));
-    this.loop("power","power",t,idle+carried+flow*(tv ? 1.29+1.34*away : cabin ? 1.81-.27*loaded+pumping*(.51+1.17*(1-coast)**2*(1-level)) : 1.14)*(1-.47*level)*(1-.71*shift),
+    this.loop("power","power",t,idle+carried+flow*(tv ? 1.29+1.34*away : cabin ? 1.81-.27*loaded+pumping*(.51+1.17*(1-coast)**2*(1-level)) : 1.14)*(1-.47*level)*(1-(.81-.68*held)*shift),
       rpm/6000,0,a.channels.exhaust);
     // Structure-borne strain persists while the shafts spin. The
     // donor's pitched lines were removed before the loop was cut.
@@ -274,7 +274,7 @@ export class Field {
       // through the gears bus, independent of the exhaust duck.
       const driven = unit((a._prevSpeed-7)/22);
       const caseLevel = awake*balance*(.17+.18*this.charge+.13*push+.18*pumping+
-        driven*(.42+.22*(1-load))+.69*movement)*
+        driven*(.61+.09*(1-load))+.92*movement)*
         (1-.46*impact)*(1-.24*gap)*(a._misfireMul ?? 1);
       const side = -.12+.59*movement*(right-left)/(left+right+.02);
       this.loop("case","case",t,caseLevel,rate*(.51+.10*level+.41*unit(a._prevSpeed/60)),side,a.channels.gears,movement>.23 ? .021 : .095);
@@ -311,7 +311,7 @@ export class Field {
       const pressure = unit(x.load/1900)*unit(x.speed/7)*(1+unit(1-rate)*2);
       // Keep a rolling floor underneath a slide or rear wheelspin.
       const asphalt = x.material === "freshAsphalt";
-      const rolling = asphalt ? 1.46+1.98*v+.31*unit(x.slip-.7) : 1;
+      const rolling = asphalt ? 1.62+2.64*v+.31*unit(x.slip-.7) : 1;
       this.loop(c,road[0],t,pressure * mix * road[1] * (.5+v) * rolling,
         (.48+.94*v)*rate*road[2]*(1+c*.021),side,a.channels.road);
     }

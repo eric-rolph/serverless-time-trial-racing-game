@@ -340,8 +340,10 @@ describe("Crank motion and ignition overlap",()=>{
       run(.007,()=>({load:1,rpm,gear:4}),{engine});
       expect(engine.cutRpm).toBe(0);
       expect(engine.unburnt).toBe(0);
-      return engine.pop;
+      return engine;
     }
-    expect(catchLevel(5400)).toBeGreaterThan(1.5*catchLevel(6470));
+    const wide = catchLevel(5400), close = catchLevel(6470);
+    expect(wide.pop).toBeGreaterThan(1.5*close.pop);
+    expect(close.charge).toBeGreaterThan(wide.charge + .08);
   });
 });

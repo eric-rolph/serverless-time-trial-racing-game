@@ -217,7 +217,11 @@ export class EngineVoice {
               // A short overlap can shed very little shaft speed.
               // Scale the catch by the actual change in rotational energy.
               const ratio = this.cutRpm > 0 ? rpm / this.cutRpm : 0;
-              const catchLoad = this.cutRpm > 0 ? .11 + .77*clamp((1-ratio*ratio)*2.5,0,1) : 1;
+              const loss = clamp((1-ratio*ratio)*2.5,0,1);
+              const catchLoad = this.cutRpm > 0 ? .11 + .77*loss : 1;
+              // A close change leaves the plenum charged. Recover over
+              // fewer strokes when the shafts barely had to synchronize.
+              if (this.cutRpm > 0) this.charge += (1-this.charge)*.9*(1-loss);
               this.pop = Math.max(this.pop, catchLoad*Math.min(1.25, .5 + .5 * this.unburnt));
               this.unburnt = 0;
             }
@@ -333,7 +337,7 @@ export class EngineVoice {
       // per 720 degrees keep winding down even with the fuel shut off.
       // Drive the sound from the actual crank angle, never re-trigger
       // an oscillator on gear engagement. Back torque loads the mounts.
-      const strain = strokes * (.47*open + .29*this.recentLoad + .46*back);
+      const strain = strokes * (.43*open + .33*this.recentLoad + .53*back);
       if (strain > .001) {
         const angle = TAU*this.phase;
         const secondary = sin(4*angle);
@@ -341,9 +345,9 @@ export class EngineVoice {
         // cover at odd orders of the cam. Retain mechanical contact
         // on the overrun, while combustion pressure bleeds away.
         const lift = sin(7*angle) + .85*sin(15*angle);
-        small += strain * (secondary * (.42 + .17*this.rock + .16*push)
-          + lift*(.13+.095*open+.14*this.lash+.06*secondary)
-          + (.31+.30*this.lash)*hard + .93*knock);
+        small += strain * (secondary * (.49 + .25*this.rock + .22*push)
+          + lift*(.18+.06*open+.13*back+.18*this.lash+.07*secondary)
+          + (.32+.36*this.lash)*hard + 1.68*knock);
       }
       this.hp[2] += this.kHp * (small - this.hp[2]); aux[i] = tanh((small - this.hp[2]) * 1.4) * 0.88;
     }
