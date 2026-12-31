@@ -1,7 +1,7 @@
 // A planar two-axle car per rival. Rates in SI, +lateral and +yaw to the driver's
 // left. The reference line is a steering / pedal target only. The tyre forces
 // and collisions change momentum even when the driver wants the exact opposite.
-import { CAR as SPEC, DRS, HYBRID, lateralAt } from "./car-data.js";
+import { CAR as SPEC, DRS, HYBRID, lateralAt, onCar } from "./car-data.js";
 import { CAR, boostAccel, brakeAccel, engineAccel } from "./rival-pace.js";
 
 const clamp = (x, lo, hi) => Math.max(lo, Math.min(hi, x));
@@ -11,7 +11,8 @@ const SLIP = 0.075; // rad to peak lateral force
 const LOCK = SPEC.steeringLockDeg * Math.PI / 180;
 // Pressure makes brake force, whatever the speed: the whole pedal is what the tyres hold at 290 km/h, where the wings
 // press most. Slower, a driver has to ease off or he locks up, so the pedal comes up long before he turns in.
-const PEDAL = brakeAccel(80, false) - CAR.drag * 6400;
+let PEDAL;
+onCar(() => { PEDAL = brakeAccel(80, false) - CAR.drag * 6400; });
 export const CAR_HALF_L = 2.20, CAR_HALF_W = 0.95;
 
 export function driveRival(c, dt, wet, road, targetAx, laneAx, grip, launch, motor) {

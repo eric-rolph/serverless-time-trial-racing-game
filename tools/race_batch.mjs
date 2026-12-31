@@ -16,13 +16,15 @@ import { parseArgs } from "node:util";
 
 const { values: args } = parseArgs({ options: {
   quick: { type: "boolean" }, tracks: { type: "string" }, laps: { type: "string", default: "3" }, seeds: { type: "string", default: "2" },
-  cars: { type: "string", default: "6" }, wet: { type: "boolean", default: false }, json: { type: "string" },
+  cars: { type: "string", default: "6" }, wet: { type: "boolean", default: false }, car: { type: "string", default: "2026" }, json: { type: "string" },
 } });
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 const js = (name) => import(pathToFileURL(join(root, "worker/public/js", name)).href);
 const { AIRaceManager, buildLocalFallbackGrid } = await js("ai-race.js");
 const { buildWorldLayout } = await js("world-colliders.js");
 const { parseTrack } = await js("track.js");
+const { useCar } = await js("car-data.js");
+useCar(+args.car); // 0: the car of the older circuits
 const { authorMs, standingLossMs, adaptPace, seeded } = await js("rival-pace.js");
 
 const DT = 1 / 400, laps = args.quick ? 2 : +args.laps, seeds = args.quick ? 1 : +args.seeds, cars = args.quick ? 7 : +args.cars;

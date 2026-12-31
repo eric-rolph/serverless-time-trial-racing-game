@@ -2,6 +2,7 @@
 // (the deployed page names the exact kernel and its referee hash).
 
 import { get } from "./loader.js";
+import { carYear, useCar } from "./car-data.js";
 import { FIELDS3, isSetup3 } from "./car-setup.js";
 
 export const STATUS = { RUNNING: 0x1, LAP_COMPLETE: 0x2, OFF_TRACK: 0x4, LAP_INVALID: 0x8, LIMITS: 0x10, ERROR: 0x80000000 };
@@ -177,6 +178,7 @@ export class Sim {
       new Uint8Array(this.e.memory.buffer, this._trackPtr, trackBytes.length).set(trackBytes);
     }
     if (this.e.sim_load_track(this._trackPtr, trackBytes.length) !== 0) throw new Error("track load failed");
+    useCar(carYear(this.features())); // rivals, guide lap and driving help reckon with the car of this circuit
     if (wet && !this.e.sim_set_wetness) throw new Error("Wet sessions require the latest practice physics");
     this.wet = wet;
     this.wetness = Math.max(0, Math.min(1, Number(wet) || 0)); // the share the kernel was told

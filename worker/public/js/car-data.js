@@ -3,70 +3,109 @@
 //
 // Every table has one entry per 5 m/s from standstill, in m/s² on a flat road with
 // warm new tyres. Read them through the functions at the end (no allocation).
+//
+// There are two cars: the one of circuits in the older formats, and the car of 2026 on circuits of version 3 that
+// carry its tyre. sim.js picks one whenever it loads a circuit; everything below then speaks of that car.
 
 /** SHA-256 of the kernel these numbers were measured in. */
 export const KERNEL = "10cd1d326f61b44db0c0b6860a68a0e78a8372ce9ce8873226fbdcf8286a3a6c";
 export const SPEED_STEP = 5;
 
-export const CAR = Object.freeze({
-  massKg: 800,
-  weightN: 7848,
-  wheelRadius: 0.33,
-  /** Engine turns per wheel turn, 1st to 8th. */
-  gears: Object.freeze([8.6, 6.7, 5.4, 4.48, 3.92, 3.44, 3.06, 2.59]),
-  redlineRpm: 7500,
-  /** Best automatic changes. */
-  shiftUpRpm: 6950,
-  shiftDownRpm: 4300,
-  topSpeed: 81.6,
-  steeringLockDeg: 30,
-  zeroTo100: 2.94,
-  zeroTo200: 6.4,
-  /** Shortest stops in metres from 100 and 200 km/h. */
-  stop100: 24.9,
-  stop200: 70.4,
-});
+const CARS = {
+  0: {
+    car: { massKg: 800, weightN: 7848, wheelRadius: 0.33, gears: [8.6, 6.7, 5.4, 4.48, 3.92, 3.44, 3.06, 2.59], redlineRpm: 7500, shiftUpRpm: 6950, shiftDownRpm: 4300,
+      topSpeed: 81.6, steeringLockDeg: 30, zeroTo100: 2.94, zeroTo200: 6.4, stop100: 24.9, stop200: 70.4 },
+    accel: [10.91, 10.91, 10.76, 10.3, 8.45, 9.2, 11.38, 9.55, 9.98, 7.36, 6.91, 5.13, 3.92, 3.25, 1.98, 1, 0.24, 0],
+    accelBoost: [10.91, 10.91, 10.76, 8.57, 13.96, 11.43, 14.42, 11.67, 14.04, 11.27, 10.77, 12.59, 8.94, 9.27, 6.58, 5.43, 4.9, 2.9],
+    accelDrs: [10.87, 10.87, 10.54, 8.01, 10.84, 9.31, 11.66, 9.85, 10.37, 7.85, 6.67, 6.62, 4.85, 4.43, 3.17, 2.5, 1.73, 1.02],
+    coast: [1.26, 1.26, 1.26, 1.7, 2.07, 2.08, 2.06, 2.24, 2.5, 2.84, 3.26, 3.78, 4.25, 4.84, 5.41, 5.99, 5.99, 5.99],
+    braking: {
+      dry: [14.26, 14.26, 14.53, 15.58, 17.07, 18.54, 20.64, 23.24, 26.19, 29.22, 30.93, 32.54, 34.46, 35.61, 35.67, 35.67, 35.67, 35.67],
+      wet: [9.98, 9.98, 10.55, 11.55, 12.66, 13.75, 14.55, 15.56, 17.6, 18.69, 19.48, 22.53, 21.67, 23.98, 26.14, 26.14, 26.14, 26.14],
+    },
+    pedal: {
+      dry: [0.66, 0.66, 0.67, 0.69, 0.72, 0.73, 0.8, 0.85, 0.92, 1, 1, 1, 1, 1, 1, 1, 1, 1],
+      wet: [0.47, 0.47, 0.49, 0.51, 0.54, 0.56, 0.57, 0.58, 0.64, 0.63, 0.63, 0.72, 0.64, 0.71, 0.75, 0.75, 0.75, 0.75],
+    },
+    lateral: {
+      dry: [12.17, 12.17, 12.17, 13.83, 15.25, 16.61, 18.04, 19.99, 22.19, 24.87, 27.96, 31.49, 34.96, 38.28, 40.32, 40.97, 40.97, 40.97],
+      wet: [10.96, 10.96, 10.97, 12.27, 13.32, 14.21, 15.23, 16.53, 17.96, 19.64, 21.6, 23.7, 26.4, 28.81, 30.35, 30.74, 30.74, 30.74],
+    },
+    steering: {
+      dry: [1, 1, 0.699, 0.442, 0.335, 0.248, 0.221, 0.221, 0.19, 0.18, 0.18, 0.165, 0.159, 0.145, 0.133, 0.131, 0.131, 0.131],
+      wet: [1, 1, 0.672, 0.414, 0.292, 0.213, 0.177, 0.172, 0.172, 0.152, 0.137, 0.137, 0.116, 0.116, 0.111, 0.103, 0.103, 0.103],
+    },
+    compounds: [1.012, 1, 0.989],
+  },
+  2026: {
+    car: { massKg: 800, weightN: 7848, wheelRadius: 0.33, gears: [8.6, 6.7, 5.4, 4.48, 3.92, 3.44, 3.06, 2.59], redlineRpm: 7500, shiftUpRpm: 6950, shiftDownRpm: 4300,
+      topSpeed: 83, steeringLockDeg: 30, zeroTo100: 2.36, zeroTo200: 4.54, stop100: 19.3, stop200: 53.8 },
+    accel: [13.94, 13.94, 12.18, 12.76, 13.99, 11.47, 14.44, 11.81, 15.16, 12.83, 11.28, 10.71, 6.54, 4.78, 4, 2.19, 0.91, 0],
+    accelBoost: [13.94, 13.94, 12.18, 12.94, 13.98, 11.48, 14.43, 11.81, 15.16, 12.83, 11.66, 12.7, 9.08, 7.76, 7.91, 5.46, 5.17, 2.96],
+    accelDrs: [13.95, 13.95, 12.21, 12.81, 14.06, 11.58, 14.65, 12.04, 15.59, 13.21, 11.8, 11.57, 7.42, 5.79, 5.3, 3.51, 2.61, 1.23],
+    coast: [1.23, 1.23, 1.23, 2.75, 3.93, 3.85, 3.36, 3.35, 3.47, 3.67, 3.97, 4.44, 4.92, 5.5, 6.06, 6.63, 6.63, 6.63],
+    braking: {
+      dry: [20.09, 20.09, 21.52, 23.29, 24.58, 25.77, 27.4, 29.62, 36.02, 38.78, 39.27, 39.19, 41.24, 42.26, 42.27, 42.27, 42.27, 42.27],
+      wet: [11.52, 11.52, 12.38, 13.2, 13.88, 14.65, 14.22, 14.77, 15.91, 17.63, 19.86, 18.38, 21, 23.92, 22.1, 22.1, 22.1, 22.1],
+    },
+    pedal: {
+      dry: [0.62, 0.62, 0.63, 0.68, 0.72, 0.74, 0.78, 0.8, 0.95, 1, 1, 1, 1, 1, 1, 1, 1, 1],
+      wet: [0.39, 0.39, 0.4, 0.42, 0.44, 0.47, 0.44, 0.45, 0.47, 0.51, 0.55, 0.49, 0.55, 0.61, 0.52, 0.52, 0.52, 0.52],
+    },
+    lateral: {
+      dry: [13.34, 13.34, 13.35, 17.58, 19.2, 20.74, 22.4, 24.09, 26.24, 29, 31.77, 34.98, 38.02, 40.76, 42.95, 43.6, 43.6, 43.6],
+      wet: [10.9, 10.9, 10.91, 12.12, 13.03, 13.83, 14.73, 15.67, 16.88, 18.2, 19.72, 21.26, 23.23, 25.01, 26.1, 26.52, 26.52, 26.52],
+    },
+    steering: {
+      dry: [1, 1, 0.699, 0.548, 0.377, 0.305, 0.268, 0.264, 0.222, 0.222, 0.222, 0.199, 0.192, 0.175, 0.168, 0.16, 0.16, 0.16],
+      wet: [1, 1, 0.668, 0.412, 0.287, 0.221, 0.165, 0.165, 0.145, 0.143, 0.142, 0.142, 0.137, 0.127, 0.125, 0.117, 0.117, 0.117],
+    },
+    compounds: [1.01, 1, 0.987],
+  },
+};
+
+/** Gear ratios are engine turns per wheel turn, 1st to 8th; shiftUpRpm and shiftDownRpm the best automatic changes;
+ *  stop100 and stop200 the shortest stops in metres from 100 and 200 km/h. */
+export const CAR = {};
+/** Full throttle with automatic gears; with the battery; with the wing open. */
+export let ACCEL, ACCEL_BOOST, ACCEL_DRS;
+/** Slowing down with no pedal pressed. */
+export let COAST;
+/** Straight-line braking with a careful foot, wheels just short of locking. */
+export let BRAKING;
+/** The brake pedal (0..1) of those stops: with more the front wheels lock. It falls with the speed, because the downforce goes. */
+export let BRAKE_PEDAL;
+/** Highest cornering acceleration at a held speed. */
+export let LATERAL;
+/** Share of the steering lock at which the front tyres grip most. */
+export let STEERING;
+/** Index = value of Sim.setCompound(). `grip` new, relative to medium; `life`
+ *  relative to medium. Medium loses about 6 % of its grip over 12 laps. */
+export const COMPOUNDS = [{ id: 0, name: "Soft", life: 0.7 }, { id: 1, name: "Medium", life: 1 }, { id: 2, name: "Hard", life: 1.55 }];
 
 /** Hybrid battery and movable wing (physics/src/vehicle.c). The motor gives full
  *  power up to fadeFrom, tapering to zero at fadeTo (m/s). */
 export const HYBRID = Object.freeze({ capacityJ: 4e6, powerW: 350e3, minSpeed: 50 / 3.6, fadeFrom: 290 / 3.6, fadeTo: 345 / 3.6, fadeShare: 0 });
 export const DRS = Object.freeze({ drag: 0.68, frontDownforce: 0.66, rearDownforce: 0.62, minThrottle: 0.2 });
 
-/** Full throttle with automatic gears; with the battery; with the wing open. */
-export const ACCEL = [10.91, 10.91, 10.76, 10.3, 8.45, 9.2, 11.38, 9.55, 9.98, 7.36, 6.91, 5.13, 3.92, 3.25, 1.98, 1, 0.24, 0];
-export const ACCEL_BOOST = [10.91, 10.91, 10.76, 8.57, 13.96, 11.43, 14.42, 11.67, 14.04, 11.27, 10.77, 12.59, 8.94, 9.27, 6.58, 5.43, 4.9, 2.9];
-export const ACCEL_DRS = [10.87, 10.87, 10.54, 8.01, 10.84, 9.31, 11.66, 9.85, 10.37, 7.85, 6.67, 6.62, 4.85, 4.43, 3.17, 2.5, 1.73, 1.02];
-/** Slowing down with no pedal pressed. */
-export const COAST = [1.26, 1.26, 1.26, 1.7, 2.07, 2.08, 2.06, 2.24, 2.5, 2.84, 3.26, 3.78, 4.25, 4.84, 5.41, 5.99, 5.99, 5.99];
-/** Straight-line braking with a careful foot, wheels just short of locking. */
-export const BRAKING = {
-  dry: [14.26, 14.26, 14.53, 15.58, 17.07, 18.54, 20.64, 23.24, 26.19, 29.22, 30.93, 32.54, 34.46, 35.61, 35.67, 35.67, 35.67, 35.67],
-  wet: [9.98, 9.98, 10.55, 11.55, 12.66, 13.75, 14.55, 15.56, 17.6, 18.69, 19.48, 22.53, 21.67, 23.98, 26.14, 26.14, 26.14, 26.14],
-};
-/** The brake pedal (0..1) of those stops: with more the front wheels lock. It falls
- *  with the speed, because the downforce goes. */
-export const BRAKE_PEDAL = {
-  dry: [0.66, 0.66, 0.67, 0.69, 0.72, 0.73, 0.8, 0.85, 0.92, 1, 1, 1, 1, 1, 1, 1, 1, 1],
-  wet: [0.47, 0.47, 0.49, 0.51, 0.54, 0.56, 0.57, 0.58, 0.64, 0.63, 0.63, 0.72, 0.64, 0.71, 0.75, 0.75, 0.75, 0.75],
-};
-/** Highest cornering acceleration at a held speed. */
-export const LATERAL = {
-  dry: [12.17, 12.17, 12.17, 13.83, 15.25, 16.61, 18.04, 19.99, 22.19, 24.87, 27.96, 31.49, 34.96, 38.28, 40.32, 40.97, 40.97, 40.97],
-  wet: [10.96, 10.96, 10.97, 12.27, 13.32, 14.21, 15.23, 16.53, 17.96, 19.64, 21.6, 23.7, 26.4, 28.81, 30.35, 30.74, 30.74, 30.74],
-};
-/** Share of the steering lock at which the front tyres grip most. */
-export const STEERING = {
-  dry: [1, 1, 0.699, 0.442, 0.335, 0.248, 0.221, 0.221, 0.19, 0.18, 0.18, 0.165, 0.159, 0.145, 0.133, 0.131, 0.131, 0.131],
-  wet: [1, 1, 0.672, 0.414, 0.292, 0.213, 0.177, 0.172, 0.172, 0.152, 0.137, 0.137, 0.116, 0.116, 0.111, 0.103, 0.103, 0.103],
-};
-
-/** Index = value of Sim.setCompound(). `grip` new, relative to medium; `life`
- *  relative to medium. Medium loses about 6 % of its grip over 12 laps. */
-export const COMPOUNDS = Object.freeze([
-  Object.freeze({ id: 0, name: "Soft", grip: 1.012, life: 0.7 }),
-  Object.freeze({ id: 1, name: "Medium", grip: 1, life: 1 }),
-  Object.freeze({ id: 2, name: "Hard", grip: 0.989, life: 1.55 }),
-]);
+let year = null;
+const watchers = [];
+/** Which car a circuit with these feature bits (sim_features) puts on the road. */
+export const carYear = features => (features & 8 ? 2026 : 0);
+/** `fn` works out numbers from the tables: it runs now and whenever the car changes. */
+export function onCar(fn) { watchers.push(fn); fn(); }
+export function useCar(next) {
+  if (next === year) return;
+  const c = CARS[next];
+  if (!c) throw new Error("No such car: " + next);
+  year = next;
+  Object.assign(CAR, c.car);
+  ACCEL = c.accel; ACCEL_BOOST = c.accelBoost; ACCEL_DRS = c.accelDrs; COAST = c.coast;
+  BRAKING = c.braking; BRAKE_PEDAL = c.pedal; LATERAL = c.lateral; STEERING = c.steering;
+  COMPOUNDS.forEach((t, i) => { t.grip = c.compounds[i]; });
+  for (const fn of watchers) fn();
+}
+useCar(0);
 
 function at(table, speed) {
   const x = Math.max(0, Math.min(table.length - 1.0001, speed / SPEED_STEP)), i = x | 0;

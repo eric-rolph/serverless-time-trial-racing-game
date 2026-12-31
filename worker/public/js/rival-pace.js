@@ -2,7 +2,7 @@
 // that sets how fast he takes corners, how late he brakes and how early he is back on the throttle. It is solved per
 // circuit so that he laps in the time his level asks for.
 
-import { ACCEL, ACCEL_DRS, CAR as KERNEL, COMPOUNDS, DRS, HYBRID, accelAt, boostAccelAt, brakingAt, lateralAt } from "./car-data.js";
+import { ACCEL, ACCEL_DRS, CAR as KERNEL, COMPOUNDS, DRS, HYBRID, accelAt, boostAccelAt, brakingAt, lateralAt, onCar } from "./car-data.js";
 import roster from "../data/rivals.json" with { type: "json" };
 
 const clamp = (v, lo, hi) => (v < lo ? lo : v > hi ? hi : v);
@@ -11,14 +11,16 @@ const clamp = (v, lo, hi) => (v < lo ? lo : v > hi ? hi : v);
 const CORNER = 0.9, BRAKE = 0.8, EXIT = 0.62;
 // The rain torque map in vehicle.c acts before drag. Approximate the
 // engaged gear from the upshift speed when planning a full-throttle exit.
-const UPSHIFT = KERNEL.gears.map(ratio => KERNEL.shiftUpRpm * KERNEL.wheelRadius * Math.PI / (30 * ratio));
+let UPSHIFT;
+onCar(() => { UPSHIFT = KERNEL.gears.map(ratio => KERNEL.shiftUpRpm * KERNEL.wheelRadius * Math.PI / (30 * ratio)); });
 const WET_CARE = 0.9;     // nobody goes as near to the limit in the rain
 const sideGrip = (v, wet) => (wet ? WET_CARE * lateralAt(v, true) : lateralAt(v, false));
 
 /** The player's car as the rivals need it: everything comes from car-data.js, which is measured on the simulation. */
-export const CAR = (() => {
+export const CAR = {};
+onCar(() => {
   const top = ACCEL.length - 3, v = top * 5;
-  return Object.freeze({
+  Object.assign(CAR, {
     mass: KERNEL.massKg,
     gears: KERNEL.gears,
     vmax: KERNEL.topSpeed,
@@ -32,7 +34,7 @@ export const CAR = (() => {
     compounds: Object.freeze(Object.fromEntries(COMPOUNDS.map((c) => [c.name[0], Object.freeze({ grip: c.grip, wear: 1 / c.life })])
       .concat([["W", Object.freeze({ grip: 1, wear: 0.5 })]]))),
   });
-})();
+});
 
 /** Full-throttle acceleration includes drag. Continue drag above the end of
  * the table so a tow or deployment cannot accelerate a car indefinitely. */
