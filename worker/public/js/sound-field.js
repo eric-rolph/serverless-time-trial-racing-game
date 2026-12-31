@@ -295,7 +295,7 @@ export class Field {
       // pipe settles. Keep the same source and crank clock through it.
       const settling = unit(coast*3)*unit(1-a._prevSpeed/8);
       const mount = still*unit(1-a._prevSpeed/8)*(1-.33*load+.82*settling);
-      if (mount) this.loop("mount","mount",t,(2.18+(5+7*this.blipHeat)*tail+2.6*bark)*idle*mount,
+      if (mount) this.loop("mount","mount",t,(1.5075+(5+7*this.blipHeat)*tail+2.6*bark)*idle*mount,
         .71*rate+.29*(a.noteTarget == null ? rpm/900 : note/3600),.31,a.channels.gears,.073);
       this.loop("rest","rest",t,idle*still*(4.61-2.92*unit(a._prevSpeed/12))*
         (1-.51*load-.42*settling+3.67*bark+(.64+1.18*this.blipHeat)*tail),
