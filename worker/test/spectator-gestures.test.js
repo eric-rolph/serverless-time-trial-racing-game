@@ -6,9 +6,13 @@ import { Feet, beyond } from "../../tools/gait_check.mjs";
 
 // Run the same pose, terrain, hand and matrix path as the nearby crowd.
 const { IDLE, CHEER, CLAP, POINT, WAVE, FIST, JUMP, ARMS_CROSSED: FOLD } = CROWD_LIFE_LIMITS.acts;
-function spectator(hz, role = 0, bank = 0, seed = 39) {
+function spectator(hz, role = 0, bank = 0, seed = 39, front = false) {
   const dt = 1 / hz, ground = (x) => bank * x;
   const scene = new THREE.Scene(), ambience = { userData: { sampleGroundHeight: ground } };
+  if (front) ambience.userData.crowdStands = [{
+    base: [0, -.49, .36], right: [1, 0, 0], fwdOut: [0, 0, -1],
+    L: 30, isMain: true, tiers: 5, stepH: .49, stepD: 1.06,
+  }];
   const cl = new CrowdLife({ THREE, scene, ambience, seed, layout: null, track: null });
   const ctx = {
     carPos: new THREE.Vector3(999, 0, 0), carSpeed: 0, camPos: new THREE.Vector3(0, 1.6, 6),
@@ -18,6 +22,7 @@ function spectator(hz, role = 0, bank = 0, seed = 39) {
   cl.externalCamps = true; cl._figWait = 99;
   const a = cl._actors[cl._spawn(role, 0, 0, 0, 0, null)];
   a.faceMode = 1; a.busy = true;
+  if (front) a.stand = 0;
   const feet = new Feet(), report = { slide: 0, below: 0, limits: 0 };
   const step = f => { if (f.time > .06) report.slide = Math.max(report.slide, f.slide); };
   function frame() {
@@ -167,6 +172,15 @@ describe.each([[24, 1], [60, 0], [120, 1]])("nearby reactions at %i Hz, role %i"
 });
 
 describe("movement between reactions", () => {
+  it("keeps head stabilization independent of takeoff and landing", () => {
+    const { a, act } = spectator(60);
+    // Rescue poses also use this flag. Never use it as a leg weight.
+    a.balance = true;
+    act(JUMP, 1.35, () => expect(a.balance).toBe(true));
+    act(IDLE, .5);
+    expect(a.balance).toBe(true);
+  });
+
   it("lowers a raised elbow before folding the forearms across one another", () => {
     const { a, act, report } = spectator(60, 0, 0, 5);
     const f = a.fr;
@@ -186,6 +200,19 @@ describe("movement between reactions", () => {
     act(IDLE, 1.38, check);
     expect(separation).toBeGreaterThan(.066);
     expect(report.limits).toBe(0);
+  });
+
+  it("keeps a front-row fan's hands clear while leaving a resting pose", () => {
+    const { a, cl, act } = spectator(60, 0, 0, 5, true);
+    let clearance = Infinity;
+    for (const next of [POINT, FIST, CHEER, WAVE, CLAP, JUMP]) {
+      act(FOLD, 1.35);
+      act(next, .30, () => {
+        const gap = pad(cl, a, 0).low + pad(cl, a, 1).low;
+        clearance = Math.min(clearance, gap);
+      });
+    }
+    expect(clearance).toBeGreaterThan(.02);
   });
 
   it("keeps applause together behind the front glass during a pass", () => {
@@ -216,7 +243,7 @@ describe("movement between reactions", () => {
         if (a.clearance > .05 && !r.launched) { launches.add(i); r.launched = true; }
         for (const k of [57, 69]) {
           const height = a.fr[k + 1] - a.y;
-          if (height > .35 && height < 1.07 && a.fr[k + 2] > .14) through++;
+          if (height > .39 && height < 1.07 && a.fr[k + 2] > .12) through++;
         }
         if (a.react !== CLAP) continue;
         if (!r.first) r.first = i;

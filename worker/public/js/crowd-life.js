@@ -403,7 +403,7 @@ function resetSpectator(a) {
   a.raised = 0;
   a.applause = a.clapRelease = a.armTravel = 0;
   a.ramp = 1;
-  a.takeoff = a.balance = a.pump = a.rebound = 0;
+  a.takeoff = a.jumpSupport = a.pump = a.rebound = 0;
   a.hop = -1; a.landBy = 0; a.cancelHop = false;
   a.spring = a.clearance = a.point = 0;
 }
@@ -414,7 +414,7 @@ function resetSpectator(a) {
 // same for a child and an adult. One complete landing per takeoff.
 function celebrate(a, dt, requested) {
   const g = a.tread;
-  a.spring = a.clearance = a.point = a.balance = 0;
+  a.spring = a.clearance = a.point = a.jumpSupport = 0;
   if (a.own || a.cast || a.taken || a.set || a.exact || a.brace || a.zeroed ||
       a.attachTo >= 0 || a.lift > .01 || dt > .25) {
     a.hop = -1;
@@ -458,7 +458,7 @@ function celebrate(a, dt, requested) {
     a.landBy = a.time + (land - t + .105) * scale;
   }
   if (!a.moving || t < land) g.calm = .08;
-  a.balance = smooth01((t - dip) / up) * (1 - smooth01((t - land) / .105));
+  a.jumpSupport = smooth01((t - dip) / up) * (1 - smooth01((t - land) / .105));
   if (t < dip) a.spring = -depth * smooth01(t / dip);
   else if (t < leave || t >= land && t < rise) {
     // Start and end at the velocity of the free flight. Load the
@@ -8251,6 +8251,12 @@ export class CrowdLife {
           // the other before the two hands can rest on opposite biceps.
           tg[LR] = .818; tg[LA] = -.139; tg[LE] = 1.725; tg[LT] = 1.337;
           tg[RR] = .48; tg[RA] = -.023; tg[RE] = 1.337; tg[RT] = 1.394; tg[SB] = -.05;
+          if (close) {
+            // Crossing both arms here forces the elbows into the glass
+            // guard. Rest one arm lower and leave room to raise the other.
+            tg[LR] = .06; tg[LA] = .16; tg[LE] = .8; tg[LT] = .2;
+            tg[RR] = .44; tg[RA] = .23; tg[RE] = 1.67; tg[RT] = .4;
+          }
           osc[HY] = 0.12 * Math.sin(t * 0.9 + s * 5);
           break;
         }
@@ -8808,7 +8814,10 @@ export class CrowdLife {
       // the back of the first tread. Allow for it during an escape.
       if (back < (a.panicStage ? .85 : .5)) {
         const sn = Math.sin(a.yaw), cs = Math.cos(a.yaw);
-        this._foldIn(a, fin, (back + .1) / a.scale, -sn * st.fx - cs * st.fz, sn * st.fz - cs * st.fx, dt);
+        // Reserve the full fingers of the detailed rig under the pane.
+        // The clapping arms already have a compact contact pose.
+        const hand = free && close ? .105 * (1 - Math.max(meeting, a.gestureWrist)) : 0;
+        this._foldIn(a, fin, (back + .1) / a.scale - hand, -sn * st.fx - cs * st.fz, sn * st.fz - cs * st.fx, dt);
       }
     }
     if (gap > 0) closeClap(fin, gap, meeting);
@@ -9091,9 +9100,9 @@ export class CrowdLife {
     fCopy(fr, F_BASE, fr, F_ROOT);
     // On a slope the stance solver can lower the pelvis to fit a
     // planted ankle. Keep the same launch height during free flight.
-    if (a.balance > 0) {
+    if (a.jumpSupport > 0) {
       if (!a.takeoff) a.takeoff = pelvisH;
-      pelvisH = mix(pelvisH, a.takeoff, a.balance);
+      pelvisH = mix(pelvisH, a.takeoff, a.jumpSupport);
     } else a.takeoff = 0;
     fTrans(fr, F_BASE, over, pelvisH + a.spring, 0);
     if (G.held) G.doorSupport(fr, F_BASE);
