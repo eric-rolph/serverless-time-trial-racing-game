@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { gzipSync } from "node:zlib";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
-import { archiveCircuit, KEEP_DRIVABLE, outlineOf } from "../../tools/archive_circuit.mjs";
+import { archiveCircuit, KEEP_DRIVABLE, outlineOf, periodOf } from "../../tools/archive_circuit.mjs";
 import { archive } from "../public/js/archive.js";
 import { buildLapLog } from "../public/js/lap.js";
 import { packLog } from "../public/js/lap-store.js";
@@ -202,6 +202,13 @@ describe("the archive", () => {
     const past = await archive.open(id, { sim: SIM, get });
     expect(past).toMatchObject({ sameCar: true, ghosts: [], house: { gold: 106_000 } });
     expect(past.note).toMatch(/before the barriers were moved/);
+  });
+
+  it("dates a guest circuit by the period it stood in for", () => {
+    expect(periodOf(970009, "916939 970009\n")).toBe(916939);
+    expect(periodOf(916940, "916939 970009\n")).toBe(916940);
+    const file = readFileSync(new URL("../../assets/guest-circuits.txt", import.meta.url), "utf8"); // read by the rotation too
+    for (const line of file.trim().split("\n")) expect(line.trim()).toMatch(/^9\d{5} 9\d{5}$/);
   });
 
   it("draws every circuit inside its small map", () => {

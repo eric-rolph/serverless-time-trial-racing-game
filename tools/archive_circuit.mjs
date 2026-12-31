@@ -24,6 +24,12 @@ const SITE = "https://sttr-referee.ericrolph.workers.dev";
 
 const hex = (n) => n.toString(16).padStart(16, "0");
 
+/** The seed of the period a circuit was live in: its own, but for a guest that stood in for that period's circuit. */
+export function periodOf(seed, guests = readFileSync(new URL("../assets/guest-circuits.txt", import.meta.url), "utf8")) {
+  const line = guests.split("\n").map((l) => l.trim().split(/\s+/).map(Number)).find((l) => l[1] === seed);
+  return line ? line[0] : seed;
+}
+
 async function get(url, { missing = false } = {}) {
   for (let i = 1; ; i++) {
     try {
@@ -56,7 +62,7 @@ export async function archiveCircuit({ site, out, next = null, now = Date.now(),
 
   const track = parseTrack(bytes.buffer), board = await (await get(`${site}/api/leaderboard?track=${id}`)).json();
   if (board.track !== id || !Array.isArray(board.entries) || !/^[0-9a-f]{16}$/.test(board.sim)) throw new Error("The standings are not those of this circuit");
-  const sim = board.sim, seed = track.ext?.seed, rotates = Number.isInteger(seed) && seed >= SEED_OFFSET;
+  const sim = board.sim, seed = periodOf(track.ext?.seed), rotates = Number.isInteger(seed) && seed >= SEED_OFFSET;
   // This checkout can already describe the next layout. Only the departing
   // referee can identify the solids used by the standings and their ghosts.
   const event = response.headers.get("x-event-hash");
