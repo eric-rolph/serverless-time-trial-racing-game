@@ -315,8 +315,12 @@ export class Body {
     // position in the lane. Steer the wrist in the solved chest frame.
     // Leave the original target and reach timing alone. Fade before grip.
     const trigger = this.hands[1];
-    const reach = walking && this.stepWidth ? smooth((this.hip[1] - 0.70) / 0.12) : trigger.key === "gun" ? smooth(1 - trigger.t / 0.75) : 0;
-    if (reach) for (let k = 0; k < 2; k++) {
+    const reach = walking && this.stepWidth ? smooth((this.hip[1] - 0.70) / 0.12) : trigger.key === "gun" ? smooth((0.87 - trigger.t) / 0.46) : 0;
+    // When the free hand braces against the knee, the chest can still
+    // fold onto it after the trigger hand has reached the gun.
+    const brace = this.hands[0].key === "rest knee" && (trigger.key === "gun" || trigger.key === "rest side")
+      ? smooth((this.lean - 0.42) / 0.42) : 0;
+    if (reach || brace) for (let k = 0; k < 2; k++) {
       const g = k ? -1 : 1, n = this.hands[k].now, w = _w[k];
       const x = n[0] - f[33], y = n[1] - f[34], z = n[2] - f[35];
       const across = g * (x * f[24] + y * f[25] + z * f[26]);
@@ -324,10 +328,10 @@ export class Body {
       const along = x * f[30] + y * f[31] + z * f[32];
       // Open the arms on rising. A low hand can trail behind the hip,
       // a high one stays in front so the elbow does not flip through it.
-      const up = smooth((this.hip[1] - 0.54) / 0.16);
-      const shift = g * up * Math.max(0, 0.30 - across);
+      const shift = g * Math.max(0, 0.30 - across);
       const ahead = Math.max(0, Math.min(0.035, high - 0.15) - along);
-      for (let c = 0; c < 3; c++) w[c] += reach * (shift * f[24 + c] + ahead * f[30 + c]);
+      const clear = k ? reach : Math.max(reach, brace);
+      for (let c = 0; c < 3; c++) w[c] += clear * (shift * f[24 + c] + ahead * f[30 + c]);
     }
     this._arms(step); this._head(step);
     this.fresh = false;
