@@ -8334,6 +8334,7 @@ export class CrowdLife {
     // The back hangs on the hips as they stand, not on how they tilt and swing under it
     fCopy(fr, F_BASE, fr, F_ROOT);
     fTrans(fr, F_BASE, over, pelvisH, 0);
+    if (G.held) G.doorSupport(fr, F_BASE);
     fCopy(fr, F_PELV, fr, F_BASE);
     fRotY(fr, F_PELV, turn);
     fRotZ(fr, F_PELV, roll);
