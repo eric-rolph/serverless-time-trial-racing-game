@@ -374,7 +374,7 @@ function createAcousticSpaces(ctx, vehicleOut, impactOut) {
   if (typeof ctx.createConvolver !== "function") return null;
   const sr = clamp(finite(ctx.sampleRate, 48000), 8000, 192000);
 
-  const bakeIR = (durSec, earlyMs, decaySec, dampHz, seedInit) => {
+  const bakeIR = (durSec, earlyMs, decaySec, dampHz, seedInit, scatter = .28) => {
     const len = Math.max(256, Math.round(sr * durSec));
     const buf = ctx.createBuffer(2, len, sr);
     let s = seedInit >>> 0;
@@ -394,7 +394,7 @@ function createAcousticSpaces(ctx, vehicleOut, impactOut) {
         const w = rand() * env;
         lp += (w - lp) * lpA;
         hp += (lp - hp) * hpA;
-        data[i] = (lp - hp) * 0.28;
+        data[i] = (lp - hp) * scatter;
       }
       // Distinct physical early reflection taps (asymmetric L/R for realistic stereo width!)
       for (let k = 0; k < earlyMs.length; k++) {
@@ -421,8 +421,8 @@ function createAcousticSpaces(ctx, vehicleOut, impactOut) {
     [.47,.55,.23], [.63,.23,.54],
     [1.78,-.29,-.12], [2.25,-.11,-.26],
     [4.6,.21,.16], [6.1,.11,.18],
-  ], .009, 3100, 0x51a7c3d1);
-  const cockHp = filter(ctx, "highpass", 130, 0.707);
+  ], .006, 3720, 0x51a7c3d1, .078);
+  const cockHp = filter(ctx, "highpass", 220, 0.707);
   const cockSend = gain(ctx, 0);
   vehicleOut.connect(cockHp).connect(cockConv).connect(cockSend);
 
@@ -843,6 +843,7 @@ export class EngineAudio {
     this._misfireMul = 1;
     this._misfirePopAfter = 0;
     this._prevSpeed = 0;
+    this._pitPressure = 0;
     this._decelG = 0;
     this._shiftLash = 0;
     this._prevOpening = 0;
@@ -1170,6 +1171,7 @@ export class EngineAudio {
     this.coverPan = cover.pan;
     if (cover.pan) cover.channelCountMode = "explicit";
     auxIn.connect(auxHp).connect(auxPeak).connect(auxLp).connect(auxLevel).connect(cover);
+    this.coverMount = auxHp.frequency;
     this.auxPeakFreq = auxPeak.frequency;
     this.auxPeakGain = auxPeak.gain;
     this.auxCutoff = auxLp.frequency;
@@ -4841,8 +4843,8 @@ export class EngineAudio {
       const camIntakeHz = cockpit ? 5400 : tcam ? 7800 : bumper ? 7000 : tv ? (7800 * clamp(pitch, 0.80, 1.24)) : 8000;
       target(this.intakeCutoff, clampHz(camIntakeHz, 800, 9600, nyq), t, 0.04);
       if (this.auxLevel) {
-        if (this.overheadPan) target(this.overheadPan, cockpit ? .24 : 0, t, .044);
-        if (this.coverPan) target(this.coverPan, cockpit ? -.28 : 0, t, .044);
+        if (this.overheadPan) target(this.overheadPan, cockpit ? .16 : 0, t, .055);
+        if (this.coverPan) target(this.coverPan, cockpit ? -.20 : 0, t, .055);
         const camAuxPeak = cockpit ? 2.6 : tcam ? 1.0 : bumper ? 0.4 : tv ? (1.2 * (1 - tvRecede)) : 0.2;
         const camAuxLp = cockpit ? 10200 : tcam ? 9800 : bumper ? 9200 : tv ? (9800 * clamp(pitch, 0.78, 1.26)) : 9600;
         target(this.auxPeakFreq, clampHz((cockpit ? 2670 : 3500) * pitch, 1400, 5800, nyq), t, 0.04);
@@ -4944,12 +4946,12 @@ export class EngineAudio {
     this._misfireMul = misfireMul;
     const camDriveOff = cockpit ? -0.08 : bumper ? -0.06 : (!tcam && !tv) ? 0.12 : 0;
     const height = cockpit && this.engine ? fade(crank, 5800, 9800) : 0;
-    const camBodyGainOff = cockpit ? .2-7.6*height : tcam ? 0.0 : bumper ? -1.2 : tv ? (1.5 * tvRecede) : 1.5;
-    const camPresGainOff = cockpit ? -3+5.3*height : tcam ? 0.4 : bumper ? -1.6 : tv ? (1.6 * rear - 3.4 * front) : 2.4;
+    const camBodyGainOff = cockpit ? .2-6.1*height : tcam ? 0.0 : bumper ? -1.2 : tv ? (1.5 * tvRecede) : 1.5;
+    const camPresGainOff = cockpit ? -3+3.6*height : tcam ? 0.4 : bumper ? -1.6 : tv ? (1.6 * rear - 3.4 * front) : 2.4;
     const camCutoffMul = cockpit ? .56 : tcam ? .88 : bumper ? .66 : tv ? clamp(pitch, .78, 1.28) : .95;
-    const camPipeMul = (cockpit ? .61 : tcam ? .86 : bumper ? .50 : tv ? (.56 + .46 * tvRecede) : .94)
+    const camPipeMul = (cockpit ? .61+.29*height : tcam ? .86 : bumper ? .50 : tv ? (.56 + .46 * tvRecede) : .94)
       * (1 + .42 * fade(1-playbackRate, 0, .6) + (cockpit ? .32 * clamp(finite(extras?.weather?.waterDepth, finite(wetness))) : 0));
-    const camIndBase = cockpit ? .63-.12*height : tcam ? .61 : bumper ? .53 : tv ? (.25 - .08 * tvRecede) : .23;
+    const camIndBase = cockpit ? .63-.075*height : tcam ? .61 : bumper ? .53 : tv ? (.25 - .08 * tvRecede) : .23;
     // Support the gap before the recorded high-load layer spins up.
     // At closed throttle a coasting car keeps its normal overrun mix.
     // The clutch is still open under a short stationary tap. Let
@@ -4958,7 +4960,21 @@ export class EngineAudio {
     const parked = cockpit && this.engine ? 1-fade(speed,1,5) : 0;
     // The tailpipe radiates into the lane as the crank takes up.
     // Return the same exhaust to the cockpit through the measured walls.
-    const apron = parked*fade(crank, 3710, 5140);
+    // A quick pedal flick has no stored boost. Keep the direct note
+    // but let only the loaded part drive the longer lane reflection.
+    // With no pressure channel, follow throttle and time on the pedal.
+    const airLoad = parked * (Number.isFinite(extras?.manifold)
+      ? clamp(extras.manifold) : opening * fade(crank, 3620, 4720));
+    if (parked) {
+      const fill = this._pitPressure || 0;
+      const tau = airLoad > fill ? .125 : .072 + .17 * fill;
+      this._pitPressure = fill + (airLoad - fill) * (1 - Math.exp(-dtSec * playbackRate / tau));
+    } else this._pitPressure = 0;
+    const charge = fade(this._pitPressure, .024, .32);
+    const apron = parked * fade(crank, 3650, 5060) * (.5 + .5 * charge);
+    // The first few firings take up the slack before pressure is
+    // established. The next short jab starts from whatever remains.
+    const attack = parked * clamp(opening * 1.65 - this._pitPressure * 1.8);
     const idleBoost = 1 - fade(rpm, 1020, 1720 + (cockpit && this.engine ? 1600 * load : 0));
     const support = Math.max(idleBoost, parked * (1 - fade(rpm,1020,3320)));
     target(this.drive, Math.max(0.2, 0.42 + 0.34 * load + 0.12 * rev + 0.22 * overrun + 0.12 * support + camDriveOff), t);
@@ -4968,23 +4984,24 @@ export class EngineAudio {
     }
     if (this.pipePresenceFreq && this.pipePresenceGain) {
       target(this.pipePresenceFreq, clampHz((920 + 260 * load) * pitch, 280, 4400, nyq), t, 0.03);
-      target(this.pipePresenceGain, 1.0 + 2.4 * load + 0.9 * rev + (cockpit ? 3.6 : -.4) * overrun + camPresGainOff, t, 0.03);
+      target(this.pipePresenceGain, 1.0 + 2.4 * load + 0.9 * rev + (cockpit ? 3.6 : -.4) * overrun + camPresGainOff + 3.4*attack, t, .019);
     }
     target(this.cutoff, clamp((2450 + 3850 * load + 4150 * rev * (0.58 + 0.42 * load) + 1500 * overrun) * camCutoffMul, 40, nyq), t);
     // The loops that stand in for the engine are even in level: idle and overrun need less help, full load more
     const loop = !this.engine, pipeOverrun = loop ? overrun * 0.22 : cockpit ? .64*overrun : overrun, pipeIdle = support * (loop ? .17 : cockpit ? .38+.18*apron : 1);
     const pull = loop ? 1 + 0.9 * load : 1;
-    target(this.pipeLevel, (0.145 + 0.205 * load + 0.056 * rev + 0.58 * pipeOverrun + 0.40 * pipeIdle) * pull * camPipeMul * misfireMul * (1-.43*shock), t);
+    target(this.pipeLevel, (0.145 + 0.205 * load + 0.056 * rev + 0.58 * pipeOverrun + 0.40 * pipeIdle + .19 * attack) * pull * camPipeMul * misfireMul * (1-.43*shock), t);
     target(this.runner, clamp((560 + 140 * load) * pitch, 40, nyq), t);
     // At speed the first two cam orders couple through the case.
     // Filter their duplicate through the rubber-mounted intake, keeping
     // the low speed pulse and the suction on a stationary pedal tap.
-    if (this.inletMount) target(this.inletMount, 48 + height * (crank / 60) * 1.65, t, .032);
+    if (this.inletMount) target(this.inletMount, 48 + height * (crank / 60) * (2.3+.62*load), t, .032);
+    if (this.coverMount) target(this.coverMount, 95 + height * (crank / 60) * (1.11+.32*load), t, .032);
     target(this.airboxLowFreq, clampHz((142 + 18 * load) * pitch, 65, 580, nyq), t, 0.03);
     target(this.induction, camIndBase * (load * (0.45 + rev) * pull + (cockpit && !loop ? .24*idleBoost + .83*overrun : 0)) * (0.65 + 0.35 * misfireMul) * (1-.84*shock), t, cockpit && overrun > .25 && !shock ? .14 : .035);
     // Camera-voiced Output 2 (`aux`): sits organically beneath the soaring V6 roar & straight-cut gearbox whine!
     if (this.auxLevel) {
-      const camAuxMul = cockpit ? .53+.115*height : tcam ? .30 : bumper ? .22 : tv ? (.21 + .13 * front - .08 * tvRecede) : .20;
+      const camAuxMul = cockpit ? .53+.047*height : tcam ? .30 : bumper ? .22 : tv ? (.21 + .13 * front - .08 * tvRecede) : .20;
       target(this.auxLevel, camAuxMul * (0.75 + 0.25 * misfireMul), t, 0.03);
     }
     // Keep limiter + depth === 1; sine-wave AM chop runs ONLY in fallback-loop mode
@@ -5013,7 +5030,7 @@ export class EngineAudio {
     // return. Match the receding tail, keeping direct level and delay intact.
     if (this.echo && this._profile && hasTvGeom && this._light < 2) this.echo.pass(this._profile, state.pos, eye, extras?.camRight, 2.28, t);
     else if (this.echo && this._profile) {
-      const p = this._pose, vx = finite(state.linVel?.[0]), vz = finite(state.linVel?.[2]), level = tv || this._light > 1 || (idle && !allowRevOnGrid) ? 0 : cockpit ? .72+.38*parked+1.83*apron : tcam ? 0.8 : 1;
+      const p = this._pose, vx = finite(state.linVel?.[0]), vz = finite(state.linVel?.[2]), level = tv || this._light > 1 || (idle && !allowRevOnGrid) ? 0 : cockpit ? .72+2.84*parked+1.74*apron+1.86*attack : tcam ? 0.8 : 1;
       proxTop = Math.max(proxTop, 0.8 * this.echo.update(this._profile, state.pos, p.set ? p.fx : vx, p.set ? p.fz : vz, level, t));
       closed = this.echo.closed;
     }
@@ -5033,7 +5050,7 @@ export class EngineAudio {
           const tap = taps[i];
           const sideProx = (tap.pan < 0 ? proxL : proxR) * wallGainScale;
           const topProx = proxTop * wallGainScale;
-          const lvl = tap.baseLevel * (1 + .32*apron + (cockpit ? 2.58 : 0.35) * sideProx + 0.25 * topProx);
+          const lvl = tap.baseLevel * (1 + .58*parked + .41*apron + .51*attack + (cockpit ? 2.58 : 0.35) * sideProx + 0.25 * topProx);
           target(tap.gain, lvl, t, 0.04);
         }
         const slapTaps = this.wallRefl.slapTaps;
@@ -5059,11 +5076,11 @@ export class EngineAudio {
     }
     if (this.spaces) {
       const wallMax = Math.max(proxL, proxR, proxTop);
-      const cockSend = cockpit ? .29+.016*apron : tcam ? 0.075 : bumper ? 0.014 : tv ? 0.004 : 0.012;
+      const cockSend = cockpit ? .245+.078*parked+.034*apron : tcam ? 0.075 : bumper ? 0.014 : tv ? 0.004 : 0.012;
       const trackSend = tv
         ? (0.045 + 0.13 * Math.pow(distNorm, 0.72)) // the space answers 13 dB louder than it is asked: at 100 m the echo comes close to the car itself, no more
         : closed > 0.3 ? 0 // between hard walls that room has taken over: never three at once
-        : (cockpit ? .032+.008*parked+.134*apron : tcam ? 0.053 : bumper ? 0.052 : 0.061) * (this._profile ? 1 - closed : 1 + 0.55 * wallMax);
+        : (cockpit ? .037+.071*parked+.082*apron+.075*attack : tcam ? 0.053 : bumper ? 0.052 : 0.061) * (this._profile ? 1 - closed : 1 + 0.55 * wallMax);
       if (cockSend > 0.02 && this._light < 2) this.cockBranch.wake(t);
       if (this._light < 2 && trackSend > 0) this.trackBranch.wake(t);
       target(this.spaces.cockGain, cockSend, t, 0.06);
@@ -5072,10 +5089,10 @@ export class EngineAudio {
     if (this.circuitAir) {
       // Whisper-quiet outdoor raceway breeze on grid / pit lane; ducks cleanly at racing speed
       const calm = 1 - fade(speed, 6, 26);
-      const ambLvl = (cockpit ? .021+.008*parked : .008) * calm;
+      const ambLvl = (cockpit ? .021+.035*parked : .008) * calm;
       if (ambLvl > 1e-4) this.airBranch.wake(t);
       target(this.circuitAir.level, ambLvl, t, 0.18);
-      if (ambLvl) target(this.circuitAir.freq, clampHz(260 + 80 * Math.sin(t * 0.45) + 265*parked, 180, 660, nyq), t, 0.25);
+      if (ambLvl) target(this.circuitAir.freq, clampHz(260 + 80 * Math.sin(t * 0.45) + 175*parked, 180, 580, nyq), t, 0.25);
     }
 
     const nyqCap = Math.min(nyq, (this.ctx.sampleRate || 44100) * 0.42);

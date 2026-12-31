@@ -982,3 +982,33 @@ Compare paired differences within a row. The listeners, controls and scene cover
 `tools/sound-audition.mjs` accepts `location` on a stationary trace with 600 frames. Use `grid` and `box` on identical inputs. It reads the Club asset through the production track parser, builds walls and stand zones, and checks that the engine has a wall return and the trackside bed exists. Omit the field to keep the original isolated fixture. The grid and box are a test of the game’s own geometry. No Melbourne pit geometry or audience soundtrack was inferred.
 
 R65 is the next local comparison. It moves the idler into the existing cover, puts the airbox and cover on separate paths in the cockpit, varies upper orders with contact, and sends more pressure to the room as the engine leaves idle. The three targeted audio suites passed 242/242. Full integration, launch size, paired listening and human stereo assessment remain open. No new speed measurement.
+
+## 31 December 2026 · Pressure after a tap, case vibration and the pit wall
+
+Codex 004, local branch after `4c22117b`. See [all 298 listening trials through R69](SOUND-ONBOARD-TRIALS.csv). These are simulated reviewers. Each round has two new listeners, each of whom hears a randomly ordered playlist. A scene swaps sides across listeners. Both get an identical-file pair and two repeats played in reverse order. The means exclude those three checks. Scores are realism / sense of place on a ten-point scale. Keep the two comparisons separate. There are 34 primary judgements against the published PR 243 audio and six against the matched Australian recording per round.
+
+| Round | Apex | PR 243 | Apex at matching controls | Melbourne onboard |
+| --- | ---: | ---: | ---: | ---: |
+| 66 | 6.38 / 5.12 | 5.79 / 5.79 | 6.33 / 6.00 | 7.17 / 6.67 |
+| 68 | 6.46 / 5.00 | 6.25 / 5.62 | 6.58 / 5.42 | 6.08 / 5.17 |
+| 69 | 6.43 / 5.54 | 5.68 / 5.87 | 6.83 / 6.33 | 8.50 / 7.92 |
+
+The apparent advantage against the recording in R68 reversed in the very next round. Listener disagreement and the small sample make it unsafe to claim parity. R67 failed a balance check and stayed out of listening trials. R68 and R69 passed 242 tests each.
+
+### Findings to carry forward
+
+- **P1, high confidence in the acoustic difference.** After the change of gear the engine settles into a thick buzz. In the sixth-gear part of the matched drive, energy around 1.5 times crank speed is about 10 dB below total energy in R69 and 21 dB below in the reference. The intake and the cover share that band. Reduce low-order reinforcement when the case loads up, preserve the cut and let the gear teeth and higher case modes stand out at speed. Match the same pedal and RPM traces and check the cut and its recovery separately. R69 scored 6.50 / 5.75 on the exit against 8.75 / 8.00 for the onboard.
+- **P1, moderate confidence in the remedy.** The short blips no longer drew the same repeated-breath criticisms as the release. The pair at the box still scored only 6.25 / 4.75 against 5.00 / 6.25 for PR 243. A tap often fails to locate the wall. Drive the reflection with the dry pressure change, retain the return from an earlier tap and test for a change of side and delay as the car leaves the box. Preserve the small-input case. A louder fixed sample on release would repeat identically.
+- **P2, moderate confidence.** The idle kept a little more detail at 6.00 / 5.25 against 5.25 / 5.00. A long pause still needs cues that independently locate the garage opening and lane. Compare box and grid with identical controls and with the car silent. The strongest revised pair was braking through the downshifts at 7.50 / 7.50. Check for regressions on that window whenever the driver-side sound changes.
+
+No recording or synthetic example was added to the shipped banks. The [generation notes](SOUND-GENERATION.md) describe the role and limitations of the isolated listening examples.
+
+## 31 December 2026 · R70, cut and relight
+
+All 46 further trials are in the [trial ledger](SOUND-ONBOARD-TRIALS.csv). The two simulated listeners heard the opposite order within each pair. Largest loudness difference 0.000362 LU. Both gave identical marks within their respective duplicate pairs. The controlled cut and return still sounded repetitive to both. Across the twenty comparisons, excluding repeats and the null pair, the revised sound averaged 6.70 for realism and 6.21 for place. The comparison set mixed two different controls. No 10/10 claim follows from these results.
+
+- **P1, both listeners.** The 3.19 s launch excerpt scored 4.10 / 3.90 on both sides of the identical pair. The longer excerpt scored 5.05 / 4.85 against 5.60 / 5.35 on released audio. The nasal sustained note makes the short dips sound alike. Keep the measured shaft speed, vary the unloading of each gear pair and carry tyre and wind sound over the cut. Test whether listeners can identify the individual changes with different throttle traces.
+- **P1, both listeners.** All six complaints about a vocal release on very small throttle openings from the first review and all three from the second mapped to PR 243. Box taps scored 6.60 / 5.95 against 5.00 / 5.30. Keep the returning pressure tied to accumulated load and check for a second tail on a slow release. Verify that the location of the wall remains audible on the taps.
+- **P2, split opinion.** The loaded pull scored 7.50 / 6.85 against 7.10 / 6.95. One listener heard the high whine on the reference and another found the bright rasp in the game masked the road. Treat the two observations separately. Check a constant-RPM pass in two gears, and compare drive and coast at matching speed. Match narrow orders across the microphone positions before making further gain changes.
+
+R70 passed the 242 targeted regressions. A fresh comparison to the Australian recording reversed R69’s rankings again. The meagre sample and the different capture perspectives limit the comparison. The real trace remains useful for timing and order analysis.

@@ -298,7 +298,7 @@ export class Field {
       if (mount) this.loop("mount","mount",t,1.5075*idle*mount,
         .71*rate+.29*(a.noteTarget == null ? rpm/900 : note/3600),.31,a.channels.gears,.035);
       this.loop("rest","rest",t,idle*still*(4.61-2.92*unit(a._prevSpeed/12))*
-        (1-.50*load+1.77*bark+(.49+.83*this.blipHeat)*tail),
+        (1-.48*load+1.84*bark+(.31+.65*this.blipHeat)*tail),
         (a.noteTarget == null ? rpm/760 : note/3040),0,a.channels.exhaust,bark>.03 ? .013+.021*this.blipHeat : .041);
     } else {
       this.resetBlip();
@@ -336,7 +336,7 @@ export class Field {
     const response = this.wash && cabin ? unit((this.crushAt+.36-t)/.46)*this.shock*this.wash : 0;
     const caseFlow = (pressure*(cabin ? 1-.68*inletTail : 1) + awake*balance*(.54*coupled*(1-.76*this.cutFlow)*(1-impact) + .22*impact*unit(this.wash) +
       .37*response*(1-impact)*unit(1-load))) * (1-(.69-.55*held)*gap*gap);
-    this.loop("block","block",t,caseFlow*(1-.73*(cabin ? unit((note/rate-6000)/3200) : 0))*(cabin ? 1.14-.33*this.charge-.25*slow+.04*shift+.29*pumping*(1-load)*(1-coast)**2+.96*impact : tv ? 1.46+1.9*away : .95),
+    this.loop("block","block",t,caseFlow*(1-(.29+.63*load)*(cabin ? unit((note/rate-6000)/3200) : 0))*(cabin ? 1.14-.33*this.charge-.25*slow+.04*shift+.29*pumping*(1-load)*(1-coast)**2+.96*impact : tv ? 1.46+1.9*away : .95),
       // The short case resonance drops under the impulse. Keep the
       // combustion order on measured RPM throughout.
       note/10200*(1-.105*impact),cabin ? -.23 : 0,a.channels.exhaust);

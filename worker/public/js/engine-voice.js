@@ -206,7 +206,7 @@ export class EngineVoice {
             s = (0.20 + 0.04 * idle + 0.80 * Math.pow(open, 0.85)) * (1 + (LUCK + 0.12 * (1 - open) + 0.10 * idle) * luck * (this.even ? 0.15 : 1)) * (1 + 0.16 * this.boost);
             if (idle && !this.even) {
               const closed = idle*(1-smooth(.01,.19,open));
-              s *= Math.max(.45, 1 + closed*(.43*this.idleCharge + .15*this.slack - 6*this.hunt));
+              s *= Math.max(.45, 1 + closed*(.36*this.idleCharge + .1*this.slack - 4*this.hunt));
             }
             // With all cylinders firing at light load, each burns less charge.
             const running = 1 - smooth(.25, .4, idle);
@@ -317,7 +317,7 @@ export class EngineVoice {
       // Expose the two banks through the collector when the shafts
       // pick up slack. The charge dies away while the crank keeps turning.
       const release = 1 - open;
-      out += high * (.79 * hard * open + (.72 + .59*this.lash) * rush + .22*open*(a-b));
+      out += high * (.79 * hard * open + (.72 + .59*this.lash) * rush + .061*open*(a-b));
       if (release > .15 || this.lash > .01)
         out += smooth(.54,.92,rpm/redline)*(a-b)*((.72 + .54*this.recentLoad)*smooth(.15,1,release) + .95*this.lash);
       // The turning crank still shakes the case behind the driver's seat.
@@ -354,7 +354,7 @@ export class EngineVoice {
       // Brief stationary blips leave unequal manifold pressure as
       // the next bank draws air. Follow that history back to idle.
       const settle = idle*release*this.recentLoad;
-      const knockLoad = this.rock * (.13*idle + .26*open + .19*rev*release + settle);
+      const knockLoad = this.rock * (.13*idle + (.26-.16*high)*open + .16*rev*release + settle);
       // Inlet turbulence varies with each draw. At the top of a pull
       // the pressure waves reach the driver through the ports and walls,
       // with less of the coherent trumpet resonance.
@@ -369,8 +369,8 @@ export class EngineVoice {
       // The long intake resonates at half the firing frequency.
       // Lose some coherence there as the ports approach peak flow.
       // Neither the low-speed pulse nor closed-throttle pumping changes.
-      const column = breath*(1-.66*held)*(1-.49*high);
-      const draw = (.51-.16*held)*column + wB*((.22+.19*this.takeup+.12*held)*flowIn + .8*settle) + admission * ((.35-.23*held)*(a-b) + .47*rush);
+      const column = breath*(1-.915*held)*(1-.16*high);
+      const draw = (.51-.16*held)*column + wB*((.22+.19*this.takeup+.12*held)*flowIn + .8*settle) + admission * ((.35-.32*held)*(a-b) + .47*rush);
       const box0 = this.box[0], box1 = this.box[1], z0 = box0.x[box0.i], z1 = box1.x[box1.i];
       let air = this.snorkel.step(column + knockLoad + .25*pipeEnd) + this.trumpet.step((1-.34*this.takeup)*(draw + (.93-.44*rev)*push)) + .69*this.airRush.step(draw * (.5 + .8*open));
       box0.x[box0.i] = air - 0.45 * z1; box1.x[box1.i] = air + 0.45 * z0; if (++box0.i >= box0.x.length) box0.i = 0; if (++box1.i >= box1.x.length) box1.i = 0;
@@ -424,8 +424,8 @@ export class EngineVoice {
         const contact = (.27+.73*open)*this.charge;
         const lowCam = sin(7*angle), highCam = sin(15*angle);
         const lift = lowCam + (.49+.36*contact)*highCam;
-        small += strain * (secondary * (.48 + .26*this.rock + .22*push + .12*driven - .18*held)
-          + lift*(.17+.07*open+.06*back+.17*this.lash+.07*secondary+.09*driven-.11*held)
+        small += strain * (secondary * (.48 + .26*this.rock + .22*push + .12*driven - .19*held - .075*high)
+          + lift*(.17+.07*open+.06*back+.17*this.lash+.07*secondary*(1-high)+.09*driven-.11*held)
           + (.32+.36*this.lash)*hard + 1.68*contact*knock);
         // The cover carries both the cam and the shaft. Once the
         // shafts load up, four and eight reversals per turn break
@@ -439,12 +439,16 @@ export class EngineVoice {
           const upper = fourth - 2*lowCam*highCam;
           const pull = .5+.5*contact;
           const train = sin(5*angle)*(.42+.66*this.bankPressure) + sin(9*angle)*(.24+.56*release);
-          const caseRing = (.21+.23*this.rock)*fourth + (.26+.64*push)*eighth;
+          // At speed, keep the load ripple on the shorter, higher
+          // cam impacts. Applying it to both cams also reinforces
+          // the half-firing order in the intake on every revolution.
+          const edge = highCam*secondary;
+          const caseRing = (.22+.18*this.rock)*fourth + (.23+.69*push)*eighth;
           // The loaded flank carries this mode. It dies out under
           // torque interruption, even when crank speed stays high.
-          const ring = contact*contact*(.08+.27*smooth(9500,11600,rpm))*
+          const ring = contact*contact*(.15+.41*smooth(9500,11600,rpm))*
             (.29+.71*smooth(4,7,gear))*(.74+this.bankPressure+.43*push);
-          small += high*strain*(train + pull*caseRing + .13*lift*secondary + ring*upper);
+          small += high*strain*(.63*train + 1.12*pull*caseRing + .24*edge + .48*ring*upper);
         }
         // The first returning pressure pulse also travels through
         // the engine mounts, ahead of the filtered exhaust note.
