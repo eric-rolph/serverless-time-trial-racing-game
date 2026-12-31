@@ -21,7 +21,7 @@ const FINGERS = [
 // thumb, which rests on the front of the grip `ball` m from its middle and faces the driver. Its two outer bones lie
 // up along the front of the grip, first towards `over`, then bent a little towards `into` (pivot frame, m): seen from
 // the seat it points up and some 20 degrees inwards, its tip below the upper caps, as in every picture of a real car.
-const THUMB = { name: "thumb", at: [21, 14, -8], len: [44, 31, 27], w: [11.2, 10.2, 9, 7.4], t: [10.4, 9.2, 7.6, 5.6],
+const THUMB = { name: "thumb", at: [21, 14, -8], len: [44, 31, 27], w: [11.2, 9.5, 8.3, 6.9], t: [10.4, 8.6, 7.1, 5.3],
   ball: 0, over: [-.010, .042, -.031], into: [-.022, .066, -.018], most: [1.3, 1, 1] };
 const MOST = [1.5, 1.85, 1.2]; // rad a finger joint can bend
 const FIST = [1.15, 1.45, .75]; // and does in a loose fist with nothing in it
@@ -33,6 +33,10 @@ const HOLD = { turn: .4, rise: .3, roll: .1, deep: 26, off: 31, up: -.002 };
 const ATLAS = { w: 455, h: 227.5 }; // mm of cloth on the texture sheet: 4.5 px to a mm at 2048 x 1024
 const STRIP = { finger: 58, long: 118, thumbAt: [2, 122, 68, 104], palmAt: [236, 2, 217, 116], strapAt: [76, 124, 190, 24] };
 const SEAM = 1.36; // rad from the middle of the back to the seam on each side of a finger
+// The ball of the thumb under the palm's cloth: a round body along the thumb's first bone (radius `base` to `ball` at the
+// knuckle) that runs out `run` mm past the knuckle (to `end`). The thumb's own skin lies `over` mm outside it all the
+// way, so the palm's cloth never comes through the thumb: its edge on the ball of the thumb is the one seam of the two.
+const THUMB_ROOT = { base: 11.5, ball: 10.6, end: 6, run: 12, over: .35 };
 
 const smooth = t => t <= 0 ? 0 : t >= 1 ? 1 : t * t * (3 - 2 * t);
 const lerp = (a, b, t) => a + (b - a) * t;
@@ -367,7 +371,8 @@ function digitSkin(skin, d, index, f) {
     const th = ring[k], sin = Math.sin(th), cos = Math.cos(th);
     // The outside seams: a narrow raised welt along both sides and over the tip
     const welt = (d.thumb && y < d.ys[1] - 6 ? 0 : .85) * (hump(th, SEAM, .075) + hump(th, -SEAM, .075)) * (y < 4 ? smooth((y + 4) / 8) : 1);
-    const a = (sec.a + welt) * shrink, b = ((cos >= 0 ? sec.back : sec.palm) + welt) * shrink;
+    const root = d.thumb && y < d.ys[1] + THUMB_ROOT.run ? THUMB_ROOT.over + (y < d.ys[1] ? lerp(THUMB_ROOT.base, THUMB_ROOT.ball, y / d.ys[1]) : lerp(THUMB_ROOT.ball, THUMB_ROOT.end, (y - d.ys[1]) / THUMB_ROOT.run)) : 0;
+    const a = Math.max(sec.a, root) * shrink + welt * shrink, b = Math.max(cos >= 0 ? sec.back : sec.palm, root) * shrink + welt * shrink;
     // A fold inside each bent joint, and a flatter nail side at the tip
     const crease = cos < 0 ? .5 * (hump(y, d.ys[1], 1.6) + hump(y, d.ys[2], 1.4)) * -cos : 0;
     o.p.set(rounded(sin, 2.35) * a, y, rounded(cos, cos >= 0 ? 2.7 : 2.1) * (b - crease) - (tip < 0 ? 0 : .9 * lift));
@@ -412,7 +417,9 @@ const BODIES = DIGITS.flatMap((d, n) => {
   const at = y => bend(d, GRIP_ANGLES[n], new THREE.Vector3(0, y, 0), y, false).applyMatrix4(d.base), mean = (d.w[0] + d.t[0]) / 2;
   if (!d.thumb) return [{ a: at(-6), b: at(13), ra: mean + .7, rb: d.t[0] - 3.2, k: 8, bone: 0 }];
   const fore = FINGERS[0].at;
-  return [{ a: at(0), b: at(d.ys[1]), ra: 11.5, rb: 12.6, k: 13, bone: 13 }, { a: at(d.ys[1]), b: at(d.ys[1] + 15), ra: 12.6, rb: 5.5, k: 9, bone: 14 },
+  // The two halves of the ball of the thumb join without a swelling: that would come through the thumb's skin
+  const R = THUMB_ROOT;
+  return [{ a: at(0), b: at(d.ys[1]), ra: R.base, rb: R.ball, k: 13, bone: 13 }, { a: at(d.ys[1]), b: at(d.ys[1] + R.run), ra: R.ball, rb: R.end, k: 2, bone: 14 },
     { a: at(d.ys[1] - 4), b: new THREE.Vector3(fore[0] + 7, fore[1] - 7, fore[2] - 5), ra: 7, rb: 6, k: 11, bone: 0 }];
 });
 const smoothMin = (a, b, k) => { const h = Math.max(k - Math.abs(a - b), 0) / k; return Math.min(a, b) - h * h * k * .25; };
@@ -559,7 +566,7 @@ function drawGlove(ctx, px, layer, team) {
     stitch(mid - seam, y, y + h); stitch(mid + seam, y, y + h); stitch(mid + seam * .38, y, y + h);
     if (d.thumb) {
       // The thumb is sewn in a little past its knuckle: up to that seam it is the palm's suede, so that the line
-      // where it comes out of the palm's cloth does not show
+      // where it lies on the palm's cloth does not show
       const sewn = at(d.ys[1] + 17);
       ctx.fillStyle = ink(suede, 128, SUEDE); ctx.fillRect(x, sewn, w, y + h - sewn);
       ctx.fillStyle = ink("#34363b", 190, SUEDE); ctx.fillRect(x, sewn - .55, w, 1.1);
@@ -601,7 +608,8 @@ function drawGlove(ctx, px, layer, team) {
     ctx.fillStyle = ink("#34363b", 170, SUEDE); ctx.fillRect(x0, py0 + 96, w, .9);
     ctx.fillStyle = ink("#c9cdd2", 150, SUEDE);
     if (high || colour) for (let xx = x0 + .4; xx < x0 + w - 1; xx += 1.9) ctx.fillRect(xx, py0 + 94.6, 1.15, .32);
-    folds(x0 + 2, x0 + w - 2, py0 + 26, 9, 7, 70, SUEDE, .3);
+    // Soft: a hard dark line on the ball of the thumb reads as drawn on
+    folds(x0 + 2, x0 + w - 2, py0 + 26, 9, 7, 70, SUEDE, .15);
   }
   // Creases of the palm
   ctx.strokeStyle = ink("rgba(0,0,0,.4)", 60, SUEDE); ctx.lineWidth = .7;
