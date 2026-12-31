@@ -28,7 +28,7 @@ function rail(seed, side, shift, hz, short = false) {
   for (let j = 0; j < .75 * hz; j++) tick();
   const scenes = () => cl._vigs.filter(v => v.active && v.type === celebration);
   const finish = grade => cl.notify("pit_stop_complete", { grade });
-  return { cl, tick, scenes, finish };
+  return { cl, tick, scenes, finish, ctx };
 }
 
 // Read the delivered forearm and wrist. The open glove pivots 50 mm
@@ -48,6 +48,66 @@ function palm(a) {
 }
 
 describe("pit-wall celebration", () => {
+  it("keeps the duty roster when a passing rival veers towards the pit wall", () => {
+    const { cl, tick, scenes, finish, ctx } = rail(5, 1, -3.6, 60);
+    finish("perfect");
+    const [first] = scenes();
+    const ids = Array.from(first.a.slice(0, first.n));
+    const crew = ids.map(i => cl._actors[i]);
+    const middle = cl._pit.station - 4.18;
+    const z = x => -6.25 - .325 * (1 + Math.cos(Math.PI * Math.min(1, Math.abs(x - middle + 3) / 8)));
+    const pos = new THREE.Vector3();
+    const rival = { pos, speed: 15, yaw: 0 };
+    ctx.rivals = [rival];
+    let reacted = false, closest = Infinity;
+    for (let i = 0; i < 170; i++) {
+      const x = middle - 19 + i * .25;
+      pos.set(x, .21, z(x));
+      rival.yaw = Math.atan2(.001, z(x + .001) - z(x));
+      tick();
+      for (const a of crew) {
+        if (a.dodge) reacted = true;
+        for (const b of crew) if (a !== b) closest = Math.min(closest, Math.hypot(a.x - b.x, a.z - b.z));
+      }
+    }
+    ctx.rivals = null;
+    expect(reacted).toBe(true);
+    expect(closest).toBeGreaterThan(.50);
+    for (let i = 0; i < 60 * 16; i++) tick();
+    expect(crew.every(a => !a.moving && !a.leaving && a.vig === cl._pit.vig)).toBe(true);
+    finish("perfect");
+    const [again] = scenes();
+    expect(Array.from(again.a.slice(0, again.n))).toEqual(ids);
+    cl.dispose();
+  });
+
+  for (const first of [0, 12.6]) it(`keeps room for the next person between two fires starting at ${first} m`, () => {
+    const { cl, tick, finish, scenes } = rail(5, 1, -3.6, 24);
+    finish("perfect");
+    for (let j = 0; j < 18; j++) tick();
+    if (first === 0) cl.notify("checkered", { win: true });
+    for (let j = 0; j < 3; j++) tick();
+    const fire = (id, x) => cl.notify("fire", { id, pos: new THREE.Vector3(x, 0, -6.25), radius: 3.6, durationSec: 38 });
+    const staff = cl._actors.filter(a => a.active && a.railSlot >= 0);
+    expect(staff.length).toBe(first === 0 ? 10 : 4);
+    fire(1, first);
+    let closest = Infinity, moved = false;
+    for (let j = 0; j < 60 * 24; j++) {
+      if (j === 54) fire(2, 12.6 - first);
+      tick();
+      for (const a of staff) if (a.active) {
+        if (a.panicStage === 4) moved = true;
+        for (const b of staff) if (b.active && a !== b)
+          closest = Math.min(closest, Math.hypot(a.x - b.x, a.z - b.z));
+      }
+    }
+    expect(moved).toBe(true);
+    expect(closest).toBeGreaterThan(.48);
+    finish("perfect");
+    expect(scenes()[0]?.n).toBe(3);
+    cl.dispose();
+  });
+
   for (const [seed, side, hz, shift, grade] of [[5, 1, 24, 0, "good"], [16, -1, 60, -1.2, "perfect"], [88, 1, 120, -.9, "perfect"]]) {
     it(`keeps the ${grade} stop clear of the garage and meets palms at ${hz} Hz`, () => {
       const { cl, tick, scenes, finish } = rail(seed, side, shift, hz);

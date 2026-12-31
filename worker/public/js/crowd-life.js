@@ -2443,7 +2443,7 @@ export class CrowdLife {
       a.faceMode = FM_LOOK;
     } else if (a.dodge === 3 && a.dodgeT > (a.cast ? 0.9 + a.seed * 0.8 : 1.6 + a.seed * 1.4)) {
       a.dodge = 0;
-      if (a.cast) { a.lookMode = L_NONE; a.faceMode = FM_YAW; a.faceYaw = a.yaw; }
+      if (a.cast || a.railWait) { a.lookMode = L_NONE; a.faceMode = FM_YAW; a.faceYaw = a.yaw; }
       else { this._setAct(a, a.seed < 0.5 ? A_HANDS_HEAD : A_IDLE); this._dismiss(a); a.leaveWait = 6 + a.seed * 8; }
     }
   }
@@ -2464,7 +2464,7 @@ export class CrowdLife {
     a.panicStage = 0; a.reply = 0;
     a.startle = 0; a.f_evacStop = NaN;
     if (!a.cast) {
-      if (a.vig >= 0) { const o = this._vigs[a.vig]; if (o.active) this._detachFromVig(a, o); }
+      if (a.vig >= 0) { const o = this._vigs[a.vig]; if (o.active && !this._holdRail(a, o)) this._detachFromVig(a, o); }
       a.busy = true; a.react = 0; a.reactT = 0; a.leaving = false;
     }
     a.f_ground = 0; a.f_delay = 0;
@@ -2482,8 +2482,16 @@ export class CrowdLife {
       this._moveTo(a, a.x + st.rx * to, a.y, a.z + st.rz * to, clamp(Math.abs(to) / Math.max(0.15, t - 0.05), 4.6, 8.5));
     } else if (a.inPit && this._pit) {
       const along = (a.x - this._pit.bx) * this._pit.tx + (a.z - this._pit.bz) * this._pit.tz;
-      if (a.railSlot >= 0) this._alongRail(a, along, (c.x - this._pit.bx) * this._pit.tx + (c.z - this._pit.bz) * this._pit.tz, p);
-      else this._pitPt(along + side * 0.8, 2.4, p);
+      if (a.railSlot >= 0) {
+        // No passing on the narrow deck. Take one step away from
+        // the lane and get low, keeping the next person's place free.
+        this._pitPt(along, -5.54, p);
+        this._moveTo(a, p.x, p.y, p.z, 1.65);
+        a.faceMode = FM_YAW; a.faceYaw = a.yaw;
+        a.lookMode = L_NONE;
+        return;
+      }
+      this._pitPt(along + side * 0.8, 2.4, p);
       this._moveTo(a, p.x, p.y, p.z, 6.2);
     } else {
       // Square to the car's path, but not onto the road if the other side will do
@@ -3887,24 +3895,30 @@ export class CrowdLife {
       .05 * (1 - facing) + (busy ? .14 : 0);
   }
 
+  _holdRail(a, v) {
+    if (a.railSlot < 0) return false;
+    // A danger overrides a gesture immediately. Return the duty
+    // assignment first, so a clear track can recall the same person.
+    if (v.type === V_PIT_HIGHFIVE && v.f[4] === this._pit?.vig) {
+      const duty = this._vigs[this._pit.vig], k = a.railSlot;
+      if (k >= 0 && k < v.n && v.a[k] === a.i && duty.a[v.f[1 + k]] < 0) {
+        duty.a[v.f[1 + k]] = a.i; v.a[k] = -1;
+        a.vig = duty.i; v = duty;
+      }
+    }
+    if (v.type !== V_PIT) return false;
+    a.railWait = 1.1 + .35 * a.seed;
+    return true;
+  }
+
   _scare(a, px, py, pz, dist, delay = 0) {
     if (a.role === R_VENDOR) this._offCounter(a);
     // A scripted spectator may have been sitting at an exact point. Release the
     // constraint before handing over to locomotion, just as castPlace(h, null) does.
     if (a.set && !isRescueRole(a.role)) { a.set = false; a.roll = 0; a.tread.contacts.fill(0); }
     if (a.vig >= 0) {
-      let v = this._vigs[a.vig];
-      // A danger overrides a gesture immediately. Return the duty
-      // assignment first, so a clear track can recall the same person.
-      if (v.active && v.type === V_PIT_HIGHFIVE && v.f[4] === this._pit?.vig) {
-        const duty = this._vigs[this._pit.vig], k = a.railSlot;
-        if (k >= 0 && k < v.n && v.a[k] === a.i && duty.a[v.f[1 + k]] < 0) {
-          duty.a[v.f[1 + k]] = a.i; v.a[k] = -1;
-          a.vig = duty.i; v = duty;
-        }
-      }
-      if (v.active && v.type === V_PIT && a.railSlot >= 0) a.railWait = 1.1 + .35 * a.seed;
-      else if (v.active && v.type !== V_MARSHAL) this._detachFromVig(a, v);
+      const v = this._vigs[a.vig];
+      if (v.active && v.type !== V_MARSHAL && !this._holdRail(a, v)) this._detachFromVig(a, v);
     }
     if (a.attachTo >= 0) this._dismount(a);
     const wait = Math.max(0, dist - FRIGHT_R0) / FRIGHT_V;
@@ -7193,6 +7207,24 @@ export class CrowdLife {
     const reach = (a.hazard?.clear ?? 4) + 1;
     const left = crash - lo, right = hi - crash;
     const back = left >= reach && right >= reach ? along < crash : left > right;
+    // A second fire can close the route. Where the two warning
+    // areas meet, split the remaining width between the people
+    // already there. Never aim for the other side of a fire.
+    let lower = -Infinity, upper = Infinity;
+    for (const f of this._hazards) {
+      if (!f.active || Math.abs(f.y - a.y) > 2.8) continue;
+      const x = (f.x - pit.bx) * pit.tx + (f.z - pit.bz) * pit.tz;
+      const z = (f.x - pit.bx) * pit.fx + (f.z - pit.bz) * pit.fz - pit.wallShift + 5.2;
+      const square = (f.clear + .75) ** 2 - z * z;
+      if (square <= 0) continue;
+      if (x <= along) lower = Math.max(lower, x + Math.sqrt(square));
+      else upper = Math.min(upper, x - Math.sqrt(square));
+    }
+    if (lower > pit.minRail && upper < pit.maxRail) {
+      const middle = .5 * (lower + upper + pitch * (before - after));
+      this._pitPt(clamp(middle, lo, hi), -5.54, p);
+      return;
+    }
     const target = back ? Math.min(along - 4, crash - reach - 1.5) - pitch * after
       : Math.max(along + 4, crash + reach + 1.5) + pitch * before;
     this._pitPt(clamp(target, lo, hi), tight ? -5.54 : -5.20, p);
@@ -7352,7 +7384,22 @@ export class CrowdLife {
       if (!o.active || o === a || o.stand !== a.stand || o.inPit !== a.inPit || Math.abs(o.y - a.y) > 0.75) continue;
       const file = Number.isFinite(a.f_evacStop) && Number.isFinite(o.f_evacStop) && !a.hazard && !o.hazard;
       const onRail = a.railSlot >= 0 && o.railSlot >= 0;
-      const waiting = onRail && o.panicStage && !o.moving || file && stairs && (o.panicStage === 1 || o.panicStage === 5);
+      // The deck has no passing lane. Respect a neighbour even
+      // during the first flinch, at rest or heading the other way.
+      if (onRail) {
+        const pit = this._pit;
+        const dir = Math.sign((a.tx - a.sx) * pit.tx + (a.tz - a.sz) * pit.tz);
+        const ahead = dir * ((o.x - a.x) * pit.tx + (o.z - a.z) * pit.tz);
+        if (ahead > 0 && ahead < 3) {
+          const gap = Math.max(0, ahead - .51);
+          room = Math.min(room, gap);
+          const forward = o.panicStage === 4 && o.moving &&
+            ((o.tx - o.sx) * pit.tx + (o.tz - o.sz) * pit.tz) * dir > 0;
+          pace = Math.min(pace, (forward ? o.fleeSpeed : 0) + gap * 4);
+        }
+        continue;
+      }
+      const waiting = file && stairs && (o.panicStage === 1 || o.panicStage === 5);
       if (!waiting && (o.panicStage !== 4 || !o.moving)) continue;
       const x = o.x - a.x, z = o.z - a.z, ahead = x * dx + z * dz;
       if (ahead <= 0 || ahead > 3 || Math.abs(x * dz - z * dx) >= (file && stairs ? .48 : .39)) continue;
@@ -7361,6 +7408,12 @@ export class CrowdLife {
       const gap = Math.max(0, ahead - (file ? .55 : .49));
       room = Math.min(room, gap);
       pace = Math.min(pace, (waiting ? 0 : o.fleeSpeed * alignment) + (gap - 0.25) * 2);
+    }
+    // At a dead end between two warnings stop under cover. Once
+    // clear, the same people need to be able to turn back to work.
+    if (a.railSlot >= 0 && a.fleeAge > 1.4 && room < .02 && v < .08 && pace < .05) {
+      a.moving = false;
+      return 0;
     }
     a.fleeSpeed = Math.max(0, v + clamp(pace - v, -brake * dt, a.fleePush * dt));
     const step = (v + a.fleeSpeed) * 0.5 * dt;
@@ -7632,7 +7685,8 @@ export class CrowdLife {
     const tg = a.tgt, osc = this._osc;
     for (let k = 0; k < NPOSE; k++) { tg[k] = 0; osc[k] = 0; }
     let act = a.own ? A_POSE : a.act;
-    if (a.dodge) act = a.dodge === 1 ? A_LEAP : a.dodge === 2 ? A_RUN : A_HANDS_HEAD;
+    if (a.dodge && a.railSlot >= 0) act = a.moving ? A_WALK : A_DUCK;
+    else if (a.dodge) act = a.dodge === 1 ? A_LEAP : a.dodge === 2 ? A_RUN : A_HANDS_HEAD;
     else if (a.panicStage) {
       switch (a.panicStage) {
         case 1:
