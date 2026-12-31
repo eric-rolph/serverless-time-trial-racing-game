@@ -268,8 +268,29 @@ export function craneFlatbed(M, S) {
   M.box(0, 0.80, 1.98, 1.90, 0.20, 0.30, C.chassis, { ch: 0.012 });
   both((s) => M.on_(s > 0 ? 9 : 10, () => { M.box(s * 0.76, 0.80, 1.98, 0.78, 0.066, 0.17, C.steel); M.box(s * 1.10, 0.695, 1.98, 0.13, 0.33, 0.15, C.red, { ch: 0.012 }); if (!M.far) { M.box(s * 1.169, 0.74, 1.98, 0.004, 0.05, 0.13, C.reflWhite); M.box(s * 1.169, 0.66, 1.98, 0.004, 0.05, 0.13, C.reflRed); } M.smooth().cyl(s * 1.10, 0.60, 1.98, 0.045, 0.24, "y", C.chrome, 12); M.cyl(s * 1.10, 0.482, 1.98, 0.135, 0.034, "y", C.black, 14, { ch: 0.006 }); M.flat(); }));
   craneArm(M, S.crane);
+  craneStand(M, S.crane);
   lightBar(M, 2.79, 3.30, 1.60, [AMBER, AMBER, CLEAR, AMBER, AMBER], { d: 0.28 }); beaconPot(M, 0.0, 2.755, 2.46, AMBER, 2, 0.07, 0.14); both((s) => workLight(M, s * 0.62, 2.60, 2.28, 0.20, 0.13, -1));
   for (const [b, x, z] of [[1, 1, S.axF], [2, -1, S.axF]]) wheel(M, b, x * S.track / 2, S.wheelR, z, 0.25, { rimR: 0.245, style: "steel", rim: C.rimWhite, nuts: 8 }); for (const [b, x] of [[3, 1], [4, -1]]) wheel(M, b, x * (S.track / 2 + 0.03), S.wheelR, S.axR, 0.24, { rimR: 0.245, style: "steel", rim: C.rimWhite, dual: 0.28, nuts: 8 });
+}
+/**
+ * What the crew needs on both sides behind the cab: the control stand, a row of four levers under a hood (bones 18 to 21, linked across the truck, so
+ * that both rows move) with the plate of symbols, the stop button and a lamp; the lid of the locker the strap comes out of (22 left, 23 right); two
+ * steps up to the deck. rescue-rig.js and the hands of the crew rely on the measures in CRANE.stand, .locker and .climb of rescue-models.js.
+ */
+function craneStand(M, P) {
+  const f = !M.far, S = P.stand, K = P.locker;
+  both((s) => {
+    M.flat().box(s * (S.x - 0.075), S.y - 0.10, S.z, 0.10, 0.30, 0.36, C.ink, { ch: 0.015 }); M.box(s * (S.x - 0.13), S.y - 0.30, S.z, 0.05, 0.36, 0.08, C.steel);
+    if (f) {
+      M.box(s * (S.x - 0.07), S.y + 0.36, S.z, 0.17, 0.018, 0.38, C.orange); for (const e of [1, -1]) M.box(s * (S.x - 0.12), S.y + 0.20, S.z + e * 0.182, 0.05, 0.31, 0.012, C.orange); // the hood, a hand's height over the knobs
+      M.box(s * (S.x - 0.022), S.y - 0.13, S.z, 0.008, 0.11, 0.31, C.letterWhite); for (let k = 0; k < 4; k++) M.box(s * (S.x - 0.016), S.y - 0.13, S.z + (1.5 - k) * S.pitch, 0.006, k & 1 ? 0.06 : 0.022, k & 1 ? 0.018 : 0.045, C.ink);
+      M.box(s * (S.x - 0.018), S.y - 0.215, S.z - 0.12, 0.014, 0.055, 0.055, C.plantYellow); M.smooth().cyl(s * (S.x + 0.004), S.y - 0.215, S.z - 0.12, 0.021, 0.034, "x", C.red, 8); M.cyl(s * (S.x - 0.012), S.y - 0.215, S.z + 0.11, 0.014, 0.022, "x", C.lensTurnPic ?? C.plantYellow, 6); M.flat();
+    }
+    M.box(s * 1.13, 0.30, P.climb.z, 0.16, 0.03, 0.34, C.aluDull); M.box(s * 1.15, 0.66, P.climb.z, 0.12, 0.03, 0.34, C.aluDull); for (const e of [1, -1]) M.box(s * 1.10, 0.64, P.climb.z + e * 0.165, 0.035, 0.72, 0.018, C.steel);
+    if (f) for (const y of [0.3165, 0.6765]) M.tiled([s * 1.14, y, P.climb.z], [0, 0, s], [s, 0, 0], 0.31, 0.11, C.alloyStep, "checker", 0.08);
+    M.on_(s > 0 ? 22 : 23, () => { M.box(s * (K.x + 0.010), K.y - 0.19, K.z, 0.016, 0.36, 0.46, C.aluDull, { ch: 0.005 }); if (f) M.box(s * (K.x + 0.024), K.y - 0.33, K.z, 0.012, 0.028, 0.10, C.ink); });
+  });
+  for (let k = 0; k < 4; k++) M.on_(18 + k, () => both((s) => { const z = S.z + (1.5 - k) * S.pitch; M.smooth().tube([[s * (S.x - 0.06), S.y, z], [s * (S.x + 0.015), S.y + 0.09, z], [s * S.knob[0], S.knob[1] - 0.02, z]], 0.007, C.steel, 4); M.cyl(s * S.knob[0], S.knob[1], z, 0.017, 0.045, "y", k === 3 ? C.red : C.ink, 7); M.flat(); }));
 }
 /** Loader crane folded along the deck: post, column (11), main boom (12), jib (13), two extensions (14, 15), hook (16), slings (17). */
 function craneArm(M, P) {
@@ -289,9 +310,9 @@ function craneArm(M, P) {
   const [, ty, tz] = P.tip;
   M.on_(16, () => { // hook block hanging from the tip
     M.smooth(); if (f) both((s) => M.tube([[s * 0.022, ty, tz], [s * 0.022, ty - 0.15, tz]], 0.007, C.cable, 5)); else M.tube([[0, ty, tz], [0, ty - 0.16, tz]], 0.021, C.steel, 5); M.flat().box(0, ty - 0.20, tz, 0.10, 0.14, 0.07, C.plantYellow, { ch: 0.02 }); if (f) { M.smooth().cyl(0, ty - 0.18, tz, 0.052, 0.085, "z", C.ink, 14, { ch: 0.008 }); M.cyl(0, ty - 0.18, tz, 0.018, 0.10, "z", C.steel, 8); M.cyl(0, ty - 0.285, tz, 0.022, 0.05, "y", C.steel, 10); }
-    const h = []; for (let k = 0; k <= (f ? 9 : 3); k++) { const a = mix(1.35, -3.6, k / (f ? 9 : 3)); h.push([Math.cos(a) * 0.045, ty - 0.355 + Math.sin(a) * 0.045, tz]); } M.smooth().tube(h, 0.0135, C.steel, 7); if (f) M.tube([[0.008, ty - 0.312, tz], [-0.040, ty - 0.342, tz]], 0.005, C.red, 5); M.flat();
+    const h = []; for (let k = 0; k <= (f ? 9 : 3); k++) { const a = mix(1.35, -3.6, k / (f ? 9 : 3)); h.push([Math.cos(a) * 0.045, ty - 0.355 + Math.sin(a) * 0.045, tz]); } M.smooth().tube(h, 0.0135, C.steel, 7); M.flat();
   });
-  M.on_(17, () => { M.smooth(); if (f) M.tube([[-0.03, ty - 0.375, tz], [0, ty - 0.402, tz], [0.03, ty - 0.375, tz], [0, ty - 0.348, tz], [-0.03, ty - 0.375, tz]], 0.008, C.steel, 6); /* the legs are ropes, see _drawSling in rescue.js */ M.flat(); });
+  M.on_(17, () => { M.smooth().tube([[0.047, ty - 0.318, tz], [0.012, ty - 0.322, tz], [-0.034, ty - 0.350, tz]], 0.0065, C.red, 6); M.flat(); }); // the latch, hinged at the shank: it gives way inwards and snaps back
 }
 
 // ---------------------------------------------------------------- 6. telehandler

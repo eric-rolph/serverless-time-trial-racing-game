@@ -20,7 +20,9 @@ import { BEACON_CYCLE, LAMP_TIME, createVehicleMaterial } from "./fleet-surface.
 const BONE_NAMES = ["body", "wheelFL", "wheelFR", "wheelRL", "wheelRR", "doorFL", "doorFR", "doorRL", "doorRR"];
 
 // ---------------------------------------------------------------- the fleet
-const CRANE = { shoulder: [0, 2.44, 1.98], main: 2.30, jib: 2.30, elbow: [0, 2.44, -0.32], tip: [0, 2.44, -2.76], ext: 2.0, sling: 1.05 };
+const CRANE = { shoulder: [0, 2.44, 1.98], main: 2.30, jib: 2.30, elbow: [0, 2.44, -0.32], tip: [0, 2.44, -2.76], ext: 2.0,
+  // the levers: panel and row (x out, y up, z ahead, metres between two), the knobs; the lid of the strap's locker by its upper edge; the steps up to the deck
+  stand: { x: 1.185, y: 1.16, z: 2.215, pitch: 0.075, knob: [1.245, 1.335] }, locker: { x: 1.150, y: 0.89, z: 0.345 }, climb: { z: -0.78 } };
 const BOOM = { pivot: [0, 1.30, -1.62], outer: 3.0, head: [0, 1.30, 1.84], ext: 1.7 };
 /** Sizes in metres, mass in kg. axF and axR are axle positions along +Z. seats: where people sit, by door bone. */
 const SPECS = {
@@ -28,7 +30,7 @@ const SPECS = {
   medicalCar: { L: 4.86, W: 1.94, H: 1.89, wheelbase: 2.915, track: 1.65, wheelR: 0.38, axF: 1.55, axR: -1.365, mass: 2250, vmax: 34, accel: 4.4, brake: 6.5, ayMax: 6.5, spring: 1.7, build: medicalCar, bones: 9, roll: 0.9 },
   ambulance: { L: 6.02, W: 2.02, H: 2.75, wheelbase: 3.665, track: 1.72, wheelR: 0.355, axF: 1.95, axR: -1.715, mass: 3400, vmax: 24, accel: 2.2, brake: 5, ayMax: 4, spring: 1.25, build: ambulance, bones: 9, roll: 1.3 },
   rescueTruck: { L: 6.80, W: 2.22, H: 3.03, wheelbase: 3.90, track: 1.75, wheelR: 0.375, axF: 2.15, axR: -1.75, mass: 6200, vmax: 22, accel: 1.8, brake: 4.4, ayMax: 3.6, spring: 1.15, build: rescueTruck, bones: 9, roll: 1.25 },
-  craneFlatbed: { L: 8.60, W: 2.40, H: 2.95, wheelbase: 4.60, track: 1.95, wheelR: 0.40, axF: 3.05, axR: -1.55, mass: 9000, vmax: 20, accel: 1.5, brake: 4, ayMax: 3.2, spring: 1.05, build: craneFlatbed, bones: 18, roll: 1.1, crane: CRANE, tools: [17] },
+  craneFlatbed: { L: 8.60, W: 2.40, H: 2.95, wheelbase: 4.60, track: 1.95, wheelR: 0.40, axF: 3.05, axR: -1.55, mass: 9000, vmax: 20, accel: 1.5, brake: 4, ayMax: 3.2, spring: 1.05, build: craneFlatbed, bones: 24, roll: 1.1, crane: CRANE },
   telehandler: { L: 4.90, W: 1.86, H: 2.02, wheelbase: 2.39, track: 1.53, wheelR: 0.485, axF: 1.22, axR: -1.17, mass: 5400, vmax: 8, accel: 1.4, brake: 3, ayMax: 2.5, spring: 1.6, build: telehandler, bones: 13, roll: 0.5, boom: BOOM, tools: [12] },
   courseCar: { L: 4.88, W: 1.90, H: 1.58, wheelbase: 2.85, track: 1.61, wheelR: 0.345, axF: 1.46, axR: -1.39, mass: 1850, vmax: 45, accel: 6, brake: 9, ayMax: 9, spring: 2.0, build: courseCar, bones: 9, roll: 0.55 },
 };
@@ -92,7 +94,8 @@ export function vehicleBones(kind) {
   const hinge = DOOR_HINGES[kindOf(kind)];
   if (hinge) for (const h of hinge) out.push([h[0], h[1], h[2]], [-h[0], h[1], h[2]]);
   while (out.length < 9) out.push([0, 1, 0]);
-  if (S.crane) out.push([0, 0.8, 1.98], [0, 0.8, 1.98], [0, 1.52, 1.98], S.crane.shoulder, S.crane.elbow, S.crane.elbow, S.crane.elbow, S.crane.tip, [0, S.crane.tip[1] - 0.36, S.crane.tip[2]]);
+  if (S.crane) out.push([0, 0.8, 1.98], [0, 0.8, 1.98], [0, 1.52, 1.98], S.crane.shoulder, S.crane.elbow, S.crane.elbow, S.crane.elbow, S.crane.tip, [0.047, S.crane.tip[1] - 0.318, S.crane.tip[2]]);
+  if (S.crane) { const q = S.crane.stand, k = S.crane.locker; for (let i = 0; i < 4; i++) out.push([0, q.y, q.z + (1.5 - i) * q.pitch]); out.push([k.x, k.y, k.z], [-k.x, k.y, k.z]); }
   if (S.boom) out.push(S.boom.pivot, S.boom.pivot, S.boom.head, [0, S.boom.pivot[1] - 0.6, S.boom.head[2] + 0.7]);
   return out;
 }
