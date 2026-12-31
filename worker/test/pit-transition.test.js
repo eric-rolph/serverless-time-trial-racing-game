@@ -168,6 +168,36 @@ describe("wheel gun handoff", () => {
     expect(gap).toBeGreaterThan(0.255);
   });
 
+  for (const [side, hz] of [[1, 30], [1, 60], [1, 120], [-1, 30], [-1, 120]]) {
+    it(`loads the last forward plant through the urgent kneel in garage ${side} at ${hz} Hz`, () => {
+      const crew = new PitCrew(1, side, true), car = start(), b = crew.people[0];
+      crew.room.open = true;
+      let support, count = 0, low = Infinity, turn = 0;
+      for (let j = 0; j <= 5.4 * hz; j++) {
+        car.home = j < hz / 2; car.hurry = !car.home;
+        crew.update(1 / hz, car);
+        // On the 60 Hz approach the boot lands at frame 238, then used
+        // to take another 349 mm step as the right knee touched down.
+        const lead = b.feet[0];
+        if (!support) {
+          if (b.hands[1].key !== "gun" || lead.t < 1 || !lead.walking) continue;
+          support = [lead.x, lead.y, lead.z];
+        }
+        count++;
+        expect(lead.t).toBe(1);
+        expect(distance([lead.x, lead.y, lead.z], support)).toBeLessThan(0.0001);
+        const knee = point(b.f, BONE.LEG + BONE.SIDE + 3, 0, 0);
+        low = Math.min(low, knee[1] - b.floor);
+        const a = lead.yaw - b.yaw;
+        turn = Math.max(turn, Math.abs(Math.atan2(Math.sin(a), Math.cos(a))));
+      }
+      expect(count).toBeGreaterThan(hz / 2);
+      expect(low).toBeLessThan(0.09);
+      expect(turn).toBeLessThan(1.4);
+      expect(crew.corners[0].taken).toBe(1);
+    });
+  }
+
   it("can reverse a pickup, freeze, then take the handle again", () => {
     const crew = new PitCrew(1, 1, true), car = start(), q = crew.corners[0], body = crew.people[0];
     crew.room.open = true;

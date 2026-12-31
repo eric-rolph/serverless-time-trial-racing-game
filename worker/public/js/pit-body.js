@@ -199,7 +199,17 @@ export class Body {
       f.heel += clamp((toe - f.heel) * (1 - Math.exp(-22 * dt)), -9 * dt, 9 * dt);
     }
     const need = (f) => {
-      const x = f.tx - f.x, z = f.tz - f.z, angle = 0.10 * Math.abs(near(f.tyaw - f.yaw));
+      const x = f.tx - f.x, z = f.tz - f.z, yaw = Math.abs(near(f.tyaw - f.yaw)), angle = 0.10 * yaw;
+      // A walking step can already put the lead boot in a sound brace.
+      // If it faces the job and lies forward and outside the hip, let it
+      // take the weight while the other knee comes down. Re-step on a
+      // turn, an overreach or a change of job.
+      if (f === a && f.walking && this.hands[1].key === "gun" && yaw < 0.35) {
+        const tx = f.x - this.hipTo[0], tz = f.z - this.hipTo[2];
+        const c = Math.cos(this.yawTo), s = Math.sin(this.yawTo);
+        const ahead = tx * s + tz * c, side = tx * c - tz * s;
+        if (ahead >= 0.20 && ahead <= 0.49 && side >= 0.13 && side <= 0.47) return 0;
+      }
       if (!this.seatHeight) return Math.hypot(x, z) + angle;
       // Near the stool, score only the part of the step the hips can
       // make. Otherwise a blocked foot lifts repeatedly in place.
