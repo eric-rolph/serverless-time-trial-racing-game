@@ -14,6 +14,7 @@ import numpy as np
 import circuit_designer as D
 import circuit_quality as Q
 import corner_features as features
+import surface_map
 from check_apron import Rays, check_grid
 from circuit_designer import DS, START_HALF, smooth
 from terrain import CELL, DROP, SHOULDER, SIDE_SLOPE, Bank, Land, Level, Mesh, vertical_limits
@@ -762,6 +763,7 @@ def export(b, seed, variant, name, biome, info, attempt):
         "circuit": dict(name=title, character=name, variant=int(variant), quality=b["points"], parts={k: round(float(x), 3) for k, x in b["parts"].items()},
                         remarkable=sorted(Q.remarkable(b["drive"])), **c["info"], **land.stats, gates=info),
         "ext": ext,
+        **surface_map.request(),                            # version 3 with a surface map, when asked for
     }
 
 

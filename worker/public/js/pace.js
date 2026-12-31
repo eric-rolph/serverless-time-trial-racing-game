@@ -1,6 +1,6 @@
 // Personal and leaderboard references share the same 400 Hz input format.
 // Replay in a separate WASM instance, never in the player's live simulation.
-import { readSetup } from "./car-setup.js";
+import { flagsValid, isSetup3, readLogSetup, setupBytes } from "./car-setup.js";
 import { lapStore, packLog } from "./lap-store.js";
 import { GhostPath, ReplayTape } from "./replay.js";
 import { traceInWorker } from "./replay-job.js";
@@ -11,7 +11,6 @@ import { buildWorldColliders } from "./world-colliders.js";
 export const WEEKLY_TICKS = 180 * TICK_RATE;
 export const PRACTICE_TICKS = 300 * TICK_RATE;
 const RECORD_BYTES = 8;
-const FLAG_MASK = 0x1f; // the buttons the kernel knows, worker/src/protocol.ts
 const TRACK_LIMITS = 0x10;
 // v2 reference graphs encoded every gear as unavailable. Rebuild these
 // from the retained commands once, without replacing the saved lap.
@@ -21,6 +20,8 @@ async function trace(track, wet, ticks, lapTicks, limit, finalHash, review, worl
   if (!Number.isInteger(lapTicks) || lapTicks < 1 || lapTicks > limit ||
       ticks.byteLength !== RECORD_BYTES * lapTicks) throw new Error("Invalid lap length");
 
+  // Only a version 3 log has a setup with the fields of the wheel, and only it may carry live controls
+  const version = isSetup3(setup) ? 3 : 2;
   const sim = await Sim.instantiate(review?.module);
   sim.loadTrack(track, wet);
   if (setup) sim.setSetup(setup);
@@ -38,7 +39,7 @@ async function trace(track, wet, ticks, lapTicks, limit, finalHash, review, worl
   for (let i = 0; i < lapTicks; i++) {
     const o = RECORD_BYTES * i;
     const flags = ticks.getUint16(o + 6, true);
-    if (flags & ~FLAG_MASK) throw new Error("Invalid replay controls");
+    if (!flagsValid(flags, version)) throw new Error("Invalid replay controls");
     const status = sim.step(ticks.getInt16(o, true), ticks.getUint16(o + 2, true),
       ticks.getUint16(o + 4, true), flags);
     if (status & (STATUS.ERROR | STATUS.LAP_INVALID)) throw new Error("Invalid replay lap");
@@ -182,24 +183,24 @@ export class PaceBook {
   }
 }
 
-/** Parse LAPLOG v1/v2: one complete lap from a standing start on this circuit. */
+/** Parse LAPLOG v1 to v3: one complete lap from a standing start on this circuit. */
 function readLog(log, trackHash, unchecked = false) {
   const bytes = log instanceof Uint8Array ? log : new Uint8Array(log);
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
   if (view.byteLength < 32 || view.getUint32(0, true) !== 0x474c5453 ||
-      ![1, 2].includes(view.getUint16(4, true)) || view.getUint16(6, true) !== TICK_RATE) {
+      setupBytes(view.getUint16(4, true)) < 0 || view.getUint16(6, true) !== TICK_RATE) {
     throw new Error("Unsupported replay format");
   }
   if (!unchecked && view.getBigUint64(8, true) !== trackHash) throw new Error("Replay is from a different circuit");
   const lapTicks = view.getUint32(16, true), size = lapTicks * RECORD_BYTES;
-  const v2 = view.getUint16(4, true) === 2, tail = 20 + size + (v2 ? 4 : 0);
+  const version = view.getUint16(4, true), tail = 20 + size + setupBytes(version);
   if (view.byteLength !== tail + 12 || view.getUint32(tail + 8, true) !== lapTicks) {
     throw new Error("Expected one complete standing-start lap");
   }
   return {
     lapTicks,
     ticks: new DataView(bytes.buffer, bytes.byteOffset + 20, size),
-    setup: v2 ? readSetup(view, tail - 4) : null,
+    setup: readLogSetup(view, version, tail),
     finalHash: unchecked ? undefined : view.getBigUint64(tail, true),
   };
 }

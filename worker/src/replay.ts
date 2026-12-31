@@ -10,6 +10,7 @@ const LAP_COMPLETE = 0x2;
 const LAP_INVALID = 0x8;
 const TRACK_LIMITS = 0x10; // set by kernels that count excursions; older ones never do
 const SIM_ERROR = 0x80000000;
+const FEATURE_CONTROLS = 0x1; // SIM_FEATURE_CONTROLS, physics/include/sim/sim.h
 
 export interface ReplayResult {
   ok: boolean;
@@ -28,6 +29,8 @@ interface SimExports {
   sim_register_colliders?(ptr: number, count: number): number;
   sim_reset(): void;
   sim_set_setup?(wing: number, bias: number, gearing: number): number;
+  sim_set_setup3?(ptr: number): number;
+  sim_features?(): number;
   sim_replay(logPtr: number, tickCount: number): number;
   sim_state_hash_lo(): number;
   sim_state_hash_hi(): number;
@@ -134,6 +137,19 @@ export function replayLap(
     sim.sim_reset();
     if (log.version === 2 && (!log.setup || sim.sim_set_setup?.(log.setup.wing, log.setup.bias, log.setup.gearing) !== 1)) {
       return { ok: false, reason: "sim_error", replayCpuMs: Date.now() - t0 };
+    }
+    if (log.version === 3) {
+      // The twelve setup bytes go to the kernel as they were signed. Live
+      // controls exist on tracks that carry the feature only: a log that uses
+      // them anywhere else is refused, though the kernel would ignore them.
+      const tail = log.ticksByteOffset + 8 * log.tickCount;
+      if (log.usesControls && !((sim.sim_features?.() ?? 0) & FEATURE_CONTROLS)) {
+        return { ok: false, reason: "sim_error", replayCpuMs: Date.now() - t0 };
+      }
+      new Uint8Array(sim.memory.buffer, logPtr, 12).set(rawLog.subarray(tail, tail + 12));
+      if (!log.setup || rawLog.length < tail + 12 || sim.sim_set_setup3?.(logPtr) !== 1) {
+        return { ok: false, reason: "sim_error", replayCpuMs: Date.now() - t0 };
+      }
     }
 
     // Tick records live at rawLog[ticksByteOffset .. +8*tickCount] — copy them

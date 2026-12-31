@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { flatOval } from "../../tools/car_table.mjs";
+import { straightOval } from "../../tools/straight-oval.mjs";
 import { launch } from "../../tools/handling-check.mjs";
 import { brakeTarget, brakeReference, brakePedalForTorque, QueuedKeyBrake } from "../public/js/brake-reference.js";
 import { brakePedalAt } from "../public/js/car-data.js";
@@ -54,6 +55,18 @@ describe("straight-line brake reference", () => {
     for (const absent of [null, {}, loads(0, 0), loads(null, 80), loads(20, NaN), loads(-1, 50)]) {
       expect(brakeReference(30, true, 0, absent)).toBe(brakePedalAt(30, true));
     }
+  });
+
+  it("knows the tyre of track version 3: 1.33 times the friction on a dry road, its own load law, nothing more when wet", () => {
+    const tyre = (right, left, features = 13) => ({ ...loads(right, left), features: () => features });
+    expect(brakeReference(30, false, 0, tyre(1500, 1500))).toBeCloseTo(brakePedalForTorque(.33 * 1.30 * 1.33 * (1 - .183 * (1500 / 3500 - 1)) * 1500 / 2250), 8);
+    expect(brakeReference(30, false, 0, tyre(1500, 1500))).toBeGreaterThan(brakeReference(30, false, 0, loads(1500, 1500)));
+    // At the reference load the load law is 1 on both tyres, and the wet road holds both alike.
+    expect(brakeReference(30, true, 0, tyre(3500, 3500))).toBe(brakeReference(30, true, 0, loads(3500, 3500)));
+    // The car bit alone, or the controls, change nothing.
+    expect(brakeReference(30, false, 0, tyre(1500, 1500, 7))).toBe(brakeReference(30, false, 0, loads(1500, 1500)));
+    // The load law reaches further down: 0.60 from 11,150 N on, not 0.70.
+    expect(brakeReference(80, false, 0, tyre(12000, 12000), 9000)).toBeCloseTo(brakePedalForTorque(.33 * 1.30 * 1.33 * .60 * 12000 / 9000), 8);
   });
 
   it.each(["keyboard", "buttons"])("uses the marker for %s, with no slip feedback on Pro", device => {
@@ -367,4 +380,148 @@ it.each([
   expect(current.off).toBeLessThanOrEqual(125);
   expect(current.locked).toBe(0);
   expect(current.commands.at(-1)).toEqual({ steer: 0, throttle: 0, brake: 0, flags: 0 });
+});
+
+// Track version 3 with the car bit (docs/DRIVING-NEXT.md §11): the brake
+// split is the kernel's map, so the digital brake must ask the kernel what a
+// front brake gives. With the fixed 2,250 N·m of the car table the key locked
+// the front wheels for most of every dry stop.
+describe("digital brake on a circuit with the car of track version 3", () => {
+  const v2 = new Uint8Array(straightOval());
+  const v3 = new Uint8Array(v2.length + 16);
+  v3.set(v2);
+  const view = new DataView(v3.buffer);
+  view.setUint16(4, 3, true);
+  view.setUint32(v2.length, 0x31465253, true); // SRF1
+  view.setUint32(v2.length + 4, 8, true);
+  view.setUint32(v2.length + 8, 1, true);
+  view.setUint32(v2.length + 12, 5, true); // live controls and the car
+
+  async function stop(track, level, from) {
+    const sim = await Sim.instantiate(module);
+    sim.loadTrack(track, false);
+    const input = new Input();
+    input.attachSim(sim);
+    input.setLevel(level);
+    input.setLevel(level, { device: "keyboard" });
+    let s = sim.state();
+    for (let i = 0; i < 16000 && s.speed * 3.6 < from; i++) {
+      input.keys = new Set(["KeyW"]);
+      const q = quantize(input.sample(1 / HZ, s));
+      sim.step(q.steer, q.throttle, q.brake, q.flags);
+      s = sim.state();
+    }
+    let metres = 0, front = 0, rear = 0, ticks = 0;
+    for (; ticks < 4000 && s.speed * 3.6 > 20; ticks++) {
+      input.keys = new Set(["KeyS"]);
+      const q = quantize(input.sample(1 / HZ, s));
+      sim.step(q.steer, q.throttle, q.brake, q.flags);
+      s = sim.state();
+      metres += s.speed / HZ;
+      front += Math.min(s.wheels[0].slipRatio, s.wheels[1].slipRatio) < -.2;
+      rear += Math.min(s.wheels[2].slipRatio, s.wheels[3].slipRatio) < -.2;
+    }
+    return { metres, front: front / ticks, rear: rear / ticks, mapped: sim.brakeFront() };
+  }
+
+  it("says what a front brake gives only where the map is in force", async () => {
+    const old = await stop(v2, "pro", 70), car = await stop(v3, "pro", 70);
+    expect(old.mapped).toBe(0);
+    // 69 % of the two axles' 3,880 N·m near 40 km/h, against 2,250 in the car table.
+    expect(car.mapped).toBeGreaterThan(2500);
+    expect(car.mapped).toBeLessThan(2800);
+  });
+
+  // The key at this level leaves the gears to the driver: first gear ends near 108 km/h.
+  it.each([70, 100])("holds S from %i km/h without locking a wheel, and stops no later than version 2", async from => {
+    const old = await stop(v2, "pro", from), car = await stop(v3, "pro", from), best = await stop(v3, "normal", from);
+    expect(old.front).toBe(0);
+    expect(car.front).toBe(0);
+    expect(car.rear).toBe(0);
+    expect(car.metres).toBeLessThan(old.metres);
+    // The key has no feedback; the same key with ABS is the best this car does.
+    expect(best.front + best.rear).toBe(0);
+    expect(car.metres).toBeLessThan(1.35 * best.metres);
+    expect(car.metres).toBeGreaterThan(best.metres);
+  });
+
+  // The tyre of track version 3 (bit 3) beside the car: the pedal reference
+  // knows how wet the session is as a share. The second check of package 3
+  // found a damp road (0.15) stopping longer than a soaked one, because any
+  // water was taken for standing water.
+  describe("with the tyre of track version 3", () => {
+    const tyre3 = new Uint8Array(v3);
+    new DataView(tyre3.buffer).setUint32(v2.length + 12, 13, true); // live controls, the car, the tyre
+    async function wetStop(wetness, from) {
+      const sim = await Sim.instantiate(module);
+      sim.loadTrack(tyre3, wetness);
+      const input = new Input();
+      input.attachSim(sim);
+      input.setLevel("pro");
+      input.setLevel("pro", { device: "keyboard" });
+      let s = sim.state();
+      for (let i = 0; i < 16000 && s.speed * 3.6 < from; i++) {
+        input.keys = new Set(["KeyW"]);
+        const q = quantize(input.sample(1 / HZ, s));
+        sim.step(q.steer, q.throttle, q.brake, q.flags);
+        s = sim.state();
+      }
+      let metres = 0, locked = 0, ticks = 0;
+      for (; ticks < 6000 && s.speed * 3.6 > 20; ticks++) {
+        input.keys = new Set(["KeyS"]);
+        const q = quantize(input.sample(1 / HZ, s));
+        sim.step(q.steer, q.throttle, q.brake, q.flags);
+        s = sim.state();
+        metres += s.speed / HZ;
+        locked += Math.min(...s.wheels.map(w => w.slipRatio)) < -.2;
+      }
+      return { metres, locked: locked / ticks, wetness: sim.wetness };
+    }
+
+    it("blends the surface from dry to soaked with the wetness of the session", () => {
+      const at = (share, wet = share > 0) => brakeReference(30, wet, 0, { ...loads(3500, 3500), features: () => 13, wetness: share });
+      const soaked = .73 - .12 * 900 / 3025;
+      expect(at(0)).toBeCloseTo(brakePedalForTorque(.33 * 1.30 * 1.33 * 3500 / 2250), 8);
+      expect(at(1)).toBeCloseTo(brakePedalForTorque(.33 * 1.30 * soaked * 3500 / 2250), 8);
+      expect(at(.15)).toBeCloseTo(brakePedalForTorque(.33 * 1.30 * (1 + .33 * .85) * (1 - .15 * (1 - soaked)) * 3500 / 2250), 8);
+      // Steadily less pedal as the road gets wetter, and never a step.
+      let last = at(0);
+      for (let k = 1; k <= 20; k++) {
+        const now = at(k / 20);
+        expect(now).toBeLessThan(last);
+        expect(last - now).toBeLessThan(.05);
+        last = now;
+      }
+      // A source that does not say how wet it is: wet means soaked, as before.
+      expect(brakeReference(30, true, 0, { ...loads(3500, 3500), features: () => 13 })).toBe(at(1));
+      // Without the tyre bit nothing changes, whatever the share.
+      expect(brakeReference(30, true, 0, { ...loads(3500, 3500), wetness: .15 })).toBe(brakeReference(30, true, 0, loads(3500, 3500)));
+    });
+
+    it("stops a damp road shorter than a soaked one, with no wheel locked", async () => {
+      const dry = await wetStop(false, 100), damp = await wetStop(.15, 100), soaked = await wetStop(true, 100);
+      expect([dry.wetness, damp.wetness, soaked.wetness]).toEqual([0, .15, 1]);
+      expect(dry.locked + damp.locked + soaked.locked).toBe(0);
+      expect(damp.metres).toBeGreaterThan(dry.metres);
+      expect(damp.metres).toBeLessThan(dry.metres + .45 * (soaked.metres - dry.metres));
+    });
+  });
+
+  it("scales the queued key brake to the mapped front torque", () => {
+    const state = { tick: 0, speed: 40 };
+    const plain = new QueuedKeyBrake(), mapped = new QueuedKeyBrake();
+    let a = 1, b = 1;
+    for (let k = 0; k < 12; k++) {
+      // Seven commands queued ahead, as online play holds them.
+      const s = { tick: 10 * k - 70 < 0 ? 0 : 10 * k - 70, speed: state.speed };
+      a = plain.limit(1 / 40, s, true);
+      b = mapped.limit(1 / 40, s, true, 2650);
+    }
+    if (a < 1) {
+      expect(b).toBeLessThan(a);
+      expect(brakeTarget(b / .98) * 2650).toBeCloseTo(brakeTarget(a / .98) * 2250, 6);
+    }
+    expect(brakeReference(30, false, 0, null, 2650)).toBeLessThan(brakePedalAt(30, false));
+    expect(brakeTarget(brakeReference(30, false, 0, null, 2650)) * 2650).toBeCloseTo(brakeTarget(brakePedalAt(30, false)) * 2250, 6);
+  });
 });

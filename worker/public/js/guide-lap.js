@@ -10,9 +10,12 @@ const clamp = (v, max = 1) => Math.max(0, Math.min(max, v));
 
 // Cornering and braking at low speed in m/s². Both grow with the downforce the
 // way the car's own limits do, so one number describes a pace at any speed.
-export const guidePace = wet => wet
-  ? { lateral:6.4, braking:4.9 }
-  : { lateral:8.2, braking:8.6 };
+// They stand for shares of the car of the older circuits; the car of 2026 is driven at the same shares of what it can do.
+const OLD = { dry: [12.17, 14.26], wet: [10.96, 9.98] };
+export function guidePace(wet) {
+  const [side, stop] = wet ? OLD.wet : OLD.dry, [lateral, braking] = wet ? [6.4, 4.9] : [8.2, 8.6];
+  return { lateral: lateral * (lateralAt(0, wet) / side), braking: braking * (brakingAt(0, wet) / stop) };
+}
 
 // Back-propagate a braking envelope from each bend, using actual sample
 // distances. Two passes account for approaches across the timing line.
@@ -46,13 +49,20 @@ export function speedPlan(track, lateral = 8.2, braking = 8.6, wet = false, top 
  *  The kernel ignores the wing outside its zones, so this only has to know when
  *  the car can do without the downforce. The battery waits while a rear tyre
  *  spins: its push would turn the car of a player who keeps the throttle down. */
-export function autoDeploy({ speed, throttle, brake, steer = 0, energy = 1, slip = 0 }) {
+export function autoDeploy({ speed, throttle, brake, steer = 0, energy = 1, slip = 0, car2 = false }) {
   if (brake > .02 || throttle < .8 || speed < 50 / 3.6) return 0;
   const turn = Math.abs(steer) * speed;
-  return (turn < 4 ? FLAG.DRS : 0) | (energy > .02 && turn < 6 && slip < .1 ? FLAG.BOOST : 0);
+  // `car2`: the track has the car of track version 3 (docs/DRIVING-NEXT.md section 11). There the kernel spends the
+  // battery by its own map under the same two conditions, and the button is left to the driver: held all the time
+  // it would empty the store in eleven seconds.
+  return (turn < 4 ? FLAG.DRS : 0) | (!car2 && energy > .02 && turn < 6 && slip < .1 ? FLAG.BOOST : 0);
 }
 
+/** Feature bit of a track file: the car of track version 3 (physics/include/sim/sim.h, SIM_FEATURE_CAR2). */
+export const FEATURE_CAR2 = 4;
+
 export async function guideLap(sim, track, { signal, progress, wet = false, lateral, braking, background = false, colliders = null, setup = null } = {}) {
+  sim.loadTrack(track.bytes, wet); // first: it says which car this is
   // A wet run starts braking earlier and uses less of the polished line.
   const pace = guidePace(wet);
   const speeds = speedPlan(track, lateral ?? pace.lateral, braking ?? pace.braking, wet);
@@ -66,7 +76,6 @@ export async function guideLap(sim, track, { signal, progress, wet = false, late
   });
   const ticks = new LapInputs(TICK_RATE * 300);
   const q = {}, drive = { speed: 0, throttle: 0, brake: 0, steer: 0, energy: 1 };
-  sim.loadTrack(track.bytes, wet);
   if (setup) sim.setSetup(setup);
   const worldColliders = Array.isArray(colliders) ? colliders : buildWorldColliders(track);
   if (worldColliders.length) sim.registerColliders?.(worldColliders);
@@ -111,6 +120,7 @@ export async function guideLap(sim, track, { signal, progress, wet = false, late
     q.brake = Math.round(brake * 65535);
     drive.speed = s.speed; drive.throttle = throttle; drive.brake = brake; drive.steer = steer;
     drive.energy = sim.energy?.() ?? 0;
+    drive.car2 = ((sim.features?.() ?? 0) & FEATURE_CAR2) !== 0;
     flags |= autoDeploy(drive);
     q.flags = flags;
     const status = sim.step(q.steer, q.throttle, q.brake, flags);

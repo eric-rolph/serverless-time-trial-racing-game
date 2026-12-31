@@ -20,7 +20,7 @@ import { applyWorldAtmosphere, WORLD_ATMO } from "./lighting.js";
 import { nameTurns } from "./corner-names.js";
 import { onlineGridSlot } from "./online-grid-layout.js";
 import { KERB_KAPPA, makeKerbSampler, roadH } from "./kerb-profile.js";
-import { inferCircuitBiome, parseTrackExt, terrainVertexCount } from "./world-colliders.js";
+import { inferCircuitBiome, parseTrackExt, terrainVertexCount, trackChunk } from "./world-colliders.js";
 
 export { inferCircuitBiome };
 
@@ -234,7 +234,7 @@ export function parseTrack(buf) {
   const dv = new DataView(buf);
   if (dv.getUint32(0, true) !== 0x4b525453) throw new Error("bad TRK1 magic");
   const version = dv.getUint16(4, true);
-  if (version !== 1 && version !== 2) throw new Error("bad TRK1 version");
+  if (version < 1 || version > 3) throw new Error("bad TRK1 version");
   const checkpointCount = dv.getUint16(6, true);
   const S = dv.getUint32(16, true);
   const V = dv.getUint32(20, true);
@@ -258,7 +258,7 @@ export function parseTrack(buf) {
   o += 12;
 
   const props = [];
-  if (version === 2) {
+  if (version >= 2) {
     const propCount = dv.getUint32(o, true);
     o += 4;
     if (propCount > 4096) throw new Error("bad TRK1 prop count");
@@ -273,8 +273,9 @@ export function parseTrack(buf) {
     }
   }
 
-  const ext = version === 2 ? parseTrackExt(bytes, o) : null;
-  return { bytes, center, up, tangent, width, checkpoints, verts, tris, spawnIndex, S, props, ext };
+  // Version 3: chunks behind the props (CONTRACTS §8). `chunks` is where they begin, for surface-map.js.
+  const ext = version === 2 ? parseTrackExt(bytes, o) : version === 3 ? parseTrackExt(bytes, trackChunk(bytes, o, 0x31585254)) : null;
+  return { bytes, center, up, tangent, width, checkpoints, verts, tris, spawnIndex, S, props, ext, version, chunks: version === 3 ? o : -1 };
 }
 
 export function fnv1a64(bytes) {

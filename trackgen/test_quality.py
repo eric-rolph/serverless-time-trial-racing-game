@@ -52,7 +52,7 @@ class Quality(unittest.TestCase):
             off = Q.racing_line(q, side, np.full(len(q), room))
             self.assertLessEqual(np.abs(off).max(), room + 1e-9)
             self.assertGreater(np.abs(off).max(), .9 * room)
-            self.assertLess(lap(off), .96 * lap(np.zeros(len(q))))
+            self.assertLess(lap(off), .97 * lap(np.zeros(len(q))))   # .96 with the slower car before 2026
 
     def test_speeds_follow_the_car(self):
         q, corners = stadium_oval()
@@ -67,12 +67,13 @@ class Quality(unittest.TestCase):
         self.assertGreater(Q.measure(q, hill, np.full(len(q), 13.0), corners)["relief"], 23)
 
     def test_tables_match_the_game(self):
+        # The generator draws circuits for the car of 2026, the second one of the game's file
         text = (HERE.parent / "worker/public/js/car-data.js").read_text(encoding="utf-8")
         self.assertIn(f'export const KERNEL = "{Q.KERNEL}";', text)
         self.assertIn(f"export const SPEED_STEP = {Q.STEP};", text)
-        self.assertEqual(Q.VMAX, float(text.split("topSpeed: ", 1)[1].split(",", 1)[0]))
-        for name, table in (("export const ACCEL = ", Q.ACCEL), ("dry: ", Q.BRAKE), ("LATERAL = {\n  dry: ", Q.LATERAL)):
-            at = text.replace("\r\n", "\n").split(name, 1)[1]
+        self.assertEqual(Q.VMAX, float(text.split("  2026: {", 1)[1].split("topSpeed: ", 1)[1].split(",", 1)[0]))
+        for name, table in (("    accel: ", Q.ACCEL), ("    braking: {\n      dry: ", Q.BRAKE), ("    lateral: {\n      dry: ", Q.LATERAL)):
+            at = text.replace("\r\n", "\n").split("  2026: {", 1)[1].split(name, 1)[1]
             self.assertEqual(tuple(json.loads(at[:at.index("]") + 1])), tuple(float(x) for x in table), name)
 
     def test_score_prefers_the_better_lap(self):

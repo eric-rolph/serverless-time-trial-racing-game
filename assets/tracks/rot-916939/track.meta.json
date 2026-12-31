@@ -1,7 +1,7 @@
 {
-  "track_hash": "7abe5aa6c356958f",
+  "track_hash": "1bd3f312ccf94867",
   "seed": 916939,
-  "bytes": 1533496,
+  "bytes": 1940360,
   "sample_count": 1588,
   "length_m": 3975.190654,
   "name": "Raven Bluff Circuit",
@@ -19,5 +19,13 @@
     "flat or not",
     "hairpin",
     "long corner"
+  ],
+  "version": 3,
+  "features": [
+    "car2",
+    "controls",
+    "surface",
+    "tyre2",
+    "tyrelife"
   ]
 }

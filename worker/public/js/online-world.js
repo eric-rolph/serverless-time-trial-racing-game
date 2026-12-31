@@ -3,6 +3,7 @@
 import { COMPOUND, FLAG, STATUS, TICK_RATE } from "./sim.js";
 import { PitLaneManager } from "./pit-lane.js";
 import { STOCK } from "./car-setup.js";
+import { rankedWear } from "./tyre-life.js";
 import { gridState } from "./presentation.js";
 import { carContact } from "./rival-dynamics.js";
 import { CAR } from "./rival-pace.js";
@@ -27,7 +28,7 @@ function place(sim, track, seat, count) {
   // TRK1 stores the spawn index and exact f32 yaw after its triangle indices.
   const yaw = new DataView(track.tris.buffer, track.tris.byteOffset + track.tris.byteLength + 4, 4).getFloat32(0, true);
   sim.setCompound(COMPOUND.MEDIUM);
-  sim.setWear(0);
+  sim.setWear(rankedWear(sim)); // none on older circuits, real life where the circuit has it; the same on every machine
   sim.setGridPose(p[0] + .9*u[0] + x*side, p[1] + .9*u[1] + y*side, p[2] + .9*u[2] + z*side, yaw);
   sim.setSetup(STOCK);
   return gridState(sim);
