@@ -5118,7 +5118,7 @@ export function* buildScenery(track, hash = null, heroAssets = null, { prepare, 
         metalness: 0.05,
         side: THREE.DoubleSide,
       });
-      humanMarshalMat.customProgramCacheKey = () => "ApexFiaHumanMarshal2026_v2";
+      humanMarshalMat.customProgramCacheKey = () => "ApexFiaHumanMarshal2026_v4";
       humanMarshalMat.onBeforeCompile = (shader) => {
         shader.uniforms.uWindTime = windUniform;
         shader.uniforms.uFlagMode = flagModeUniform;
@@ -5130,16 +5130,46 @@ export function* buildScenery(track, hash = null, heroAssets = null, { prepare, 
             attribute vec4 aMarshalRole;
             attribute vec4 aAct; // turn of head and shoulders, duck, stride, forward lean
             attribute vec2 aRhythm; // post seed and distance travelled in strides
+            attribute vec4 aWave; // shoulder sweep, elbow, staff and yaw
+            attribute vec3 aPivot; // left and right boot headings, signed lift
+            // Apply the same rigid wrist transform to the glove, pole
+            // and pinned edge. Blend only across the two sleeve joints.
+            vec3 marshalArm(vec3 p, float y, bool dir) {
+              float k = dir ? 0.0 : 1.0;
+              vec2 wrist = vec2(-.380, 1.790) * k;
+              vec2 elbow = vec2(-.331, 1.578) * k;
+              float w = aWave.z * smoothstep(1.745, 1.790, y);
+              float e = aWave.y * smoothstep(1.536, 1.622, y);
+              vec2 c = cos(vec2(w, e)), s = sin(vec2(w, e));
+              p.xy = wrist + mat2(c.x, s.x, -s.x, c.x) * (p.xy - wrist);
+              p.xy = elbow + mat2(c.y, s.y, -s.y, c.y) * (p.xy - elbow);
+              vec3 shoulder = vec3(-.175, 1.405, 0.) * k;
+              p -= shoulder;
+              c = cos(aWave.xw); s = sin(aWave.xw);
+              p.xy = mat2(c.x, s.x, -s.x, c.x) * p.xy;
+              p.xz = mat2(c.y, -s.y, s.y, c.y) * p.xz;
+              return shoulder + p;
+            }
             // Pose of the whole body: x turns, y crouches, z walks, w leans into a run. dir = 1 for normals.
             vec3 marshalPose(vec3 p, float y, float legs, float side, float phase, bool dir) {
               float k = dir ? 0.0 : 1.0;
               float up = smoothstep(0.80, 1.02, y);
               if (legs > 0.5) {
-                float sw = aAct.z * 0.62 * sin(phase + (side > 0.0 ? 3.1416 : 0.0));
-                float h = max(0.0, 0.92 - y);
-                p.z += k * (sin(sw) * h - aAct.y * 0.34 * sin(clamp(y / 0.92, 0.0, 1.0) * 3.1416));
-                p.y += k * (1.0 - cos(sw)) * h * 0.55;
+                float anchor = 1.0 - smoothstep(.16, .89, y);
+                float angle = anchor * (side > 0.0 ? aPivot.x : aPivot.y);
+                float c = cos(angle), s = sin(angle);
+                p.xz = mat2(c, -s, s, c) * p.xz;
+                if (!dir) {
+                  float lift = aPivot.z * side > 0.0 ? abs(aPivot.z) : 0.0;
+                  p.y += lift * anchor;
+                  p.z -= lift * .85 * sin(3.1416 * anchor);
+                  float sw = aAct.z * 0.62 * sin(phase + (side > 0.0 ? 3.1416 : 0.0));
+                  float h = max(0.0, 0.92 - y);
+                  p.z += sin(sw) * h - aAct.y * 0.34 * sin(clamp(y / 0.92, 0.0, 1.0) * 3.1416);
+                  p.y += (1.0 - cos(sw)) * h * 0.55;
+                }
               }
+              p.x += k * (.025 * aWave.x - .95 * aPivot.z) * smoothstep(.16, .85, y) * (1.0 - smoothstep(1.0, 1.37, y));
               p.y -= k * 0.48 * aAct.y * min(y / 0.92, 1.0);
               float bend = 0.78 * aAct.y * up;
               float cb = cos(bend), sb = sin(bend);
@@ -5155,7 +5185,6 @@ export function* buildScenery(track, hash = null, heroAssets = null, { prepare, 
               return vec3(p.x, p.y * cl + p.z * sl, -p.y * sl + p.z * cl);
             }
             uniform float uWindTime;
-            uniform float uFlagMode;
             uniform float uMarshalPhase;
             varying float vMarshalIsCloth;
             varying vec2 vMFlagUv;
@@ -5166,11 +5195,6 @@ export function* buildScenery(track, hash = null, heroAssets = null, { prepare, 
             `#include <beginnormal_vertex>
             float mRole = aMarshalRole.x;
             float mSeed = aRhythm.x;
-            // Phase-continuous marshal wave driven by CPU-integrated uMarshalPhase (zero mode-switch jump!)
-            // 0=green calm steady hold, 1=wet deliberate sway, 2=yellow double-wave, 3=checkered proud finish
-            float mWaveAmp = uFlagMode > 3.5 ? 0.24 : uFlagMode > 2.5 ? 0.46 : (uFlagMode > 1.5 ? 0.40 : (uFlagMode > 0.5 ? 0.22 : 0.085));
-            float mArmAng = sin(uMarshalPhase + mSeed) * mWaveAmp;
-            float yawW = sin(uMarshalPhase * 0.5 + mSeed * 1.7) * (mWaveAmp * 0.30);
             float mClothFold = 0.5;
             if (mRole > 2.5) {
               float fu = aMarshalRole.z;
@@ -5183,13 +5207,9 @@ export function* buildScenery(track, hash = null, heroAssets = null, { prepare, 
               objectNormal = normalize(vec3(fDzDu, -fDzDv, 1.0));
               mClothFold = clamp(0.5 + fDzDu * 0.42, 0.0, 1.0);
             }
-            if (mRole > 1.5) {
-              float ca = cos(mArmAng), sa = sin(mArmAng);
-              objectNormal = vec3(objectNormal.x * ca - objectNormal.y * sa, objectNormal.x * sa + objectNormal.y * ca, objectNormal.z);
-              objectNormal.xz = mat2(cos(yawW), -sin(yawW), sin(yawW), cos(yawW)) * objectNormal.xz;
-            }
+            if (mRole > 1.5) objectNormal = marshalArm(objectNormal, aMarshalRole.y, true);
             float mStride = aRhythm.y + mSeed;
-            objectNormal = normalize(marshalPose(objectNormal, aMarshalRole.y, 0.0, 0.0, 0.0, true));`,
+            objectNormal = normalize(marshalPose(objectNormal, aMarshalRole.y, 1.0 - step(0.5, mRole), position.x, mStride, true));`,
           )
           .replace(
             "#include <begin_vertex>",
@@ -5208,16 +5228,9 @@ export function* buildScenery(track, hash = null, heroAssets = null, { prepare, 
               transformed.y += cos(fp1 * 0.9) * 0.065 * fFlex - 0.055 * fFlex * fu;
               transformed.x += abs(disp) * 0.12 * fFlex;
             }
-            if (mRole > 1.5) {
-              // Pivot at the exact sleeve root in flagMarshal().
-              vec3 piv = vec3(-0.175, 1.405, 0.0);
-              vec3 rel = transformed - piv;
-              float ca = cos(mArmAng), sa = sin(mArmAng);
-              float cy = cos(yawW), sy = sin(yawW);
-              vec3 r1 = vec3(rel.x * ca - rel.y * sa, rel.x * sa + rel.y * ca, rel.z);
-              transformed = piv + vec3(r1.x * cy + r1.z * sy, r1.y, -r1.x * sy + r1.z * cy);
-            }
-            if (mRole > 0.5) transformed.y += sin(uWindTime * 1.4 + mSeed) * 0.010;
+            if (mRole > 1.5) transformed = marshalArm(transformed, aMarshalRole.y, false);
+            float breath = sin(uWindTime * (1.27 + .26 * fract(mSeed)) + mSeed);
+            transformed.y += breath * .008 * smoothstep(.78, 1.21, aMarshalRole.y);
             transformed = marshalPose(transformed, aMarshalRole.y, 1.0 - step(0.5, mRole), position.x, mStride, false);`,
           );
         shader.fragmentShader = shader.fragmentShader
@@ -5276,6 +5289,12 @@ export function* buildScenery(track, hash = null, heroAssets = null, { prepare, 
       const rhythm = new THREE.InstancedBufferAttribute(new Float32Array(marshalSites.length * 2), 2);
       rhythm.setUsage(THREE.DynamicDrawUsage);
       humanMarshalGeo.setAttribute("aRhythm", rhythm);
+      const wave = new THREE.InstancedBufferAttribute(new Float32Array(marshalSites.length * 4), 4);
+      wave.setUsage(THREE.DynamicDrawUsage);
+      humanMarshalGeo.setAttribute("aWave", wave);
+      const pivot = new THREE.InstancedBufferAttribute(new Float32Array(marshalSites.length * 3), 3);
+      pivot.setUsage(THREE.DynamicDrawUsage);
+      humanMarshalGeo.setAttribute("aPivot", pivot);
       const marshalList = [];
       const hmPos = new THREE.Vector3();
       const hmXf = new THREE.Matrix4();
@@ -5293,13 +5312,16 @@ export function* buildScenery(track, hash = null, heroAssets = null, { prepare, 
         rhythm.setXY(idx, seed, 0);
         marshalList.push({
           seed: seed - Math.floor(seed), strides: 0, heat: false,
+          arm: 0, armV: 0, elbow: 0, pole: 0, sweep: 0, sweepV: 0,
+          left: 0, right: 0, step: 0, from: 0, arc: 0, progress: 0,
           x: hmPos.x, y: hmPos.y, z: hmPos.z, ax: across.x, az: across.z, hx: ahead.x, hz: ahead.z,
           postX: p.x, postZ: p.z, dist: distToTrackXZ(hmPos.x, hmPos.z), road: towardTrackXZ(hmPos.x, hmPos.z, new THREE.Vector3()).normalize(),
           ox: 0, oz: 0, tx: 0, tz: 0, cx: 0, cz: 0, drawnX: hmPos.x, drawnZ: hmPos.z,
           yaw: 0, twist: 0, duck: 0, stride: 0, lean: 0, speed: 0, wait: 0, state: 0,
         });
       });
-      flagMarshals = { mesh: humanMarshals, act: marshalAct, rhythm, list: marshalList, rest: Float32Array.from(humanMarshals.instanceMatrix.array) };
+      flagMarshals = { mesh: humanMarshals, act: marshalAct, rhythm, wave, pivot, phase: 0, time: windUniform.value,
+        list: marshalList, rest: Float32Array.from(humanMarshals.instanceMatrix.array) };
       humanMarshals.instanceMatrix.needsUpdate = true;
       humanMarshals.computeBoundingSphere();
       if (humanMarshals.boundingSphere) humanMarshals.boundingSphere.radius += 8.0;
@@ -8948,9 +8970,93 @@ export function* buildScenery(track, hash = null, heroAssets = null, { prepare, 
     }
     if (best > -Infinity) { m.state = 2; m.wait = 0; m.heat = true; }
   };
+  // Flag colour and the light panel change immediately. Only the arm has
+  // inertia. Drive the shoulder toward the stroke at mid-frame, then let
+  // the forearm and finally the pole follow. Keep the same phase on a cut.
+  const waveMarshal = (m, i, phase, amp, dt, decay, follow) => {
+    const { wave, rhythm } = flagMarshals;
+    const seed = rhythm.getX(i), beat = phase * (.96 + .08 * m.seed) + seed;
+    const sway = Math.sin(.5 * beat + seed * 1.2);
+    const stroke = Math.sin(beat + .085 * sway);
+    const target = amp * (stroke + .075 * (1 - stroke * stroke));
+    const before = m.arm, elbow = m.elbow;
+    // Critically damped response. The alternating drive and return keep
+    // the cloth open. Never restart at the peak of a new, larger stroke.
+    const d = before - target, j = (m.armV + 18 * d) * dt;
+    m.arm = target + (d + j) * decay;
+    m.armV = (m.armV - 18 * j) * decay;
+    m.elbow += follow * (.5 * (before + m.arm) - elbow);
+    m.pole += follow * (.5 * (elbow + m.elbow) - m.pole);
+    const yaw = .27 * amp * sway, dx = m.sweep - yaw, dj = (m.sweepV + 18 * dx) * dt;
+    m.sweep = yaw + (dx + dj) * decay;
+    m.sweepV = (m.sweepV - 18 * dj) * decay;
+    wave.setXYZW(i, .61 * m.arm, .25 * m.elbow, .18 * m.pole, m.sweep);
+  };
+  // Track each planted boot in the post frame through stationary turns.
+  // Move the leading toe as the upper body follows the car,
+  // transfer weight and bring the other foot round. Leave escape motion alone.
+  const plantMarshal = (m, i, yaw, off, looking, moving, dt) => {
+    const { pivot } = flagMarshals;
+    const turn = Math.abs(yaw - m.yaw) > 1e-4 ? yaw - m.yaw : 0;
+    if (!m.step && !turn && !m.left && !m.right && !pivot.getZ(i)) return false;
+    let lift = 0;
+    if (!moving) {
+      m.left -= turn; m.right -= turn;
+      // Absorb small tracking corrections in the legs. Otherwise a
+      // passing car provokes a string of tiny steps as it recedes.
+      const slack = looking && Math.abs(off) < 1.04 ? .275 : .048;
+      if (!m.step && Math.max(Math.abs(m.left), Math.abs(m.right)) > slack) {
+        const rem = looking ? Math.sign(off) * Math.max(0, Math.abs(off) - .8) : off;
+        const lead = THREE.MathUtils.clamp(rem, -.78, .78) - turn;
+        m.step = Math.abs(m.left) > Math.abs(m.right) ? 1 :
+          Math.abs(m.right) > Math.abs(m.left) ? -1 : turn > 0 ? -1 : 1;
+        // Open the leading toe. The following foot comes alongside
+        // without crossing the planted boot on a quick reversal.
+        const support = m.step > 0 ? m.right : m.left;
+        const opening = THREE.MathUtils.clamp(m.step * (lead - support), -.88, .21);
+        m.from = yaw + (m.step > 0 ? m.left : m.right);
+        m.arc = wrapAngle(yaw + support + m.step * opening - m.from);
+        m.progress = 0;
+      }
+      if (m.step) {
+        if (m.arc * turn < 0 && m.progress < .8) {
+          // A different car may become the closest before touchdown.
+          m.arc = toward(m.arc, 0, 5 * dt * (1 - smooth01(m.progress / .8)));
+        }
+        const length = Math.min(1, Math.abs(m.arc) / .75);
+        m.progress = Math.min(1, m.progress + dt / (.135 + .055 * length));
+        const u = smooth01(m.progress), foot = wrapAngle(m.from + m.arc * u - yaw);
+        lift = m.step * (.010 + .030 * length) * 4 * u * (1 - u);
+        if (m.step > 0) m.left = foot; else m.right = foot;
+        if (m.progress === 1) m.step = 0;
+      }
+    } else {
+      m.step = 0;
+      const retain = Math.exp(-24 * dt);
+      m.left *= retain; m.right *= retain; lift = pivot.getZ(i) * retain;
+      if (Math.max(Math.abs(m.left), Math.abs(m.right), Math.abs(lift)) < .0001) m.left = m.right = lift = 0;
+    }
+    if (pivot.getX(i) === Math.fround(m.left) && pivot.getY(i) === Math.fround(m.right) && pivot.getZ(i) === Math.fround(lift)) return false;
+    pivot.setXYZ(i, m.left, m.right, lift);
+    return true;
+  };
   const updateMarshals = (dt) => {
-    if (!flagMarshals || !(dt > 0)) return;
-    const { list, mesh, act, rhythm } = flagMarshals;
+    if (!flagMarshals) return;
+    const { list, mesh, act, rhythm, wave } = flagMarshals;
+    // The cloth uses ambient time even in a slow or paused replay.
+    // Only locomotion uses the replay rate. A photo freezes both clocks.
+    const h = Math.min(.05, windUniform.value - flagMarshals.time);
+    flagMarshals.time = windUniform.value;
+    if (h > 0 && marshalPhaseUniform.value !== flagMarshals.phase) {
+      const mode = flagModeUniform.value;
+      const amp = mode === 4 ? .24 : mode === 3 ? .46 : mode === 2 ? .40 : mode === 1 ? .22 : .085;
+      const decay = Math.exp(-18 * h), follow = 1 - Math.exp(-25 * h);
+      const phase = .5 * (marshalPhaseUniform.value + flagMarshals.phase);
+      for (let i = 0; i < list.length; i++) waveMarshal(list[i], i, phase, amp, h, decay, follow);
+      flagMarshals.phase = marshalPhaseUniform.value;
+      wave.needsUpdate = true;
+    }
+    if (!(dt > 0)) return;
     const U = crowdSystem.uniforms, target = U.look.value, beat = U.beat.value;
     const cars = crowdSystem.uniforms.cars.value, clear = crowdSystem.uniforms.clear.value, own = carPosUniform.value;
     for (let c = 0; c < 5; c++) {
@@ -8963,7 +9069,7 @@ export function* buildScenery(track, hash = null, heroAssets = null, { prepare, 
       carV[o + 2] = jump ? 0 : carV[o + 2] + (dz / dt - carV[o + 2]) * k;
       carWas[o] = carNow[o]; carWas[o + 1] = carNow[o + 1]; carWas[o + 2] = carNow[o + 2]; carWas[o + 3] = carNow[o + 3];
     }
-    let actDirty = false, moved = false;
+    let actDirty = false, moved = false, pivotDirty = false;
     for (let i = 0; i < list.length; i++) {
       const m = list[i], px = m.x + m.ox, pz = m.z + m.oz;
       let near = 75, look = 0, looking = false, danger = 0, blocked = false;
@@ -9051,7 +9157,9 @@ export function* buildScenery(track, hash = null, heroAssets = null, { prepare, 
       const turn = goYaw !== null ? 9 : Math.abs(off) > 0.8 || !looking ? 2.4 : 0;
       const yaw = m.yaw + toward(0, off, turn * dt);
       const twist = toward(m.twist, goYaw !== null ? 0 : THREE.MathUtils.clamp(off, -0.95, 0.95), 5 * dt);
-      if (turn && goYaw === null && Math.abs(off) > 0.05) stride = Math.max(stride, 0.12);
+      const moving = goYaw !== null || m.state !== 0 || cx !== m.cx || cz !== m.cz;
+      if (moving && turn && goYaw === null && Math.abs(off) > 0.05) stride = Math.max(stride, .12);
+      if (plantMarshal(m, i, yaw, off, looking, moving, Math.min(.05, dt))) pivotDirty = true;
       const nd = toward(m.duck, duck, dt * 4.2), ns = toward(m.stride, stride, dt * 5), nl = toward(m.lean, lean, dt * 2.2);
       if (Math.abs(yaw - m.yaw) > 1e-4 || m.x + m.ox !== m.drawnX || m.z + m.oz !== m.drawnZ || cx !== m.cx || cz !== m.cz) {
         m.strides += Math.hypot(m.x + m.ox + cx - m.drawnX - m.cx, m.z + m.oz + cz - m.drawnZ - m.cz) * (m.state === 4 ? 4.45 : 2.7);
@@ -9076,6 +9184,7 @@ export function* buildScenery(track, hash = null, heroAssets = null, { prepare, 
     }
     if (moved) { mesh.instanceMatrix.needsUpdate = true; rhythm.needsUpdate = true; }
     if (actDirty) act.needsUpdate = true;
+    if (pivotDirty) flagMarshals.pivot.needsUpdate = true;
   };
   /** Position the call at the marshal's mouth, even during a run or a duck. */
   group.userData.nearestFlagMarshal = (x, z, radius, out) => {
@@ -9100,11 +9209,19 @@ export function* buildScenery(track, hash = null, heroAssets = null, { prepare, 
   const resetMarshals = () => {
     carWas.fill(0); carV.fill(0);
     if (!flagMarshals) return;
-    const { list, mesh, act, rest, rhythm } = flagMarshals;
+    const { list, mesh, act, rest, rhythm, wave } = flagMarshals;
+    flagMarshals.time = windUniform.value;
+    flagMarshals.phase = marshalPhaseUniform.value;
+    flagMarshals.pivot.array.fill(0);
+    flagMarshals.pivot.needsUpdate = true;
+    wave.array.fill(0);
+    wave.needsUpdate = true;
     for (const m of list) {
       m.ox = m.oz = m.tx = m.tz = m.cx = m.cz = m.yaw = m.twist = m.duck = m.stride = m.lean = m.speed = m.wait = m.state = 0;
       m.drawnX = m.x; m.drawnZ = m.z;
       m.heat = false; m.strides = 0;
+      m.arm = m.armV = m.elbow = m.pole = m.sweep = m.sweepV = 0;
+      m.left = m.right = m.step = 0;
     }
     for (let i = 0; i < list.length; i++) rhythm.setY(i, 0);
     rhythm.needsUpdate = true;
