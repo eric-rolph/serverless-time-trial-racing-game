@@ -69,5 +69,23 @@ describe("the simulated folds of the driver's overalls", () => {
     // A wet day is not a dark one
     expect(car).not.toContain("wetFill");
     expect(Number(tub.match(/const NIGHT_GLOW = ([\d.]+)/)[1])).toBeLessThan(0.6);
+    // Soaked cloth is dark, not glossy: its blots come from one rule, and it gets hardly smoother
+    expect(SUIT_FOLD_GLSL).toContain("float apexSoak(vec2 p)");
+    for (const text of [car, tub]) {
+      expect(text).toContain("apexSoak(");
+      expect(Number(text.match(/roughnessFactor \*= 1\.0 - ([\d.]+) \* (?:sl|lg)Wet/)[1])).toBeLessThan(0.1);
+    }
+  });
+
+  it("never leans a fold's normal away from the eye, nor further than the facet under it allows", () => {
+    // A normal that faced away took no light from anywhere: black slits in the crook of the elbow
+    const car = readFileSync(new URL("js/car.js", PUBLIC), "utf8"), tub = readFileSync(new URL("js/cockpit-interior.js", PUBLIC), "utf8");
+    for (const [text, p] of [[car, "sl"], [tub, "lg"]]) {
+      expect(text).toContain(`normal = normalize(normal + ${p}Eye * max(0.0, 0.12 - dot(normal, ${p}Eye)));`);
+      expect(text).toContain(`float ${p}Face = max(abs(${p}Det), 0.4 * length(cross(${p}Sx, ${p}Sy)))`);
+      expect(text).toContain(`${p}G *= ${p}Most / sqrt(${p}Most * ${p}Most + dot(${p}G, ${p}G) + 1e-20);`);
+    }
+    // The sleeve's mesh moves as far as the cloth was measured, not further
+    expect(car).toContain("transformed += normalize(vec3(position.xy, 1e-4)) * (slUp * smoothstep(");
   });
 });

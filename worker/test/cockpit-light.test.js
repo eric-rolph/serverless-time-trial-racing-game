@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { Group, Mesh, BufferGeometry, MeshStandardMaterial, Vector3 } from "../public/vendor/three.module.js";
-import { OPENING, lightThroughOpening } from "../public/js/cockpit-light.js";
+import { readFileSync } from "node:fs";
+import { OPENING, OVER_LAP, lightThroughOpening } from "../public/js/cockpit-light.js";
 import { buildCar } from "../public/js/car.js";
 import { rimHeight } from "../public/js/cockpit-interior.js";
 
@@ -25,6 +26,35 @@ describe("sky light in the cockpit", () => {
     car.position.set(120, 3, -40); car.rotation.y = 0.7; car.updateMatrixWorld(true);
     const p = new Vector3(0.1, 0.3, 0.2), back = p.clone().applyMatrix4(car.matrixWorld).applyMatrix4(shader.uniforms.uSeatFromWorld.value);
     expect(back.distanceTo(p)).toBeLessThan(1e-6);
+  });
+
+  it("lets the lamps of a night circuit in through the opening only, on every material alike", () => {
+    // The two lines of lighting.js that add the lamps' light: this file takes them over by their text
+    const lamps = ["reflectedLight.directDiffuse += atmoClIrr *", "reflectedLight.directSpecular += atmoClIrr *"];
+    const lighting = readFileSync(new URL("../public/js/lighting.js", import.meta.url), "utf8");
+    for (const line of lamps) expect(lighting.split(line)).toHaveLength(2);
+    for (const [material] of mats) {
+      const shader = { uniforms: {}, vertexShader: "", fragmentShader: "void main() {\n" + lamps.map((l) => l + " x;").join("\n") + "\n#include <aomap_fragment>\n}" };
+      material.onBeforeCompile(shader, null);
+      if (!shader.fragmentShader.includes("seatSky(")) continue; // a material of another kind
+      for (const line of lamps) expect(shader.fragmentShader).not.toContain(line);
+      expect(shader.fragmentShader).toContain("reflectedLight.directDiffuse += seatLampD * ((seatB + (1. - seatB) * seatS.x) * seatDeep)");
+      // Parts of the tub know how deep they lie; arms and gloves do not carry that number
+      expect(shader.fragmentShader.includes("seatDeep = vColor.a")).toBe(material.userData.apexTubDark === true);
+    }
+  });
+
+  it("counts the wheel and the forearms as standing between the sky and the lap", () => {
+    expect(OVER_LAP).toHaveLength(3);
+    for (const [x, y, z, r] of OVER_LAP) {
+      // Under the rim, in front of the chest, inside the walls
+      expect(y + r).toBeLessThan(OPENING.y + 0.06);
+      expect(z).toBeGreaterThan(OPENING.back + 0.1); expect(z).toBeLessThan(OPENING.front);
+      expect(Math.abs(x) + r).toBeLessThan(OPENING.x);
+    }
+    const [material] = mats.keys(), shader = { uniforms: {}, vertexShader: "", fragmentShader: "#include <aomap_fragment>" };
+    material.onBeforeCompile(shader, null);
+    expect(shader.fragmentShader.match(/seatBall\(p, n, vec3/g)).toHaveLength(3);
   });
 
   it("lets the gloves cast shadows only while the camera sits in the car", () => {

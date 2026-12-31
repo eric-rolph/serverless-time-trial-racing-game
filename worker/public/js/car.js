@@ -5147,7 +5147,7 @@ function footwellDrop(z) { return 0.155 * Math.min(1, Math.max(0, (z - 0.075) / 
  */
 function applyCockpitLiningShader(mat) {
   if (typeof document === "undefined" || !mat) return mat;
-  mat.customProgramCacheKey = () => "apex_cockpit_lining_2026_used";
+  mat.customProgramCacheKey = () => "apex_cockpit_lining_2026_used2";
   mat.onBeforeCompile = (shader) => {
     shader.vertexShader = shader.vertexShader
       .replace(
@@ -5183,10 +5183,10 @@ function applyCockpitLiningShader(mat) {
           return mix(mix(mix(apexLiningHash(i), apexLiningHash(i + vec3(1, 0, 0)), f.x), mix(apexLiningHash(i + vec3(0, 1, 0)), apexLiningHash(i + vec3(1, 1, 0)), f.x), f.y),
                      mix(mix(apexLiningHash(i + vec3(0, 0, 1)), apexLiningHash(i + vec3(1, 0, 1)), f.x), mix(apexLiningHash(i + vec3(0, 1, 1)), apexLiningHash(i + vec3(1, 1, 1)), f.x), f.y), f.z);
         }
-        vec4 apexSampleLiningTri(sampler2D tex, vec3 p, vec3 w, float scale) {
-          return texture2D(tex, p.zy * scale) * w.x
-               + texture2D(tex, p.xz * scale) * w.y
-               + texture2D(tex, p.xy * scale) * w.z;
+        vec4 apexSampleLiningTri(sampler2D tex, vec3 p, vec3 w, float scale, float blur) {
+          return texture2D(tex, p.zy * scale, blur) * w.x
+               + texture2D(tex, p.xz * scale, blur) * w.y
+               + texture2D(tex, p.xy * scale, blur) * w.z;
         }`,
       )
       .replace(
@@ -5196,12 +5196,14 @@ function applyCockpitLiningShader(mat) {
         lTriW /= max(lTriW.x + lTriW.y + lTriW.z, 1e-5);
         const float lScale = 10.5;
         float lFootprint = max(max(fwidth(vLiningPos.x), fwidth(vLiningPos.y)), fwidth(vLiningPos.z)) * lScale;
-        float lAA = 1.0 - smoothstep(0.22, 0.90, lFootprint);
+        // The weave goes while its threads are still two picture points wide: nearer the limit its even lines
+        // beat against the picture's own grid on the head pads, an arm's length from the eye
+        float lAA = 1.0 - smoothstep(0.10, 0.50, lFootprint);
         float lTubY = smoothstep(0.14, 0.39, vLiningPos.y);
         float lFootZ = 1.0 - smoothstep(0.34, 0.80, vLiningPos.z);
         float lCockpitAO = mix(0.30, 1.0, lTubY) * mix(0.46, 1.0, lFootZ);
         #ifdef USE_MAP
-          vec4 lDiffuse = apexSampleLiningTri(map, vLiningPos, lTriW, lScale);
+          vec4 lDiffuse = apexSampleLiningTri(map, vLiningPos, lTriW, lScale, 3.0 * (1.0 - lAA));
           diffuseColor *= lDiffuse;
         #endif
         diffuseColor.rgb *= mix(0.56, 1.0, lCockpitAO);
@@ -5216,7 +5218,7 @@ function applyCockpitLiningShader(mat) {
         "#include <roughnessmap_fragment>",
         `float roughnessFactor = roughness;
         #ifdef USE_ROUGHNESSMAP
-          vec4 lRough = apexSampleLiningTri(roughnessMap, vLiningPos, lTriW, lScale);
+          vec4 lRough = apexSampleLiningTri(roughnessMap, vLiningPos, lTriW, lScale, 0.0);
           roughnessFactor *= mix(0.95, lRough.g, 0.45 + 0.55 * lAA);
         #endif`,
       )
@@ -9566,11 +9568,14 @@ export function buildCar(colorOrLivery = SCARLET, opacity = 1, withWheels = fals
     if (!translucent) {
       // Grounded 6-point CNC machined silver/gunmetal rotary camlock buckle + anodized crimson release star
       harnessCamlockTiGeos.push(
-        new THREE.CylinderGeometry(0.028, 0.030, 0.014, 20).rotateX(0.42).translate(0, 0.258, 0.085),
+        // Turned metal: round to the eye from the seat, with a broken edge that catches the light
+        new THREE.CylinderGeometry(0.028, 0.030, 0.011, 48).rotateX(0.42).translate(0, 0.25663, 0.08439),
+        new THREE.CylinderGeometry(0.0255, 0.028, 0.003, 48).rotateX(0.42).translate(0, 0.26302, 0.08724),
         new THREE.BoxGeometry(0.072, 0.0075, 0.019).rotateX(0.42).translate(0, 0.256, 0.083),
       );
       harnessCamlockRedGeos.push(
-        new THREE.CylinderGeometry(0.018, 0.020, 0.0085, 18).rotateX(0.42).translate(0, 0.264, 0.088),
+        new THREE.CylinderGeometry(0.0175, 0.020, 0.0065, 40).rotateX(0.42).translate(0, 0.26309, 0.08759),
+        new THREE.CylinderGeometry(0.0155, 0.0175, 0.002, 40).rotateX(0.42).translate(0, 0.26697, 0.08933),
         new THREE.BoxGeometry(0.042, 0.006, 0.0085).rotateX(0.42).translate(0, 0.267, 0.090),
       );
       const camlockMesh = new THREE.Mesh(buildMergedGeometry(harnessCamlockTiGeos), harnessGunmetalMat);
@@ -10278,7 +10283,8 @@ export function buildCar(colorOrLivery = SCARLET, opacity = 1, withWheels = fals
     }
 
     // The tub's inner skin with the leg tunnel, padding, loom, pedals and the driver's legs: cockpit-interior.js
-    cockpitInterior = buildCockpitInterior({ team: activeTeam, level: opts?.wheelDetail ?? "high", footwellDrop, carbonTex, clothTex: nomexTex, beltMaterial: harnessBeltMatRef });
+    cockpitInterior = buildCockpitInterior({ team: activeTeam, level: opts?.wheelDetail ?? "high", footwellDrop, carbonTex, clothTex: nomexTex, beltMaterial: harnessBeltMatRef,
+      air: (shader) => applyWorldAtmosphere?.(shader, { cloudShadows: true, dualCascade: true, aerialPerspective: false, cloudStrength: 0.55 }) });
     cockpitDetailGroup.add(cockpitInterior.tub);
     driverLegsGroup.add(cockpitInterior.legs);
     cockpitSeatGroup.add(cockpitInterior.seat);
@@ -10807,7 +10813,7 @@ export function buildCar(colorOrLivery = SCARLET, opacity = 1, withWheels = fals
         // Set by the driver rig: direction of the crook of the elbow times the bend, and the elbow's z.
         const sleeveBend = { value: new THREE.Vector3(0, 0, 0.27) };
         mat.userData.sleeveBend = sleeveBend.value;
-        mat.customProgramCacheKey = () => "apex_driver_sleeve_team_2026_v11";
+        mat.customProgramCacheKey = () => "apex_driver_sleeve_team_2026_v12";
         mat.onBeforeCompile = (shader) => {
           shader.uniforms.uSleeveBend = sleeveBend;
           shader.uniforms.uSuitFolds = SUIT_FOLDS.uSuitFolds;
@@ -10817,8 +10823,11 @@ export function buildCar(colorOrLivery = SCARLET, opacity = 1, withWheels = fals
               {
                 // The mesh has a ring every centimetre: it takes the broad shape of the folds, the normal below the rest
                 vec2 slSt = apexSleeveSt(position);
-                float slUp = mix(apexFoldHeight(0.0, slSt, 1.5), apexFoldHeight(2.0, slSt, 1.5), apexSleevePose(length(uSleeveBend.xy)));
-                transformed += normalize(vec3(position.xy, 1e-4)) * (slUp * (0.4 + 0.6 * apexSleeveDeep(slSt.y)) * smoothstep(0.0, 0.012, ${glsl(SLEEVE_END)} - position.z));
+                // Read no finer than the rings lie, and moved as far as measured, no further: the mesh keeps the
+                // smooth arm's normals, and the steeper its facets stand the less those fit. How deep a fold looks
+                // is the light's work, below
+                float slUp = mix(apexFoldHeight(0.0, slSt, 2.5), apexFoldHeight(2.0, slSt, 2.5), apexSleevePose(length(uSleeveBend.xy)));
+                transformed += normalize(vec3(position.xy, 1e-4)) * (slUp * smoothstep(0.0, 0.012, ${glsl(SLEEVE_END)} - position.z));
               }`);
           shader.uniforms.uSuitAccent = sleeveAccentUniform;
           shader.uniforms.uSuitWet = suitWet;
@@ -10840,7 +10849,16 @@ export function buildCar(colorOrLivery = SCARLET, opacity = 1, withWheels = fals
                   float slDet = dot(slSx, slR1) * faceDirection;
                   vec2 slRise = vec2(slSlope.x * ${glsl(FOLD_SIZE.sleeve[0])}, slSlope.y * ${glsl(FOLD_SIZE.sleeve[1])});
                   vec3 slG = sign(slDet) * ((dFdx(slH) + dot(slRise, slDx)) * slR1 + (dFdy(slH) + dot(slRise, slDy)) * slR2);
-                  normal = normalize(abs(slDet) * normal - slG);
+                  // The mesh is moved by the folds but keeps the smooth arm's normals: on a steep flank the two stand
+                  // nearly square to each other, the sum below came to nothing and the place was drawn black. So the
+                  // flank counts as no steeper than 66 degrees, and no normal leans further than about 55.
+                  float slFace = max(abs(slDet), 0.4 * length(cross(slSx, slSy))), slMost = 1.45 * slFace;
+                  slG *= slMost / sqrt(slMost * slMost + dot(slG, slG) + 1e-20);
+                  normal = normalize(slFace * normal - slG);
+                  // What is seen cannot face away from the eye. A leant normal on a moved facet did, took no light
+                  // from anywhere and showed as a black slit: turn it back to where it just faces the eye
+                  vec3 slEye = normalize(vViewPosition);
+                  normal = normalize(normal + slEye * max(0.0, 0.12 - dot(normal, slEye)));
                 }`,
               )
               .replace(
@@ -10861,12 +10879,12 @@ export function buildCar(colorOrLivery = SCARLET, opacity = 1, withWheels = fals
                 vec2 slSlope = slFolds.xy * (slDeep * smoothstep(0.0, 0.012, ${glsl(SLEEVE_END)} - vSleeveP.z));
                 // Little light reaches the bottom of a fold, and less the deeper it is
                 diffuseColor.rgb *= 1.12 * max(0.34, pow(slFolds.w, 0.8 * slDeep));
-                // Rain soaks first what looks up, in patches that grow together: wet cloth is darker and a little smoother
-                float slPatch = 0.5 + 0.25 * sin(vSleeveP.z * 61.0 + 3.0 * sin(slSt.x * 19.0)) + 0.25 * sin(slSt.x * 31.0 + vSleeveP.z * 23.0);
-                float slWet = uSuitWet * smoothstep(-0.15, 0.55, dot(normalize(vNormal), viewMatrix[1].xyz)) * smoothstep(0.62, 0.30, slPatch - 0.45 * uSuitWet);
+                // Rain soaks first what looks up, in blots that grow together: wet cloth is darker, and hardly shinier
+                float slPatch = apexSoak(vec2(slSt.x * 9.0, vSleeveP.z * 33.0));
+                float slWet = uSuitWet * smoothstep(-0.15, 0.55, dot(normalize(vNormal), viewMatrix[1].xyz)) * smoothstep(0.70, 0.25, slPatch - 0.45 * uSuitWet);
                 diffuseColor.rgb *= 1.0 - 0.42 * slWet;`,
               )
-              .replace("#include <roughnessmap_fragment>", "#include <roughnessmap_fragment>\nroughnessFactor *= 1.0 - 0.30 * slWet;")
+              .replace("#include <roughnessmap_fragment>", "#include <roughnessmap_fragment>\nroughnessFactor *= 1.0 - 0.06 * slWet;")
               .replace(
                 "#include <emissivemap_fragment>",
                 `#include <emissivemap_fragment>
@@ -10884,7 +10902,8 @@ export function buildCar(colorOrLivery = SCARLET, opacity = 1, withWheels = fals
     const makeGauntletMat = () => {
       const mat = (typeof THREE.MeshPhysicalMaterial === "function")
         ? new THREE.MeshPhysicalMaterial({
-            color: 0xffffff,
+            // The cuff's white knit has been raced in as the glove has (cockpit-glove.js: a light grey, not white)
+            color: 0xb4b5b3,
             metalness: 0.0,
             roughness: 0.89,
             normalMap: gloveTex.normalMap ?? nomexTex.normalMap ?? null,

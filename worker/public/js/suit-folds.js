@@ -89,6 +89,14 @@ float apexFoldHeight(float tile, vec2 st, float level) {
   vec3 a = textureLod(uSuitFolds, apexFoldUv(tile, st), level).rgb;
   return ${f(LOW)} + (0.5 + (a.b - dot(a, vec3(0.299, 0.587, 0.114))) * ${f(0.564 / CB_SPAN)}) * ${f(HIGH - LOW)};
 }
+// Where rain has soaked a cloth: uneven blots a few centimetres wide (0..1), p in units of about 3 cm.
+// Stripes of sines read as a wiped film of varnish
+float apexSoakHash(vec2 i) { return fract(sin(dot(i, vec2(127.1, 311.7))) * 43758.5453); }
+float apexSoakNoise(vec2 p) {
+  vec2 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f);
+  return mix(mix(apexSoakHash(i), apexSoakHash(i + vec2(1.0, 0.0)), f.x), mix(apexSoakHash(i + vec2(0.0, 1.0)), apexSoakHash(i + vec2(1.0, 1.0)), f.x), f.y);
+}
+float apexSoak(vec2 p) { return 0.62 * apexSoakNoise(p) + 0.38 * apexSoakNoise(p * 2.7 + 9.1); }
 // Share of the second sleeve pose at an elbow angle
 float apexSleevePose(float bend) { return clamp((bend - ${f(SLEEVE_POSES[0])}) / ${f(SLEEVE_POSES[1] - SLEEVE_POSES[0])}, 0.0, 1.0); }
 `;

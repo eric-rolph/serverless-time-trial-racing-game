@@ -8,18 +8,28 @@ import * as THREE from "../vendor/three.module.js";
 export const OPENING = Object.freeze({ y: 0.424, x: 0.262, back: 0.00, front: 0.60 });
 /** Chest and helmet as a ball: from the seat they are not drawn, but they stand between the sky and the wheel. */
 export const DRIVER = Object.freeze({ y: 0.470, z: -0.130, r: 0.205 });
+/** The steering wheel and the middle of each forearm, as balls [x, y, z, r]: they stand between the sky and the lap. */
+export const OVER_LAP = Object.freeze([[0, 0.365, 0.460, 0.110], [0.185, 0.325, 0.270, 0.052], [-0.185, 0.325, 0.270, 0.052]]);
 /** What the tub gives back of the light that falls in: black carbon, a red overall. Share of the open sky. */
 const BOUNCE = Object.freeze([0.075, 0.066, 0.062]);
 
 const f = (v) => v.toFixed(4);
 const GLSL = `
 uniform mat4 uSeatFromWorld;
+// What the lamps round a circuit give by night (lighting.js), kept apart until it is known how much of it gets in
+vec3 seatLampD = vec3(0.), seatLampS = vec3(0.);
 // Part of a half circle that one edge of the opening covers, weighted towards the normal
 vec3 seatEdge(vec3 a, vec3 b) {
   // Angle between the two over its sine and a full turn: rational fit of Heitz and others, 2016
   float c = dot(a, b), y = abs(c), v = (.8543985 + (.4965155 + .0145206 * y) * y) / (3.4175940 + (4.1616724 + y) * y);
   float k = c > 0. ? v : .5 * inversesqrt(max(1. - c * c, 1e-7)) - v;
   return cross(a, b) * k;
+}
+// Share of a surface's half sky that a ball at c with the squared radius r2 covers
+float seatBall(vec3 p, vec3 n, vec3 c, float r2) {
+  vec3 d = c - p;
+  float a2 = dot(d, d);
+  return clamp(dot(d, n) * inversesqrt(a2), 0., 1.) * min(1., r2 / a2);
 }
 /** x: share of the open sky this surface sees, y: whether a mirror here would show the sky. */
 vec2 seatSky(vec3 p, vec3 n, vec3 r, float rough) {
@@ -29,6 +39,8 @@ vec2 seatSky(vec3 p, vec3 n, vec3 r, float rough) {
   float blur = .02 + rough * .35 * away;
   vec2 free = vec2(1. - clamp(dot(him / away, n), 0., 1.) * min(1., ${f(DRIVER.r ** 2)} / (away * away)) / (.5 + .5 * n.y + .1),
     1. - smoothstep(0., .06, ahead) * (1. - smoothstep(${f(DRIVER.r)} - blur, ${f(DRIVER.r)} + blur, past)));
+  // Wheel and forearms shade what lies under them, under cloud as in the sun: lap, thighs, the floor between
+  free.x -= (${OVER_LAP.map(([x, y, z, r]) => `seatBall(p, n, vec3(${f(x)}, ${f(y)}, ${f(z)}), ${f(r * r)})`).join(" + ")}) / (.5 + .5 * n.y + .1);
   free = clamp(free, 0., 1.);
   float deep = ${f(OPENING.y)} - p.y;
   float inside = smoothstep(-.03, .05, deep);
@@ -47,11 +59,14 @@ vec2 seatSky(vec3 p, vec3 n, vec3 r, float rough) {
   return min(free, mix(vec2(1.), vec2(seen, mix(open, seen, rough * rough)), inside));
 }
 `;
-const USE = `#include <aomap_fragment>
+/** `tub`: the material carries, as the fourth number of its colours, how much sky its place sees (cockpit-interior.js). */
+const use = (tub) => `#include <aomap_fragment>
 {
   vec3 seatW = cameraPosition - vViewPosition * mat3(viewMatrix);
   vec3 seatP = (uSeatFromWorld * vec4(seatW, 1.)).xyz;
-  vec3 seatN = normalize(mat3(uSeatFromWorld) * (normal * mat3(viewMatrix)));
+  // How much sky a place sees is decided by its shape, not by its weave or the flank of a fold, which its neighbours
+  // light: half way between the smooth surface and the fine one
+  vec3 seatN = normalize(mat3(uSeatFromWorld) * (normalize(normal + nonPerturbedNormal) * mat3(viewMatrix)));
   vec3 seatR = normalize(mat3(uSeatFromWorld) * (reflect(-normalize(vViewPosition), normal) * mat3(viewMatrix)));
   vec2 seatS = seatSky(seatP, seatN, seatR, material.roughness);
   vec3 seatB = vec3(${BOUNCE.map(f).join(", ")});
@@ -60,7 +75,15 @@ const USE = `#include <aomap_fragment>
   #ifdef USE_CLEARCOAT
     clearcoatSpecularIndirect *= .04 + .96 * seatS.y;
   #endif
+  // The lamps stand all round and high: their light comes in through the opening as the sky's does, and fades the
+  // same way from the rim down to the lap, on cloth, carbon and gloves alike
+  float seatDeep = 1.;
+  ${tub ? "#ifdef USE_COLOR_ALPHA\n  seatDeep = vColor.a;\n  #endif" : ""}
+  reflectedLight.directDiffuse += seatLampD * ((seatB + (1. - seatB) * seatS.x) * seatDeep);
+  reflectedLight.directSpecular += seatLampS * ((.04 + .96 * seatS.y) * seatDeep * seatDeep);
 }`;
+// The two places where lighting.js adds the lamps' light to a surface
+const LAMPS = [["reflectedLight.directDiffuse += atmoClIrr *", "seatLampD = atmoClIrr *"], ["reflectedLight.directSpecular += atmoClIrr *", "seatLampS = atmoClIrr *"]];
 
 /** Lets every material that is used only under `roots` see the sky through the opening of `car`. Returns those materials. */
 export function lightThroughOpening(car, roots) {
@@ -78,12 +101,14 @@ export function lightThroughOpening(car, roots) {
     m.userData.seatLight = true;
     // three.js tells programs apart by the text of the hook: here that is the text of the hook before this one
     const before = m.onBeforeCompile, own = m.customProgramCacheKey, plain = own === THREE.Material.prototype.customProgramCacheKey;
-    m.customProgramCacheKey = () => (plain ? before.toString() : own.call(m)) + "|seat2";
+    m.customProgramCacheKey = () => (plain ? before.toString() : own.call(m)) + (m.userData.apexTubDark === true ? "|seat4tub" : "|seat4");
     m.onBeforeCompile = function (shader, renderer) {
       before?.call(this, shader, renderer);
       if (!shader.fragmentShader.includes("#include <aomap_fragment>")) return;
       shader.uniforms.uSeatFromWorld = seat;
-      shader.fragmentShader = GLSL + shader.fragmentShader.replace("#include <aomap_fragment>", USE);
+      let text = shader.fragmentShader.replace("#include <aomap_fragment>", use(m.userData.apexTubDark === true));
+      for (const [theirs, kept] of LAMPS) text = text.replace(theirs, kept);
+      shader.fragmentShader = GLSL + text;
     };
     m.needsUpdate = true;
   }

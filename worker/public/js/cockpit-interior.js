@@ -146,12 +146,12 @@ function suitSheet() {
   };
   // A sewn seam: the cloth dips into it, and a row of stitches runs beside it
   const seam = (pts, side = 5) => {
-    line(pts, 2.2, dark(0.42));
-    line(pts.map(([x, y]) => [x + 1.4, y + 1.4]), 1, pale(0.10));
+    line(pts, 1.6, dark(0.26));
+    line(pts.map(([x, y]) => [x + 1.4, y + 1.4]), 1, pale(0.07));
     for (const d of side ? [-side, side] : []) line(pts.map(([x, y], i) => {
       const [bx, by] = pts[Math.min(pts.length - 1, i + 1)], [ax, ay] = pts[Math.max(0, i - 1)], l = Math.hypot(bx - ax, by - ay) || 1;
       return [x - (by - ay) / l * d, y + (bx - ax) / l * d];
-    }), 1.1, pale(0.34), [4, 3.2]);
+    }), 1.0, pale(0.16), [4, 3.2]);
   };
   ctx.fillStyle = "#e9e9e9";
   ctx.fillRect(0, 0, W, H);
@@ -164,9 +164,7 @@ function suitSheet() {
     ctx.fillStyle = g;
     ctx.fillRect(x - r, y - r, r * 2, r * 2);
   }
-  // Faint: at arm's length cloth shows a grain, not a check
-  for (let y = 0; y < H; y += 2) { ctx.fillStyle = dark(0.006 + 0.016 * rnd()); ctx.fillRect(0, y, W, 1); }
-  for (let x = 0; x < W; x += 2) { ctx.fillStyle = dark(0.008 + 0.020 * rnd()); ctx.fillRect(x, 0, 1, H); }
+  // No lines for the threads here: rows drawn round the leg showed as rings from the seat. The knit is the normal map's
   for (let i = 0; i < 1500; i++) {
     ctx.fillStyle = rnd() < 0.5 ? dark(0.03 + rnd() * 0.04) : pale(0.03 + rnd() * 0.05);
     ctx.fillRect(rnd() * W, rnd() * H, 1 + rnd() * 2, 3 + rnd() * 9);
@@ -185,13 +183,11 @@ function suitSheet() {
   const kx0 = X(26), kx1 = X(154), ky0 = Y(0.478), ky1 = Y(0.338);
   ctx.fillStyle = dark(0.07);
   ctx.fillRect(kx0, ky0, kx1 - kx0, ky1 - ky0);
-  for (let y = ky0 + 2; y < ky1; y += 4) line([[kx0 + 2, y], [kx1 - 2, y]], 1.2, dark(0.06));
   seam([[kx0, ky0], [kx1, ky0], [kx1, ky1], [kx0, ky1], [kx0, ky0]], 4);
-  // Inside leg seam from crotch to hem, a panel seam along the top of the thigh, one around the calf
+  // Inside leg seam from crotch to hem, a panel seam along the top of the thigh and down the shin
   seam([[X(180), Y(z0)], [X(180), Y(z1)]]);
   seam([[X(126), Y(0.0)], [X(132), Y(0.17)], [X(154), Y(0.338)]], 4);
   seam([[X(154), Y(0.478)], [X(150), Y(0.60)], [X(140), Y(0.722)]], 4);
-  seam([[0, Y(0.545)], [W, Y(0.545)]], 4);
   // The game's own mark on the thigh: a peak over a bar, the same from both sides, so that the mirrored leg wears it too
   ctx.fillStyle = "rgba(246,246,246,0.92)";
   ctx.beginPath();
@@ -474,16 +470,42 @@ function legPoint(z, a, out, s = 1, plain = false) {
   const z0 = LEG[0].z, z1 = LEG[LEG.length - 1].z, u = a / (Math.PI * 2), v = (z - z0) / (z1 - z0), tile = s > 0 ? FOLD_TILE.legLeft : FOLD_TILE.legRight;
   // The mesh has a point every centimetre: it takes the folds' broad shape, the material draws the rest
   let fold = 0, open = 0;
-  for (const [du, dv, w] of FOLD_TAPS) { foldAt(tile, u + du, v + dv, _fold); fold += _fold[0] * w; open += _fold[1] * w; }
+  for (const [du, dv, w] of FOLD_TAPS) {
+    foldAt(tile, u + du, v + dv, _fold); borrowed(s, u + du, v + dv, _lent);
+    fold += (_fold[0] + _lent[0]) * w; open += _fold[1] * _lent[1] * w;
+  }
   // Under the lap the cloth is held down; the cuff is drawn together by its elastic
   fold = fold * smooth((z - z0) / 0.03) * (1 - smooth((z - 0.735) / 0.012)) - 0.002 * smooth((z - 0.725) / 0.02);
-  const r = Math.hypot(x, y) || 1, k = plain ? 0 : fold * (0.4 + 0.6 * LEG_DEEP);
+  // The mesh moves as far as measured: it keeps the smooth leg's normals, and steeper facets fit those less (car.js, sleeves)
+  const r = Math.hypot(x, y) || 1, k = plain ? 0 : fold;
   out[0] = across(LEG, z, "cx") + x + (x / r) * k;
   out[1] = across(LEG, z, "cy") - thighSag(z) + y + (y / r) * k;
   out[2] = fold; out[3] = open;
   return out;
 }
 const FOLD_TAPS = [[0, 0, 0.36], [0.012, 0, 0.16], [-0.012, 0, 0.16], [0, 0.006, 0.16], [0, -0.006, 0.16]];
+/**
+ * Where a leg wears gathers that were simulated for the bent sleeve, until there is a run of the legs with the knees
+ * raised (the simulated leg lay almost straight and came out nearly smooth). Along the leg (0 hip, 1 hem):
+ * [from, full from, full to, to, place along the sleeve at `at`, at, sleeve per leg along, turn round the leg].
+ * Thigh: the elbow's gathers at the crotch, running out towards the knee. Knee: the crook of the elbow behind the knee,
+ * in true size, the cloth stretched over the knee's top. Above the boot: what the cuff's elastic draws together.
+ * The last number turns the right leg's cloth further, so that the two legs do not match.
+ */
+const BORROW = [
+  [-2, -1, 0.33, 0.47, 0.52, 0, -1, 0, 0.37],
+  [0.47, 0.53, 0.64, 0.74, 0.582, 0.554, FOLD_SIZE.leg[1] / FOLD_SIZE.sleeve[1], 0.5, 0.05],
+  [0.76, 0.86, 2, 3, 1, 1, FOLD_SIZE.leg[1] / FOLD_SIZE.sleeve[1], 0.13, 0.31],
+];
+/** The gathers a leg borrows at (u round, v along): [height in m, how open]. Each leg takes another pose and turn of the sleeve. */
+function borrowed(s, u, v, out) {
+  const b = v < BORROW[0][3] ? BORROW[0] : v < BORROW[1][3] ? BORROW[1] : BORROW[2];
+  const w = smooth((v - b[0]) / (b[1] - b[0])) * (1 - smooth((v - b[2]) / (b[3] - b[2])));
+  foldAt(FOLD_TILE.sleeve + (s > 0 ? 0 : 2), u + b[7] + (s > 0 ? 0 : b[8]), b[4] + (v - b[5]) * b[6], out);
+  out[0] *= w; out[1] = 1 + (out[1] - 1) * w;
+  return out;
+}
+const _lent = [0, 1];
 const _leg = [0, 0, 0, 1];
 /** One leg from the hip into the boot. Its normals are those of the smooth leg: the material leans them by the folds' slope. */
 function buildLeg(s, q, floorY) {
@@ -977,12 +999,12 @@ const nightGlow = (open) => `vec3(0.50, 0.58, 0.72) * (uTubDark * ${NIGHT_GLOW.t
  * `calm` (0..1) takes that share out of the contrast of the material's picture: carbon cloth seen from the seat is a
  * dark sheen more than a pattern.
  */
-function shaded(mat, dark, calm = 0) {
+function shaded(mat, dark, calm = 0, air = null) {
   mat.vertexColors = true;
   mat.userData.apexTubDark = true;
   mat.emissive = new THREE.Color(0xbcc8dc);
   mat.emissiveIntensity = 0;
-  mat.customProgramCacheKey = () => "apex_interior_sky_3" + (calm ? "_calm" : "");
+  mat.customProgramCacheKey = () => "apex_interior_sky_4" + (calm ? "_calm" : "") + (air ? "_air" : "");
   mat.onBeforeCompile = (shader) => {
     shader.uniforms.uTubDark = dark;
     if (calm) shader.fragmentShader = shader.fragmentShader.replace("#include <map_fragment>",
@@ -992,6 +1014,8 @@ function shaded(mat, dark, calm = 0) {
       // The car's own night fill (the material's emissive) shows a part in its own colour as well
       .replace("#include <emissivemap_fragment>", "#include <emissivemap_fragment>\n#ifdef USE_COLOR_ALPHA\n"
         + `totalEmissiveRadiance = totalEmissiveRadiance * (diffuseColor.rgb * 0.55 + vec3(0.013)) * (0.45 + 0.55 * vColor.a) + ${nightGlow("(0.45 + 0.55 * vColor.a)")};\n#endif`);
+    // Cloud shadows and the lamps round a circuit by night, as on the sleeves and gloves beside these parts
+    air?.(shader);
   };
   return mat;
 }
@@ -1013,7 +1037,7 @@ function answersDark(mat, dark) {
 /** The suit's legs: the folds of suit-folds.js lean the normal and shade the cloth. The lap (upper part of the sheet) has none. */
 function folded(mat, wet) {
   const before = mat.onBeforeCompile, f = (v) => v.toFixed(4);
-  mat.customProgramCacheKey = () => "apex_interior_suit_folds_5";
+  mat.customProgramCacheKey = () => "apex_interior_suit_folds_6";
   mat.onBeforeCompile = (shader, renderer) => {
     before(shader, renderer);
     shader.uniforms.uSuitFolds = SUIT_FOLDS.uSuitFolds;
@@ -1024,23 +1048,22 @@ function folded(mat, wet) {
       .replace("#include <map_fragment>", `#include <map_fragment>
         vec2 lgSt = vec2(fract(vMapUv.x), vMapUv.y / ${f(SUIT.legV)}), lgDx = dFdx(vMapUv) * vec2(1.0, ${f(1 / SUIT.legV)}), lgDy = dFdy(vMapUv) * vec2(1.0, ${f(1 / SUIT.legV)});
         float lgLeg = step(vSuitX, 0.0), lgOn = (1.0 - smoothstep(0.985, 1.0, lgSt.y)) * smoothstep(0.0, 0.04, lgSt.y);
-        vec4 lgFold = apexFold(${FOLD_TILE.legLeft}.0 + ${FOLD_TILE.legRight - FOLD_TILE.legLeft}.0 * lgLeg, lgSt, lgDx, lgDy);
+        vec4 lgFold = apexFold(${FOLD_TILE.legLeft}.0 + ${FOLD_TILE.legRight - FOLD_TILE.legLeft}.0 * lgLeg, lgSt, lgDx, lgDy), lgB;
+        float lgW;
         {
-          // The thigh of the simulated leg came out nearly smooth: it lay almost straight. Until there is a run with
-          // the knees raised, the thigh wears the gathers that were simulated for the bent sleeve, laid with the
-          // elbow at the hip and running out towards the knee; each leg takes another pose and another turn of it.
-          float lgThigh = 1.0 - smoothstep(0.34, 0.50, lgSt.y);
-          vec4 lgT = apexFold(${FOLD_TILE.sleeve}.0 + 2.0 * lgLeg, vec2(lgSt.x + 0.37 * lgLeg, 0.52 - lgSt.y), lgDx * vec2(1.0, -1.0), lgDy * vec2(1.0, -1.0));
-          lgFold.xy += lgT.xy * vec2(${f(FOLD_SIZE.sleeve[0] / FOLD_SIZE.leg[0])}, ${f(-FOLD_SIZE.sleeve[1] / FOLD_SIZE.leg[1])}) * lgThigh;
-          lgFold.w *= mix(1.0, lgT.w, lgThigh);
+          // Gathers borrowed from the sleeve at crotch, knee and hem: BORROW above, the same rule as the mesh
+          ${BORROW.map((b, i) => `${i ? "else " : ""}${i < 2 ? `if (lgSt.y < ${f(b[3])}) ` : ""}lgB = vec4(${f(b[4])}, ${f(b[5])}, ${f(b[6])}, ${f(b[7])} + ${f(b[8])} * lgLeg), lgW = smoothstep(${f(b[0])}, ${f(b[1])}, lgSt.y) * (1.0 - smoothstep(${f(b[2])}, ${f(b[3])}, lgSt.y));`).join("\n          ")}
+          vec4 lgT = apexFold(${FOLD_TILE.sleeve}.0 + 2.0 * lgLeg, vec2(lgSt.x + lgB.w, lgB.x + (lgSt.y - lgB.y) * lgB.z), lgDx * vec2(1.0, lgB.z), lgDy * vec2(1.0, lgB.z));
+          lgFold.xy += lgT.xy * vec2(${f(FOLD_SIZE.sleeve[0] / FOLD_SIZE.leg[0])}, ${f(FOLD_SIZE.sleeve[1] / FOLD_SIZE.leg[1])} * lgB.z) * lgW;
+          lgFold.w *= mix(1.0, lgT.w, lgW);
         }
         diffuseColor.rgb *= mix(1.0, 1.04 * pow(lgFold.w, ${f(LEG_DEEP)}), lgOn);
         // Rain reaches lap and thighs through the opening and soaks what looks up, in patches (as on the sleeves, car.js)
-        float lgPatch = 0.5 + 0.25 * sin(vMapUv.y * 47.0 + 3.0 * sin(vMapUv.x * 19.0)) + 0.25 * sin(vMapUv.x * 31.0 + vMapUv.y * 17.0);
-        float lgWet = uSuitWet * 0.8 * smoothstep(0.05, 0.65, dot(normalize(vNormal), viewMatrix[1].xyz)) * smoothstep(0.62, 0.30, lgPatch - 0.45 * uSuitWet)
+        float lgPatch = apexSoak(vec2(vMapUv.x * 12.0, vMapUv.y * 34.0));
+        float lgWet = uSuitWet * smoothstep(-0.10, 0.50, dot(normalize(vNormal), viewMatrix[1].xyz)) * smoothstep(0.70, 0.25, lgPatch - 0.45 * uSuitWet)
           * (1.0 - smoothstep(${f(SUIT.legV * 0.45)}, ${f(SUIT.legV * 0.62)}, vMapUv.y) * step(vMapUv.y, ${f(SUIT.legV)}));
         diffuseColor.rgb *= 1.0 - 0.42 * lgWet;`)
-      .replace("#include <roughnessmap_fragment>", "#include <roughnessmap_fragment>\nroughnessFactor *= 1.0 - 0.30 * lgWet;")
+      .replace("#include <roughnessmap_fragment>", "#include <roughnessmap_fragment>\nroughnessFactor *= 1.0 - 0.06 * lgWet;")
       .replace("#include <normal_fragment_maps>", `#include <normal_fragment_maps>
         {
           vec3 lgSx = dFdx(-vViewPosition), lgSy = dFdy(-vViewPosition);
@@ -1048,7 +1071,14 @@ function folded(mat, wet) {
           float lgDet = dot(lgSx, lgR1) * faceDirection;
           vec2 lgRise = lgFold.xy * vec2(${f(FOLD_SIZE.leg[0])}, ${f(FOLD_SIZE.leg[1])}) * (lgOn * ${f(LEG_DEEP)});
           vec3 lgG = sign(lgDet) * (dot(lgRise, lgDx) * lgR1 + dot(lgRise, lgDy) * lgR2);
-          normal = normalize(abs(lgDet) * normal - lgG);
+          // As on the sleeves (car.js): a moved mesh with the smooth leg's normals, so a flank counts as no steeper
+          // than 66 degrees, and no normal leans further than about 55
+          float lgFace = max(abs(lgDet), 0.4 * length(cross(lgSx, lgSy))), lgMost = 1.45 * lgFace;
+          lgG *= lgMost / sqrt(lgMost * lgMost + dot(lgG, lgG) + 1e-20);
+          normal = normalize(lgFace * normal - lgG);
+          // And none faces away from the eye
+          vec3 lgEye = normalize(vViewPosition);
+          normal = normalize(normal + lgEye * max(0.0, 0.12 - dot(normal, lgEye)));
         }`);
   };
   return mat;
@@ -1057,11 +1087,12 @@ const QUALITY = { high: 1, medium: 0.62, low: 0.36 };
 
 /**
  * Build the interior. `ghost` is the one material of a translucent car: then only the seat's shell, the legs and the boots are made.
- * `beltMaterial` is the webbing of the car's harness, for the lap belts and the shoulder belts' ends.
+ * `beltMaterial` is the webbing of the car's harness, for the lap belts and the shoulder belts' ends. `air(shader)` adds
+ * the world's cloud shadows and circuit lamps to a material, as lighting.js does for the rest of the car.
  * Returns the fixed parts (`tub`), the seat's shell with what is threaded through it (`seat`), the driver's parts
  * (`legs`: hidden with the driver) and what moves them.
  */
-export function buildCockpitInterior({ team, level = "high", footwellDrop, carbonTex = {}, clothTex = {}, beltMaterial = null, ghost = null }) {
+export function buildCockpitInterior({ team, level = "high", footwellDrop, carbonTex = {}, clothTex = {}, beltMaterial = null, ghost = null, air = null }) {
   const floorY = (z) => 0.204 - footwellDrop(z);
   const tub = new THREE.Group(), legs = new THREE.Group(), seat = new THREE.Group();
   tub.name = "AR-01 / tub interior"; legs.name = "AR-01 / driver legs and boots"; seat.name = "AR-01 / seat shell and belts";
@@ -1075,15 +1106,15 @@ export function buildCockpitInterior({ team, level = "high", footwellDrop, carbo
   const dark = { value: 0 }, wet = { value: 0 };
   const mats = ghost ? null : {
     carbon: shaded(new THREE.MeshStandardMaterial({ color: 0x9a9ca0, map: carbonTex.map ?? null, normalMap: carbonTex.normalMap ?? null,
-      normalScale: new THREE.Vector2(0.3, 0.3), roughness: 0.44, metalness: 0.10, envMapIntensity: 1.0 }), dark, 0.5),
+      normalScale: new THREE.Vector2(0.17, 0.17), roughness: 0.44, metalness: 0.10, envMapIntensity: 1.0 }), dark, 0.68, air),
     // The legs wear the cloth of the sleeves: the same knit and the same dull edge light (car.js, sleeve material)
     suit: folded(shaded(new THREE.MeshPhysicalMaterial({ color: 0xffffff, map: suitSheet(), normalMap: suitKnit, normalScale: new THREE.Vector2(0.62, 0.62), roughness: 0.90, metalness: 0,
-      sheen: 0.14, sheenRoughness: 0.92, sheenColor: new THREE.Color(0x3e4656), envMapIntensity: 0.10 }), dark), wet),
-    cloth: shaded(new THREE.MeshStandardMaterial({ color: 0xffffff, normalMap: clothTex.normalMap ?? null, normalScale: new THREE.Vector2(0.7, 0.7), roughness: 0.96, metalness: 0, envMapIntensity: 0.2 }), dark),
+      sheen: 0.14, sheenRoughness: 0.92, sheenColor: new THREE.Color(0x3e4656), envMapIntensity: 0.10 }), dark, 0, air), wet),
+    cloth: shaded(new THREE.MeshStandardMaterial({ color: 0xffffff, normalMap: clothTex.normalMap ?? null, normalScale: new THREE.Vector2(0.7, 0.7), roughness: 0.96, metalness: 0, envMapIntensity: 0.2 }), dark, 0, air),
     // Foam pads in a sewn cover
-    pad: shaded(new THREE.MeshStandardMaterial({ color: 0xffffff, map: padSheet(), normalMap: padKnit, normalScale: new THREE.Vector2(0.32, 0.32), roughness: 0.94, metalness: 0, envMapIntensity: 0.25 }), dark),
-    hard: shaded(new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.62, metalness: 0.0, envMapIntensity: 0.6 }), dark),
-    metal: shaded(new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.36, metalness: 0.85, envMapIntensity: 0.8 }), dark),
+    pad: shaded(new THREE.MeshStandardMaterial({ color: 0xffffff, map: padSheet(), normalMap: padKnit, normalScale: new THREE.Vector2(0.32, 0.32), roughness: 0.94, metalness: 0, envMapIntensity: 0.25 }), dark, 0, air),
+    hard: shaded(new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.62, metalness: 0.0, envMapIntensity: 0.6 }), dark, 0, air),
+    metal: shaded(new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.36, metalness: 0.85, envMapIntensity: 0.8 }), dark, 0, air),
   };
   for (const tex of [carbonTex.map, carbonTex.normalMap, clothTex.normalMap]) if (tex) tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
   const mesh = (name, material, parent) => {
