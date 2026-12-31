@@ -31,8 +31,8 @@ const PLACE = { far: { rear: [1, 2, 0], front: [3, 4, 5] }, near: { rear: [6, 7,
 // leave room for the upright rear tyre before going through the door.
 // A carrier who is already in the aisle never repeats the delay.
 const DELAY = {
-  far:  { rear: [0, .10, .15], front: [.35, .45, .55] },
-  near: { rear: [.04, .19, .70], front: [.47, 3.24, 1.1] },
+  far:  { rear: [0, .10, .15], front: [.30, .45, .55] },
+  near: { rear: [.08, .19, .70], front: [.47, 3.08, 1.1] },
 };
 const WALK_OUT = {
   far:  { rear: [0, .20], front: [.32, .86] },
