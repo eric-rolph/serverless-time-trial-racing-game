@@ -9905,7 +9905,8 @@ export function buildCar(colorOrLivery = SCARLET, opacity = 1, withWheels = fals
   const wheelRig = new THREE.Group();
   wheelRig.name = "AR-01 / virtual wheel";
   // A 28 cm wheel, half a metre from the eyes, with its top edge just under the lip of the cowl.
-  wheelRig.position.set(0, .365, .460);
+  const WHEEL_Y = .365;
+  wheelRig.position.set(0, WHEEL_Y, .460);
   wheelRig.scale.setScalar(1.02);
   // Match the screen angle to the driver, with the column facing down into the cowl.
   wheelRig.rotation.x = 0.32;
@@ -11916,7 +11917,8 @@ export function buildCar(colorOrLivery = SCARLET, opacity = 1, withWheels = fals
       if (totalYaw) camera.rotateY(totalYaw);
       const totalPitch = (feel.eyePitch + seatPitch) * gCos;
       if (totalPitch) camera.rotateX(totalPitch);
-      const totalRoll = (feel.eyeRoll - gRoll * hLock * 0.55) * gCos;
+      // A quarter of a banked road stays in the picture, and none of it once the horizon is to be quite steady
+      const totalRoll = (feel.eyeRoll - gRoll * hLock * Math.min(0.25, 1.25 * (1 - hLock))) * gCos;
       if (totalRoll) camera.rotateZ(totalRoll);
     } else {
       camera.up.set(0, 1, 0);
@@ -12012,6 +12014,7 @@ export function buildCar(colorOrLivery = SCARLET, opacity = 1, withWheels = fals
     steerAngle = 0, wheelSteer,
     rimAngle = 0,
     rackKick = 0,
+    rimHum = 0, // m, upwards: how far the road makes the wheel tremble in the driver's view
     virtualWheel = true,
     rpm = 1200,
     brake = 0,
@@ -12081,6 +12084,7 @@ export function buildCar(colorOrLivery = SCARLET, opacity = 1, withWheels = fals
     // in cockpit view so kerb strikes & road texture read visually on the rim.
     const visualKick = cockpit && Number.isFinite(rackKick) ? rackKick : 0;
     steerWheel.rotation.z = -(rimAngle + visualKick);
+    wheelRig.position.y = WHEEL_Y + (cockpit && Number.isFinite(rimHum) ? rimHum : 0); // the hands go with it
 
     const pageIdx = DISPLAY_PAGES[mfdPage] ? mfdPage : 0;
     const mfdTarget = pageTurn(pageIdx);

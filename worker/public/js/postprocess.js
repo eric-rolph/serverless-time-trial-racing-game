@@ -2005,20 +2005,27 @@ void main() {
   // Optical cinema-lens cos-4 vignette (gentle, deepens slightly at high speed)
   // (the small wide lens of a camera at the driver's eye darkens its corners more)
   float vig = 1.0 - smoothstep(0.20, 0.98, r2) * (0.19 + 0.08 * speedFactor + 0.12 * clamp(uCockpit, 0.0, 1.0));
-  // At speed a driver attends to the road far ahead and hardly to what lies beside him: a hint of dusk at the edges, no blur
-  vig *= 1.0 - 0.26 * uSeat.y * smoothstep(0.12, 0.60, r2);
-  col *= vig;
-
+  // The edge of the visor's opening, far too near to the eye to be sharp: a shadow at the brow, less in the lower right corner
+  // and hardly any in the left one, because a helmet never sits quite straight before the eyes
+  float brow = 0.0;
   #ifndef LIGHT
-  // The edge of the visor's opening, far too near to the eye to be sharp: a shadow at the brow and in the corners, and in a
-  // low sun it glows
   if (uSeat.x > 0.001) {
     vec2 e = (centered - uSeat.zw) * vec2(2.0, 2.12) + vec2(0.0, 0.04);
     e *= e;
-    float brow = smoothstep(0.80, 2.30, dot(e, e));
+    brow = smoothstep(0.80, 2.30, dot(e, e)) * mix(mix(0.30, 0.80, smoothstep(-0.2, 0.3, centered.x)), 1.0, smoothstep(-0.2, 0.25, centered.y));
+  }
+  #endif
+  // At speed a driver attends to the road far ahead and hardly to what lies beside him: a hint of dusk at the edges, no blur,
+  // and not once more where the visor is dark already
+  vig *= 1.0 - 0.26 * uSeat.y * smoothstep(0.12, 0.60, r2) * (1.0 - uSeat.x * brow);
+  col *= vig;
+
+  #ifndef LIGHT
+  // The visor's edge itself: in a low sun it glows
+  if (uSeat.x > 0.001) {
     vec2 sunWay = uSunUv - vUv;
     float glow = uVisorSun * exp(-dot(sunWay, sunWay) * 2.0) * brow * (1.0 - 0.6 * brow);
-    col = col * (1.0 - 0.80 * uSeat.x * brow) + max(uSunColor, vec3(0.0)) * (0.10 * uSeat.x * glow);
+    col = col * (1.0 - 0.50 * uSeat.x * brow) + max(uSunColor, vec3(0.0)) * (0.22 * uSeat.x * glow);
   }
   #endif
 

@@ -107,7 +107,11 @@ it("knocks the driver's seat for kerbs, gears and a blow of the springs, not for
   let blows = 0;
   for (let k = 0; k < 240; k++) { camera.step(p); if (k > 60 && camera.body.floor.age < .02) blows++; }
   expect(blows).toBe(0);
-  p.subtickShock = { maxVel: 1.4, asymVel: 1.2, bumpstop: .8 };
+  p.subtickShock = { maxVel: 1.4, asymVel: 1.2, bumpstop: .8 }; // a bump, but no kerb under any wheel
+  p.kerbs = [0, 0, 0, 0];
+  camera.step(p);
+  expect(camera.body.kerbs.side).toBe(0);
+  p.kerbs = [0, 2, 0, 0];
   camera.step(p);
   expect(camera.body.kerbs.side).toBe(1);
   p.gear++;
@@ -116,6 +120,40 @@ it("knocks the driver's seat for kerbs, gears and a blow of the springs, not for
   p.gear = 0; // reverse is no gear change on the move
   camera.step(p);
   expect(camera.body.gears.size).toBe(-1);
+});
+
+it("knocks from the side whose wheels are on the kerb, as often at any number of pictures a second", () => {
+  const counts = [];
+  for (const hz of [30, 60, 144]) for (const left of [true, false]) {
+    const camera = new CockpitFeel(), p = { ...frame(hz), speed: 45, subtickShock: 0, kerbs: [0, 0, 0, 0] }, knocks = [];
+    let was = 9;
+    for (let k = 0; k < 3 * hz; k++) {
+      // Climb onto a kerb with teeth, over them for a second, and drop off again: the springs work both ways
+      const t = k / hz - 1, on = t >= 0 && t < 1, high = on ? .015 + .006 * Math.sin(2 * Math.PI * 9 * t) : 0;
+      for (let i = 0; i < 4; i++) { const here = (i % 2 === 1) === left; p.wheels[i].compression = .045 + (here ? high : 0); p.kerbs[i] = here && on ? 2 : 0; }
+      camera.step(p);
+      const now = camera.body.kerbs;
+      if (now.age < was && now.size) knocks.push(now.side);
+      was = now.age;
+    }
+    expect(knocks.every((side) => side === (left ? 1 : -1))).toBe(true);
+    counts.push(knocks.length);
+  }
+  expect(Math.min(...counts)).toBeGreaterThan(6);
+  expect(Math.max(...counts) - Math.min(...counts)).toBeLessThanOrEqual(1);
+});
+
+it("turns the view gently when the tail swings", () => {
+  const camera = new CockpitFeel(), p = { ...frame(), speed: 35, latG: 1.8, gazeCurv: .012 }, turn = [];
+  for (let k = 0; k < 360; k++) {
+    const s = Math.sin(2 * Math.PI * .8 * k / 60);
+    p.velSlip = -.25 * s; p.steer = -.4 * s;
+    p.wheels[2].slipAngle = p.wheels[3].slipAngle = .25 * s;
+    turn.push(camera.step(p).eyeYaw * 57.3);
+  }
+  const late = turn.slice(120);
+  expect(Math.max(...late) - Math.min(...late)).toBeLessThan(1.5); // deg
+  expect(Math.max(...late.slice(1).map((v, i) => Math.abs(v - late[i]) * 60))).toBeLessThan(5); // deg/s
 });
 
 it("falls silent in the seat when the whole car goes light over a crest", () => {
