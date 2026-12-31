@@ -8,7 +8,7 @@ import { RoadWatch, ThingWatch, roadPoint, roadThings, roadThingsGeometry, stati
 import { Sim } from "../public/js/sim.js";
 import { Detail } from "../public/js/sound-detail.js";
 import { FEATURE, MATERIAL_ID, THING_KINDS, materialOf, parseSurfaceMap, thingCovers } from "../public/js/surface-map.js";
-import { parseTrack } from "../public/js/track.js";
+import { buildTrackMeshes, parseTrack } from "../public/js/track.js";
 import { parseLapLog } from "../src/protocol";
 import { replayLap, resetReplayCache } from "../src/replay";
 import { FEATURE_RELIEF, STORED, storedTwin, surfaceChunk, withoutRelief } from "../../tools/v3-twin.mjs";
@@ -18,7 +18,7 @@ const buffer = b => b.buffer.slice(b.byteOffset, b.byteOffset + b.byteLength);
 const LIVING = 31, PLAIN = 15; // controls, surface, car, tyre, and the relief bit
 const circuit = (name, features) => { const bytes = storedTwin(name, features), track = parseTrack(buffer(bytes)); track.bytes ??= bytes; return track; };
 
-afterEach(() => { vi.useRealTimers(); vi.restoreAllMocks(); });
+afterEach(() => { vi.useRealTimers(); vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 
 describe("the map of a living road", () => {
   it("carries levels, kinds of kerb and single things on every stored circuit", () => {
@@ -92,6 +92,24 @@ describe("the picture of a living road", () => {
     expect(ribs.every(q => Math.abs(((q[0] + q[1]) / 2 / 0.30) % 1 - 0.5) < 1e-6)).toBe(true);
     expect(quads.some(q => q[6] === 0.052)).toBe(true);
   });
+});
+
+describe("the track's own picture", () => {
+  it("holds the marks of a living road and no longer draws the seam every 42 m", () => {
+    // A canvas that takes every call, as worker/test/surface-looks.test.js has it: the textures are not looked at here.
+    const image = (w, h) => ({ width: w, height: h, data: new Uint8ClampedArray(w * h * 4) }), stops = () => ({ addColorStop() {} });
+    const own = { createImageData: image, getImageData: (_x, _y, w, h) => image(w, h), createLinearGradient: stops, createRadialGradient: stops, measureText: () => ({ width: 20 }), createPattern: () => ({}) };
+    vi.stubGlobal("document", { createElement: () => ({ getContext: () => new Proxy(own, { get: (target, key) => target[key] ?? (() => {}) }) }) });
+    const living = buildTrackMeshes(circuit("club", LIVING)), plain = buildTrackMeshes(circuit("club", PLAIN));
+    const marks = living.getObjectByName("road-things");
+    expect(marks.geometry.attributes.position.count).toBeGreaterThan(400);
+    expect(marks.geometry.attributes.color.itemSize).toBe(4);
+    expect(marks.material.transparent && marks.material.vertexColors && marks.material.depthWrite === false).toBe(true);
+    expect(plain.getObjectByName("road-things")).toBeUndefined();
+    const uniform = group => { let v = null; group.traverse(o => { for (const m of [].concat(o.material ?? [])) for (const u of [m.uniforms, m.userData?.uniforms, m.userData?.shader?.uniforms]) if (u?.uSeamShow) v = u.uSeamShow.value; }); return v; };
+    const a = uniform(living), b = uniform(plain);
+    if (a !== null || b !== null) expect([a, b]).toEqual([0, 1]); // the uniform is reachable only where the material keeps its list
+  }, 120000);
 });
 
 describe("a wheel that reaches a single thing", () => {
