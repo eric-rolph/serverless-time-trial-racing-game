@@ -79,7 +79,7 @@ export class EngineVoice {
     this.open = 0; this.rev = 900; this.boost = 0; this.heat = 0.4; this.wander = 0; this.wanderTo = 0; this.wanderIn = 0; this.blip = 0; this.dop = 1; this.spin = 0; this.lash = 0; this.lashPh = 0; this.brake = 0; this.speed = 0;
     this.recentLoad = 0;
     this.residual = 0;
-    this.charge = 1; this.cutOn = false; this.cutIn = 0; this.unburnt = 0; this.pitPh = 0; this.shiftCut = 0; this.cutAge=0; this.lastUp = 0; this.lastBlip = 0; this.lastGear = -1; this.surge = 0; this.surgePh = 0; this.ventOpen=false; this.clunkEnv = 0;
+    this.cutRpm = 0; this.charge = 1; this.cutOn = false; this.cutIn = 0; this.unburnt = 0; this.pitPh = 0; this.shiftCut = 0; this.cutAge=0; this.lastUp = 0; this.lastBlip = 0; this.lastGear = -1; this.surge = 0; this.surgePh = 0; this.ventOpen=false; this.clunkEnv = 0;
     this.motor = 0; this.motorPh = 0; this.regen = 0; this.regenPh = 0; this.spinPh = 0; this.hp = [0, 0, 0, 0]; this.pre = 0;
     this.t15 = coef(0.015, rate); this.t30 = coef(0.030, rate); this.t4 = coef(0.004, rate); this.t100 = coef(0.1, rate); this.t400 = coef(0.4, rate); this.kHp = coef(1 / (TAU * 32), rate);
     this.ctl = 0; this.every = Math.max(1, Math.round(rate / 1500));
@@ -155,7 +155,10 @@ export class EngineVoice {
       if(upshift<.001){this.shiftCut=0;this.cutAge=0;}
       else {
         this.cutAge+=1/r;
-        if(upshift-this.lastUp>.2)this.shiftCut=.034-.012*clamp((gear-1)/5,0,1);
+        if(upshift-this.lastUp>.2) {
+          this.cutRpm = rpm;
+          this.shiftCut=.034-.012*clamp((gear-1)/5,0,1);
+        }
         if(this.shiftCut>0)this.shiftCut-=1/r;
         if(upshift>.9 && this.shiftCut<=0)this.shiftCut=1/r;
         if(this.cutAge>.365)this.shiftCut=0;
@@ -211,7 +214,11 @@ export class EngineVoice {
                 this.pop = Math.max(this.pop, (.45 + .35 * (.5 + .5 * this.noise())) * fuel * pressure);
               }
             } else if (this.unburnt > .3) {
-              this.pop = Math.max(this.pop, Math.min(1.25, .5 + .5 * this.unburnt));
+              // A short overlap can shed very little shaft speed.
+              // Scale the catch by the actual change in rotational energy.
+              const ratio = this.cutRpm > 0 ? rpm / this.cutRpm : 0;
+              const catchLoad = this.cutRpm > 0 ? .11 + .77*clamp((1-ratio*ratio)*2.5,0,1) : 1;
+              this.pop = Math.max(this.pop, catchLoad*Math.min(1.25, .5 + .5 * this.unburnt));
               this.unburnt = 0;
             }
             if (lit) this.lit++;
@@ -226,6 +233,7 @@ export class EngineVoice {
             if (this.charge > .999) this.charge=1;
             s *= 1 - open*(1-this.charge);
           }
+          if (!dead) this.cutRpm = 0;
           s *= STRONG[k]; this.tap = Math.max(this.tap, luck * luck * 1.4 + 0.15);
           this.hit[k] += s * Math.pow(this.kd[k], late); this.hitFast[k] += s * Math.pow(this.ka, late);
           // The reaction at the mounts changes direction with the bank.
@@ -325,11 +333,17 @@ export class EngineVoice {
       // per 720 degrees keep winding down even with the fuel shut off.
       // Drive the sound from the actual crank angle, never re-trigger
       // an oscillator on gear engagement. Back torque loads the mounts.
-      const strain = strokes * (.5*open + .24*this.recentLoad + .64*back);
+      const strain = strokes * (.47*open + .29*this.recentLoad + .46*back);
       if (strain > .001) {
-        const secondary = sin(4*TAU*this.phase);
-        small += strain * (secondary * (.49 + .19*this.rock + .13*push)
-          + (.20+.30*this.lash) * hard + .23*knock);
+        const angle = TAU*this.phase;
+        const secondary = sin(4*angle);
+        // Cam rotation is half crank speed. Uneven banks load the
+        // cover at odd orders of the cam. Retain mechanical contact
+        // on the overrun, while combustion pressure bleeds away.
+        const lift = sin(7*angle) + .85*sin(15*angle);
+        small += strain * (secondary * (.42 + .17*this.rock + .16*push)
+          + lift*(.13+.095*open+.14*this.lash+.06*secondary)
+          + (.31+.30*this.lash)*hard + .93*knock);
       }
       this.hp[2] += this.kHp * (small - this.hp[2]); aux[i] = tanh((small - this.hp[2]) * 1.4) * 0.88;
     }

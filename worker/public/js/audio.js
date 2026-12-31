@@ -4912,7 +4912,13 @@ export class EngineAudio {
     if (!allowRevOnGrid && gear != null && this.prevGear != null && gear !== this.prevGear && playbackRate <= 1.5) {
       this._shiftFromGear = this.prevGear;
       this._shiftToGear = gear;
-      if (!idle) this.events.shift(this.prevGear, gear, throttle, rpm);
+      if (!idle) {
+        // The live worklet has already cut ignition. Only the dogs
+        // meet here. shiftCut supplies the close paddle separately.
+        if (this.engine && this._voice && t > 0 && this._gripAt === t)
+          this.events.hit("shiftup", this.channels.gears, (.26-.022*gear)*(.48+.52*throttle), 0, .075);
+        else this.events.shift(this.prevGear, gear, throttle, rpm);
+      }
       // Zero is reverse while driving. The countdown also reports zero, but
       // its release and a loaded change back to first still need the launch cue.
       const selectReverse = this.prevGear === 1 && gear === 0;

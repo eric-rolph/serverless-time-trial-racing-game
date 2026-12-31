@@ -4363,6 +4363,8 @@ describe("gear changes as they are heard", () => {
     const rotors = new RotorTelemetry(), up = new Param(), rpm = new Param();
     sound.engine = { parameters: new Map([["rpm", rpm], ["upshift", up]]) };
     const shift = vi.spyOn(sound, "shiftCut");
+    sound._voice = true;
+    const hit = vi.spyOn(sound.events, "hit");
     let cutBeforeEngagement = false, peakSlip = 0;
     for (let tick = 1; tick <= request + 120; tick++) {
       // Down from first while moving must be refused. Only the later
@@ -4387,6 +4389,9 @@ describe("gear changes as they are heard", () => {
     expect(car.gear()).toBe(2);
     expect(peakSlip).toBeGreaterThan(.08);
     expect(cutBeforeEngagement).toBe(true);
+    const names = hit.mock.calls.map(([name]) => name);
+    expect(names.filter(name => name === "shiftup")).toHaveLength(1);
+    expect(names).not.toContain("cut");
     expect(shift).toHaveBeenCalledExactlyOnceWith(false);
   });
 

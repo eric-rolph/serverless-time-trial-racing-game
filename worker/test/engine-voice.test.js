@@ -321,3 +321,27 @@ it("lets the air release decay while the crank continues under braking",()=>{
   expect(engine.surge).toBeLessThan(.08);
   expect(engine.strokes-before).toBeGreaterThan(90);
 });
+
+describe("Crank motion and ignition overlap",()=>{
+  it("keeps a second order on engine braking and follows the actual shaft speed",()=>{
+    for (const rpm of [5700,11200]) {
+      const at = {rpm,redline:13500,gear:5,speed:54,load:0,engineBrake:.54,deploy:0,recover:0};
+      const aux = run(.9,()=>at)[2].subarray(SR*.45);
+      const order = rpm/30;
+      expect(db(near(aux,order)/near(aux,order*1.11))).toBeGreaterThan(12);
+    }
+  });
+
+  it("makes a smaller relight after a closer ratio change on the same gear pair",()=>{
+    function catchLevel(rpm) {
+      const engine = new EngineVoice(SR);
+      run(.16,()=>({load:1,rpm:6900,gear:3}),{engine});
+      run(.035,()=>({load:1,rpm:6900,gear:3,upshift:1}),{engine});
+      run(.007,()=>({load:1,rpm,gear:4}),{engine});
+      expect(engine.cutRpm).toBe(0);
+      expect(engine.unburnt).toBe(0);
+      return engine.pop;
+    }
+    expect(catchLevel(5400)).toBeGreaterThan(1.5*catchLevel(6470));
+  });
+});
