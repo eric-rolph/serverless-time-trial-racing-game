@@ -123,3 +123,47 @@ for (const [side, hz, seed, actor, from, end, skin] of [
     expect(elbow).toBeLessThan(4);
   });
 }
+
+// The rear operator leaves without a warning. At 60 Hz the thigh could
+// move through both gloves on frames 32–39, before the hands swung free.
+for (const side of [1, -1]) for (const hz of [30, 60, 120]) {
+  it(`lifts both palms off the seated thighs in garage ${side} at ${hz} Hz`, () => {
+    const crew = new PitCrew(1, side, true), b = crew.people[side === 1 ? 9 : 6];
+    const car = { near: false, x: 0, z: -400, y: 0.3, yaw: 0, v: 0, lift: 0,
+      corner: [0, 0, 0, 0], wheels: Array.from({ length: 4 }, () => [0, 0, 0]) };
+    crew.room.open = true;
+    let wrist = 0, elbow = 0, low = Infinity, high = 0, first = 0, fingers = Infinity;
+    const before = b.f.slice();
+    for (let j = 0; j <= Math.floor(hz * 0.8); j++) {
+      car.home = j < hz / 2; car.hurry = !car.home;
+      crew.update(1 / hz, car);
+      const f = b.f;
+      for (const h of [0, 1]) {
+        const p = 12 * (9 + 13 * h), q = p + 60, g = h ? -1 : 1;
+        if (j) {
+          wrist = Math.max(wrist, hz * distance(f, before, p + 9));
+          elbow = Math.max(elbow, hz * distance(f, before, p - 3));
+          if (j === 1) first = Math.max(first, hz * distance(f, before, p + 9));
+        }
+        if (j / hz > 0.65) continue;
+        let above = 0, tip = 0;
+        for (let c = 0; c < 3; c++) {
+          const palm = f[p + 9 + c] - g * 0.03 * f[p + c] - 0.078 * f[p + 3 + c];
+          above += (palm - f[q + 9 + c]) * f[q + 6 + c];
+          const end = f[p + 33 + c] - 0.025 * f[p + 27 + c];
+          tip += (end - f[q + 9 + c]) * f[q + 6 + c];
+        }
+        low = Math.min(low, above);
+        fingers = Math.min(fingers, tip);
+        if (car.home) high = Math.max(high, above);
+      }
+      before.set(f);
+    }
+    expect(first).toBeLessThan(0.01);
+    expect(high).toBeLessThan(0.13);
+    expect(low).toBeGreaterThan(0.11);
+    expect(fingers).toBeGreaterThan(0.11);
+    expect(wrist).toBeLessThan(3.5);
+    expect(elbow).toBeLessThan(3.1);
+  });
+}

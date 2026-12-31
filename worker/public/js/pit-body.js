@@ -112,7 +112,7 @@ export class Body {
       t[3 + c] = f[o + c] * nx + f[o + 3 + c] * ny + f[o + 6 + c] * nz; t[6 + c] = f[o + c] * dx + f[o + 3 + c] * dy + f[o + 6 + c] * dz;
     }
     if (begins) h.dur = Math.max(0.32, 2.3 * Math.hypot(t[0] - h.now[0], t[1] - h.now[1], t[2] - h.now[2]) / this.quick);
-    h.curlTo = on === "knee" ? GRIP.WHEEL : GRIP.LOOSE; h.free = true;
+    h.curlTo = on === "knee" ? (this.seatHeight ? GRIP.FLAT : GRIP.WHEEL) : GRIP.LOOSE; h.free = true;
   }
 
   /** At once where it belongs, without a step. */
@@ -356,7 +356,11 @@ export class Body {
     for (let k = 0; k < 3; k++) this.at[k] = this.hip[k] + give[k];
     this._legs(step);
     // Only now do resting hands have a real torso or knee to follow on the first frame.
-    if (this.fresh) this._hands(step, true);
+    if (this.fresh) {
+      this._hands(step, true);
+      // The first seated pose needs the same reach as the next tick.
+      if (this.lastSeat) this._shoulders(false);
+    }
     // A runner can turn through a free glove as it blends from its last
     // position in the lane. Steer the wrist in the solved chest frame.
     // Leave the original target and reach timing alone. Fade before grip.
@@ -380,6 +384,21 @@ export class Body {
       for (let c = 0; c < 3; c++) w[c] += clear * (shift * f[24 + c] + ahead * f[30 + c]);
     }
     if (trigger.key === "gun" || this.freeSide > 0.000001 || this.padLoad > 0) this._freeGlove(step, cy, sy);
+    // A rising thigh can overtake a palm left at the seated mark.
+    // Follow the upper face of the thigh, then open over the knee.
+    if (this.lastSeat && this.seatDepth) for (let k = 0; k < 2; k++) {
+      const h = this.hands[k], w = _w[k];
+      if (h.key !== "rest knee" && h.key !== "rest side") continue;
+      const t = (BONE.LEG + k * BONE.SIDE + 1) * 12, n = h.now;
+      let gap = 0;
+      for (let j = 0; j < 3; j++) gap += (w[j] + PALM * n[6 + j] + SKIN * n[3 + j] - f[t + 9 + j]) * f[t + 6 + j];
+      const travel = h.key === "rest knee" ? 1 - h.t : h.t;
+      const fade = smooth((this.lastSeat + 0.12 - Math.max(this.at[1], this.hip[1])) / 0.064);
+      // Radius at the open palm for each suit, then a short lifting arc.
+      const target = (this.thick ? 0.122 : 0.1015) + 0.052 * Math.sin(Math.PI * travel) + 0.04 * smooth(travel);
+      const lift = fade * Math.max(0, target - gap);
+      for (let j = 0; j < 3; j++) w[j] += lift * f[t + 6 + j];
+    }
     this._arms(step); this._head(step);
     this.fresh = false;
     return f;
@@ -391,9 +410,14 @@ export class Body {
     ry(f, 0, twist * 0.35); rx(f, 0, lean * 0.42); rz(f, 0, side * 0.3 + sway * 0.5);
     copy(f, 24, 0); move(f, 24, 0, WAIST, 0); ry(f, 24, twist * 0.65 - 0.055 * this.swing); rx(f, 24, lean * 0.58 + breath); rz(f, 24, side * 0.7 - sway);
     between(f, 12, 0, 24);
+    this._shoulders(this.fresh);
+  }
+
+  _shoulders(fresh) {
+    const f = this.f;
     for (let k = 0; k < 2; k++) { // the shoulders go along with what the hands reach for
       const o = (BONE.ARM + k * BONE.SIDE) * 12, g = k ? -1 : 1; copy(f, o, 24); move(f, o, g * SH_X, SH_Y, 0);
-      let vx = _w[k][0] - f[o + 9], vy = _w[k][1] - f[o + 10], vz = _w[k][2] - f[o + 11]; const d = Math.hypot(vx, vy, vz) || 1, far = this.fresh && this.hands[k].free ? 0 : 0.045 * smooth((d - 0.36) / 0.16) / d;
+      let vx = _w[k][0] - f[o + 9], vy = _w[k][1] - f[o + 10], vz = _w[k][2] - f[o + 11]; const d = Math.hypot(vx, vy, vz) || 1, far = fresh && this.hands[k].free ? 0 : 0.045 * smooth((d - 0.36) / 0.16) / d;
       f[o + 9] += vx * far; f[o + 10] += vy * far; f[o + 11] += vz * far;
     }
   }
