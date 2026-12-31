@@ -290,9 +290,9 @@ export class Field {
     // The structure continues to vibrate after the initial load dip.
     // Follow its short rebound independently of the exhaust and gears.
     const response = this.wash && cabin ? unit((this.crushAt+.36-t)/.46)*this.shock*this.wash : 0;
-    const caseFlow = (pressure*(cabin ? 1-.5*inletTail : 1) + awake*balance*(.54*coupled*(1-.76*this.cutFlow)*(1-impact) + .22*impact*unit(this.wash) +
+    const caseFlow = (pressure*(cabin ? 1-.68*inletTail : 1) + awake*balance*(.54*coupled*(1-.76*this.cutFlow)*(1-impact) + .22*impact*unit(this.wash) +
       .37*response*(1-impact)*unit(1-load))) * (1-(.69-.55*held)*gap*gap);
-    this.loop("block","block",t,caseFlow*(cabin ? 1.14-.33*this.charge-.25*slow+.04*shift+.46*pumping*(1-load)*(1-coast)**2+.96*impact : tv ? 1.46+1.9*away : .95),
+    this.loop("block","block",t,caseFlow*(cabin ? 1.14-.33*this.charge-.25*slow+.04*shift+.29*pumping*(1-load)*(1-coast)**2+.96*impact : tv ? 1.46+1.9*away : .95),
       // The short case resonance drops under the impulse. Keep the
       // combustion order on measured RPM throughout.
       rpm/10200*(1-.105*impact),0,a.channels.exhaust);

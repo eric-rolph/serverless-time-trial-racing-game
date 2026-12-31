@@ -354,6 +354,20 @@ describe("Crank motion and ignition overlap",()=>{
     expect(fifth-level(5,0)).toBeGreaterThan(6);
   });
 
+  it("lets upper impacts retreat further than case vibration on a hot lift",()=>{
+    const engine = new EngineVoice(SR);
+    const hold = load=>run(.65,()=>({rpm:6000,load,engineBrake:(1-load)*.4,gear:5,
+      speed:53,deploy:0,recover:0,vent:0}),{engine})[2].subarray(SR*.35);
+    const change = x=>{
+      let upper=0;
+      for(let i=1;i<x.length;i++)upper+=(x[i]-x[i-1])**2;
+      return db(upper/near(x,200));
+    };
+    const pull = hold(1);
+    const coast = hold(0);
+    expect(change(coast)).toBeLessThan(change(pull)-3);
+  });
+
   it("makes a smaller relight after a closer ratio change on the same gear pair",()=>{
     function catchLevel(rpm) {
       const engine = new EngineVoice(SR);

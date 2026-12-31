@@ -353,17 +353,21 @@ export class EngineVoice {
       // free revving, and heavy engine braking already loads the case.
       const driven = gear >= 1 && back > 0
         ? release*clamp(this.speed/32,0,1)*smooth(0,.28,back)*(1-back) : 0;
-      const strain = strokes * (.43*open + .33*this.recentLoad + .53*back + .44*driven);
+      const strain = strokes * (.43*open + .33*this.recentLoad + .47*back + .47*driven);
       if (strain > .001) {
         const angle = TAU*this.phase;
         const secondary = sin(4*angle);
         // Cam rotation is half crank speed. Uneven banks load the
         // cover at odd orders of the cam. Retain mechanical contact
         // on the overrun, while combustion pressure bleeds away.
-        const lift = sin(7*angle) + .85*sin(15*angle);
+        // On the trailing pedal the short, bright impacts retreat
+        // faster than the low vibration. Keep the cam phase running
+        // even between strokes with little or no charge.
+        const contact = (.27+.73*open)*this.charge;
+        const lift = sin(7*angle) + (.49+.36*contact)*sin(15*angle);
         small += strain * (secondary * (.48 + .26*this.rock + .22*push + .12*driven)
-          + lift*(.18+.06*open+.12*back+.17*this.lash+.07*secondary+.11*driven)
-          + (.32+.36*this.lash)*hard + 1.68*knock);
+          + lift*(.17+.07*open+.06*back+.17*this.lash+.07*secondary+.09*driven)
+          + (.32+.36*this.lash)*hard + 1.68*contact*knock);
         // The first returning pressure pulse also travels through
         // the engine mounts, ahead of the filtered exhaust note.
         small += open*crack*(1-this.charge)*1.65;

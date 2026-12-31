@@ -513,6 +513,11 @@ class Branch {
   }
 }
 
+function silenceEnvelope(param, t) {
+  cancel(param, t);
+  setParamAt(param, 0, t, 0, 1);
+}
+
 // Snap on cuts. Interpolate all three axes during normal motion.
 function listenerVector(x, y, z, vx, vy, vz, t, snap) {
   if (snap) {
@@ -810,8 +815,7 @@ export class EngineAudio {
     this._exhaustPopAfter = 0;
     this._gridRpm = 900;
     this._gridLimDrop = false;
-    this.kerbThudAfter[0] = 0;
-    this.kerbThudAfter[1] = 0;
+    this.kerbThudAfter.fill(0);
     this.wasDriving = false;
     this.prevTick = null;
     this._impactSlots.fill(0);
@@ -849,48 +853,33 @@ export class EngineAudio {
     // A motion reset (idle, camera cut or rewind) can land mid-call.
     // Keep the intercom's priority until the owner releases it.
     if (!this._activeRadioVoiceSrc && !keepIncident) this._radioDuckActive = false;
+    const t = this.ctx?.currentTime;
     if (!this._radioDuckActive && this.ctx && this.radioDuck) {
-      target(this.radioDuck.gain, 1, this.ctx.currentTime, 0.025);
-      if (this.standDuck) target(this.standDuck.gain, 1, this.ctx.currentTime, .09);
-      if (this.musicDuck) target(this.musicDuck.gain, 1, this.ctx.currentTime, .09);
-      if (this.tyreRadio) target(this.tyreRadio.gain, 1, this.ctx.currentTime, 0.025);
+      target(this.radioDuck.gain, 1, t, 0.025);
+      if (this.standDuck) target(this.standDuck.gain, 1, t, .09);
+      if (this.musicDuck) target(this.musicDuck.gain, 1, t, .09);
+      if (this.tyreRadio) target(this.tyreRadio.gain, 1, t, 0.025);
     }
     if (!keepIncident) this.setDamageState(0, 0, 0, 0, false);
     if (!keepRivals) this.updateRivals(null, 0, true);
-    if (this.ctx && this.wallAir) {
-      const t = this.ctx.currentTime;
-      target(this.wallAir[0].level, 0, t, 0.03);
-      target(this.wallAir[1].level, 0, t, 0.03);
+    if (!this.ctx) return;
+    if (this.wallAir) {
+      target(this.wallAir[0].level, 0, t, .03);
+      target(this.wallAir[1].level, 0, t, .03);
     }
-    if (this.ctx && this.circuitAir) {
-      target(this.circuitAir.level, 0, this.ctx.currentTime, 0.04);
+    if (this.circuitAir) target(this.circuitAir.level, 0, t, .04);
+    if (this.engineSlow) target(this.engineSlow.gain, 1, t, .1);
+    if (this.tvWhoosh) target(this.tvWhoosh.level, 0, t, .03);
+    if (this.vehiclePan) target(this.vehiclePan.pan, 0, t, .03);
+    if (this.klaxonEnv) silenceEnvelope(this.klaxonEnv, t);
+    if (this.rfChimeEnv1 && this.rfChimeEnv2) {
+      silenceEnvelope(this.rfChimeEnv1, t);
+      silenceEnvelope(this.rfChimeEnv2, t);
     }
-    if (this.engineSlow) target(this.engineSlow.gain, 1, this.ctx.currentTime, 0.1);
-    if (this.ctx && this.tvWhoosh) {
-      target(this.tvWhoosh.level, 0, this.ctx.currentTime, 0.03);
-    }
-    if (this.ctx && this.vehiclePan) {
-      target(this.vehiclePan.pan, 0, this.ctx.currentTime, 0.03);
-    }
-    if (this.ctx && this.klaxonEnv) {
-      const t = this.ctx.currentTime;
-      cancel(this.klaxonEnv, t);
-      setParamAt(this.klaxonEnv, 0, t, 0, 1);
-    }
-    if (this.ctx && this.rfChimeEnv1 && this.rfChimeEnv2) {
-      const t = this.ctx.currentTime;
-      cancel(this.rfChimeEnv1, t);
-      cancel(this.rfChimeEnv2, t);
-      setParamAt(this.rfChimeEnv1, 0, t, 0, 1);
-      setParamAt(this.rfChimeEnv2, 0, t, 0, 1);
-    }
-    if (this.ctx && this.rainPatter) {
-      const t = this.ctx.currentTime;
-      for (let i = 0; i < this.rainPatter.length; i++) {
-        const rp = this.rainPatter[i];
-        cancel(rp.env, t);
-        setParamAt(rp.env, 0, t, 0, 1);
-        target(rp.bedGain, 0, t, 0.03);
+    if (this.rainPatter) {
+      for (const rp of this.rainPatter) {
+        silenceEnvelope(rp.env, t);
+        target(rp.bedGain, 0, t, .03);
       }
     }
   }
