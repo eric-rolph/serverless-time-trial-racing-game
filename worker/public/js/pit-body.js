@@ -297,6 +297,24 @@ export class Body {
     this._legs(step);
     // Only now do resting hands have a real torso or knee to follow on the first frame.
     if (this.fresh) this._hands(step, true);
+    // A runner can turn through a free glove as it blends from its last
+    // position in the lane. Steer the wrist in the solved chest frame.
+    // Leave the original target and reach timing alone. Fade before grip.
+    const trigger = this.hands[1];
+    const reach = striding && this.stepWidth ? 1 : trigger.key === "gun" ? smooth(1 - trigger.t / 0.75) : 0;
+    if (reach) for (let k = 0; k < 2; k++) {
+      const g = k ? -1 : 1, n = this.hands[k].now, w = _w[k];
+      const x = n[0] - f[33], y = n[1] - f[34], z = n[2] - f[35];
+      const across = g * (x * f[24] + y * f[25] + z * f[26]);
+      const high = x * f[27] + y * f[28] + z * f[29];
+      const along = x * f[30] + y * f[31] + z * f[32];
+      // Open the arms on rising. A low hand can trail behind the hip,
+      // a high one stays in front so the elbow does not flip through it.
+      const up = smooth((this.hip[1] - 0.54) / 0.16);
+      const shift = g * up * Math.max(0, 0.30 - across);
+      const ahead = Math.max(0, Math.min(0.035, high - 0.15) - along);
+      for (let c = 0; c < 3; c++) w[c] += reach * (shift * f[24 + c] + ahead * f[30 + c]);
+    }
     this._arms(step); this._head(step);
     this.fresh = false;
     return f;
