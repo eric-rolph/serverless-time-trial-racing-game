@@ -441,7 +441,19 @@ export class PitCrew {
   /** Hand everything over to the common draw. */
   draw(figures, x = 0, z = 0, y = 0) {
     const r = this.rows; if (!r) return;
-    const n = this.people.length; for (let i = 0; i < n; i++) figures.body(r[i], this.people[i].f, x, y + this.room.floor(this.people[i].at[0]), z);
+    const n = this.people.length;
+    for (let i = 0; i < n; i++) {
+      const b = this.people[i], gunner = i < 12 && i % 3 === 0;
+      let height = this.room.floor(b.at[0]);
+      if (gunner) {
+        // Use the same height as the gun before reaching for it. Its owner
+        // can be straddling the threshold even when both hands are at work.
+        const w = this.room.ways[i];
+        if (w.there) height = 0;
+        else if (w.len > 0) height *= smooth((w.len - w.s) / 0.45);
+      }
+      figures.body(r[i], b.f, x, y + height, z, gunner ? b : null, this.room, y);
+    }
     for (let k = 0; k < 4; k++) figures.tool(r[n + k], this.corners[k].gun, x, y, z);
     for (let k = 0; k < 2; k++) figures.tool(r[n + 4 + k], this.jack[k], x, y, z, this.pads[k]);
   }

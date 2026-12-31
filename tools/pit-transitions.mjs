@@ -27,7 +27,7 @@ function gunFloor(f) {
   return y;
 }
 
-export function garage({side=1,hz=60,hurry=false,seed=1,spare=true,recall=14,again=Infinity,end=28,record=-1}={}) {
+export function garage({side=1,hz=60,hurry=false,seed=1,spare=true,recall=14,again=Infinity,end=28,record=-1,onFrame}={}) {
   const crew=new PitCrew(seed,side,spare),car=start(),poses=[];
   crew.room.open=true;
   const stats=Array.from({length:4},(_,corner)=>({
@@ -39,6 +39,7 @@ export function garage({side=1,hz=60,hurry=false,seed=1,spare=true,recall=14,aga
     car.home=t<.5||(t>=recall&&t<again);
     car.hurry=hurry&&!car.home;
     crew.update(1/hz,car);
+    onFrame?.(crew,i,t);
     for(const [k,r] of stats.entries()) {
       const b=crew.people[k*3], f=b.f, q=crew.corners[k], route=crew.room.ways[k*3];
       const low=(key,x)=>{if(x<(r[key]??Infinity)) {r[key]=x;if(typeof x==="number"&&x!==t)r[key+"At"]=t}};

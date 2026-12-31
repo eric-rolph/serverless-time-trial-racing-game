@@ -55,6 +55,22 @@ export class PitRoom {
   /** Height of the ground at x: the floor of the garages lies a little higher than the lane and rises towards the rear. */
   floor(x) { const d = x * this.side - DOOR_AT; return !this.open || d < -0.12 ? 0 : (this.base + 0.036) * Math.min(1, (d + 0.12) / 0.16) + 0.024 * Math.max(0, Math.min(1, (d - 2.75) / 1.45)) + 0.016 * Math.max(0, Math.min(1, (d - 4.2) / 1.45)); }
 
+  get lip() { return DOOR_AT - 0.15; }
+
+  /** The visible slab extends 0.15 m past the wall (ambience.js). The hips
+   * ease over the threshold, but a planted sole must meet its sharp edge.
+   * Start lifting a swinging shoe before the step, right up to touchdown. */
+  support(x, foot = null) {
+    if (!this.open) return 0;
+    const d = x * this.side - this.lip;
+    if (d >= 0) return d <= 0.19 ? this.base + 0.036 : this.floor(x);
+    const reach = 0.28;
+    if (!foot || foot.y <= 0 || d < -reach) return 0;
+    const late = Math.min(1, Math.max(0, (foot.t - 0.5) * 3));
+    const lead = reach - late * Math.max(0, reach - 0.018 - 5 * foot.y);
+    return (this.base + 0.036) * smooth(1 + d / lead) * smooth(foot.y / (0.036 - 0.028 * late));
+  }
+
   /** Whether everybody has arrived. */
   get out() { for (const w of this.ways) if (w && !w.there) return false; return true; }
 
