@@ -27,6 +27,8 @@ EDGE = 28.0                                        # plain this far inside the t
 RIM = 118.0                                        # terrain ends this far outside maxR (quad: +120)
 CONE = .17                                         # hills fall to the plain at this slope at most
 SIDE_SLOPE = .32                                   # cuttings and embankments beside the road
+# The hills that make a principle of the seed's signature (circuit_designer.LAND_MARKS).
+MARK_SITES = dict(compression=("hollow",), crest=("brow",), falling=("downhill braking", "falling"), uphill=("uphill braking",), plunge=("plunge",))
 PAD_SLOPE = .27
 
 
@@ -161,6 +163,9 @@ class Land:
             if v1 < 34:
                 add("climb", [face(a + m + 105 / ds, 1, 160.)])
         secs = [s for s in c["sec"] if s["dir"]]
+        for s in c["sec"]:                         # a plunge: the road drops down a long straight
+            if not s["dir"] and s["s1"] - s["s0"] > 330 and s["kind"] != "main":
+                add("plunge", [face((s["s0"] + 150) / ds, -1, 230., 1.05)])
         for k, s in enumerate(secs):
             i0 = s["s0"] / ds; near = float(v[int(i0) % n]); after = secs[(k + 1) % len(secs)]
             if s["tag"] == "flick" and after["tag"] == "flick":
@@ -180,7 +185,7 @@ class Land:
             elif kind == "brow":
                 j = (i + np.arange(-14, 15)) % n; x = float((-cu[j] * v[j] ** 2).max()) / (.45 * Q.G)
             else:
-                j = (i + np.arange(-16, 17)) % n; x = float(g[j].mean()) * (-1 if kind in ("downhill braking", "falling") else 1) / (.85 * climb)
+                j = (i + np.arange(-16, 17)) % n; x = float(g[j].mean()) * (-1 if kind in ("downhill braking", "falling", "plunge") else 1) / (.85 * climb)
             got.append(min(max(x, 0.), 1.))
         return got
 
@@ -191,6 +196,7 @@ class Land:
         rows = np.concatenate([self.q + self.side * d for d in (-45, 0, 45)])
         lon0, lat0 = self._start_frame(rows)
         best = None; sites, priority = self._hill_sites(c, C["climb"]) if C["climb"] else ([], 0)
+        wanted = [k for mark in c.get("marks", ()) for k in MARK_SITES.get(mark, ())]
         for trial in range(30):
             if trial > 19 and best[6]:
                 break
@@ -198,6 +204,8 @@ class Land:
             order = rng.permutation(len(sites))
             if priority and trial % 3:
                 order = sorted(order, key=lambda x: x >= priority)
+            if wanted and trial % 4:                # the hill this seed is known for comes first
+                order = sorted(order, key=lambda x: sites[int(x)][0] not in wanted)
             for x in order:
                 kind, i, spurs = sites[int(x)]
                 if len(plan) < C["hills"] and sum(p[0] == kind for p in plan) < 1 + (len({p[0] for p in plan}) > 2) and all(np.hypot(*(self.q[i] - self.q[p[1]])) > 250 for p in plan):
@@ -225,6 +233,7 @@ class Land:
             if C["climb"]:                         # a hill that is really there beats a long gentle one
                 cost -= 5. * min(float((g > .93 * C["climb"]).sum()) * self.ds, 170.) / 170.
                 felt = self._felt(plan, y, c["v"], C["climb"]); cost -= 4.5 * sum(felt) + 1.5 * len({p[0] for p, x in zip(plan, felt) if x > .6})
+                cost -= 6. * max([x for p, x in zip(plan, felt) if p[0] in wanted] or [0.])
             if best is None or cost < best[0]:
                 best = (cost, W, gain, self.off, self.y0, y, ok, relief, self.spurs, dict(hills=[p[0] for p, x in zip(plan, self._felt(plan, y, c["v"], C["climb"])) if x > .6] if plan else [], cut95=round(rough, 2), cutmax=round(float(cut.max()), 2)))
         cost, self.W, self.gain, self.off, self.y0, y, self.ok, self.relief, self.spurs, self.stats = best
@@ -249,13 +258,21 @@ class Land:
         return h
 
     # ---- road surface
-    def set_bank(self, limit):
-        """Bank toward the inside, less where the low shoulder would sink under the ground plane."""
-        kap = self.curvature(); kb = smooth(kap, 25)
+    def set_bank(self, limit, cross=0.):
+        """Bank toward the inside, less where the low shoulder would sink under the ground plane. No part
+        of the road lies level across, so that water runs off: a straight falls `cross` toward the lower
+        side of the land and keeps that side, and a gentle bend falls at least as much toward its inside.
+        Only the start area stays level: the grid, the pit lane and the boxes stand on one plateau."""
+        kap = self.curvature(); kb = smooth(kap, 25); lean = np.tanh(kb / .015); bend = np.abs(lean)
         cap = np.maximum((self.y + .10) / (self.half + SHOULDER), .0045)
-        cap = -_soft_cap(-cap, 13)
-        self.bank = -np.minimum(limit, cap) * np.tanh(kb / .015)
-        self.bank = smooth(self.bank, 9)
+        cap = -_soft_cap(-cap, 13); lim = np.minimum(limit, cap); fall = np.minimum(cross, cap)
+        low = self.hills(self.q - self.side * 24) - self.hills(self.q + self.side * 24)      # > 0: the land falls toward +side
+        s = np.arange(self.n) * self.ds; way = np.zeros(self.n)
+        for a, m in Q.runs(bend <= .15):
+            j = (a + np.arange(m)) % self.n; way[j] = 1. if low[j].sum() >= 0 else -1.
+        way[np.minimum(s, s[-1] + self.ds - s) < START_HALF + 60] = 0.
+        inside = np.where(lim > 0, np.maximum(lim * bend, fall), lim * bend)                 # a corner that leans the wrong way stays as it is
+        self.bank = smooth(np.where(bend > .15, -np.sign(lean) * inside, fall * way), 17)    # sides change over 40 m
         self.kappa = kap
 
     def curvature(self):
