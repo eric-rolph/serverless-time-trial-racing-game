@@ -1946,7 +1946,10 @@ void main() {
   }
   #endif
 
-  vec3 hdr = max(sceneCol + bloomMerged * bloomAmt + anamorphic + lensGhost + lensDirt + visorGlintCol, vec3(0.0));
+  // The small lens at the driver's eye looks out of a dark tub at the sky: its glass spreads a little of the bright
+  // parts over the picture as a veil, more towards the edges. Goes with the bloom when that is switched off
+  vec3 seatVeil = bloomWide * (uBloomStrength * clamp(uCockpit, 0.0, 1.0) * (0.05 + 0.10 * smoothstep(0.15, 0.95, r2)));
+  vec3 hdr = max(sceneCol + bloomMerged * bloomAmt + anamorphic + lensGhost + lensDirt + visorGlintCol + seatVeil, vec3(0.0));
 
   // Exposure (artist target × zero-stall 1×1 GPU auto-exposure) and AgX tone mapping
   float totalExp = uExposure * vAutoExposure;
