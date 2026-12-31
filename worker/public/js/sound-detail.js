@@ -365,6 +365,16 @@ export class Detail {
     g.paving[c] = id === "pavedRunoff" || id === "abrasiveRunoff" ? 1 : 0;
     g.off[c] = g.grit[c] ? .76 : id === "grass" ? 1 : 0;
   }
+  /** A loaded wheel has come onto a single thing of a living road (road-things.js, RoadWatch): its own short sound.
+   *  `strength` 0..1 by its height and the car's speed, `left` the side of the car. */
+  thing(kind, strength, left) {
+    const a = this.a, k = unit(strength), side = a.roadStereo?.[left ? 0 : 1];
+    if (!k || !side || !a.noiseBuf) return;
+    if (kind === "cover") { a.knock(410, .16*k, .06, side); a.burst(1900, .22*k, .05, 2.4, 0, side); } // iron in a frame
+    else if (kind === "joint" || kind === "slab-joint") { a.burst(300, .26*k, .045, 1.3, 0, side); a.knock(132, .08*k, .04, side); } // the tick of tar
+    else if (kind === "patch") a.burst(210, .17*k, .06, 1.1, 0, side); // the edge of another asphalt
+    else a.knock(kind === "trench" ? 84 : 96, .17*k, .11, side); // trench, hump, bump: the body's own thud
+  }
   wheel(c, x, t, dt, rate, mix) {
     const w = this.wheels[c], a = this.a, b = surface(x, w.bed);
     if (!w.road && b.level) w.road = new Grain(a.ctx, a.channels.road, a.noiseBuf, c * 1.017);

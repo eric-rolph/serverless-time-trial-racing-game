@@ -51,10 +51,114 @@ class Materials(unittest.TestCase):
 
 class Chunks(unittest.TestCase):
     def test_the_stored_chunks_are_what_the_generator_writes(self):
+        # The stored chunks carry the living road (the relief bit); tools/v3-twin.mjs takes it out again for a twin
+        # without the bit, and what is left must be the map the generator writes without it, byte for byte.
         for name in STORED:
             with self.subTest(name=name):
                 raw = S.version2(name).read_bytes()
-                self.assertEqual(S.upgrade(raw)[len(raw):], stored(name))
+                living = S.upgrade(raw, S.FEATURE_SURFACE | S.FEATURE_RELIEF)[len(raw):]
+                self.assertEqual(living, stored(name))
+                plain = S.read_track(S.upgrade(raw))["chunks"][S.SRF1_MAGIC]
+                body = bytearray(S.strip_relief(S.read_track(raw + living)["chunks"][S.SRF1_MAGIC]))
+                struct.pack_into("<I", body, 4, S.FEATURE_SURFACE)
+                self.assertEqual(bytes(body), plain)
+
+
+class LivingRoad(unittest.TestCase):
+    """What trackgen/surface_relief.py lays on a circuit (docs/ROAD-SURFACE.md section 8)."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.maps = {}
+        for name in STORED:
+            raw = S.version2(name).read_bytes()
+            r = S.read_track(raw + stored(name))
+            c = r["track"]["centerline"]
+            cls.maps[name] = (S.decode(r["chunks"][S.SRF1_MAGIC]), S.geometry(c["pos"], c["up"], c["tangent"], c["width"]))
+
+    def test_every_single_thing_lies_on_the_road(self):
+        for name, (m, g) in self.maps.items():
+            with self.subTest(name=name):
+                length = g["distance"][-1]
+                self.assertTrue(20 < len(m["single"]) <= 4096)
+                self.assertEqual([t["at"] for t in m["single"]], sorted(t["at"] for t in m["single"]))
+                for t in m["single"]:
+                    i = int(np.searchsorted(g["distance"], t["at"], side="right") - 1) % g["n"]
+                    wide = t["width"] if t["width"] is not None else 0.0
+                    self.assertIn(t["kind"], S.THINGS[1:])
+                    self.assertTrue(5 < t["at"] < length - 5, t)
+                    # At most 0.6 m of it beyond the edge: a settled edge reaches the white line and a little over.
+                    self.assertLessEqual(abs(t["lateral"]) + wide / 2, g["half"][i] + 0.6, t)
+                    self.assertTrue(0.001 <= abs(t["height"]) <= 0.035 and 0.25 <= t["length"] <= 45, t)
+
+    def test_levels_are_those_of_a_road(self):
+        for name, (m, _) in self.maps.items():
+            with self.subTest(name=name):
+                fine = np.array([s["fine"] for s in m["stations"]]); wave = np.array([s["wave"] for s in m["stations"]])
+                self.assertTrue(0.29 <= fine.min() and fine.max() <= 3.2 and 0.40 <= wave.min() and wave.max() <= 3.0, (fine.min(), fine.max(), wave.min(), wave.max()))
+                self.assertGreater(len(np.unique(fine)), 5)           # stretches of different age
+
+    def test_a_single_thing_lies_alone(self):
+        import surface_relief as R
+        for name, (m, g) in self.maps.items():
+            with self.subTest(name=name):
+                # A row of braking bumps and a stretch of slabs count as one thing.
+                big = [t for t in m["single"] if t["kind"] not in ("bump", "slab-joint")]
+                for a, b in zip(big, big[1:]):
+                    self.assertGreater(b["at"] - b["length"] / 2 - a["at"] - a["length"] / 2, R.APART - 1.0, (a, b))
+                fine = np.array([s["fine"] for s in m["stations"]])
+                at = np.array([int(np.searchsorted(g["distance"], t["at"], side="right") - 1) for t in big if t["length"] < 10])
+                beside = np.concatenate([fine[(at - 12) % g["n"]], fine[(at + 12) % g["n"]]])   # 30 m away
+                self.assertLess(np.mean(fine[at % g["n"]]), 0.92 * beside.mean(), "the road around it is calmer than elsewhere")
+
+    def test_where_the_front_wheels_are_light_the_road_is_calm(self):
+        import surface_relief as R
+        for name, (m, g) in self.maps.items():
+            with self.subTest(name=name):
+                fine = np.array([s["fine"] for s in m["stations"]])
+                speed, brake, pull = R.pace(g)
+                out = (pull > 0.5) & (brake < 0.05)
+                self.assertGreater(out.sum(), 5)
+                self.assertLess(fine[out].mean(), 0.75 * fine[pull < 0.1].mean())
+
+    def test_circuits_have_characters_of_their_own(self):
+        import surface_relief as R
+        named = {}
+        for name in STORED:
+            raw = S.version2(name).read_bytes()
+            t = S.read_track(raw + stored(name))["track"]
+            named[name] = R.character_of(t, self.maps[name][1])
+        self.assertGreaterEqual(len(set(named.values())), 4, named)
+        level = {name: float(np.mean([s["wave"] for s in m["stations"]])) for name, (m, _) in self.maps.items()}
+        self.assertGreater(max(level.values()) / min(level.values()), 1.5, level)
+        self.assertEqual(R.character_of(dict(ext=dict(character="street")), self.maps["gp"][1]), "street")
+        self.assertEqual(set(R.BY_KIND.values()) | set(R.ORDER), set(R.CHARACTERS))
+
+    def test_kerbs_come_in_their_kinds(self):
+        kinds = set()
+        for name, (m, _) in self.maps.items():
+            here = {p for s in m["stations"] for _, mat, p in s["bands"] if mat == S.MATERIAL["kerb"]}
+            self.assertTrue(here <= {S.KERB_FLAT, S.KERB_TEETH, S.KERB_RUMBLE, S.KERB_SAUSAGE}, name)
+            self.assertIn(S.KERB_RUMBLE, here, name)
+            kinds |= here
+        self.assertEqual(kinds, {S.KERB_FLAT, S.KERB_TEETH, S.KERB_RUMBLE, S.KERB_SAUSAGE})
+
+    def test_bumps_lie_where_cars_brake(self):
+        import surface_relief as R
+        for name in ("gp", "rot-916937"):
+            m, g = self.maps[name]
+            _, brake, _ = R.pace(g)
+            bumps = [t for t in m["single"] if t["kind"] == "bump"]
+            self.assertGreater(len(bumps), 8, name)
+            at = [float(brake[int(np.searchsorted(g["distance"], t["at"], side="right") - 1) % g["n"]]) for t in bumps]
+            self.assertGreater(np.mean(at), 3 * float(brake.mean()), name)
+            self.assertGreater(np.mean(np.array(at) > 0.2), 0.8, name)
+
+    def test_a_thing_keeps_its_numbers_through_the_file(self):
+        t = dict(kind="cover", at=1234.56, lateral=-3.21, length=0.7, width=0.7, edge=0.08, height=-0.0061, skew=0.0)
+        self.assertEqual(S.unpack_thing(S.pack_thing(t)), t)
+        whole = dict(kind="joint", at=10.0, lateral=0.0, length=0.5, width=None, edge=0.4, height=0.0025, skew=-0.12)
+        self.assertEqual(S.unpack_thing(S.pack_thing(whole)), whole)
 
     def test_every_map_is_one_the_kernel_takes(self):
         for name in STORED:
@@ -150,7 +254,7 @@ class Files(unittest.TestCase):
             self.assertEqual(S.request(), {})
         finally:
             del os.environ["APEX_TRACK_VERSION"]
-        names = ["surface", "controls", "car2", "tyre2"]
+        names = ["surface", "controls", "car2", "tyre2", "relief"]   # the living road is part of every new circuit
         self.assertEqual(S.request(), {"surface": {"features": names}})            # every new circuit
         v3 = pack({**track, **S.request()})
         self.assertEqual(v3, S.upgrade(v2, S.feature_bits(names)))
