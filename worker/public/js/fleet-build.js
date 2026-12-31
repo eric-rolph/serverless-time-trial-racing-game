@@ -61,7 +61,7 @@ export function firePickup(M, S) {
   M.flat().box(0, 0.655, 2.775, 0.54, 0.13, 0.05, C.chassis, { ch: 0.01 }); M.smooth().cyl(0, 0.660, 2.795, 0.045, 0.30, "x", C.rope, 12); M.flat(); both((s) => M.box(s * 0.185, 0.660, 2.79, 0.05, 0.11, 0.09, C.ink, { ch: 0.012 }));
   M.box(0, 0.530, 2.782, 0.50, 0.125, 0.020, C.ink, { skip: "Z" }); M.onPlane(2.794, () => numberPlate(M, "F", 0, 0.530, "F1"));
   // tail
-  chevrons(M, 0, 0.74, 0.735, 0.900, C.reflRed, C.reflYellow, { miss: 2.66, size: 0.12 }); M.decals(3, () => { M.text("B", "FIRE AND RESCUE", 0, 0.972, 0.080, INK, { miss: 2.66, gap: 1.5, fit: 1.36 }); M.text("B", LOOK.circuit, 0, 0.918, 0.038, C.letterInk, { miss: 2.66, gap: 1, fit: 1.2 }); }); grip(M, "B", 0, 1.112, 0.20); shut(M, "B", [[-0.765, 0.72], [-0.765, 1.20]], { miss: 2.66 }); shut(M, "B", [[0.765, 0.72], [0.765, 1.20]], { miss: 2.66 });
+  chevrons(M, 0, 0.74, 0.735, 0.900, C.reflRed, C.reflYellow, { miss: 2.66, size: 0.12 }); M.decals(3, () => { M.text("B", "FIRE AND RESCUE", 0, 0.972, 0.080, INK, { miss: 2.66, gap: 1, fit: 1.10 }); M.text("B", LOOK.circuit, 0, 0.918, 0.038, C.letterInk, { miss: 2.66, gap: 1, fit: 1.2 }); }); grip(M, "B", 0, 1.112, 0.20); shut(M, "B", [[-0.765, 0.72], [-0.765, 1.20]], { miss: 2.66 }); shut(M, "B", [[0.765, 0.72], [0.765, 1.20]], { miss: 2.66 });
   M.flat().box(0, 0.42, -2.75, 0.09, 0.06, 0.12, C.steel); M.smooth().cyl(0, 0.475, -2.80, 0.025, 0.05, "y", C.chrome, 10); M.flat(); M.onPlane(2.762, () => numberPlate(M, "B", 0, 0.60, "F1"));
   // load bed: floor, sides, wheel boxes, rails
   M.flat(); M.tiled([0, 0.835, -1.84], [1, 0, 0], [0, 0, -1], 1.64, 1.48, C.bed, "rib", 0.30); M.quad([0.862, 1.226, -1.10], [0.835, 0.83, -1.10], [0.835, 0.83, -2.58], [0.862, 1.222, -2.58], C.bedSide); M.quad([-0.862, 1.222, -2.58], [-0.835, 0.83, -2.58], [-0.835, 0.83, -1.10], [-0.862, 1.226, -1.10], C.bedSide);
@@ -80,7 +80,7 @@ export function firePickup(M, S) {
   extinguisher(M, 0.20, 0.84, -2.36); extinguisher(M, 0.43, 0.84, -2.36); extinguisher(M, 0.66, 0.84, -2.36); if (!M.far) { M.box(0.43, 1.06, -2.452, 0.68, 0.035, 0.012, C.ink); cones(M, 0.50, 0.84, -1.95, 3, 0.9); }
   if (!M.far) {
     M.decals(1, () => M.tiled([0, 1.450, -1.118], [-1, 0, 0], [0, 1, 0], 1.36, 0.40, C.guard, "mesh", 0.0385 * 2)); sandBoards(M, -0.800, 1.15, -1.90, 1.22, 0.30); longTools(M, 0.795, 1.275, -1.30, -2.28); jerry(M, 0.06, 0.845, -1.95); wedge(M, 0.72, 1.085, -1.30, 1); wedge(M, 0.72, 1.085, -1.56, 1);
-    M.smooth(); both((s) => M.tube([[s * 0.50, 1.05, -2.50], [s * 0.52, 1.195, -2.585], [s * 0.525, 1.205, -2.660], [s * 0.52, 1.10, -2.690], [s * 0.47, 0.80, -2.705], [s * 0.40, 0.66, -2.790], [s * 0.24, 0.50, -2.785]], 0.020, C.strapGreen, 5, "strap")); M.flat(); // ready for whoever has to pull a car
+    M.smooth(); both((s) => M.tube([[s * 0.60, 1.05, -2.50], [s * 0.62, 1.195, -2.585], [s * 0.625, 1.205, -2.660], [s * 0.62, 1.10, -2.690], [s * 0.58, 0.80, -2.705], [s * 0.40, 0.66, -2.790], [s * 0.24, 0.50, -2.785]], 0.020, C.strapGreen, 5, "strap")); M.flat(); // ready for whoever has to pull a car
     M.fine(() => { M.smooth().tube([[-0.10, 0.655, 2.835], [0, 0.615, 2.845], [0.05, 0.64, 2.84]], 0.012, C.steel, 5); M.flat().box(0.09, 0.655, 2.838, 0.06, 0.05, 0.025, C.red, { ch: 0.01 }); }); both((s) => sceneLight(M, s * 0.40, 1.800, -1.158, 0.24, 0));
   }
   // roll frame, lamps, light bar

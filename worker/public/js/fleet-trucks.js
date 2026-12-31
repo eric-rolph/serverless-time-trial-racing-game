@@ -204,7 +204,7 @@ export function rescueTruck(M, S) {
     M.box(s * 0.95, 0.42, 1.42, 0.15, 0.05, 0.48, C.plastic, { ch: 0.012 }); if (!M.far) M.tiled([s * 0.955, 0.4465, 1.42], [0, 0, s], [s, 0, 0], 0.46, 0.10, C.alloyStep, "checker", 0.11);
     mudFlap(M, s * 0.93, 0.30, -2.32, 0.42, 0.34);
   });
-  both((s) => { for (const z of [0.38, -1.66]) sceneLight(M, s * (X + 0.012), 2.700, z, 0.46, s); wedge(M, s * 1.00, 0.49, -0.13, 1, 0.9); wedge(M, s * 1.00, 0.49, -0.36, -1, 0.9); if (!M.far) M.box(s * 1.00, 0.48, -0.245, 0.12, 0.016, 0.50, C.chassis); }); sceneLight(M, 0, 2.665, -3.290, 0.60, 0); dome(M, 0.62, 2.745, -3.10, 0.055);
+  both((s) => { for (const z of [0.38, -1.66]) sceneLight(M, s * (X + 0.012), 2.700, z, 0.46, s); wedge(M, s * 1.00, 0.49, -0.13, 1, 0.9); wedge(M, s * 1.00, 0.49, -0.36, -1, 0.9); if (!M.far) M.box(s * 1.00, 0.48, -0.245, 0.12, 0.016, 0.50, C.chassis); }); sceneLight(M, 0, 2.678, -3.290, 0.60, 0); dome(M, 0.62, 2.745, -3.10, 0.055);
   tailStack(M, 1.0, 0.95, -3.292, 0.115, 0.44);
   // tail: roller shutter between chevron panels, step, ladder up the side
   M.flat(); const tq = (x0, x1, y0, y1, pt) => M.quad([x1, y0, z0], [x0, y0, z0], [x0, y1, z0], [x1, y1, z0], pt); tq(0.69, X - k, yb, yt - k, W); tq(-X + k, -0.69, yb, yt - k, W); tq(-0.69, 0.69, yb, 0.88, W); tq(-0.69, 0.69, 2.44, yt - k, W);
@@ -212,7 +212,7 @@ export function rescueTruck(M, S) {
     M.tiled([0, 1.69, z0 + 0.03], [-1, 0, 0], [0, 1, 0], 1.34, 1.44, C.slatFix, "slat", 0.075); for (const e of [1, -1]) M.box(e * 0.68, 1.66, z0 + 0.002, 0.036, 1.58, 0.05, C.alu, { ch: 0.004 }); M.box(0, 2.43, z0 + 0.002, 1.39, 0.034, 0.05, C.alu, { ch: 0.004 }); M.box(0, 0.895, z0 + 0.002, 1.39, 0.034, 0.05, C.alu, { ch: 0.004 }); M.box(0, 0.95, z0 + 0.01, 1.32, 0.07, 0.03, C.ink, { ch: 0.006 }); M.box(0, 0.962, z0 - 0.018, 0.42, 0.026, 0.016, C.ink, { ch: 0.006 });
     M.smooth().tube([[-0.86, 1.18, z0], [-0.86, 1.18, z0 - 0.045], [-0.86, 2.3, z0 - 0.045], [-0.86, 2.3, z0]], 0.013, C.alu, 7); M.flat();
   }
-  M.shell(0); M.decals(3, () => M.text("T", "R1", 0, -3.21, 0.24, INK, { miss: 2.74, gap: 4 })); chevrons(M, 0.705, 1.045, 1.18, 2.66, C.reflRed, C.reflYellow, { miss: 3.28 }); M.decals(3, () => M.text("B", "RESCUE", 0, 2.50, 0.13, INK, { miss: 3.28, gap: 5 })); numberPlate(M, "B", 0.42, 0.775, "R1", { miss: 3.28 }); sticker(M, "B", -0.42, 0.76, 0.14, "keepClear", { miss: 3.28 });
+  M.shell(0); M.decals(3, () => M.text("T", "R1", 0, -3.21, 0.24, INK, { miss: 2.74, gap: 4 })); chevrons(M, 0.705, 1.045, 1.18, 2.66, C.reflRed, C.reflYellow, { miss: 3.28 }); M.decals(3, () => M.text("B", "RESCUE", 0, 2.492, 0.118, INK, { miss: 3.28, gap: 5 })); numberPlate(M, "B", 0.42, 0.775, "R1", { miss: 3.28 }); sticker(M, "B", -0.42, 0.76, 0.14, "keepClear", { miss: 3.28 });
   M.box(0, 0.56, -3.36, 2.10, 0.12, 0.22, C.chassis, { ch: 0.015 }); if (!M.far) M.tiled([0, 0.6215, -3.36], [-1, 0, 0], [0, 0, 1], 2.06, 0.20, C.alloyStep, "checker", 0.10); M.decals(1, () => M.sheet([0, 0.56, -3.4715], [-1, 0, 0], [0, 1, 0], 2.0, 0.07, C.reflWhite)); if (!M.far) M.decals(2, () => M.sheet([0, 0.56, -3.4725], [-1, 0, 0], [0, 1, 0], 2.0, 0.07, C.stripeRed, "diag", { crop: [0, 0, 0.9, 1] }));
   // roof: rail, ladder, box, floodlight mast
   both((s) => { M.smooth().tube([[s * 1.0, 2.74, 0.5], [s * 1.0, 2.80, 0.45], [s * 1.0, 2.80, -2.75], [s * 1.0, 2.74, -2.8]], 0.016, C.alu, 6); M.flat().box(s * 0.22 - 0.40, 2.83, -1.2, 0.045, 0.07, 3.5, C.alu, { ch: 0.008 }); }); if (!M.far) for (let i = 0; i < 9; i++) M.box(-0.40, 2.83, -2.75 + i * 0.40, 0.42, 0.03, 0.03, C.alu);

@@ -267,7 +267,7 @@ export function arrows(M, face, u0, u1, v0, h, c1, c2, dir = 1, cuts = [], o = {
 /** Slanted bars, as on the corners of a vehicle that stands in the road. */
 export function bars(M, face, u, v, w, h, c1, c2, size = 0.14, o = {}) {
   M.decals(1, () => M.rect(face, u, v, w, h, c2, o)); if (M.far) return; const K = CELL.diag, m = (size * 2) / 64 * 1024, n = Math.max(1, Math.round(h / (28 / 1024 * m))), d = h / n;
-  M.decals(2, () => { for (let k = 0; k < n; k++) { const a = v - h / 2 + d * k, q = -(k * 28) / 1024, U = (x) => 0.5 + x / m + q; M.patch(face, [[u - w / 2, a], [u + w / 2, a], [u + w / 2, a + d], [u - w / 2, a + d]], { ...c1, code: CODE.LETTER }, { ...o, uv: [[U(0), (K[1] + K[3] - 0.6) / 1024], [U(w), (K[1] + K[3] - 0.6) / 1024], [U(w), (K[1] + 0.6) / 1024], [U(0), (K[1] + 0.6) / 1024]] }); } });
+  M.decals(2, () => { for (let k = 0; k < n; k++) { const a = v - h / 2 + d * k, b = a + d + (k < n - 1 ? 0.0025 : 0), q = -(k * 28) / 1024, U = (x) => 0.5 + x / m + q; M.patch(face, [[u - w / 2, a], [u + w / 2, a], [u + w / 2, b], [u - w / 2, b]], { ...c1, code: CODE.LETTER }, { ...o, uv: [[U(0), (K[1] + K[3] - 0.6) / 1024], [U(w), (K[1] + K[3] - 0.6) / 1024], [U(w), (K[1] + 0.6) / 1024], [U(0), (K[1] + 0.6) / 1024]] }); } });
 }
 /** Two rows of alternating reflective blocks. */
 export function battenburg(M, face, u0, u1, v0, h, c1, c2, w = 0.30, o) { const n = Math.max(1, Math.round((u1 - u0) / w)), d = (u1 - u0) / n; M.decals(1, () => { for (let k = 0; k < n * 2; k++) M.rect(face, u0 + d * ((k >> 1) + 0.5), v0 + h * ((k & 1) + 0.5), d, h, (k + (k >> 1)) & 1 ? c2 : c1, o); }); }
