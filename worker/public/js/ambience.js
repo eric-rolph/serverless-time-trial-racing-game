@@ -18,7 +18,7 @@ import { balloonEnvelope, balloonFlight } from "./sky-balloons.js";
 import { buildHills, landPose, meetLand } from "./nature-hills.js";
 import { buildRocks, rockInBox, rockMaterial, standing } from "./nature-rocks.js";
 import { buildCity } from "./street-city.js";
-import { buildTruss, planTruss } from "./lamp-truss.js";
+import { buildTruss, firstBarriers, planTruss } from "./lamp-truss.js";
 import { splitByMaterial } from "./mesh-split.js";
 import { buildRaceDaySections } from "./race-day-world.js";
 import { boxTeams } from "./pit-lane.js";
@@ -4915,6 +4915,7 @@ export function* buildScenery(track, hash = null, heroAssets = null, { prepare, 
       masts.computeBoundingSphere();
       faces.instanceMatrix.needsUpdate = true;
       faces.computeBoundingSphere();
+      faces.userData.fence = firstBarriers(track, layout.perimeterLayout?.railSpans ?? []); // for the light map: behind the barriers the night begins
       group.add(masts, faces);
     }
   }

@@ -12,12 +12,10 @@ const BLOCK = 240; // m of road that keep one side
 const FAR = 1e9;
 
 /**
- * Where the lamps hang: [{ x, y, z, ax, ay, az (along the truss to the next lamp), tx, tz (towards the road), pylon, foot, last }].
- * `rails` = [[[x, y, z], [x, y, z]]] are barriers beside those of the track file, `solids` = [{ pos, yaw, half }] that nothing may stand in, `free(x, z, r)` says whether a place is clear of buildings.
+ * How far from the middle of the road the first barrier stands at every station, on both sides (barrierReach): those of
+ * the track file and `rails` = [[[x, y, z], [x, y, z]]] of the world round it. Null for a road without any.
  */
-export function planTruss(track, { rails = [], solids = [], free = () => true, groundAt = null } = {}) {
-  const n = track.S ?? track.center.length, c = track.center;
-  if (n < 8) return [];
+export function firstBarriers(track, rails = []) {
   const ends = [];
   for (const p of track.props ?? []) {
     if (!p.half || p.half[0] < 1) continue;
@@ -25,8 +23,19 @@ export function planTruss(track, { rails = [], solids = [], free = () => true, g
     ends.push([p.pos[0] - co * h, p.pos[2] + si * h, p.pos[0] + co * h, p.pos[2] - si * h]);
   }
   for (const [a, b] of rails) ends.push([a[0], a[2], b[0], b[2]]);
-  if (!ends.length) return [];
-  const { wall, dir } = barrierReach(track, ends, FAR);
+  return ends.length && track.tangent ? barrierReach(track, ends, FAR) : null;
+}
+
+/**
+ * Where the lamps hang: [{ x, y, z, ax, ay, az (along the truss to the next lamp), tx, tz (towards the road), pylon, foot, last }].
+ * `rails` = [[[x, y, z], [x, y, z]]] are barriers beside those of the track file, `solids` = [{ pos, yaw, half }] that nothing may stand in, `free(x, z, r)` says whether a place is clear of buildings.
+ */
+export function planTruss(track, { rails = [], solids = [], free = () => true, groundAt = null } = {}) {
+  const n = track.S ?? track.center.length, c = track.center;
+  if (n < 8) return [];
+  const found = firstBarriers(track, rails);
+  if (!found) return [];
+  const { wall, dir } = found;
   const step = Math.hypot(c[1][0] - c[0][0], c[1][2] - c[0][2]) || 2.5, per = Math.max(1, Math.round(BLOCK / step));
   // How far out the row stands on each side: behind the barrier, never nearer than the one a few metres up or down the road
   const out = [0, 1].map((s) => {
@@ -53,6 +62,8 @@ export function planTruss(track, { rails = [], solids = [], free = () => true, g
     if (have[1 - last] > have[last] * 1.25) last = 1 - last;
     sideOf.fill(last, b * per, Math.min(n, (b + 1) * per));
   }
+  // Where that side has nothing to stand behind, the row crosses over rather than leave the road dark
+  for (let i = 0; i < n; i++) if (out[sideOf[i]][i] >= FAR && out[1 - sideOf[i]][i] < FAR) sideOf[i] = 1 - sideOf[i];
   const blocked = (x, z, y, r) => {
     if (!free(x, z, r)) return true;
     for (const q of solids) {

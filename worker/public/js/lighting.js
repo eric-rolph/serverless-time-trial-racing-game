@@ -47,8 +47,10 @@ ORDER.push(WEATHER);
 const MAST_REACH = 44, MAST_POWER = 4.4, FENCE_REACH = 33, FENCE_POWER = 2.8, STRIP_REACH = 14, STRIP_POWER = 2.0, STAND_REACH = 17, STAND_POWER = 0.48;
 // The sum of all lamps preserves floodlight pool contrast: from LAMP_GAIN in the gaps to LAMP_FULL in the pools
 const LAMP_GAIN = 1.9, LAMP_FULL = 8.4;
-// Metres beyond the edge of the road where the shades of the lamps begin to cut the light off, and where only LAMP_SPILL of it is left
-const SHADE_FROM = 11, SHADE_TO = 36, LAMP_SPILL = 0.2;
+// What the lamps of a real circuit give beside the road, as shares of the light on it (FIA floodlighting guide): nearly all
+// of it two metres out, RUNOFF_LIGHT from BESIDE_TO metres on, and LAMP_SPILL once FENCE_TO metres behind the first barrier.
+// A road without a barrier is taken to have one NO_FENCE metres from its edge. SHADE_TO: metres the grid looks out.
+const BESIDE_FROM = 1.5, BESIDE_TO = 5.5, RUNOFF_LIGHT = 0.74, FENCE_TO = 7, NO_FENCE = 14, SHADE_TO = 36, LAMP_SPILL = 0.15;
 const GROUND_BOUNCE = 0.07; // share of the sunlight that comes back up from the ground
 const DOME_R = 1400;
 const SHADOW_HALF = 24;
@@ -1692,22 +1694,29 @@ export function lampWayAt(x, z, out) {
 
 /**
  * How much of the lamp light the shades let through, by the distance from the road: a coarse grid over the same ground
- * as the light map. The lamps are aimed at the track, and a few metres behind the fences the night begins.
+ * as the light map. The lamps are aimed at the track: the run-off gets two thirds of its light, and a few metres behind
+ * the first barrier (`fence.wall`, from lamp-truss.js) the night begins.
  */
-function lampShades(track, minX, minZ, spanX, spanZ, G = 256) {
-  const far = new Float32Array(G * G).fill(SHADE_TO), { center, width } = track, dx = spanX / G, dz = spanZ / G;
+function lampShades(track, minX, minZ, spanX, spanZ, fence = null, G = 512) {
+  // far: metres from the edge of the road, over: metres behind the first barrier of that side
+  const far = new Float32Array(G * G).fill(SHADE_TO), over = new Float32Array(G * G).fill(SHADE_TO - NO_FENCE), { center, width, tangent } = track, dx = spanX / G, dz = spanZ / G;
   for (let i = 0; i < center.length; i++) {
     const half = (width?.[i] ?? 12) / 2, r = half + SHADE_TO, x = center[i][0] - minX, z = center[i][2] - minZ;
     const x0 = Math.max(0, Math.floor((x - r) / dx)), x1 = Math.min(G - 1, Math.ceil((x + r) / dx)), z1 = Math.min(G - 1, Math.ceil((z + r) / dz));
+    const tx = tangent?.[i][0] ?? 0, tz = tangent?.[i][2] ?? 0, walls = [fence?.wall[0][i] ?? 1e9, fence?.wall[1][i] ?? 1e9];
     for (let iz = Math.max(0, Math.floor((z - r) / dz)); iz <= z1; iz++) for (let ix = x0; ix <= x1; ix++) {
-      const d = Math.hypot((ix + 0.5) * dx - x, (iz + 0.5) * dz - z) - half, o = iz * G + ix;
-      if (d < far[o]) far[o] = d;
+      const ox = (ix + 0.5) * dx - x, oz = (iz + 0.5) * dz - z, out = Math.hypot(ox, oz), d = out - half, o = iz * G + ix;
+      if (d >= far[o]) continue;
+      const wall = walls[oz * tx - ox * tz > 0 ? 1 : 0]; // the sides as barrierReach counts them
+      far[o] = d;
+      over[o] = wall < 1e8 ? out - wall : d - NO_FENCE;
     }
   }
+  const read = (f, o, a, b) => (f[o] * (1 - a) + f[o + 1] * a) * (1 - b) + (f[o + G] * (1 - a) + f[o + G + 1] * a) * b;
   return (x, z) => {
     const u = Math.max(0, Math.min(G - 1.001, (x - minX) / dx - 0.5)), v = Math.max(0, Math.min(G - 1.001, (z - minZ) / dz - 0.5)), i = Math.floor(u), k = Math.floor(v), a = u - i, b = v - k, o = k * G + i;
-    const d = (far[o] * (1 - a) + far[o + 1] * a) * (1 - b) + (far[o + G] * (1 - a) + far[o + G + 1] * a) * b;
-    return 1 - (1 - LAMP_SPILL) * THREE.MathUtils.smoothstep(d, SHADE_FROM, SHADE_TO);
+    const beside = 1 - (1 - RUNOFF_LIGHT) * THREE.MathUtils.smoothstep(read(far, o, a, b), BESIDE_FROM, BESIDE_TO);
+    return beside + (Math.min(beside, LAMP_SPILL) - beside) * THREE.MathUtils.smoothstep(read(over, o, a, b), -1, FENCE_TO);
   };
 }
 
@@ -1716,7 +1725,7 @@ function lampShades(track, minX, minZ, spanX, spanZ, G = 256) {
  * fences, the stands and the cars, and no light object for any of it. A lamp throws a wide pool ahead of its panel
  * and hardly any behind it. `relight(i)` works out again what lies under a lamp whose level changed.
  */
-function bakeCircuitLightMap(sources, track = null) {
+function bakeCircuitLightMap(sources, track = null, fence = null) {
   if (!sources || !sources.length) {
     return { tex: getFallbackCircuitLightMap(), minX: 0, minZ: 0, invSpanX: 0, invSpanZ: 0, owned: false };
   }
@@ -1731,7 +1740,7 @@ function bakeCircuitLightMap(sources, track = null) {
   const dx = (maxX - minX) / N, dz = (maxZ - minZ) / N;
   const cell = (v, from, d) => Math.max(0, Math.min(N - 1, Math.floor((v - from) / d)));
   const boxes = sources.map(({ pos, reach }) => [cell(pos.x - reach, minX, dx), cell(pos.x + reach, minX, dx), cell(pos.z - reach, minZ, dz), cell(pos.z + reach, minZ, dz)]);
-  const texels = new Uint16Array(N * N * 4), shade = track?.center?.length ? lampShades(track, minX, minZ, maxX - minX, maxZ - minZ) : () => 1;
+  const texels = new Uint16Array(N * N * 4), shade = track?.center?.length ? lampShades(track, minX, minZ, maxX - minX, maxZ - minZ, fence) : () => 1;
   const FULL = LAMP_FULL * LAMP_SCALE;
   for (const src of sources) src.rise ??= lampRise(src, track);
   const fill = (x0, x1, z0, z1) => {
@@ -2525,7 +2534,7 @@ export class Lighting {
       // Set the source just in front of the panel, clear of its housing.
       const normal = panelNormal.clone().transformDirection(m);
       pos.addScaledVector(normal, .38);
-      this._poleLampPos.push({pos, color, normal, distance:Infinity, level:1, down:false, lamp:1, reach:MAST_REACH, power:MAST_POWER, near:1, slot:i, set:0});
+      this._poleLampPos.push({pos, color, normal, distance:Infinity, level:1, down:false, lamp:1, reach:MAST_REACH * Math.sqrt(high), power:MAST_POWER, near:1, slot:i, set:0}); // from higher up a lamp reaches further
       const own = 0.72 + 0.56 * ((i * 0.618034) % 1); // no two lamps are equally clean
       halos.setMatrixAt(i, m.setPosition(pos));
       halos.setColorAt(i, _haloTint.copy(color).multiplyScalar(own));
@@ -2582,7 +2591,7 @@ export class Lighting {
       for (const { x, y, z, n } of cells.values()) if (n >= 12) strips.push({ pos: new THREE.Vector3(x / n, y / n + 7, z / n), color: STAND_LIGHT, normal: NO_SIDE, level: 1, reach: STAND_REACH, power: STAND_POWER });
     }
     _lamps = this._poleLampPos;
-    const bakedMap = bakeCircuitLightMap(this._poleLampPos.concat(strips), track);
+    const bakedMap = bakeCircuitLightMap(this._poleLampPos.concat(strips), track, faces.userData.fence);
     this._relightMap = bakedMap.relight ?? null;
     // Every lamp has its own brightness (1 lit, 0 dead) on the panels: a falling mast flickers and dies there
     this._lampSets = [faces, small].map((mesh) => {
