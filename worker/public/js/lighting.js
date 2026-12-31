@@ -296,7 +296,7 @@ export const WORLD_ATMO = {
 // the mixed white of a big screen
 const STAND_GLOW = [1.0, 0.74, 0.49], SCREEN_GLOW = [0.55, 0.72, 1.0];
 const FLOODLIT_OPEN = 0.28; // how much further the camera opens under the lamps of a full night
-const LAMP_NIGHT = 1.3; // how much more the lamps give in the full night than in the dusk, where the sky still helps: television exposes for the lit road, which sits in the middle greys under a black sky
+const LAMP_NIGHT = 1.0; // how much more the lamps give in the full night than in the dusk, where the sky still helps: television exposes for the lit road, which sits in the middle greys under a black sky
 const LAMP_KEY = 0.55; // share of the lamp light that comes from one side and casts shadows
 
 const DIR_SHADOW_RE =
