@@ -78,7 +78,7 @@ import { SessionScore } from "./session-score.js";
 import { weatherChoice, weatherLink, weatherPage } from "./session-weather.js";
 import { buildCar, buildWheel, setStaticWheelLoad } from "./car.js";
 import { TAILPIPE } from "./car-size.js";
-import { DEFAULT_TEAM_ID, resolveTeamLivery, TEAM_LIVERIES } from "./liveries.js";
+import { DEFAULT_TEAM_ID, getTeamLiveryTextures, resolveTeamLivery, TEAM_LIVERIES } from "./liveries.js";
 import { clipControls } from "./replay-clip.js";
 import { loadHeroAssets, loadGisMountain } from "./assets.js";
 import { cleanPaint, paintTeam, randomPaint, PAINT_COLOURS, PAINT_DESIGNS, PAINT_FINISHES } from "./paint-designs.js";
@@ -5333,6 +5333,14 @@ async function startAIRace({ qualifyingLapMs = null } = {}) {
   try {
     for (let have = 0, all = gridResp?.rivals?.length ?? 0; have < all;) {
       aiRace.ensureFleetPool(gridResp.rivals, ++have);
+      // The shader can compile without uploading its four paint maps. Send
+      // the cached sheets one car per turn, before it first comes into view.
+      if (!graphicsLost) {
+        const paint = getTeamLiveryTextures(gridResp.rivals[have - 1].teamId);
+        for (const t of [paint.topMap, paint.sideMap, paint.topSpecMap, paint.sideSpecMap]) {
+          if (t && renderer.properties.get(t).__version !== t.version) renderer.initTexture(t);
+        }
+      }
       setStatus(`Preparing the other cars, ${have} of ${all}`);
       await new Promise((r) => setTimeout(r, 0));
     }
@@ -14325,7 +14333,10 @@ if (shadersMissing) {
 }
 car.userData.setHaloCockpitMode?.(haloMode);
 while (graphicsLost) await new Promise((r) => setTimeout(r, 100));
-await seePicture("first");
+// A compile alone can leave the pit crew's first draw to the driver mid-race.
+const pitFigures = raceDayWorldGroup?.userData?.pitStops?.figures;
+pitFigures?.setPrewarm(true);
+try { await seePicture("first"); } finally { pitFigures?.setPrewarm(false); }
 onRetry(null);
 await loadMeter.done();
 $("drive").disabled = graphicsLost;

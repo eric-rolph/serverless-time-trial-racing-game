@@ -2,7 +2,7 @@
 // Plays the public game as a visitor would and fails when something is broken: it loads, one lap can be finished, and a
 // race is still running after six minutes. Runs every day (.github/workflows/live-check.yml) and before a release.
 //
-//   node tools/live_check.mjs [--url https://...] [--out folder] [--channel chrome] [--race-seconds 375] [--only load|lap|race] [--gpu]
+//   node tools/live_check.mjs [--url https://...] [--out folder] [--channel chrome] [--race-seconds 375] [--only load|lap|race|grid] [--gpu]
 //
 // It only reads. Every request that is not a GET, and every connection to the referee, is stopped inside the browser,
 // so no lap, no name and no race request ever reaches the site.
@@ -139,6 +139,48 @@ async function lap(page, faults) {
   throw new Error(`no lap was finished in ${LAP_TRIES} tries, the last one ended ${why}`);
 }
 
+/** Inspect the actual shader inputs as soon as the grid is ready, before the lights go out. */
+async function gridPaint() {
+  const { aiRace, postFx, startAIRace } = window.__sttr;
+  const { properties } = postFx.renderer;
+  const names = ["uLiveryTop", "uLiverySide", "uLiverySpecTop", "uLiverySpecSide"];
+  const results = [];
+  for (const phase of ["start", "restart"]) {
+    // Shader preparation yields to the browser. A frame can upload a map before
+    // startAIRace resolves, so remember its state at the first lookup on this grid.
+    const previous = aiRace.cars, first = new Map(), get = properties.get;
+    properties.get = function (object) {
+      const entry = get.call(this, object);
+      if (aiRace.cars !== previous && object.isTexture && !first.has(object)) first.set(object, entry.__version === object.version);
+      return entry;
+    };
+    try { await startAIRace(); } finally { properties.get = get; }
+    if (aiRace.cars === previous) throw new Error(`${phase}: no new grid`);
+    if (aiRace.cars.length !== 5) throw new Error(`${phase}: expected five rivals, found ${aiRace.cars.length}`);
+    let ready = 0;
+    for (const car of aiRace.cars) {
+      const maps = new Set();
+      car.mesh.traverse(({ material }) => {
+        for (const m of material ? [material].flat() : []) {
+          const uniforms = properties.get(m).uniforms;
+          for (const key of names) {
+            const texture = uniforms?.[key]?.value;
+            if (texture?.isTexture) maps.add(texture);
+          }
+        }
+      });
+      if (maps.size !== names.length) throw new Error(`${phase}: a rival has ${maps.size} paint maps instead of four`);
+      for (const texture of maps) {
+        if (first.get(texture) !== false && properties.get(texture).__version === texture.version) ready++;
+      }
+    }
+    const total = names.length * aiRace.cars.length;
+    if (ready !== total) throw new Error(`${phase}: ${total - ready} of ${total} rival paint maps were late`);
+    results.push(`${phase} ${ready}/${total}`);
+  }
+  return results.join(", ");
+}
+
 async function race(page, faults, seconds) {
   await page.evaluate(() => { void window.__sttr.startAIRace(); });
   await page.waitForFunction(() => window.__sttr.aiRace.cars.length > 0 && window.__sttr.info().started, null, { timeout: LOAD_MS });
@@ -186,6 +228,12 @@ const check = async (name, work) => {
   } finally { await Promise.race([game?.context.close(), wait(10_000)]); }
 };
 try {
+  // Opt in to two rendered starts separately from the daily software-rendered race.
+  if (options.only === "grid") await check("grid", async ({ page }, faults) => {
+    const summary = await page.evaluate(gridPaint);
+    if (faults.length) throw new Error(faults[0]);
+    return summary;
+  });
   await check("load", async ({ page, counted, seconds }) => {
     const value = await contrast(page, await photograph(page, "menu"));
     if (value < 4) throw new Error(`the start screen is blank (contrast ${value.toFixed(1)})`);

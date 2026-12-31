@@ -1994,7 +1994,7 @@ function roadReflection(track, group, ribbonMesh, mirror, vp, strength, mirrorPl
       if (!ch || ch === group || ch.isLight || ch.isSprite) continue;
       const ud = ch.userData;
       if (!ud || ud.updateSurface || ud.updateAmbience || ud.skipReflection) continue;
-      if (ud.bodyMeshes || ud.updateTelemetry || ud.setHeadlights || ud.setBrakeGlow || ud.flex || ud.isAICar) {
+      if (ud.bodyMeshes || ud.updateTelemetry || ud.setHeadlights || ud.setBrakeGlow || ud.flex || ud.isAICar || ud.carParts) {
         tagCarReflectSubtree(ch);
       }
     }
