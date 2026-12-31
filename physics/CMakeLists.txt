@@ -69,6 +69,14 @@ target_include_directories(test_road PRIVATE src)
 set_target_properties(test_road PROPERTIES C_STANDARD 17 C_STANDARD_REQUIRED YES)
 add_test(NAME road COMMAND test_road)
 
+# test_relief reads the living road of a version 3 track through road_query
+# (docs/ROAD-SURFACE.md §8): levels, single things, the four kinds of kerb.
+add_executable(test_relief tests/test_relief.c)
+target_link_libraries(test_relief PRIVATE sim)
+target_include_directories(test_relief PRIVATE src)
+set_target_properties(test_relief PROPERTIES C_STANDARD 17 C_STANDARD_REQUIRED YES)
+add_test(NAME relief COMMAND test_relief)
+
 # test_suspension drives vehicle_suspension_step / vehicle_wheel_kinematics /
 # vehicle_camber_thrust_sigma directly (docs/SUSPENSION.md §5.2) plus a full
 # sim settle on the flat oval.

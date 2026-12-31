@@ -248,7 +248,15 @@ static void sFeature( float* h, int32_t rows, float step, float len, const unsig
 			{
 				continue;
 			}
-			float d = b3AbsFloat( (float)i * step - at - skew * ( l - mid ) ), g;
+			// A short thing has its middle on a row of the table, so that it is
+			// as deep in the table as in the file wherever it lies: moved by an
+			// eighth of a metre at most.
+			float centre = at + skew * ( l - mid );
+			if ( size < 1.5f && centre > 0.0f )
+			{
+				centre = step * (float)(int32_t)( centre / step + 0.5f );
+			}
+			float d = b3AbsFloat( (float)i * step - centre ), g;
 			if ( bell )
 			{
 				float t = 1.0f - d * d / ( half * half );
