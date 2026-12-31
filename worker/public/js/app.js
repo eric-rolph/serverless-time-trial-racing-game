@@ -12533,7 +12533,7 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
     _postFxParams.exposure = exposure;
     _postFxParams.capture = photo.capturing;
     _postFxParams.focusDistance = photo.active ? photo.focusDistance : camera.position.distanceTo(focusTargetObj.position);
-    _postFxParams.aperture = !started ? 5 : photo.active ? photo.aperture : cameraMode === "tv" ? Math.min(tvDofAp, tvBlur(camera.fov, _postFxParams.focusDistance)) : 0;
+    _postFxParams.aperture = !started ? 5 : photo.active ? photo.aperture : cameraMode === "tv" && !chaserOnAir ? Math.min(tvDofAp, tvBlur(camera.fov, _postFxParams.focusDistance)) : 0;
     _postFxParams.telephotoChroma = tvTeleChroma;
     _postFxParams.bloomStrength = lighting.bloomStrength ?? 0.40;
     _postFxParams.bloomThreshold = lighting.bloomThreshold ?? 1.05;
