@@ -176,6 +176,27 @@ describe("Shoulder rides at the circuit", () => {
       cl.dispose();
     });
 
+  it.each([[24, 6, 0], [30, 5.8, -1.5]])("clears the child before crossing to shield them at %i Hz", (hz, dx, dz) => {
+    const { cl, parent, kid, step } = family(901);
+    for (let i = 0; i < 4 * hz; i++) step(i, hz);
+    const pos = new THREE.Vector3(parent.x + dx, parent.y, parent.z + dz);
+    cl.notify("crash", { pos, severity: .9, nearStand: true });
+    const line = new THREE.Line3(), nearest = new THREE.Vector3();
+    let clearance = Infinity, crossed = false;
+    for (let i = 0; i < hz * .78; i++) {
+      step(4 * hz + i, hz);
+      if (!parent.moving) continue;
+      crossed = true;
+      const face = origin(kid, 36).addScaledVector(new THREE.Vector3().fromArray(kid.fr, 39), .17);
+      const elbow = new THREE.Vector3().setFromMatrixPosition(bone(cl, 5, 2 * parent.mi));
+      line.set(elbow, origin(parent, 48)).closestPointToPoint(face, true, nearest);
+      clearance = Math.min(clearance, nearest.distanceTo(face) - .135 * kid.scale - .038 * parent.scale);
+    }
+    expect(crossed).toBe(true);
+    expect(clearance).toBeGreaterThan(0);
+    cl.dispose();
+  });
+
   it("unwinds both wrist frames on the way out of the shin grip", () => {
     const { cl, parent, step } = family(137);
     for (let frame = 0; frame < 240; frame++) step(frame, 60);

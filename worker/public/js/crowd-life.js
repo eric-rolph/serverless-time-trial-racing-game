@@ -9433,7 +9433,15 @@ export class CrowdLife {
 
     // A crash behind the pair can turn both chests inward. Leave the
     // child's head a clear path and follow the wreck with the eyes.
-    if (guardingRider) tg[SY] = Math.min(-.04, tg[SY]);
+    if (guardingRider) {
+      tg[SY] = Math.min(-.04, tg[SY]);
+      // Push up from the crouch before turning to cross in front of
+      // the child. The first step still waits for the escape signal.
+      if (a.panicStage === 1 && lowering >= 1 && a.panicT < .15) {
+        const bend = 1 - .60 * smooth01((.15 - a.panicT) / .10);
+        tg[HL] *= bend; tg[HR] *= bend; tg[KL] *= bend; tg[KR] *= bend;
+      }
+    }
     if (lowering < 1 && act === A_DUCK) {
       rate = 20;
       this._guideRider(a, tg, lowering);
