@@ -1390,7 +1390,8 @@ float lampCast(vec4 s) {
           diffuseColor.a *= (1.0 - pWet * clamp(0.30 * pRear + 0.18 * pSide * pRear, 0.0, 0.48));
         }
         // What the car hides of a sky that shines from everywhere. A fifth comes back from the road beside it and from below the car
-        if (uPatchSky > 0.001) diffuseColor.a = 1.0 - (1.0 - mix(1.0, uPatchWide.y > 1.6 ? 0.95 : 0.6, uPatchSky) * diffuseColor.a) * (1.0 - 0.82 * opacity * uPatchSky * textureLod(uSkyShade, vPatchXZ / vec2(${SKY_SHEET[0].toFixed(2)}, ${SKY_SHEET[1].toFixed(2)}) + 0.5, 0.0).r);
+        float pHid = textureLod(uSkyShade, vPatchXZ / vec2(${SKY_SHEET[0].toFixed(2)}, ${SKY_SHEET[1].toFixed(2)}) + 0.5, 0.0).r;
+        if (uPatchSky > 0.001) diffuseColor.a = 1.0 - (1.0 - mix(1.0, uPatchWide.y > 1.6 ? 0.95 : 0.6, uPatchSky) * diffuseColor.a) * (1.0 - 0.82 * opacity * uPatchSky * pHid) * (1.0 - (uPatchWide.y > 1.6 ? 0.55 : 0.0) * opacity * uPatchSky * smoothstep(0.62, 0.92, pHid)); // by night a hard dark line where the floor and the tyres nearly touch
         if (uPatchWide.x > 1.5) diffuseColor.a = 1.0 - (1.0 - diffuseColor.a) * (1.0 - opacity * (uPatchSharp > 0.5
           ? min(0.74, ${each("lampCast")})
           : min(0.62, ${each("lampShade")})));`,

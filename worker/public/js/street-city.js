@@ -1530,14 +1530,15 @@ gCol = mix( gCol, vec3( 0.205, 0.190, 0.165 ), 0.42 * gFilm );
 gCol = mix( gCol, vec3( 0.075, 0.068, 0.058 ), clamp( gFoot * ( 0.45 + 0.7 * gDrift.r ), 0.0, 0.82 ) );
 gCol *= 1.0 - 0.26 * gStrip * smoothstep( 2.4, 1.1, gOff ) * gBig.r;
 vec2 gN = mix( mix( nSlab, nSett, gCobble ), nTar, gIsRoad ) - 0.5;
-diffuseColor.rgb = gCol * 0.64;`)
+// By night the lamps are aimed at the road: its margin is never the brighter of the two
+diffuseColor.rgb = gCol * ( 0.64 * ( 1.0 - 0.30 * gStrip * uNightDarken * min( 1.0, uNightLampStrength ) ) );`)
       .replace("#include <normal_fragment_maps>", `
 {
   float nearK = 1.0 - smoothstep( 25.0, 110.0, length( vViewPosition ) );
   vec3 nW = normalize( vec3( gN.x * nearK, 1.0, -gN.y * nearK ) );
   normal = normalize( mix( normal, ( viewMatrix * vec4( nW, 0.0 ) ).xyz, 0.8 ) );
 }`)
-      .replace("#include <emissivemap_fragment>", "totalEmissiveRadiance = diffuseColor.rgb * vec3( 1.0, 0.72, 0.42 ) * town.b * uNightLampStrength * 2.9;");
+      .replace("#include <emissivemap_fragment>", "totalEmissiveRadiance = diffuseColor.rgb * vec3( 1.0, 0.72, 0.42 ) * ( town.b * uNightLampStrength * 2.9 * ( 1.0 - 0.45 * gStrip ) );");
     applyWorldAtmosphere(shader, { ...ATMO, wetDarken: 0.76 });
     // Wet stone is dark: only the tops of the stones, and here and there a film of water, throw the sky back
     shader.fragmentShader = shader.fragmentShader.replace("#include <lights_physical_fragment>", `#include <lights_physical_fragment>

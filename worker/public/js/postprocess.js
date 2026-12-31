@@ -456,7 +456,8 @@ void main() {
   float nightDrive = clamp(uNightLamp, 0.0, 1.0);
   float duskDrive = clamp(max(uHeadlightInt * 0.95, nightDrive * 0.92) + uLowSun * 0.52, 0.0, 1.0);
   float wetRoad = clamp(uWetness, 0.0, 1.0) * (0.24 + 0.76 * fresnel36);
-  float dryDuskRoad = (1.0 - clamp(uWetness, 0.0, 1.0)) * duskDrive * fresnel36 * mix(0.46, 0.78, nightDrive);
+  // Under floodlights dry asphalt mirrors nothing: single bright pixels of paint and lacquer would lie on it as loose white dots
+  float dryDuskRoad = (1.0 - clamp(uWetness, 0.0, 1.0)) * duskDrive * fresnel36 * mix(0.46, 0.78, nightDrive) * (1.0 - smoothstep(0.35, 0.8, nightDrive));
   float roadMask = isRoad * roadRange * max(wetRoad, dryDuskRoad);
 
   float elig = max(bodyMask, roadMask);
@@ -547,8 +548,7 @@ void main() {
   } else {
     // Dry dusk/night tarmac grazing specular sheen strictly driven by glowing taillights, rotors, sparks & floodlights
     float emissiveGate = smoothstep(mix(0.32, 0.20, nightDrive), mix(1.75, 1.15, nightDrive), hitLuma);
-    // Under the floodlights white paint is as bright as a lamp was in the dark. Dry asphalt mirrors nothing that is only
-    // lit: what it shows must outshine the road itself many times, as a rear lamp or a glowing disc does
+    // While the lamps come on white paint is as bright as a lamp was in the dark: what the road shows must outshine it many times
     emissiveGate *= mix(1.0, smoothstep(14.0, 30.0, hitLuma / max(srcLum, 0.02)), nightDrive);
     reflCol = roughGlow * mix(0.95, 1.20, nightDrive) + crispCol * (mix(0.28, 0.42, nightDrive) * smoothstep(0.55, 2.0, hitLuma));
     conf = isRoad * roadRange * dryDuskRoad * emissiveGate * mix(0.36, 0.50, nightDrive);
