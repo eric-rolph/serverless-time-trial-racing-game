@@ -32,17 +32,31 @@ _AL, _BL, _YL = _A.tolist(), (_B * DRIVER).tolist(), (_Y * DRIVER).tolist()
 
 
 # ---------------------------------------------------------------- the line and the lap
-def racing_line(q, side, room):
-    """Offsets along `side` of a quick line inside +/- room: the least change of step from point to point,
-    which is little bending on a short way. A quadratic problem with limits, solved by splitting. q is
-    closed and evenly spaced."""
-    n = len(q); i = np.arange(n); a, b = (i - 1) % n, (i + 1) % n
-    M = np.zeros((2 * n, n)); c = np.concatenate([(q[a] - 2 * q + q[b]).T]).reshape(-1)
-    for k in (0, 1):
-        M[k * n + i, a] += side[a, k]; M[k * n + i, i] -= 2 * side[i, k]; M[k * n + i, b] += side[b, k]
-    rho = 2e-3; K = np.linalg.inv(M.T @ M + rho * np.eye(n)); g = M.T @ c; z = np.zeros(n); u = np.zeros(n)
-    for _ in range(140):
-        x = 1.7 * (K @ (rho * (z - u) - g)) - .7 * z; z = np.clip(x + u, -room, room); u += x - z
+def racing_line(q, side, room, norm=4., late=.8):
+    """Offsets along `side` of a quick line inside +/- room. q is closed and evenly spaced. The first round
+    looks for the least bending in the mean of squares, a quadratic problem with limits, solved by splitting.
+    That line turns in too early and winds the corner tighter and tighter, which no driver does: the next
+    rounds weigh each place by its bending, towards the least mean of its `norm`-th power. On finished
+    circuits the car of the game laps 4 % quicker that way, and corners come out as even as on driven laps.
+    `late` makes bending dearer behind an apex than before it: turn in later, open the exit. It costs a tenth
+    of a per cent in this model, and one corner in three opens, as on laps of real circuits, not one in five."""
+    n = len(q); i = np.arange(n); cols = ((i - 1) % n, i, (i + 1) % n); a, _, b = cols
+    bend = q[a] - 2 * q + q[b]; parts = (side[a], -2 * side, side[b]); step = float(np.hypot(*(q[b] - q).T).mean())
+    rho = 2e-3; z = np.zeros(n); w = np.ones(n)
+    for turn in range(5 if norm > 2 else 1):
+        if turn:
+            k = np.abs(soft(bending(q + side * z[:, None], step), 5)); w = (np.maximum(k, .0025) / .01) ** (norm - 2)
+            m = max(1, int(40 / step)); s = soft(k, 2 * m + 1); s, ahead = np.roll(s, m), np.roll(s, -m)
+            w = w * np.exp(late * (s - ahead) / np.maximum(s + ahead, .002))
+        K = rho * np.eye(n); g = np.zeros(n)
+        for x, u in zip(cols, parts):
+            g[x] += w * (u * bend).sum(1)
+            for y, v in zip(cols, parts):
+                K[x, y] += w * (u * v).sum(1)
+        K = np.linalg.inv(K); y = z.copy(); u = np.zeros(n)
+        for _ in range(140):
+            x = 1.7 * (K @ (rho * (y - u) - g)) - .7 * y; y = np.clip(x + u, -room, room); u += x - y
+        z = (z + y) / 2 if turn > 1 else y
     return z
 
 
@@ -133,13 +147,7 @@ def read(k, road, z, w, ds, step, corners=(), n0=0):
     order = sorted(passing, key=lambda x: x["at"])
     pairs = sum(5. <= (b["t"] - a["t"]) % lap <= 13. for a, b in zip(order, order[1:] + order[:1])) if len(order) > 1 else 0
     # hills: what the eye loses behind a crest, what the car feels in a hollow
-    eye = 1.05; hidden = np.zeros(n)
-    if np.ptp(z) > .5:
-        for i in range(n):
-            j = (i + np.arange(1, int(170 / mean))) % n; s = np.arange(1, len(j) + 1) * mean; a = (z[j] - z[i] - eye) / s
-            lost = a + .25 / s < np.maximum.accumulate(a) - 1e-9; hidden[i] = lost[int(35 / mean):].sum() * mean
-    blind = [r for r in runs((hidden > 45) & (v > 28)) if r[1] * mean > 12]
-    press = dip * v * v / G; hollows = [r for r in runs(press > .28) if r[1] * mean > 14]
+    hidden = unseen(z, mean); blind, hollows, press = surprises(hidden, dip, v, mean)
     long = int(100 / mean); g100 = soft(slope, long | 1)
     uphill = [x for x in zones if x["climb"] > .035 and x["v0"] - x["v1"] > 60]; downhill = [x for x in zones if x["climb"] < -.035 and x["v0"] - x["v1"] > 60]
     sh = lap_shape(v, k, slope, mean); sc = sh["cs"]
@@ -153,16 +161,42 @@ def read(k, road, z, w, ds, step, corners=(), n0=0):
     same = max([m for x in ("slow", "medium", "fast") for _, m in runs(np.array([y == x for y in kind]))] or [len(kind)])
     straight = max((m * mean for _, m in runs(np.abs(road) < 1 / 700.)), default=0.)
     dull = max((m * mean for _, m in runs(flat & (np.abs(k) < 1 / 900.) & (np.abs(slope - soft(slope, 9)) < .004))), default=0.)
-    # changes of slope per km that a driver feels: the grade over 60 m swings by 2 % or more
-    g60 = soft(slope, int(60 / mean) | 1); swing = _swings(g60, .02)
     return dict(length=L, lap=lap, mean=L / lap * kmh, top=float(v.max()) * kmh, slowest=float(v.min()) * kmh, full=float((flat * ds / v).sum() / lap),
                 brake=float((braking * ds / v).sum() / lap), corners=cs, slow=kind.count("slow"), medium=kind.count("medium"), fast=kind.count("fast"),
                 kinks=len(sc) - len(order), zones=zones, passing=passing, pairs=int(pairs), straight=straight, dull=dull, change=change, same=same, relief=float(np.ptp(z)),
                 climb=float(np.maximum(np.diff(np.append(z, z[0])), 0).sum()), steepest=float(np.abs(g100).max()), up=float(g100.max()), down=float(-g100.min()),
                 blind=len(blind), hollows=len(hollows), press=float(press.max()), light=float(press.min()), uphill=len(uphill), downhill=len(downhill),
-                falling=len(fast_drop), swings=swing / L * 1000, g=float(max((c["g"] for c in sc), default=0)), flips=sh["flip"],
+                falling=len(fast_drop), swings=swings(slope, mean) / L * 1000, shape1=one_shape(z), g=float(max((c["g"] for c in sc), default=0)), flips=sh["flip"],
                 wide=float(w.max() - w.min()), loaded=[c for c in sc if c["len"] > 110 and c["g"] > 2.2 and c["deg"] > 80 and c["v"] > 130], shape=sh,
-                trace=dict(v=v, z=z, k=k, slope=slope, mean=mean, blind=blind, hollows=hollows, braking=braking, flat=flat, clock=clock))
+                trace=dict(hidden=hidden, press=press, v=v, z=z, k=k, slope=slope, mean=mean, blind=blind, hollows=hollows, braking=braking, flat=flat, clock=clock))
+
+
+def unseen(z, step):
+    """Metres of the next 170 m of road that a driver's eye does not see over a crest, from every sample."""
+    n = len(z)
+    if np.ptp(z) < .5:
+        return np.zeros(n)
+    s = np.arange(1, int(170 / step)); a = (z[(np.arange(n)[:, None] + s) % n] - z[:, None] - 1.05) / (s * step)
+    lost = a + .25 / (s * step) < np.maximum.accumulate(a, 1) - 1e-9
+    return lost[:, int(35 / step):].sum(1) * step
+
+
+def surprises(hidden, dip, v, step):
+    """Blind places and hollows of a lap as (start, length), and the extra load in g from the road's shape."""
+    press = dip * v * v / G
+    return ([r for r in runs((hidden > 45) & (v > 28)) if r[1] * step > 12], [r for r in runs(press > .28) if r[1] * step > 14], press)
+
+
+def swings(slope, step):
+    """Changes of slope that a driver feels: how often the grade over 60 m turns round after 2 % or more."""
+    return _swings(soft(slope, int(60 / step) | 1), .02)
+
+
+def one_shape(z):
+    """How much of the height of a lap is one large shape: the share of its two longest waves. Well-known
+    circuits have 0.61 to 0.95, 0.89 in the middle: one hillside, valley or ridge with small things on top."""
+    f = np.abs(np.fft.rfft(z - z.mean())[1:]) ** 2
+    return float(f[:2].sum() / max(f.sum(), 1e-9))
 
 
 def _swings(g, least):
@@ -234,7 +268,7 @@ TARGETS = {
     "power": dict(mean=(205, 245), mix=((1, 4), (3, 6), (3, 6)), passing=3.0, relief=16, steep=.065, straight=(700, 1250), st2=450, st3=240,
                   turn=(140, 225), per_km=(1.8, 2.6), fast=(2, 9), linked=(.20, .50), pair=True),
     "technical": dict(mean=(178, 215), mix=((3, 5), (5, 8), (1, 4)), passing=2.0, relief=20, steep=.085, straight=(450, 800), st2=250, st3=180,
-                      turn=(200, 355), per_km=(2.6, 3.4), fast=(1, 5), linked=(.35, .68), pair=False),
+                      turn=(200, 330), per_km=(2.6, 3.4), fast=(1, 5), linked=(.35, .68), pair=False),
     "flowing": dict(mean=(205, 240), mix=((1, 4), (3, 6), (4, 9)), passing=2.0, relief=26, steep=.085, straight=(550, 900), st2=420, st3=160,
                     turn=(215, 300), per_km=(2.3, 3.1), fast=(4, 10), linked=(.45, .70), pair=False),
     "stadium": dict(mean=(190, 225), mix=((3, 6), (3, 8), (2, 5)), passing=2.8, relief=8, steep=.040, straight=(650, 1250), st2=300, st3=240,
@@ -242,10 +276,10 @@ TARGETS = {
     "mountain": dict(mean=(190, 228), mix=((2, 5), (3, 6), (1, 5)), passing=2.0, relief=36, steep=.105, straight=(450, 750), st2=380, st3=180,
                      turn=(185, 330), per_km=(1.8, 2.8), fast=(1, 5), linked=(.22, .58), pair=False),
     "street": dict(mean=(168, 208), mix=((3, 6), (5, 9), (0, 3)), passing=2.8, relief=4, steep=.018, straight=(480, 1000), st2=300, st3=250,
-                   turn=(225, 345), per_km=(2.9, 3.7), fast=(0, 3), linked=(.45, .70), pair=False),
+                   turn=(225, 325), per_km=(2.9, 3.7), fast=(0, 3), linked=(.45, .70), pair=False),
 }
-# Half of the points are for what real laps have and ours lacked: straights, turning, corners.
-WEIGHTS = dict(pace=5, mix=7, passing=13, rhythm=8, memory=7, hills=14, flow=5, straights=17, turning=10, corners=14)
+# Shares of the score. Straights, turning, corners and variety, which the old laps lacked, are half of it.
+WEIGHTS = dict(pace=5, mix=7, passing=12, rhythm=6, variety=14, memory=5, hills=14, flow=4, straights=17, turning=10, corners=12)
 
 
 def _near(x, lo, hi, soft):
@@ -313,6 +347,25 @@ def principles(m):
     return got
 
 
+def signature_held(m, mark, at):
+    """Is the hill made for the seed's signature, `at` metres from the line, the strongest of its kind on the
+    lap? Otherwise the lap is known for something else."""
+    T = m["trace"]; step = T["mean"]; n = len(T["v"]); L = n * step
+    away = lambda i, reach: abs((i * step - at + L / 2) % L - L / 2) <= reach
+    if mark in ("uphill", "falling"):
+        sign = 1 if mark == "uphill" else -1; stops = [x for x in m["zones"] if x["v0"] - x["v1"] > 60 and sign * x["climb"] > .035]
+        top = max(stops, key=lambda x: sign * x["climb"], default=None)
+        return top is not None and away(top["at"] + top["len"] / 2, 160)
+    if mark == "plunge":
+        g = soft(T["slope"], int(150 / step) | 1); i = int(np.argmin(g)); return g[i] < -.05 and away(i, 260)
+    if mark == "compression":
+        i = int(np.argmax(T["press"])); return T["press"][i] > .40 and away(i, 200)
+    if mark == "crest":
+        top = max(T["blind"], key=lambda r: T["hidden"][(r[0] + np.arange(r[1])) % n].max(), default=None)
+        return top is not None and away(top[0] + top[1] / 2, 170)
+    return False
+
+
 def score(m, character, hills=True):
     """0 to 100, and the parts it is made of (each 0 to 1)."""
     T = TARGETS[character]; mix = (m["slow"], m["medium"], m["fast"]); zones = sorted(m["passing"], key=lambda x: x["v1"] - x["v0"]); sh = m["shape"]
@@ -321,7 +374,9 @@ def score(m, character, hills=True):
         pace=_near(m["mean"], *T["mean"], 30),
         mix=.75 * float(np.mean([_near(x, lo, hi, 3) for x, (lo, hi) in zip(mix, T["mix"])])) + .25 * _near(sh["fastcor"], *T["fast"], 3),
         passing=min(1., (sum(worth) + .5 * (T["pair"] and m["pairs"] > 0)) / (T["passing"] * .8)) * (1. if len(zones) > 1 else .6),
-        rhythm=.35 * min(1., m["change"] / 58) + .15 * _near(m["same"], 0, 4, 3) + .25 * _near(sh["flip"], .45, .82, .15) + .25 * _near(sh["linked"], *T["linked"], .18),
+        rhythm=.35 * min(1., m["change"] / 58) + .20 * _near(m["same"], 0, 4, 3) + .20 * _near(sh["flip"], .45, .82, .15) + .25 * _near(sh["linked"], *T["linked"], .18),
+        # how much the corners of the lap differ in speed, angle, shape, slope and length
+        variety=_near(sh["alone"], 1.15 if hills else .95, 9, .6),
         memory=min(1., len(remarkable(m) - ({"blind corner", "compression", "corner on a steep hill"} if not hills else set())) / (4 if hills else 3)),
         flow=.4 * _near(m["full"], .52, .80, .12) + .3 * _near(m["brake"], .11, .24, .08) + .3 * _near(sh["rests"], 2, 9, 2),
         # two or three real straights, and somewhere to breathe
@@ -329,12 +384,15 @@ def score(m, character, hills=True):
         # how much the lap turns, with how many corners, over what distance
         turning=.5 * _near(sh["turn_km"], *T["turn"], 70) + .3 * _near(sh["per_km"], *T["per_km"], .8) + .2 * _near(m["length"], 3900, 7000, 900),
         # corners that are over in three seconds, that keep one radius, that are not taken at a crawl
-        corners=.35 * _near(sh["t50"], 0, 3.6, 1.2) + .35 * _near(sh["even"], .58, 1, .09) + .15 * _near(sh["v10"], 80, 999, 20) + .15 * _near(sh["t90"], 0, 6.6, 2.5))
+        corners=.35 * _near(sh["t50"], 0, 3.4, 1.2) + .35 * _near(sh["even"], .58, 1, .09) + .15 * _near(sh["v10"], 80, 999, 20) + .15 * _near(sh["t90"], 0, 6.6, 2.5))
     w = dict(WEIGHTS)
     if hills:
-        part["hills"] = (.22 * min(1., m["relief"] / T["relief"]) + .22 * min(1., max(m["up"], m["down"]) / T["steep"]) + .12 * min(1., m["press"] / .45)
-                         + .12 * min(1., m["uphill"] + .5 * (character == "street")) + .16 * min(1., m["falling"] / 2 + (character == "street"))
-                         + .16 * min(1., m["swings"] / (2.2 if T["relief"] > 10 else .6)))
+        # One large shape with a few small things on top, as real circuits have it. A lap that rolls over
+        # hill after hill has every kind of surprise and none that anybody remembers.
+        street = character == "street"
+        part["hills"] = (.18 * min(1., m["relief"] / T["relief"]) + .16 * min(1., max(m["up"], m["down"]) / T["steep"]) + .06 * min(1., m["press"] / .45)
+                         + .14 * min(1., (m["uphill"] > 0) + (m["falling"] > 0) + (m["downhill"] > 0) + street) + .20 * _near(m["shape1"], .82, 1, .4)
+                         + .10 * _near(m["swings"], 0 if street else .8, 2., 1.2) + .16 * _near(m["blind"], 0, 3, 2) / (1 + .1 * max(0, m["hollows"] - 4)))
     else:
         w.pop("hills")
     return 100 * sum(w[k] * part[k] for k in w) / sum(w.values()), part

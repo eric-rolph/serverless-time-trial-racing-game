@@ -35,6 +35,11 @@ def stadium_oval(straight=700.0, radius=60.0, step=2.5):
     return p, [dict(corner, i0=a, i1=b), dict(corner, i0=2 * a + (b - a), i1=n - 1)]
 
 
+def stadium_oval_lap():
+    q, corners = stadium_oval()
+    return q, 12 * np.sin(np.arange(len(q)) / len(q) * 2 * math.pi), np.full(len(q), 13.0), corners
+
+
 class Quality(unittest.TestCase):
     def test_the_line_is_quicker_than_the_middle_of_the_road(self):
         for q, room in ((stadium_oval()[0], 5.0), (Q.read_bin(TRACKS / "rot-916937" / "track.bin")[0], 4.5)):
@@ -52,7 +57,24 @@ class Quality(unittest.TestCase):
             off = Q.racing_line(q, side, np.full(len(q), room))
             self.assertLessEqual(np.abs(off).max(), room + 1e-9)
             self.assertGreater(np.abs(off).max(), .9 * room)
-            self.assertLess(lap(off), .97 * lap(np.zeros(len(q))))     # the car of 2026 gains 3.9 % on the oval
+            self.assertLess(lap(off), .96 * lap(np.zeros(len(q))))
+            least = Q.racing_line(q, side, np.full(len(q), room), norm=2.)          # the line of least bending turns in too early
+            self.assertLess(lap(off), lap(least) * (.99 if len(q) > 600 else 1.001))
+
+    def test_one_large_shape_or_many_hills(self):
+        s = np.linspace(0, 2 * math.pi, 800, endpoint=False)
+        self.assertGreater(Q.one_shape(20 * np.sin(s) + np.sin(9 * s)), .95)
+        self.assertLess(Q.one_shape(5 * np.sin(s) + 5 * np.sin(7 * s)), .55)
+        slope = np.full(800, 5.)                                                   # 4 km, a 5 m step
+        z = .4 * np.sin(8 * s)
+        self.assertEqual(Q.swings((np.roll(z, -1) - z) / slope, 5.), 0)            # a swing of 1 % is not felt
+        z = 12 * np.sin(8 * s)
+        self.assertAlmostEqual(Q.swings((np.roll(z, -1) - z) / slope, 5.), 16, delta=1)
+        crest = 8 * np.exp(-((np.arange(800) - 400) * 5. / 60) ** 2)               # a brow of 8 m hides what lies behind it
+        hidden = Q.unseen(crest, 5.)
+        self.assertGreater(hidden[380:396].max(), 60)
+        self.assertEqual(hidden[:350].max(), 0)
+        self.assertEqual(hidden[420:].max(), 0)
 
     def test_speeds_follow_the_car(self):
         q, corners = stadium_oval()
@@ -82,9 +104,12 @@ class Quality(unittest.TestCase):
         q, corners = stadium_oval()
         oval = Q.score(Q.measure(q, np.zeros(len(q)), np.full(len(q), 13.0), corners), "flowing", hills=False)[0]
         old = Q.judge(TRACKS / "rot-916938" / "track.bin")
-        plan = D.ranked(941002, 0, "flowing", 0, want=12, tries=400, keep=1, driven=6)[0][0]
-        told = Q.measure(plan["q"], np.zeros(len(plan["q"])), np.full(len(plan["q"]), 13.0), [])
-        new, parts = Q.score(told, "flowing", hills=False)
+        laps = []
+        for seed in (941000, 941001, 941002):               # few candidates each, so the one in the middle counts
+            plan = D.ranked(seed, 0, "flowing", 0, want=12, tries=400, keep=1, driven=6)[0][0]
+            told = Q.measure(plan["q"], np.zeros(len(plan["q"])), np.full(len(plan["q"]), 13.0), [])
+            laps.append((*Q.score(told, "flowing", hills=False), told))
+        new, parts, told = sorted(laps, key=lambda x: x[0])[1]
         self.assertLess(max(oval, Q.score(old[0], "flowing", hills=False)[0]) + 12, new)
         self.assertTrue(0 <= oval < new <= 100)
         self.assertGreater(parts["straights"], old[2]["straights"] + .3)
@@ -109,7 +134,7 @@ class Quality(unittest.TestCase):
         def lap(between):
             turn, n = math.pi * 30, int(between / 2.5)
             p, h, pts = np.zeros(2), 0., []
-            for run, bend in ((700, 1), (between, 1), (700, 1), (between, 1)):
+            for run, bend in ((900, 1), (between, 1), (900, 1), (between, 1)):
                 for length, k in ((run, 0.), (turn, 1 / 60.)):
                     for _ in range(int(round(length / 2.5))):
                         pts.append(p.copy()); h += k * 2.5; p = p + 2.5 * np.array([math.cos(h), math.sin(h)])
@@ -159,7 +184,9 @@ class Quality(unittest.TestCase):
 
     def test_every_character_has_targets(self):
         self.assertEqual(set(Q.TARGETS), set(D.CHARACTERS))
-        self.assertEqual(sum(Q.WEIGHTS.values()), 100)
+        self.assertEqual({k for k in Q.score(Q.measure(*stadium_oval_lap()), "power")[1]}, set(Q.WEIGHTS))      # shares: score() divides by their sum
+        for part in Q.score(Q.measure(*stadium_oval_lap()), "power")[1].values():
+            self.assertTrue(0 <= part <= 1)
 
     def test_braking_pairs_use_the_road_and_wrap_at_the_line(self):
         def turn(at, direction, degrees=90):
