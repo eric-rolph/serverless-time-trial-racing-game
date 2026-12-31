@@ -65,6 +65,7 @@ const QUICK = [7, 5, 7, 8, 8, 14, 14, 16, 14, 14, 16, 12, 15, 12, 15, 2.5, 6, 8,
 // and elbows together. Allow time to tuck the arms in on the rail.
 const RAIL_RATE = [4, 4, 5, 8, 8, 6, 7, 8, 6, 7, 8, 8, 10, 8, 10, 2.5, 6, 8, 8, 8];
 const MAX_PATH = 8;      // queued waypoints per walker
+const WALK_RAMP = .38, VERGE_PIVOT = .5; // seconds
 const WAVE_WIDTH = 4.0;  // Mexican-wave crest half-width [m]; keep equal to uCrowdWave.w in ambience.js
 
 // Pose channels (radians unless noted)
@@ -581,7 +582,7 @@ class Actor {
     this.depart = this.arrive = 1;
     this.previousBend = this.bend = 0;
     this.exitX = this.exitZ = this.entryX = this.entryZ = 0;
-    this.entryR = this.exitR = 0;
+    this.entryR = this.exitR = this.vergeTurn = 0;
     this.sx = 0; this.sy = 0; this.sz = 0; this.tx = 0; this.ty = 0; this.tz = 0; this.moveLen = 0; this.moveD = 0;
     this.path = new Float32Array(MAX_PATH * 3); this.pathN = 0; this.pathI = 0;
     this.gait = 0;
@@ -3539,7 +3540,7 @@ export class CrowdLife {
     a.panicStage = 0; a.panicT = 0;
     a.hazard = null;
     a.moving = false; a.pathN = 0; a.pathI = 0; a.speed = 1.3;
-    a.routeD = a.turnAhead = 0;
+    a.routeD = a.turnAhead = a.vergeTurn = 0;
     a.leaving = false; a.leaveT = 0; a.leaveWait = 0; a.exiting = false;
     a.attachTo = -1; a.ride = null; a.setDown = null;
     a.stand = v ? v.stand : -1; // anyone cast into a stand scene stands on its tiers
@@ -3752,7 +3753,7 @@ export class CrowdLife {
       a.x = a.path[o]; a.y = a.path[o + 1]; a.z = a.path[o + 2];
     } else if (a.moving) { a.x = a.tx; a.y = a.ty; a.z = a.tz; }
     a.moving = false; a.pathN = 0; a.pathI = 0;
-    a.routeD = a.turnAhead = 0;
+    a.routeD = a.turnAhead = a.vergeTurn = 0;
   }
   _queue(a, x, y, z) {
     if (!a.moving) { this._startSeg(a, x, y, z); return; }
@@ -3766,7 +3767,7 @@ export class CrowdLife {
     a.previousBend = carry ? a.bend : 0;
     a.entryR = carry ? a.exitR : 0;
     a.entryX = a.exitX; a.entryZ = a.exitZ;
-    a.routeD = a.turnAhead = 0;
+    a.routeD = a.turnAhead = a.vergeTurn = 0;
     if (a.tread) a.tread.flight = null;
     a.sx = a.x; a.sy = a.y; a.sz = a.z;
     a.tx = x; a.ty = y; a.tz = z;
@@ -6841,11 +6842,13 @@ export class CrowdLife {
         ball.wx = 0; ball.wy = 0;
         const p = this._v2;
         this._vergePt(v.stand, v.lx + (this._rand() < 0.5 ? -12 : 12), p);
-        const s = this._spawn(R_SECURITY, p.x, p.y, p.z, 0, v);
+        // Start along the verge, including when the stand faces away from world +Z.
+        const x = ball.x - .35, yaw = Math.atan2(x - p.x, ball.z - p.z);
+        const s = this._spawn(R_SECURITY, p.x, p.y, p.z, yaw, v);
         if (s >= 0) {
           const st = this._actors[s];
           st.stand = -1; // on the grass, not on the tiers
-          this._moveTo(st, ball.x - 0.35, p.y, ball.z, 1.6);
+          this._moveTo(st, x, p.y, ball.z, 1.6);
           st.faceMode = FM_MOVE;
           st.lookMode = L_PROP; st.lookRef = bi;
           v.f[9] = p.x; v.f[10] = p.y; v.f[11] = p.z;
@@ -6857,12 +6860,22 @@ export class CrowdLife {
     }
     const s = v.f[12] >= 0 ? this._actors[v.f[12] | 0] : null;
     if (!s || !s.active || s.vig !== v.i) return v.t > 4;
+    // Let the pickup lead the gaze as the head passes over the ball.
+    if (v.phase === 2 && s.lookMode === L_PROP && !s.dodge && !s.panicStage &&
+        !s.taken && s.moveLen - s.moveD < .85) s.lookMode = L_NONE;
     if (v.phase === 2 && !s.moving) { this._setAct(s, A_PICKUP); v.phase = 3; v.t = 0; }
     if (v.phase === 3 && v.t > 0.8) {
       this._attachProp(bi, s.i, AT_HAND_R);
       this._setAct(s, A_IDLE);
       s.lookMode = L_NONE;
       this._dismiss(s, v.f[9], v.f[10], v.f[11]);
+      if (s.speed === 1.35 && s.moveLen > 3 && !s.dodge && !s.panicStage && !s.taken) {
+        // Turn back on the spot and use the normal walk on the return.
+        // Include the pivot and both ramps in the original arrival time.
+        s.faceMode = FM_MOVE;
+        s.vergeTurn = wrapPi(Math.atan2(s.tx - s.sx, s.tz - s.sz) - s.yaw);
+        s.speed = s.moveLen / (s.moveLen / s.speed - WALK_RAMP - VERGE_PIVOT);
+      }
       return true;
     }
     return false;
@@ -7794,15 +7807,18 @@ export class CrowdLife {
     if (len < .001) return len + travel;
     if (!a.routeD) this._walkCorner(a);
     const { strideSpeed: speed, bend, arrive } = a;
-    const ramp = Math.min(len * .49, speed * .38);
+    const ramp = Math.min(len * .49, speed * WALK_RAMP);
     const duration = len + .5 * ramp * (a.depart + arrive);
-    const elapsed = a.routeD += travel, left = duration - elapsed;
+    const distance = a.routeD += travel;
+    const elapsed = a.vergeTurn ? Math.max(0, distance - VERGE_PIVOT * speed) : distance;
+    const left = duration - elapsed;
     // One continuous heading across the waypoint. The hips are
     // already turning on the approach and finish over the next step.
     const lead = Math.min(.54 * speed, .64 * duration);
     const follow = Math.min(.28 * speed, .36 * duration);
     a.turnAhead = bend * smooth01(.66 * (1 - left / lead))
       - a.previousBend * smooth01(.34 * (1 - elapsed / follow));
+    if (a.vergeTurn) a.turnAhead = -a.vergeTurn * (1 - smooth01(distance / (.76 * speed)));
     if (left <= 0) return len - left;
     if (elapsed < ramp) return easeStep(elapsed, ramp, a.depart);
     if (left < ramp) return len - easeStep(left, ramp, arrive);
@@ -8874,6 +8890,12 @@ export class CrowdLife {
       osc[HP] += 0.05 * Math.sin(t * 0.47 + s * 5);
     }
 
+    if (a.role === R_SECURITY && !a.dodge && !a.panicStage && !a.taken &&
+        (a.vergeTurn || this._vigs[a.vig]?.type === V_BEACHBALL)) {
+      // The guard changes from leaning to standing during the turn.
+      // Carry the last shoulder and head sway through the pose springs.
+      for (let c = SY; c <= HY; c++) { tg[c] += osc[c]; osc[c] = 0; }
+    }
     if (camera) {
       // Scanning resumes as the lens comes down. An oscillator added
       // after easing would turn the camera the instant the pass ends.
