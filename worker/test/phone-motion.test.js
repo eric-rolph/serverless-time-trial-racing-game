@@ -5,13 +5,13 @@ import { CrowdLife, CROWD_LIFE_LIMITS } from "../public/js/crowd-life.js";
 const { PHONE, PHONE_LOW } = CROWD_LIFE_LIMITS.acts;
 const SELFIE = 6; // Internal to this vignette.
 
-function phones(hz, speed, rail = false) {
+function phones(hz, speed, rail = false, seed = rail ? 921 : 137) {
   const layout = { sampleGroundHeight: () => 0, worldColliders: [] };
   const userData = { layout, sampleGroundHeight: layout.sampleGroundHeight };
   if (rail) userData.crowdStands = [{ base: [0, -.49, .36], right: [1, 0, 0], fwdOut: [0, 0, -1],
     L: 28, tiers: 4, stepD: 1.06, stepH: .49, emptySeats: [{ frontX: 0, frontHalf: 3.5 }] }];
   else userData.raceDaySites = { fanZones: [{ pos: [0, 0, 0], right: [1, 0, 0], fwdOut: [0, 0, -1] }] };
-  const cl = new CrowdLife({ scene: new THREE.Scene(), ambience: { userData }, layout, THREE, effects: {}, seed: rail ? 921 : 137 });
+  const cl = new CrowdLife({ scene: new THREE.Scene(), ambience: { userData }, layout, THREE, effects: {}, seed });
   cl.externalRescue = true;
   cl._dirTimer = cl._pitCd = 1e8;
   cl._figWait = 1e6;
@@ -168,6 +168,28 @@ describe("Spectators taking photos and filming a pass", () => {
     cl._writeFree(p, free, 0);
     cl.dispose();
     for (let i = 0; i < 16; i++) expect(free[i]).toBeCloseTo(held.elements[i], 5);
+  });
+
+  it("builds the return turn from a steady pan without a one-frame snap at the rail", () => {
+    const hz = 120, { cl, step } = phones(hz, -48, true, 312);
+    const v = cl._vigs.find(v => v.active), a = cl._actors[v.a[1]];
+    let last, previous, peak = 0, speed = 0;
+    for (let i = 0; i < 7 * hz; i++) {
+      step(i);
+      const p = sample(cl, a).p;
+      if (last) {
+        const velocity = p.clone().sub(last).multiplyScalar(hz / a.scale);
+        if (i > 6 * hz) {
+          speed = Math.max(speed, velocity.length());
+          peak = Math.max(peak, velocity.distanceTo(previous) * hz);
+        }
+        previous = velocity;
+      }
+      last = p;
+    }
+    cl.dispose();
+    expect(speed).toBeGreaterThan(1);
+    expect(peak).toBeLessThan(80);
   });
 
   it("still turns away from the screen for a scheduled incident", () => {

@@ -760,9 +760,10 @@ function framePhone(a, palm, tmp) {
   const z = dx * f[F_HANDR + 6] + dy * f[F_HANDR + 7] + dz * f[F_HANDR + 8];
   // Keep a single branch of the turn, including the first lift when
   // the eye line goes through the long axis of the forearm.
-  const tilt = clamp(Math.asin(clamp(-y / across, -.97, .97)) - hand[1], -.55, .52);
-  const roll = clamp(-Math.PI / 2 + Math.atan2(-x, Math.max(.36, -z)) -
-    Math.atan2(slope, across * Math.cos(tilt + hand[1])), -1.65, -.56);
+  const tilt = within(Math.asin(clamp(-y / across, -.97, .97)) - hand[1], .39, .55);
+  const turn = -Math.PI / 2 + Math.atan2(-x, Math.max(.36, -z)) -
+    Math.atan2(slope, across * Math.cos(tilt + hand[1]));
+  const roll = within(turn + 1.1, .42, .55) - 1.1;
   a.cupWrist[2] = roll; a.cupWrist[3] = tilt; a.cupWrist[4] |= 2;
   const girth = simple ? 0 : a.skinGirth;
   const size = inv - 1;
@@ -8257,7 +8258,16 @@ export class CrowdLife {
     const rate = a.panicStage ? 13 : a.moving ? 7 : 4.5;
     const turn = a.railSlot >= 0 ? 5.6 : 9;
     const most = (a.panicStage ? turn : this.turnRate[a.moving ? 1 : 0]) * dt; // it takes steps to turn round
-    a.yaw = wrapPi(a.yaw + clamp(diff * (1 - Math.exp(-rate * dt)), -most, most));
+    let turnBy = clamp(diff * (1 - Math.exp(-rate * dt)), -most, most);
+    // A phone can switch from tracking to checking the screen in one
+    // tick. Let the standing turn build from the last planted step.
+    if ((a.act === A_PHONE_LOW || a.act === A_SELFIE || a.act === A_PHONE) &&
+        !a.moving && !a.react && !a.dodge && !a.taken && !a.panicStage && (!watching || a.gazeCar) &&
+        a.propR >= 0 && this._vigs[a.vig]?.type === V_PHONES && a.posed && !a.zeroed && !a.lodAcc && a.wasDt > 0) {
+      const last = clamp(a.wasSpun * dt / a.wasDt, -most, most), change = 24 * dt * dt;
+      turnBy = clamp(turnBy, last - change, last + change);
+    }
+    a.yaw = wrapPi(a.yaw + turnBy);
   }
 
   /**
@@ -9843,7 +9853,11 @@ export class CrowdLife {
       // reach of both links directly so a lowering hand retraces the arc.
       const arc = smooth01((raise + .08) / 1.6) * near * smooth01((UARM + hand - margin) / (phone ? .36 : .18));
       const bend = mix(forearm, Math.PI, arc);
-      let upper = Math.min(raise, Math.asin(clamp((margin - hand * Math.sin(bend)) / UARM, -.65, 1)));
+      const limit = Math.asin(clamp((margin - hand * Math.sin(bend)) / UARM, -.65, 1));
+      let upper = Math.min(raise, limit);
+      // Round the corner where the pane begins limiting the shoulder.
+      // The eased angle stays below both limits.
+      if (phone) upper -= Math.max(0, .16 - Math.abs(limit - raise)) ** 2 / .64;
       const elbow = Math.min(2.35, bend - upper);
       if (a.posed && dt > 0 && dt < .25) {
         // If the elbow is still unfolding at its angular limit, leave
