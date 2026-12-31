@@ -945,6 +945,11 @@ void road_query( const Road* r, b3Vec3 p, uint32_t hint, RoadQuery* out )
 				dh_dl = dh_sh_dl + k_blend * ( dkb_dl - dh_sh_dl );
 				dh_ds = dh_sh_ds + k_blend * ( dkb_ds - dh_sh_ds ) + dk_blend_ds * ds_per_world * ( h_kb - h_sh );
 			}
+			if ( r->relief != NULL && over <= ROAD_KERB_WIDTH )
+			{
+				// A living road: what tells the kinds of kerb apart.
+				relief_kerb( r->relief, i1, i2, u, l >= 0.0f, over, s_pos, seg_len, ds_per_world, sign_l, &h, &dh_dl, &dh_ds );
+			}
 		}
 
 		out->point = b3MulAdd( b3MulAdd( c, l, side ), h, up );
@@ -970,4 +975,5 @@ void road_query( const Road* r, b3Vec3 p, uint32_t hint, RoadQuery* out )
 	out->line = ( 1.0f - u ) * r->line[i1] + u * r->line[i2];
 	out->lateral = l;
 	out->seg = i;
+	out->up = out->kind == ROAD_KIND_GRASS ? ( b3Vec3 ){ 0.0f, 1.0f, 0.0f } : up;
 }

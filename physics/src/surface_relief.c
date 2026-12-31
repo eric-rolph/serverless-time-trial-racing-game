@@ -1,13 +1,21 @@
-// surface_relief.c — the living road of a version 3 track (SIM_FEATURE_RELIEF).
+// surface_relief.c — the living road of a version 3 track (SIM_FEATURE_RELIEF,
+// docs/DRIVING-NEXT.md §7 and package 4, docs/ROAD-SURFACE.md §8).
 //
 // A scanned road is not a wave. Its unevenness covers every length from half a
-// metre to fifty, grows with the length, differs between the two wheel tracks
-// where it is short and is the same for both where it is long. It is calm on
-// one stretch and restless on the next, and it carries single things a driver
-// learns by heart: the edge of a patch, a joint, a settled trench, a hump. This
-// file lays all of that once, when the track is loaded, into one table of
-// heights over the road. The same track file always gives the same road, to
-// the last bit: whole-number hashes, no clock, fixed loops.
+// metre to ninety, differs between the two wheel tracks where it is short and
+// is the same for both where it is long. It is calm on one stretch and
+// restless on the next, and it carries single things a driver learns by heart:
+// the edge of a patch, a joint, a settled trench, a drain cover, a bump where
+// everybody brakes. This file lays all of that once, when the track is loaded,
+// into one table of heights over the road.
+//
+// The track file decides, not this file: which asphalt lies where (the bands
+// of the surface map), how old each stretch is (two level bytes per sample)
+// and every single thing (the feature list). The picture and the sound read
+// the same file, so what is felt is what is seen. A file that says nothing
+// gets a road by its materials alone, with no single things. The same file
+// always gives the same road, to the last bit: whole-number hashes, no clock,
+// fixed loops.
 //
 // Reading it is one bicubic look-up with its exact slopes, cheaper than the
 // sines of road.c that it replaces.
@@ -19,27 +27,108 @@
 #include <string.h>
 
 #define RELIEF_STEP 0.25f // along the road (m)
-#define RELIEF_LANE 0.5f  // across it (m)
-#define RELIEF_LANES 40	  // +-9.75 m about the centreline
-#define RELIEF_MID 19.5f
+#define RELIEF_LANE 0.30f // across it (m)
+#define RELIEF_LANES 64	  // +-9.45 m about the centreline
+#define RELIEF_MID 31.5f
 #define RELIEF_OCTAVES 8
-#define RELIEF_UNIT 1.0e-6f // heights are kept in micrometres
+#define RELIEF_UNIT 2.0e-6f // heights are kept in steps of two micrometres: +-64 mm
 #define RELIEF_TOP 32000.0f
 
-// Height of the finest octave (m rms before the section's own level); every
-// next octave is twice as long and RELIEF_GROW times as high. A road of ISO
-// 8608 grows by sqrt(2) per octave; a race track is planed flat over long
-// distances and keeps its fine texture, so it grows more slowly. Both numbers
-// are set so that the car shakes as it does on laser-scanned circuits.
-#define RELIEF_PITCH 0.35f
-#define RELIEF_FINE 0.000450f
-#define RELIEF_GROW 1.15f
+// Height of each octave (m rms on bedded-in asphalt of middle age). The nodes
+// of octave o lie 0.25 * 2^o m apart and each octave holds the waves of about
+// 3.3 node spacings: 0.8, 1.7, 3.3, 6.6, 13, 26, 53 and 106 m. A road of ISO
+// 8608 grows by sqrt(2) per octave. A race track does not: it is planed flat
+// over the lengths a car's body answers to and keeps both its short waves and
+// its long settlement. The eight numbers are set so that this car's body
+// shakes in five bands of frequency as the same class of car does on
+// laser-scanned circuits (only averages of such laps were used) [E]. Around
+// 3 m they are four to five times what ISO class A would give: this car's
+// soft tyre passes less of that length on to the body than the scanned
+// simulator's does, and the numbers answer for it.
+#ifndef RELIEF_AMPS
+#define RELIEF_AMPS 0.00035f, 0.0006f, 0.0026f, 0.0020f, 0.0017f, 0.0023f, 0.0034f, 0.0030f
+#endif
+static const float kOctave[RELIEF_OCTAVES] = { RELIEF_AMPS };
+#define RELIEF_PITCH 0.30f
+// The first three octaves take the `fine` level of a place: texture and
+// washboard, up to about 4 m. The next two take its `wave` level: the bumps a
+// car's body answers to. The last three are the long settlement of the ground
+// under the road, which a new surface only half hides: the root of `wave`.
+#define RELIEF_FINE_OCTAVES 3
+#define RELIEF_WAVE_OCTAVES 5
+
+// How rough each material lies, against bedded-in asphalt: fine, wave [E].
+// New asphalt is laid by a paver with a long ski and is smooth in both. Coarse
+// asphalt is old and open. Polished asphalt is worn smooth to the hand but has
+// settled. Concrete is smooth between its joints. Paint lies on asphalt and
+// fills it. Kerbs have their own shape (relief_kerb). Ground beside the road
+// only carries the road's relief out to where road.c fades it.
+static void sMaterialLevel( uint32_t material, float* fine, float* wave )
+{
+	switch ( material )
+	{
+		case SURFACE_MAT_ASPHALT_NEW:
+			*fine = 0.55f;
+			*wave = 0.60f;
+			break;
+		case SURFACE_MAT_ASPHALT_COARSE:
+			*fine = 1.55f;
+			*wave = 1.20f;
+			break;
+		case SURFACE_MAT_ASPHALT_POLISHED:
+			*fine = 0.75f;
+			*wave = 1.30f;
+			break;
+		case SURFACE_MAT_CONCRETE:
+			*fine = 0.85f;
+			*wave = 0.80f;
+			break;
+		case SURFACE_MAT_PAINT:
+		case SURFACE_MAT_PAINT_ROAD:
+			*fine = 0.80f;
+			*wave = 1.00f;
+			break;
+		case SURFACE_MAT_RUNOFF:
+			*fine = 0.70f;
+			*wave = 0.90f;
+			break;
+		case SURFACE_MAT_RUNOFF_ABRASIVE:
+			*fine = 1.80f;
+			*wave = 0.90f;
+			break;
+		case SURFACE_MAT_COBBLES:
+			*fine = 3.00f;
+			*wave = 1.50f;
+			break;
+		case SURFACE_MAT_KERB:
+		case SURFACE_MAT_METAL:
+			*fine = 0.30f;
+			*wave = 1.00f;
+			break;
+		default: // asphalt, and whatever lies beyond the road
+			*fine = 1.00f;
+			*wave = 1.00f;
+			break;
+	}
+}
+
+// Kinds of kerb, as a sample and side has them: none, then the band's byte
+// (0 flat painted, 1 ramp with teeth, 2 rumble, 3 sausage behind teeth) + 1.
+enum
+{
+	KERB_NONE,
+	KERB_FLAT,
+	KERB_TEETH,
+	KERB_RUMBLE,
+	KERB_SAUSAGE
+};
 
 struct Relief
 {
 	int16_t* h; // rows * RELIEF_LANES
 	int32_t rows;
 	float per_m;
+	uint8_t* kerb; // per sample: kind on the right in the low four bits, on the left in the high
 };
 
 static uint32_t sMix( uint32_t a, uint32_t b, uint32_t c )
@@ -52,8 +141,6 @@ static uint32_t sMix( uint32_t a, uint32_t b, uint32_t c )
 	x ^= x >> 15;
 	return x;
 }
-
-static float sUnit( uint32_t x ) { return (float)( x >> 8 ) * ( 1.0f / 16777216.0f ); }
 
 // Rounder than a uniform number, mean 0, variance 1.
 static float sBell( uint32_t x )
@@ -76,28 +163,104 @@ static float sEase( float t )
 	return t * t * ( 3.0f - 2.0f * t );
 }
 
-// The sections of a road: laid or repaired at different times. fine scales
-// what is shorter than 3 m, wave what is longer.
-typedef struct Section
-{
-	float from, fine, wave;
-} Section;
-#define RELIEF_MAX_SECTIONS 64
+static float sEaseDeriv( float t ) { return t <= 0.0f || t >= 1.0f ? 0.0f : 6.0f * t * ( 1.0f - t ); }
 
-static int32_t sSections( uint32_t seed, float len, Section* out )
+// One octave while the rows are walked: four rows of nodes, each already
+// spread over the lanes.
+typedef struct Octave
 {
-	int32_t n = 0;
-	float s = 0.0f;
-	while ( n < RELIEF_MAX_SECTIONS && s < len - 90.0f )
+	float lane[4][RELIEF_LANES];
+	float pitch, gain;
+	int32_t nodes, have;
+	int32_t base[RELIEF_LANES]; // first of the four nodes across, per lane
+	float across[RELIEF_LANES][4];
+} Octave;
+
+static void sNodeRow( const Octave* o, uint32_t seed, int32_t row, float* out )
+{
+	float node[RELIEF_LANES + 8];
+	int32_t count = o->base[RELIEF_LANES - 1] + 4;
+	uint32_t r = (uint32_t)( ( row % o->nodes + o->nodes ) % o->nodes );
+	// Each node less the mean of its two neighbours along the road: the octave
+	// then holds waves of about its own length (three to four node spacings)
+	// and none of the longer ones, which belong to the octaves above it.
+	uint32_t before = r == 0u ? (uint32_t)o->nodes - 1u : r - 1u, after = r + 1u == (uint32_t)o->nodes ? 0u : r + 1u;
+	for ( int32_t b = 0; b < count; ++b )
 	{
-		float a = sUnit( sMix( seed, (uint32_t)n, 11u ) ), b = sUnit( sMix( seed, (uint32_t)n, 12u ) );
-		out[n].from = s;
-		out[n].fine = 0.55f + 1.75f * a * a;
-		out[n].wave = 0.60f + 1.30f * b * b;
-		s += 90.0f + 330.0f * sUnit( sMix( seed, (uint32_t)n, 13u ) );
-		++n;
+		node[b] = ( sBell( sMix( seed, r, (uint32_t)b ) ) -
+					0.5f * ( sBell( sMix( seed, before, (uint32_t)b ) ) + sBell( sMix( seed, after, (uint32_t)b ) ) ) ) *
+				  0.81649658f;
 	}
-	return n;
+	for ( int32_t j = 0; j < RELIEF_LANES; ++j )
+	{
+		const float* n = node + o->base[j];
+		const float* v = o->across[j];
+		out[j] = v[0] * n[0] + v[1] * n[1] + v[2] * n[2] + v[3] * n[3];
+	}
+}
+
+// The single things of the road. 16 bytes each in the file (CONTRACTS §8):
+//   u8  kind      1 joint across the road, 2 patch, 3 settled trench, 4 hump,
+//                 5 drain cover, 6 slab joint, 7 bump of a braking zone
+//   u8  edge      width of the ramp at its borders, cm (0 = 40)
+//   i16 height    in 0.01 mm, + = proud of the road
+//   u32 at        cm along the centreline from the first sample, its middle
+//   i16 lateral   cm left of the centreline, its middle
+//   u16 length    cm along the road
+//   u16 width     cm across it, 0xffff = the whole road
+//   i8  skew      cm it leans forward per metre to the left
+//   u8  zero
+// Kinds 1, 3, 4, 7 rise and fall like a bell along the road. Kinds 2, 5 and
+// 6 are flat on top with a ramp of `edge` at their borders.
+static void sFeature( float* h, int32_t rows, float step, float len, const unsigned char* f )
+{
+	int16_t i16;
+	uint16_t u16;
+	uint32_t u32;
+	memcpy( &i16, f + 2, 2 );
+	float height = 1.0e-5f * (float)i16;
+	memcpy( &u32, f + 4, 4 );
+	float at = 0.01f * (float)u32;
+	memcpy( &i16, f + 8, 2 );
+	float mid = 0.01f * (float)i16;
+	memcpy( &u16, f + 10, 2 );
+	float size = 0.01f * (float)u16;
+	memcpy( &u16, f + 12, 2 );
+	float wide = u16 == 0xffffu ? 40.0f : 0.01f * (float)u16;
+	float skew = 0.01f * (float)(int8_t)f[14];
+	float edge = f[1] != 0u ? 0.01f * (float)f[1] : 0.40f;
+	int bell = f[0] == 1u || f[0] == 3u || f[0] == 4u || f[0] == 7u;
+	if ( !( at < len ) || size > 200.0f )
+	{
+		return;
+	}
+	const float half = 0.5f * size, from = mid - 0.5f * wide, to = mid + 0.5f * wide;
+	const float reach = half + edge + 0.36f * RELIEF_MID * RELIEF_LANE + RELIEF_STEP;
+	const float side = edge < 0.30f ? edge : 0.30f; // a narrow thing has narrow sides
+	for ( int32_t i = (int32_t)( ( at - reach ) / step ) - 1; i <= (int32_t)( ( at + reach ) / step ) + 1; ++i )
+	{
+		float* out = h + (size_t)( ( i % rows + rows ) % rows ) * RELIEF_LANES;
+		for ( int32_t j = 0; j < RELIEF_LANES; ++j )
+		{
+			float l = ( (float)j - RELIEF_MID ) * RELIEF_LANE;
+			float across = sEase( ( l - from ) / side + 0.5f ) * sEase( ( to - l ) / side + 0.5f );
+			if ( across <= 0.0f )
+			{
+				continue;
+			}
+			float d = b3AbsFloat( (float)i * step - at - skew * ( l - mid ) ), g;
+			if ( bell )
+			{
+				float t = 1.0f - d * d / ( half * half );
+				g = t > 0.0f ? t * t : 0.0f;
+			}
+			else
+			{
+				g = sEase( ( half - d ) / edge + 0.5f );
+			}
+			out[j] += height * g * across;
+		}
+	}
 }
 
 int32_t relief_build( Road* r )
@@ -110,11 +273,18 @@ int32_t relief_build( Road* r )
 	struct Relief* m = (struct Relief*)malloc( sizeof( struct Relief ) );
 	float* h = (float*)calloc( (size_t)rows * RELIEF_LANES, sizeof( float ) );
 	int16_t* q = (int16_t*)malloc( (size_t)rows * RELIEF_LANES * sizeof( int16_t ) );
-	if ( m == NULL || h == NULL || q == NULL )
+	// Levels of every sample and lane: fine and wave, and the octaves' state.
+	float* level = (float*)malloc( (size_t)n * RELIEF_LANES * 3u * sizeof( float ) );
+	Octave* oct = (Octave*)malloc( RELIEF_OCTAVES * sizeof( Octave ) );
+	uint8_t* kerb = (uint8_t*)calloc( n, 1 );
+	if ( m == NULL || h == NULL || q == NULL || level == NULL || oct == NULL || kerb == NULL || rows < 8 )
 	{
 		free( m );
 		free( h );
 		free( q );
+		free( level );
+		free( oct );
+		free( kerb );
 		return SIM_ERR_ALLOC;
 	}
 
@@ -128,150 +298,109 @@ int32_t relief_build( Road* r )
 	}
 	const float step = len / (float)rows;
 
-	// --- Level of every row: section, braking zone ---
-	float* fine = (float*)malloc( (size_t)rows * 3u * sizeof( float ) );
-	if ( fine == NULL )
+	// --- What the file says about every sample: materials, age, kerbs ---
+	int told = 0;
+	for ( uint32_t i = 0; i < n && !told; ++i )
 	{
-		free( m );
-		free( h );
-		free( q );
-		return SIM_ERR_ALLOC;
+		uint32_t a, b;
+		surface_relief_levels( r, i, &a, &b );
+		told = a != 0u || b != 0u;
 	}
-	float *wave = fine + rows, *bz = wave + rows;
-	Section sec[RELIEF_MAX_SECTIONS];
-	const int32_t sections = sSections( seed, len, sec );
-	for ( int32_t i = 0, k = 0, at = 0; i < rows; ++i )
+	for ( uint32_t i = 0; i < n; ++i )
+	{
+		uint32_t fine_byte, wave_byte, param;
+		surface_relief_levels( r, i, &fine_byte, &wave_byte );
+		// A file that says nothing: middle age, and the short waves that
+		// braking pushes into a road where the kernel's own guess of the
+		// braking zones lies.
+		float age_fine = told ? (float)fine_byte * ( 1.0f / 64.0f ) : 1.0f + 0.6f * brake[i];
+		float age_wave = told ? (float)wave_byte * ( 1.0f / 64.0f ) : 1.0f;
+		float half = 0.5f * r->samples[i].width;
+		float* lv = level + (size_t)i * RELIEF_LANES * 3u;
+		for ( int32_t j = 0; j < RELIEF_LANES; ++j )
+		{
+			float l = ( (float)j - RELIEF_MID ) * RELIEF_LANE, fine, wave;
+			// Beside the road its own edge goes on: road.c fades it out there.
+			float inside = b3ClampFloat( l, -half + 0.40f, half - 0.40f );
+			sMaterialLevel( surface_band_at( r, i, inside, &param ), &fine, &wave );
+			lv[3 * j] = fine * age_fine;
+			lv[3 * j + 1] = wave * age_wave;
+			lv[3 * j + 2] = sqrtf( wave * age_wave );
+		}
+		uint32_t left = surface_band_at( r, i, half + 0.30f, &param );
+		uint32_t kind_l = left == SURFACE_MAT_KERB ? ( param & 3u ) + 1u : KERB_NONE;
+		uint32_t right = surface_band_at( r, i, -half - 0.30f, &param );
+		uint32_t kind_r = right == SURFACE_MAT_KERB ? ( param & 3u ) + 1u : KERB_NONE;
+		kerb[i] = (uint8_t)( kind_r | ( kind_l << 4 ) );
+	}
+
+	// --- Unevenness of every length ---
+	float pitch = RELIEF_PITCH;
+	for ( uint32_t o = 0; o < RELIEF_OCTAVES; ++o, pitch *= 2.0f )
+	{
+		Octave* c = &oct[o];
+		c->pitch = pitch;
+		c->nodes = (int32_t)( len / pitch + 0.5f );
+		c->nodes = c->nodes < 4 ? 4 : c->nodes;
+		c->have = -1000000;
+		// A spline over random nodes keeps a third of their variance per axis.
+		c->gain = kOctave[o] * 2.05f;
+		for ( int32_t j = 0; j < RELIEF_LANES; ++j )
+		{
+			float y = (float)j * RELIEF_LANE / pitch;
+			c->base[j] = (int32_t)y;
+			sSpline( y - (float)c->base[j], c->across[j] );
+		}
+	}
+	for ( int32_t i = 0, at = 0; i < rows; ++i )
 	{
 		float s = (float)i * step;
-		while ( k + 1 < sections && s >= sec[k + 1].from )
-		{
-			++k;
-		}
-		const Section* a = &sec[k > 0 ? k - 1 : sections - 1];
-		float t = sEase( ( s - sec[k].from ) / 1.5f );
-		fine[i] = a->fine + ( sec[k].fine - a->fine ) * t;
-		wave[i] = a->wave + ( sec[k].wave - a->wave ) * t;
 		while ( at + 1 < (int32_t)n && s >= s_cum[at + 1] )
 		{
 			++at;
 		}
 		float u = ( s - s_cum[at] ) / ( s_cum[at + 1] - s_cum[at] );
-		bz[i] = ( 1.0f - u ) * brake[at] + u * brake[( at + 1 ) % (int32_t)n];
-	}
-
-	// --- Unevenness of every length ---
-	float pitch = RELIEF_PITCH, amp = RELIEF_FINE;
-	for ( uint32_t o = 0; o < RELIEF_OCTAVES; ++o, pitch *= 2.0f, amp *= RELIEF_GROW )
-	{
-		const int32_t nodes = (int32_t)( len / pitch + 0.5f );
-		const int32_t across = (int32_t)( ( RELIEF_LANES - 1 ) * RELIEF_LANE / pitch ) + 5;
-		// A spline over random nodes keeps a third of their variance per axis.
-		const float gain = amp * 2.05f;
-		float node[4][64], w[4];
-		int32_t have = -1;
-		for ( int32_t i = 0; i < rows; ++i )
+		const float* la = level + (size_t)at * RELIEF_LANES * 3u;
+		const float* lb = level + (size_t)( ( at + 1 ) % (int32_t)n ) * RELIEF_LANES * 3u;
+		float* out = h + (size_t)i * RELIEF_LANES;
+		for ( uint32_t o = 0; o < RELIEF_OCTAVES; ++o )
 		{
-			float x = (float)i / (float)rows * (float)nodes;
-			int32_t c = (int32_t)x;
-			if ( c != have )
+			Octave* c = &oct[o];
+			float x = (float)i / (float)rows * (float)c->nodes, w[4];
+			int32_t cell = (int32_t)x;
+			if ( cell != c->have )
 			{
-				for ( int32_t a = 0; a < 4; ++a )
+				if ( cell == c->have + 1 )
 				{
-					uint32_t row = (uint32_t)( ( c + a + nodes - 1 ) % nodes );
-					for ( int32_t b = 0; b < across && b < 64; ++b )
-					{
-						node[a][b] = sBell( sMix( seed + o, row, (uint32_t)b ) );
-					}
-				}
-				have = c;
-			}
-			sSpline( x - (float)c, w );
-			// Braking and pulling away push the surface into short waves.
-			float level = pitch < 1.5f ? fine[i] : wave[i];
-			if ( pitch > 0.5f && pitch < 3.0f )
-			{
-				level *= 1.0f + 0.9f * bz[i];
-			}
-			float* out = h + (size_t)i * RELIEF_LANES;
-			for ( int32_t j = 0; j < RELIEF_LANES; ++j )
-			{
-				float y = (float)j * RELIEF_LANE / pitch, v[4];
-				int32_t b = (int32_t)y;
-				sSpline( y - (float)b, v );
-				float sum = 0.0f;
-				for ( int32_t a = 0; a < 4; ++a )
-				{
-					sum += w[a] * ( v[0] * node[a][b] + v[1] * node[a][b + 1] + v[2] * node[a][b + 2] + v[3] * node[a][b + 3] );
-				}
-				out[j] += gain * level * sum;
-			}
-		}
-	}
-
-	// --- Single things, one every 25 to 95 m ---
-	float at = 30.0f;
-	for ( uint32_t e = 0; at < len - 40.0f && e < 256u; ++e )
-	{
-		float kind = sUnit( sMix( seed, e, 21u ) ), a = sUnit( sMix( seed, e, 22u ) ), b = sUnit( sMix( seed, e, 23u ) ),
-			  side = sUnit( sMix( seed, e, 24u ) ), wide = sUnit( sMix( seed, e, 25u ) );
-		float from = -20.0f, to = 20.0f, size, height; // full width
-		int32_t shape;
-		if ( kind < 0.38f ) // a joint across the road, sunk or squeezed up
-		{
-			shape = 0;
-			size = 0.45f + 0.35f * a;
-			height = b < 0.65f ? -0.0016f - 0.0026f * a : 0.0012f + 0.0020f * a;
-		}
-		else if ( kind < 0.66f ) // a patch, a little proud or a little low, one part of the width
-		{
-			shape = 1;
-			size = 4.0f + 22.0f * a;
-			height = ( b < 0.6f ? 1.0f : -1.0f ) * ( 0.0014f + 0.0024f * wide );
-			from = -8.0f + 9.0f * side;
-			to = from + 3.0f + 5.0f * wide;
-		}
-		else if ( kind < 0.85f ) // a settled trench
-		{
-			shape = 0;
-			size = 2.2f + 3.2f * a;
-			height = -0.0030f - 0.0055f * b;
-		}
-		else // a hump over a root or a pipe
-		{
-			shape = 0;
-			size = 1.6f + 2.4f * a;
-			height = 0.0025f + 0.0045f * b;
-			if ( side < 0.5f )
-			{
-				from = -9.0f + 18.0f * wide * 0.5f;
-				to = from + 5.0f;
-			}
-		}
-		const float skew = ( sUnit( sMix( seed, e, 26u ) ) - 0.5f ) * 0.35f; // joints are seldom square to the road
-		const float half = 0.5f * size, reach = half + 4.0f;
-		for ( int32_t i = (int32_t)( ( at - reach ) / step ); i <= (int32_t)( ( at + reach ) / step ); ++i )
-		{
-			float* out = h + (size_t)( ( i + rows ) % rows ) * RELIEF_LANES;
-			for ( int32_t j = 0; j < RELIEF_LANES; ++j )
-			{
-				float l = ( (float)j - RELIEF_MID ) * RELIEF_LANE;
-				float d = b3AbsFloat( (float)i * step - at - skew * l ), g;
-				if ( shape == 0 )
-				{
-					float t = 1.0f - d * d / ( half * half );
-					g = t > 0.0f ? t * t : 0.0f;
+					memmove( c->lane[0], c->lane[1], 3u * sizeof( c->lane[0] ) );
+					sNodeRow( c, seed + o, cell + 2, c->lane[3] );
 				}
 				else
 				{
-					g = sEase( ( half - d ) / 0.40f + 0.5f );
+					for ( int32_t a = 0; a < 4; ++a )
+					{
+						sNodeRow( c, seed + o, cell + a - 1, c->lane[a] );
+					}
 				}
-				if ( g > 0.0f )
-				{
-					out[j] += height * g * sEase( ( l - from ) / 0.6f + 0.5f ) * sEase( ( to - l ) / 0.6f + 0.5f );
-				}
+				c->have = cell;
+			}
+			sSpline( x - (float)cell, w );
+			const int which = o < RELIEF_FINE_OCTAVES ? 0 : o < RELIEF_WAVE_OCTAVES ? 1 : 2;
+			const float g0 = c->gain * ( 1.0f - u ), g1 = c->gain * u;
+			for ( int32_t j = 0; j < RELIEF_LANES; ++j )
+			{
+				float sum = w[0] * c->lane[0][j] + w[1] * c->lane[1][j] + w[2] * c->lane[2][j] + w[3] * c->lane[3][j];
+				out[j] += ( g0 * la[3 * j + which] + g1 * lb[3 * j + which] ) * sum;
 			}
 		}
-		at += 25.0f + 70.0f * sUnit( sMix( seed, e, 27u ) );
+	}
+
+	// --- Single things ---
+	uint32_t count;
+	const unsigned char* things = surface_features( r, &count );
+	for ( uint32_t e = 0; e < count; ++e )
+	{
+		sFeature( h, rows, step, len, things + (size_t)e * SURFACE_FEATURE_BYTES );
 	}
 
 	for ( int32_t i = 0; i < rows * RELIEF_LANES; ++i )
@@ -279,11 +408,13 @@ int32_t relief_build( Road* r )
 		float v = b3ClampFloat( h[i] / RELIEF_UNIT, -RELIEF_TOP, RELIEF_TOP );
 		q[i] = (int16_t)( v < 0.0f ? v - 0.5f : v + 0.5f );
 	}
-	free( fine );
+	free( level );
+	free( oct );
 	free( h );
 	m->h = q;
 	m->rows = rows;
 	m->per_m = (float)rows / len;
+	m->kerb = kerb;
 	r->relief = m;
 	return 0;
 }
@@ -293,6 +424,7 @@ void relief_free( Road* r )
 	if ( r->relief != NULL )
 	{
 		free( r->relief->h );
+		free( r->relief->kerb );
 		free( r->relief );
 		r->relief = NULL;
 	}
@@ -334,4 +466,144 @@ void relief_at( const struct Relief* m, float s, float l, float* out_h, float* o
 	*out_h = h * RELIEF_UNIT;
 	*out_dh_ds = hs * RELIEF_UNIT * m->per_m;
 	*out_dh_dl = hl * ( RELIEF_UNIT / RELIEF_LANE );
+}
+
+// ---------------------------------------------------------------------------
+// Kerbs (DRIVING-NEXT §7). road.c gives the ground beside the road its
+// shape: the falling shoulder, and the ramp with teeth where the road bends
+// hard. This adds what tells the four kinds apart in the wheel:
+//   flat painted  the paint itself: blocks of 1.25 m, 1.5 mm thick
+//   teeth         nothing more (20 mm teeth every 0.42 m, 8 mm lip: road.c)
+//   rumble        ribs 10 mm deep every 0.30 m, across the whole strip
+//   sausage       a smooth hump 50 mm high and 0.40 m wide along the back
+//                 of a kerb with teeth
+// A wheel on each has its own rhythm: a soft tick at speed over 2.5 m, the
+// hard saw of the teeth, the fine buzz of the ribs, one heavy blow.
+// ---------------------------------------------------------------------------
+#define KERB_PAINT_M 0.0015f
+#define KERB_PAINT_PERIOD 2.5f
+#define KERB_RIB_M 0.010f
+#define KERB_RIB_PERIOD 0.30f
+#define KERB_SAUSAGE_M 0.050f
+#define KERB_SAUSAGE_AT 0.86f
+#define KERB_SAUSAGE_HALF 0.20f
+
+void relief_kerb( const struct Relief* m, uint32_t i1, uint32_t i2, float u, int left, float over, float s, float seg_len,
+				  float ds_per_world, float sign_l, float* h, float* dh_dl, float* dh_ds )
+{
+	uint32_t ka = left ? m->kerb[i1] >> 4 : m->kerb[i1] & 15u;
+	uint32_t kb = left ? m->kerb[i2] >> 4 : m->kerb[i2] & 15u;
+	if ( ( ka | kb ) == KERB_NONE || ( ka == KERB_TEETH && kb == KERB_TEETH ) )
+	{
+		return;
+	}
+	// How much of each kind lies here: the two samples' kinds, eased over the piece between them.
+	float wb = sEase( u ), wa = 1.0f - wb, dwb = sEaseDeriv( u ) / seg_len * ds_per_world;
+	float add = 0.0f, add_dl = 0.0f, add_ds = 0.0f;
+	for ( uint32_t kind = KERB_FLAT; kind <= KERB_SAUSAGE; ++kind )
+	{
+		float w = ( ka == kind ? wa : 0.0f ) + ( kb == kind ? wb : 0.0f );
+		float dw = ( kb == kind ? dwb : 0.0f ) - ( ka == kind ? dwb : 0.0f );
+		if ( w <= 0.0f || kind == KERB_TEETH )
+		{
+			continue;
+		}
+		float p = 0.0f, p_dl = 0.0f, p_ds = 0.0f;
+		if ( kind == KERB_SAUSAGE )
+		{
+			float d = ( over - KERB_SAUSAGE_AT ) * ( 1.0f / KERB_SAUSAGE_HALF ), t = 1.0f - d * d;
+			if ( t > 0.0f )
+			{
+				p = KERB_SAUSAGE_M * t * t;
+				p_dl = KERB_SAUSAGE_M * -4.0f * d * t * ( 1.0f / KERB_SAUSAGE_HALF ) * sign_l;
+			}
+		}
+		else
+		{
+			// Across: in over the first 12 cm, out over the last 20.
+			float in = sEase( over / 0.12f ), out = sEase( ( ROAD_KERB_WIDTH - over ) / 0.20f );
+			float win = in * out;
+			float dwin = ( sEaseDeriv( over / 0.12f ) / 0.12f * out - in * sEaseDeriv( ( ROAD_KERB_WIDTH - over ) / 0.20f ) / 0.20f ) * sign_l;
+			float period = kind == KERB_RUMBLE ? KERB_RIB_PERIOD : KERB_PAINT_PERIOD;
+			float x = s / period;
+			b3CosSin cs = b3ComputeCosSin( 2.0f * B3_PI * ( x - (float)(int32_t)x ) );
+			float wave, dwave;
+			if ( kind == KERB_RUMBLE )
+			{
+				// Grooves between flat ribs: the lower half of a sine, squared.
+				float g = 0.5f - 0.5f * cs.cosine;
+				wave = -KERB_RIB_M * g * g;
+				dwave = -KERB_RIB_M * 2.0f * g * 0.5f * cs.sine * ( 2.0f * B3_PI / period );
+			}
+			else
+			{
+				// Every second block of paint is laid over the first.
+				float g = b3ClampFloat( 0.5f + 4.0f * cs.sine, 0.0f, 1.0f );
+				wave = KERB_PAINT_M * g * g * ( 3.0f - 2.0f * g );
+				dwave = g > 0.0f && g < 1.0f ? KERB_PAINT_M * 6.0f * g * ( 1.0f - g ) * 4.0f * cs.cosine * ( 2.0f * B3_PI / period ) : 0.0f;
+			}
+			p = win * wave;
+			p_dl = dwin * wave;
+			p_ds = win * dwave * ds_per_world;
+		}
+		add += w * p;
+		add_dl += w * p_dl;
+		add_ds += w * p_ds + dw * p;
+	}
+	*h += add;
+	*dh_dl += add_dl;
+	*dh_ds += add_ds;
+}
+
+float relief_texture( const Road* r, uint32_t sample, float l )
+{
+	if ( r == NULL || r->relief == NULL || sample >= r->count )
+	{
+		return 0.0f;
+	}
+	uint32_t fine_byte, wave_byte, param;
+	float fine, wave;
+	surface_relief_levels( r, sample, &fine_byte, &wave_byte );
+	uint32_t material = surface_band_at( r, sample, l, &param );
+	if ( material >= SURFACE_MATERIAL_COUNT )
+	{
+		return 0.0f;
+	}
+	sMaterialLevel( material, &fine, &wave );
+	return fine * ( fine_byte != 0u ? (float)fine_byte * ( 1.0f / 64.0f ) : 1.0f );
+}
+
+// ---------------------------------------------------------------------------
+// The car on such a road. With the heave element of version 3 the body
+// stands on springs stiffer than its tyres (320 and 356 against 200 kN/m per
+// wheel), so little of its rise and fall passes through the dampers: after a
+// bump it swings on at 5 Hz with a damping of about 0.13, however the dampers
+// are set (double the heave damper: 0.14 to 0.16; four times the tyre's own
+// damping: 0.15 to 0.16; both measured on guide laps). That swinging hid the
+// road. The same car on laser-scanned circuits swings at 4.6 Hz with about
+// 0.28 (the middle of 21 recorded laps, from the shape of the body's
+// vertical shake on straights). Public figures agree on the frequency: 4 to
+// 5 Hz in heave, and 4.8 to 5.4 Hz counted from film of the cars of 2022
+// [S: Autosport, "The mechanics behind porpoising", reported; not opened].
+//
+// What takes the swing out here is a force against the body's own rise and
+// fall that grows with the car's speed: 60 N s/m per m/s on each axle, 4.2
+// kN s/m per axle at 250 km/h [E: set so that the measure above reads 0.28].
+// A wing's change of angle in a rise accounts for about a seventh of it; the
+// rest stands for what a stiffer tyre and its damping would give, which this
+// kernel's tyre does not have. It is nothing on a body at rest on its
+// springs, so ride heights, downforce, balance and lap time stay as they are.
+// ---------------------------------------------------------------------------
+#ifndef RELIEF_AIR
+#define RELIEF_AIR 9.0f
+#endif
+#ifndef RELIEF_BODY
+#define RELIEF_BODY 5000.0f
+#endif
+
+void relief_air( float v_fwd, float w_front, float w_rear, float* f_front, float* f_rear )
+{
+	float c = RELIEF_BODY + RELIEF_AIR * ( v_fwd > 0.0f ? v_fwd : 0.0f );
+	*f_front = -c * w_front;
+	*f_rear = -c * w_rear;
 }

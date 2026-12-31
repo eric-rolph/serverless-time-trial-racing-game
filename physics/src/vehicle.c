@@ -2622,6 +2622,7 @@ typedef struct WheelTick
 	float water_depth; // [0..1] standing-water puddle depth
 	float hit_dist;
 	float hit_dist_dot;
+	float base_w; // speed of the hub's hardpoint along the road's own up (m/s), for ride.c
 	b3Vec3 contact_point;
 	b3Vec3 wheel_fwd;
 	b3Vec3 wheel_side;
@@ -2893,6 +2894,8 @@ void vehicle_update( b3WorldId world, Vehicle* v, const Road* road, float steer,
 		b3Vec3 contact_point = origin;
 		b3Vec3 contact_normal = up;
 		int need_mesh_fallback = 1;
+		b3Vec3 base_up = { 0.0f, 1.0f, 0.0f };
+		c->base_w = 0.0f;
 
 		if ( road != NULL && road->count > 0 )
 		{
@@ -2905,6 +2908,8 @@ void vehicle_update( b3WorldId world, Vehicle* v, const Road* road, float steer,
 			RoadQuery rq;
 			road_query( road, origin, w->road_hint, &rq );
 			w->road_hint = rq.seg;
+			base_up = rq.up;
+			w->road_lateral = rq.lateral;
 			w->outside = v->in_pit_lane ? -1.0f : b3AbsFloat( rq.lateral ) - rq.half_width - ROAD_KERB_WIDTH;
 			w->surface = w->outside > 0.25f						   ? SIM_SURFACE_GRASS
 						 : rq.kerb && w->outside > -ROAD_KERB_WIDTH ? SIM_SURFACE_KERB
@@ -3034,6 +3039,7 @@ void vehicle_update( b3WorldId world, Vehicle* v, const Road* road, float steer,
 		{
 			b3Vec3 v_hp = b3Body_GetWorldPointVelocity( chassis, origin );
 			hit_dist_dot = b3Dot( v_hp, contact_normal ) / facing;
+			c->base_w = b3Dot( v_hp, base_up );
 		}
 		c->facing = b3MaxFloat( facing, 0.5f );
 
@@ -3132,6 +3138,12 @@ void vehicle_update( b3WorldId world, Vehicle* v, const Road* road, float steer,
 						   &dh_f, &dh_r );
 	}
 	float pitch_dn = b3ClampFloat( ( dh_r - dh_f ) / ( 2.0f * t->wheelbase_half ), -0.10f, 0.15f );
+	float air_f = 0.0f, air_r = 0.0f;
+	if ( ( features & SIM_FEATURE_RELIEF ) != 0u )
+	{
+		// A living road: the air damps the body's own rise and fall.
+		relief_air( v_fwd, 0.5f * ( wt[0].base_w + wt[1].base_w ), 0.5f * ( wt[2].base_w + wt[3].base_w ), &air_f, &air_r );
+	}
 	float caster_eff = b3MaxFloat( 0.008f, t->ffb_caster_trail * ( 1.0f - 2.5f * pitch_dn ) );
 	const float sin_kpi = 0.15643447f; // sin(9.0 deg)
 	const float wheelbase = 2.0f * t->wheelbase_half;
@@ -3834,6 +3846,11 @@ void vehicle_update( b3WorldId world, Vehicle* v, const Road* road, float steer,
 		b3Pos rear_ax = b3Body_GetWorldPoint( chassis, ( b3Vec3 ){ 0.0f, t->hardpoint_y, -t->wheelbase_half } );
 		vehicle_apply_force( v, b3MulSV( -cl_f_eff * v2, up ), front_ax );
 		vehicle_apply_force( v, b3MulSV( -cl_r_eff * v2, up ), rear_ax );
+		if ( ( features & SIM_FEATURE_RELIEF ) != 0u )
+		{
+			vehicle_apply_force( v, b3MulSV( air_f, up ), front_ax );
+			vehicle_apply_force( v, b3MulSV( air_r, up ), rear_ax );
+		}
 
 		// Rear-biased yaw-stabilizing aerodynamic sideforce at z = -0.65 m.
 		if ( v_air_fwd > 0.5f && b3AbsFloat( v_lat_air ) > 1.0e-4f )

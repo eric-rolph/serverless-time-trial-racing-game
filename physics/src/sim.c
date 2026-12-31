@@ -1577,6 +1577,16 @@ uint32_t sim_tire_surface( uint32_t wheel )
 	return w ? w->surface : SIM_SURFACE_ROAD;
 }
 
+float sim_tire_texture( uint32_t wheel )
+{
+	const WheelRuntime* w = sTelemetryWheel( wheel );
+	if ( w == NULL || !g_sim.track_valid || !w->in_contact || !w->road_hint_valid || w->surface == SIM_SURFACE_GRASS )
+	{
+		return 0.0f;
+	}
+	return relief_texture( &g_sim.track.road, w->road_hint, w->road_lateral );
+}
+
 uint32_t sim_tire_material( uint32_t wheel )
 {
 	const WheelRuntime* w = sTelemetryWheel( wheel );

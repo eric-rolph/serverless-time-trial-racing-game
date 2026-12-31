@@ -577,6 +577,14 @@ int32_t sim_tire_leak( uint32_t wheel, float rate );
 #define SIM_LIFE_WEAR_MM 16u	// tread worn off, mean of the zones (mm)
 float sim_tire_life( uint32_t wheel, uint32_t which );
 
+// ABI 1.16 (additive): the living road (SIM_FEATURE_RELIEF; docs/ROAD-SURFACE.md
+// §8). How rough the ground under a tyre is to the hand: 0 on a track without
+// the bit, off the road and in the air, 1 on bedded-in asphalt of middle age,
+// less on new asphalt and paint, more on coarse and old asphalt. For the fine
+// channel of wheel, pad and sound, which the reports of a wheel cannot carry
+// as torque. Output only; it leaves the state hash alone.
+float sim_tire_texture( uint32_t wheel );
+
 // Where a control stands now (SIM_CTL_*). Output only.
 int32_t sim_control( uint32_t which );
 
