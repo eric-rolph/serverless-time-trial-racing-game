@@ -67,6 +67,114 @@ describe("walking a ground route", () => {
     });
   }
 
+  // Use the joint and the skinned sole together. A speed limit on the
+  // knee alone can hide a jump by leaving the planted shoe behind.
+  for (const [who, role, seed, angle, pace, hz] of [
+    ["spectator", 0, 5, 135, 2.2, 120],
+    ["child", 1, 116, 0, 1.55, 60],
+    ["child", 1, 39, 135, 1.55, 24],
+    ["child", 1, 5, 180, 2.2, 120],
+    ["parent", 2, 17, -90, 1.47, 60],
+    ["guard", 3, 39, 180, 2.2, 60],
+    ["vendor", 5, 17, 72, 1.96, 60],
+    ["photographer", 6, 17, 30, 1.47, 60],
+    ["mechanic", 7, 44, -127, 2.48, 60],
+    ["engineer", 8, 17, 0, 1.55, 60],
+    ["spectator", 0, 39, 180, 1.55, 24],
+    ["spectator", 0, 5, 135, 1.55, 120],
+  ]) {
+    it(`moves the ${who} through a ${angle} degree turn at ${pace} m/s and ${hz} Hz`, () => {
+      const { cl, a, ctx } = walk(role, seed);
+      const feet = new Feet(), dt = 1 / hz, dir = angle * Math.PI / 180;
+      const x = 4 * Math.sin(dir), z = 4 * Math.cos(dir);
+      for (let i = 0; i < hz / 2; i++) cl.update(dt, ctx);
+      cl._moveTo(a, 0, 0, 0, pace);
+      cl._queue(a, x, 0, z);
+      let knee = 0, rise = 0, slide = 0, low = Infinity, gap = 0, steps = 0;
+      const plant = e => {
+        if (e && e.time > .06) { steps++; slide = Math.max(slide, e.slide); }
+      };
+      for (let i = 0; i < (8 / pace + 2.8) * hz; i++) {
+        const g = a.tread;
+        const left = g.leg[3], right = g.leg[9], level = g.high;
+        cl.update(dt, ctx);
+        knee = Math.max(knee, hz * Math.abs(g.leg[3] - left), hz * Math.abs(g.leg[9] - right));
+        rise = Math.max(rise, hz * Math.abs(g.high - level));
+        feet.look(F, a, ground, dt, plant);
+        low = Math.min(low, feet.low);
+        if (g.run < .35) gap = Math.max(gap, feet.low);
+      }
+      feet.on.forEach(plant);
+      expect(a.moving).toBe(false);
+      expect(Math.hypot(a.x - x, a.z - z)).toBeLessThan(.001);
+      expect(steps).toBeGreaterThan(5);
+      expect(slide).toBeLessThan(.015);
+      expect(low).toBeGreaterThan(-.002);
+      expect(gap).toBeLessThan(.012);
+      expect(rise).toBeLessThan(1);
+      expect(knee).toBeLessThan(role === 1 && pace > 2 ? 23 : hz === 24 ? 21.5 : 20);
+      cl.dispose();
+    });
+  }
+
+
+  // One long frame just as the hips cross over a trailing, loaded boot.
+  // Prevent a second push from reversing the knee at the next short tick.
+  for (const [seed, pace, degrees, ms] of [
+    [39, 1.29, -151, [16, 20, 43, 17, 25, 67, 12]],
+    [14, 2.15, 180, [16, 20, 43, 17, 25, 67, 12]],
+    [515, 2.34, 112, [1000 / 48]],
+    [515, 2.34, 152, [1000 / 48]],
+    // Almost stopped, with the old support knee behind a pivoting hip.
+    [93, 2.34, -179, [1000 / 165]],
+  ]) {
+    it(`pushes off without dragging a boot at ${degrees} degrees`, () => {
+      const { cl, a, ctx } = walk(0, seed), feet = new Feet();
+      const dir = degrees * Math.PI / 180, x = 4 * Math.sin(dir), z = 4 * Math.cos(dir);
+      const hz = ms.length > 1 ? 60 : Math.round(1000 / ms[0]);
+      for (let i = 0; i < hz / 2; i++) cl.update(1 / hz, ctx);
+      cl._moveTo(a, 0, 0, 0, pace);
+      cl._queue(a, x, 0, z);
+      let slide = 0, snap = 0, steps = 0;
+      const plant = e => {
+        if (e && e.time > .06) { slide = Math.max(slide, e.slide); steps++; }
+      };
+      for (let i = 0, t = 0; t < 8 / pace + 3; i++) {
+        const dt = ms[(i + seed) % ms.length] * .001;
+        const g = a.tread, l = g.leg[3], r = g.leg[9];
+        cl.update(dt, ctx);
+        feet.look(F, a, ground, dt, plant);
+        if (g.walkRoute && g.going) {
+          if (g.U[0] < 0 && g.P[0] > .18) snap = Math.max(snap, (l - g.leg[3]) / dt);
+          if (g.U[1] < 0 && g.P[1] > .18) snap = Math.max(snap, (r - g.leg[9]) / dt);
+        }
+        t += dt;
+      }
+      feet.on.forEach(plant);
+      expect(steps).toBeGreaterThan(5);
+      expect(Math.hypot(a.x - x, a.z - z)).toBeLessThan(.001);
+      expect(slide).toBeLessThan(.015);
+      expect(snap).toBeLessThan(20);
+      cl.dispose();
+    });
+  }
+
+  it.each([[0, 5, 120], [2, 44, 144]])("keeps the gaze steady when a resting walker unfolds, role %i", (role, seed, hz) => {
+    const { cl, a, ctx } = walk(role, seed);
+    const dt = 1 / hz, look = () => a.yaw + a.fin[2] + a.fin[4];
+    for (let i = 0; i < hz / 2; i++) cl.update(dt, ctx);
+    let previous = look(), peak = 0;
+    cl._moveTo(a, 0, 0, 0, 2.2);
+    cl._queue(a, 0, 0, -4);
+    for (let i = 0; i < hz / 4; i++) {
+      cl.update(dt, ctx);
+      peak = Math.max(peak, hz * Math.abs(look() - previous));
+      previous = look();
+    }
+    expect(peak).toBeLessThan(3);
+    cl.dispose();
+  });
+
   it("keeps speed through a straight waypoint and yields to a dodge on the same tick", () => {
     const { cl, a } = walk(0, 3);
     cl._moveTo(a, 0, 0, -2, 1.5);
