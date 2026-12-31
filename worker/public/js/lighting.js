@@ -2520,7 +2520,7 @@ export class Lighting {
     for (let i = 0; i < faces.count; ++i) {
       faces.getMatrixAt(i,m);
       m.premultiply(faces.matrixWorld);
-      const pos = center.clone().applyMatrix4(m);
+      const pos = center.clone().applyMatrix4(m), high = Math.max(1, (pos.y - m.elements[13]) / 16.5); // the beam of a high mast is as much longer
       const color = new THREE.Color(i % 2 ? 0xf5f8ff : 0xfffaf2); // one white, with the small differences of age
       // Set the source just in front of the panel, clear of its housing.
       const normal = panelNormal.clone().transformDirection(m);
@@ -2532,7 +2532,7 @@ export class Lighting {
 
       beamDir.copy(normal).addScaledVector(coneDown, 0.85).normalize();
       coneQuat.setFromUnitVectors(coneDown, beamDir);
-      coneM.compose(pos, coneQuat, coneScale);
+      coneM.compose(pos, coneQuat, coneScale.setScalar(high));
       floodCones.setMatrixAt(i, coneM);
       floodCones.setColorAt(i, color);
     }
@@ -2541,13 +2541,15 @@ export class Lighting {
       small.updateWorldMatrix(true, false);
       small.geometry.computeBoundingSphere();
       const face = new THREE.Vector3().fromBufferAttribute(small.geometry.getAttribute("normal"), 0), color = new THREE.Color(0xfbfcff);
+      // The lamps of a truss hang close together and are each a small part of the light (lamp-truss.js)
+      const kit = small.userData.lampKit ?? { reach: FENCE_REACH, power: FENCE_POWER, near: 0.32, glow: 0.46 };
       for (let i = 0; i < small.count; i++) {
         small.getMatrixAt(i, m);
         m.premultiply(small.matrixWorld);
         const pos = small.geometry.boundingSphere.center.clone().applyMatrix4(m), normal = face.clone().transformDirection(m);
         pos.addScaledVector(normal, 0.1);
-        this._poleLampPos.push({ pos, color, normal, distance: Infinity, level: 1, down: false, lamp: 1, reach: FENCE_REACH, power: FENCE_POWER, near: 0.32, slot: i, set: 1 });
-        halos.setMatrixAt(faces.count + i, m.scale(coneScale.setScalar(0.46)).setPosition(pos));
+        this._poleLampPos.push({ pos, color, normal, distance: Infinity, level: 1, down: false, lamp: 1, reach: kit.reach, power: kit.power, near: kit.near, slot: i, set: 1 });
+        halos.setMatrixAt(faces.count + i, m.scale(coneScale.setScalar(kit.glow)).setPosition(pos));
         halos.setColorAt(faces.count + i, _haloTint.copy(color).multiplyScalar(0.6 + 0.5 * ((i * 0.618034) % 1)));
       }
       for (const g of small.userData.gaps ?? []) {
