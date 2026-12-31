@@ -381,5 +381,12 @@ describe("Crank motion and ignition overlap",()=>{
     const wide = catchLevel(5400), close = catchLevel(6470);
     expect(wide.pop).toBeGreaterThan(1.5*close.pop);
     expect(close.charge).toBeGreaterThan(wide.charge + .08);
+    expect(wide.catchGain).toBeGreaterThan(.98);
+    expect(close.catchGain).toBeLessThan(.90);
+    expect(catchLevel(6900).catchGain).toBeCloseTo(.8);
+    // A new cut starts at unity, even after the lightest catch.
+    run(.08,()=>({load:1,rpm:6470,gear:4}),{engine:close});
+    run(.015,()=>({load:1,rpm:6470,gear:4,upshift:1}),{engine:close});
+    expect(close.catchGain).toBe(1);
   });
 });

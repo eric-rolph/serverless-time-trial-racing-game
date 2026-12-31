@@ -79,7 +79,7 @@ export class EngineVoice {
     this.open = 0; this.rev = 900; this.boost = 0; this.heat = 0.4; this.wander = 0; this.wanderTo = 0; this.wanderIn = 0; this.blip = 0; this.dop = 1; this.spin = 0; this.lash = 0; this.lashPh = 0; this.brake = 0; this.speed = 0;
     this.recentLoad = 0;
     this.residual = 0;
-    this.cutRpm = 0; this.charge = 1; this.cutOn = false; this.cutIn = 0; this.unburnt = 0; this.pitPh = 0; this.shiftCut = 0; this.cutAge=0; this.lastUp = 0; this.lastBlip = 0; this.lastGear = -1; this.surge = 0; this.surgePh = 0; this.ventOpen=false; this.clunkEnv = 0;
+    this.catchGain = 1; this.cutRpm = 0; this.charge = 1; this.cutOn = false; this.cutIn = 0; this.unburnt = 0; this.pitPh = 0; this.shiftCut = 0; this.cutAge=0; this.lastUp = 0; this.lastBlip = 0; this.lastGear = -1; this.surge = 0; this.surgePh = 0; this.ventOpen=false; this.clunkEnv = 0;
     this.motor = 0; this.motorPh = 0; this.regen = 0; this.regenPh = 0; this.spinPh = 0; this.hp = [0, 0, 0, 0]; this.pre = 0;
     this.t15 = coef(0.015, rate); this.t30 = coef(0.030, rate); this.t4 = coef(0.004, rate); this.t100 = coef(0.1, rate); this.t400 = coef(0.4, rate); this.kHp = coef(1 / (TAU * 32), rate);
     this.ctl = 0; this.every = Math.max(1, Math.round(rate / 1500));
@@ -157,6 +157,7 @@ export class EngineVoice {
         this.cutAge+=1/r;
         if(upshift-this.lastUp>.2) {
           this.cutRpm = rpm;
+          this.catchGain = 1;
           this.shiftCut=.034-.012*clamp((gear-1)/5,0,1);
         }
         if(this.shiftCut>0)this.shiftCut-=1/r;
@@ -224,7 +225,12 @@ export class EngineVoice {
               const catchLoad = this.cutRpm > 0 ? .11 + .77*loss : 1;
               // A close change leaves the plenum charged. Recover over
               // fewer strokes when the shafts barely had to synchronize.
-              if (this.cutRpm > 0) this.charge += (1-this.charge)*.9*(1-loss);
+              if (this.cutRpm > 0) {
+                this.charge += (1-this.charge)*.9*(1-loss);
+                // Reduce the short mount tap as shaft speeds converge.
+                // Neither the gear event nor the next firing moves.
+                this.catchGain = .8 + .2*loss;
+              }
               this.pop = Math.max(this.pop, catchLoad*Math.min(1.25, .5 + .5 * this.unburnt));
               this.unburnt = 0;
             }
@@ -370,7 +376,7 @@ export class EngineVoice {
           + (.32+.36*this.lash)*hard + 1.68*contact*knock);
         // The first returning pressure pulse also travels through
         // the engine mounts, ahead of the filtered exhaust note.
-        small += open*crack*(1-this.charge)*1.65;
+        small += open*crack*(1-this.charge)*1.65*this.catchGain;
       }
       this.hp[2] += this.kHp * (small - this.hp[2]); aux[i] = tanh((small - this.hp[2]) * 1.4) * 0.88;
     }

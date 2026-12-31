@@ -510,7 +510,10 @@ it("retains airspeed above 200 km/h, follows wake direction and fades before cle
   expect(l.level._field).toBeGreaterThan(air);
   frame(2.24,84,{draftLevel:.7,draftPan:.8});
   expect(l.level._field).toBeLessThan(r.level._field);
+  const left=l.level._field, right=r.level._field;
   frame(2.28,84,{draftLevel:.7,draftPan:-.8});
+  expect(l.level._field).toBeCloseTo(right,5);
+  expect(r.level._field).toBeCloseTo(left,5);
   expect(l.level._field).toBeGreaterThan(r.level._field);
   expect(l.src.playbackRate._field).toBe(r.src.playbackRate._field);
   frame(2.4,52,{},false);

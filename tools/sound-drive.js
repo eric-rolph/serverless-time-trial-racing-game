@@ -50,7 +50,8 @@ export async function init({mask = false} = {}) {
       }
       const sim = {rpm:()=>rpm,gear:()=>gear,tireLoad:i=>load[i],tireUtilization:i=>util[i],
         tireSurface:i=>surface[i],tireTemp:i=>temp[i]};
-      a.update(state,gas,sim,dt*1000,false,false,brake,cabin,1,null,1,null,0,null,{
+      a.update(state,gas,sim,dt*1000,false,false,brake,cabin,1,null,1,null,frame.wallProx ?? 0,null,{
+        draftLevel:frame.draftLevel,draftPan:frame.draftPan,
         rotors,partFlags:frame.partFlags,redlineRpm:o.redline,wheelSurfaces:surface,
         weather:o.dry ? {rain:0,waterDepth:0,wind:2,direction:.5,spray:0} : {rain:.72,waterDepth:1,wind:8,direction:.5,spray:.72}
       });

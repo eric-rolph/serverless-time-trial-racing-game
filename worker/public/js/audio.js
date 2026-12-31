@@ -1712,25 +1712,27 @@ export class EngineAudio {
     const ctx = this.ctx, t = ctx.currentTime, buffer = this.noiseBuf;
     // Only a temporary fallback needs to retain its scheduled sources.
     const noise = (dest, offset, hz, q) => noiseVoice(ctx, buffer, dest, offset, hz, q, sources);
-    const oscillator = () => {
+    const channelFor = (pan, dest = this.roadFallbackGate) => {
+      if (!ctx.createStereoPanner) return dest;
+      const side = ctx.createStereoPanner();
+      side.pan.value = pan;
+      side.connect(dest);
+      return side;
+    };
+    const oscillator = (hz, triangle = false) => {
       const lfo = ctx.createOscillator();
       sources?.push(lfo);
+      if (triangle) lfo.type = "triangle";
+      lfo.frequency.value = hz;
+      lfo.start(t);
       return lfo;
     };
     this.wind = noise(this.roadFallbackGate, 0, 560, 0.65);
     // Stereo open-cockpit helmet wind buffeting (> 130 km/h) with independent L/R turbulence LFOs
     this.windStereo = [-0.76, 0.76].map((pan, i) => {
-      let dest = this.roadFallbackGate;
-      if (ctx.createStereoPanner) {
-        const side = ctx.createStereoPanner();
-        side.pan.value = pan;
-        side.connect(this.roadFallbackGate);
-        dest = side;
-      }
+      const dest = channelFor(pan);
       const mod = gain(ctx, 0.76);
-      const lfo = oscillator();
-      lfo.frequency.value = i === 0 ? 4.3 : 5.9;
-      lfo.start(t);
+      const lfo = oscillator(i === 0 ? 4.3 : 5.9);
       const lfoDepth = gain(ctx, 0.24);
       lfo.connect(lfoDepth).connect(mod.gain);
       mod.connect(dest);
@@ -1740,69 +1742,34 @@ export class EngineAudio {
     this.gravel = noise(this.roadFallbackGate, 0.25, 320, 0.85);
     this.spray = noise(this.roadFallbackGate, 0.73, 2100, 0.58);
     this.rain = [-0.62, 0.62].map((pan, i) => {
-      let dest = this.roadFallbackGate;
-      if (ctx.createStereoPanner) {
-        const side = ctx.createStereoPanner();
-        side.pan.value = pan;
-        side.connect(this.roadFallbackGate);
-        dest = side;
-      }
+      const dest = channelFor(pan);
       return noise(dest, 0.11 + i * 0.53, 2150 + i * 240, 0.45);
     });
     // Speed-coupled stereo sawtooth kerb rumble-strip tooth flutter (fallback path)
-    const kerbLfo = oscillator();
-    kerbLfo.type = "triangle";
-    kerbLfo.frequency.value = 48;
-    kerbLfo.start(t);
+    const kerbLfo = oscillator(48, true);
     this.kerbToothFreq = kerbLfo.frequency;
     this.kerbFlutter = [-0.65, 0.65].map((pan, side) => {
-      let dest = this.roadFallbackGate;
-      if (ctx.createStereoPanner) {
-        const kp = ctx.createStereoPanner();
-        kp.pan.value = pan;
-        kp.connect(this.roadFallbackGate);
-        dest = kp;
-      }
+      const dest = channelFor(pan);
       const mod = gain(ctx, 0.58);
       const lfoDepth = gain(ctx, 0.42);
       kerbLfo.connect(lfoDepth).connect(mod.gain);
       mod.connect(dest);
       return noise(mod, 0.81 + side * 0.67, 260, 1.55);
     });
-    const stereo = [-0.69, 0.69].map(pan => {
-      if (!ctx.createStereoPanner) return this.tiresFallbackGate;
-      const side = ctx.createStereoPanner();
-      side.pan.value = pan;
-      side.connect(this.tiresFallbackGate);
-      return side;
-    });
+    const stereo = [-0.69, 0.69].map(pan => channelFor(pan, this.tiresFallbackGate));
     // Dual inharmonic speed-coupled LFOs for organic front threshold-braking tread-block
     // shudder (eliminates sterile single-frequency tremolo buzz while remaining audio-rate).
-    const shudderLfo = oscillator();
-    shudderLfo.frequency.value = 21;
-    shudderLfo.start(t);
+    const shudderLfo = oscillator(21);
     this.shudderFreq = shudderLfo.frequency;
-    const shudderLfo2 = oscillator();
-    shudderLfo2.frequency.value = 29;
-    shudderLfo2.start(t);
+    const shudderLfo2 = oscillator(29);
     this.shudderFreq2 = shudderLfo2.frequency;
 
     // Shared organic FM warble & flat-spot carcass-hop LFOs for screaming locked racing slicks
-    const lockFm1 = oscillator();
-    lockFm1.frequency.value = 6.4;
-    lockFm1.start(t);
-    const lockFm2 = oscillator();
-    lockFm2.type = "triangle";
-    lockFm2.frequency.value = 14.3;
-    lockFm2.start(t);
-    const lockHopLfo = oscillator();
-    lockHopLfo.frequency.value = 22;
-    lockHopLfo.start(t);
+    const lockFm1 = oscillator(6.4);
+    const lockFm2 = oscillator(14.3, true);
+    const lockHopLfo = oscillator(22);
     this.lockHopFreq = lockHopLfo.frequency;
-    const lockHopLfo2 = oscillator();
-    lockHopLfo2.type = "triangle";
-    lockHopLfo2.frequency.value = 31.5;
-    lockHopLfo2.start(t);
+    const lockHopLfo2 = oscillator(31.5, true);
     this.lockHopFreq2 = lockHopLfo2.frequency;
 
     const lockTearCurve = transfer(1025, x => Math.tanh(1.95 * (x + 0.16 * x * x)));
@@ -1862,10 +1829,7 @@ export class EngineAudio {
       tearDrive.connect(tearShaper).connect(tearLP).connect(tearHopMod).connect(tearOut).connect(lockPan);
 
       // Flat-spot carcass hammer (tight vulcanized rubber slap + restrained sub-throb AM-gated by hop)
-      const throbOsc = oscillator();
-      throbOsc.type = "triangle";
-      throbOsc.frequency.value = front ? 56 : 48;
-      throbOsc.start(t);
+      const throbOsc = oscillator(front ? 56 : 48, true);
       const throbLP = filter(ctx, "lowpass", 135, 1.15);
       const throbSubGain = gain(ctx, 0.62);
       const throbMix = gain(ctx, 1);
@@ -5118,7 +5082,7 @@ export class EngineAudio {
           const tap = taps[i];
           const sideProx = (tap.pan < 0 ? proxL : proxR) * wallGainScale;
           const topProx = proxTop * wallGainScale;
-          const lvl = tap.baseLevel * (1 + 0.35 * sideProx + 0.25 * topProx);
+          const lvl = tap.baseLevel * (1 + (cockpit ? 0.57 : 0.35) * sideProx + 0.25 * topProx);
           target(tap.gain, lvl, t, 0.04);
         }
         const slapTaps = this.wallRefl.slapTaps;

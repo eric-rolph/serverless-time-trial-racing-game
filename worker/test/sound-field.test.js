@@ -663,7 +663,7 @@ it("keeps idle mount vibration distinct from the pipe and frees it on pull-away"
   f.motor(1,0,1,true,false,1);
   const v=f.loops.get("mount"), rest=f.loops.get("rest");
   expect(v.pan.value).toBeGreaterThan(0);
-  expect(v.level.value).toBeLessThan(rest.level.value);
+  expect(v.level.value/rest.level.value).toBeCloseTo(.327,2);
   expect(v.src.playbackRate.value).toBeCloseTo(1);
   a.revTarget=225;
   f.motor(1.15,0,.25,true,false,1);
@@ -775,4 +775,22 @@ it("keeps upper mechanical detail as exhaust pressure drops under engine braking
   a.revTarget=3100;
   f.motor(2.2,0,1,true,false,1,.6);
   expect(v.tone.value).toBeLessThan(1500);
+});
+
+it("keeps clean rolling contact across a torque cut and scales it with wheel load",()=>{
+  const {a,f}=rig();
+  f.buffers.ground={};
+  f.wait.ground=true;
+  const tyre={speed:60,load:1900,material:"freshAsphalt",side:-.75,slip:0};
+  f.contact(0,tyre,1,1,1,false);
+  const voice=f.loops.get(0), full=voice.level._field;
+  expect(full).toBeGreaterThan(0);
+  a._cutting=true;
+  f.contact(0,tyre,1.04,1,1,false);
+  expect(f.loops.get(0)).toBe(voice);
+  expect(voice.level._field).toBe(full);
+  tyre.load=950;
+  f.contact(0,tyre,1.2,1,1,false);
+  expect(voice.level._field).toBeCloseTo(full/2,5);
+  expect(voice.src.start).toHaveBeenCalledTimes(1);
 });

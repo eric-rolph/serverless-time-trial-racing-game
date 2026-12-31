@@ -16,7 +16,7 @@ function set(p,value,t,time) {
 // Materials map to different physical contributors. Keep joint spacing in
 // the contact model: the strip recording supplies chassis chatter only.
 const paths = {
-  freshAsphalt:["road",.151,.96], metal:["road",.11,1.43],
+  freshAsphalt:["road",.16943,.96], metal:["road",.11,1.43],
   oldAsphalt:["road",.15,1.08], coarseAsphalt:["road",.25,1.34],
   concrete:["road",.19,.82], polishedAsphalt:["road",.044,.71],
   pavedRunoff:["road",.17,1.24], abrasiveRunoff:["chips",.12,1.23],
@@ -255,7 +255,7 @@ export class Field {
       // Chassis microphone. This lighter rattle has a different
       // duration and follows the crank less closely than the pipe.
       const mount = still*unit(1-a._prevSpeed/8)*(1-.33*load);
-      if (mount) this.loop("mount","mount",t,2.21*idle*mount,
+      if (mount) this.loop("mount","mount",t,1.7555*idle*mount,
         .71*rate+.29*rpm/900,.31,a.channels.gears,.073);
       this.loop("rest","rest",t,idle*still*(5.37-3.68*unit(a._prevSpeed/12))*(1-.51*load),rpm/760,0,a.channels.exhaust,.047);
     }
