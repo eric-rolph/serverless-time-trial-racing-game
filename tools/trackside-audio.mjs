@@ -54,7 +54,7 @@ function traceBanks(catalog) {
     const result = decode.apply(this, args);
     if (key) result.then(buffer => {
       decoded.set(buffer, key);
-      if (key === "values" || key === "readouts") phrases.set(key, buffer);
+      if (["values", "readouts", "intervals", "temperatures"].includes(key)) phrases.set(key, buffer);
       trace.decodes.push({ key, hz: buffer.sampleRate, bytes: buffer.length * buffer.numberOfChannels * 4 });
     }, () => trace.failures.push(key));
     return result;
@@ -72,30 +72,30 @@ function traceBanks(catalog) {
     const result = start.apply(this, args);
     trace.calls++;
     // Identify the actual assembled number by matching each word against the decoded
-    // L/R average. Do not infer success from the caption or from a download.
-    if (this.buffer?.sampleRate === 16000 && this.buffer.numberOfChannels === 1 && phrases.size === 2) {
+    // mono take. Do not infer success from the caption or from a download.
+    if (this.buffer?.sampleRate === 16000 && this.buffer.numberOfChannels === 1 && !decoded.has(this.buffer) && phrases.has("readouts")) {
       const out = this.buffer.getChannelData(0), words = [];
       let at = 0;
       while (at < out.length) {
         let found;
         for (const [key, buf] of phrases) {
-          const l = buf.getChannelData(0), r = buf.getChannelData(1);
+          const samples = buf.getChannelData(0);
           for (const [name, [start, count]] of Object.entries(catalog[key].clips)) {
             const offset = Math.round(start / 3), n = Math.round(count / 3);
             if (at + n > out.length) continue;
             let diff = 0;
             for (let j = 40; j < n - 40 && diff < .00001; j += 17)
-              diff += Math.abs(out[at+j] - (l[offset+j] + r[offset+j]) / 2);
+              diff += Math.abs(out[at+j] - samples[offset+j]);
             if (diff < .00001) { found = { name, n }; break; }
           }
           if (found) break;
         }
         if (!found) break;
-        words.push(found.name.slice(9));
+        words.push(found.name.replace(/^v_timing_/, ""));
         at += found.n + 416;
       }
       if (words.length) {
-        trace.reports.push({ words, ms: Math.round(this.context.currentTime * 1000), complete: at - 416 === out.length });
+        trace.reports.push({ words, intervals: phrases.has("intervals"), ms: Math.round(this.context.currentTime * 1000), complete: at - 416 === out.length });
         const line = trace.reports.at(-1);
         line.duration = Math.round(this.buffer.duration * 1000);
         this.addEventListener("ended", () => { line.endMs = Math.round(this.context.currentTime * 1000); });
@@ -196,8 +196,11 @@ async function checkAdvice(page, report, failed) {
     }, { capture: true, once: true });
   });
   await page.keyboard.press("F3");
-  report.gap = await page.evaluate(() => ({ ...window.advice, answer: document.querySelector("#rrText").textContent }));
+  report.gap = await page.evaluate(() => ({ ...window.advice,
+    tag: document.querySelector("#raceRadio .rrTag").textContent,
+    answer: document.querySelector("#rrText").textContent }));
   assert.equal(report.gap.pos, 8);
+  assert.equal(report.gap.tag, "Engineer");
   assert.ok(report.gap.answer.includes(report.gap.code + " is " + report.gap.gap + " ahead"), JSON.stringify(report.gap));
 
   if (!failed) await page.waitForFunction(() => fieldTrace.decodes.some(b => b.key === "v_strategy"), null, { timeout: 9000 });
@@ -223,7 +226,7 @@ async function checkAdvice(page, report, failed) {
       "Understood. We're staying out.";
     const fallback = stop ? `Come in this lap. New ${wet ? "full wets" : "mediums"} are ready.` : "Understood, stay out.";
     assert.equal(state.answer, failed ? fallback : spoken);
-    assert.equal(state.tag, failed ? "Engineer" : "Pit wall");
+    assert.equal(state.tag, "Engineer");
     const expected = stop ? (wet ? "v_strategy_box_wet" : "v_strategy_box_medium") : "v_strategy_plan_off_b";
     if (!failed) await page.waitForFunction(id => fieldTrace.plays.some(p => p.id === id), expected, { timeout: 3000 });
   }
@@ -263,8 +266,12 @@ function check(report) {
     } else {
       assert.equal(readings.length, 1);
       assert.ok(readings[0].complete);
-      assert.deepEqual(readings[0].words, ["gap_front", ...(whole === 1 && !tenth ? ["unit_a"] :
-        [...digits, ...tenth ? ["unit_pt", "n" + tenth] : [], "unit_s"])]);
+      const expected = whole === 1 && !tenth ? ["unit_a"] :
+        [...digits, ...tenth ? ["unit_pt", "n" + tenth] : [], "unit_s"];
+      if (tenth && /^n[0-3]$/.test(digits.at(-1)) && readings[0].intervals) {
+        expected.splice(digits.length - 1, 3, "v_tenths_" + digits.at(-1).slice(1) + tenth);
+      }
+      assert.deepEqual(readings[0].words, ["gap_front", ...expected]);
       if (end.wet) {
         assert.ok(readings[0].endMs - readings[0].ms >= readings[0].duration - 60);
         assert.equal(readings[0].stopMs, undefined);

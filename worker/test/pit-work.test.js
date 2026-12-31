@@ -239,28 +239,29 @@ describe("One plan across the driver, radio, tyre fitters and pit forecast", () 
 describe("Pit radio playback eligibility", () => {
   it("replaces an obsolete order without interrupting a safety call", () => {
     const spoken = [], duck = vi.fn();
-    const synth = { getVoices: () => [], speak: item => spoken.push(item), cancel: vi.fn() };
-    vi.stubGlobal("window", { speechSynthesis: synth });
-    vi.stubGlobal("SpeechSynthesisUtterance", class { constructor(text) { this.text = text; } });
-    const radio = new RaceEngineerDirector({ enabled: true, voiceEnabled: true, ttsEndpoint: "", onRadioDuck: duck });
+    const radio = new RaceEngineerDirector({
+      enabled: true, voiceEnabled: true, ttsEndpoint: "", onRadioDuck: duck,
+      voiceClips: { select: ev => ({ id: ev.line || ev.code, buffer: {}, offset: 0, duration: 1 }) },
+      audio: { playRadioVoiceBuffer: (_, opts) => { spoken.push(opts); return true; }, stopRadioVoice: vi.fn() },
+    });
     try {
-      radio.query("box", { box: true, nextCompound: "M" }, 2);
-      expect(spoken[0].text).toMatch(/mediums/);
-      radio.query("box", { box: true, nextCompound: "H" }, 2.1);
-      expect(spoken.at(-1).text).toMatch(/hards/);
+      const request = nextCompound => ({ box: true, nextCompound, repairSec: 0 });
+      radio.query("box", request("M"), 2);
+      expect(spoken[0].recording).toBe("box_medium");
+      radio.query("box", request("H"), 2.1);
+      expect(spoken.at(-1).recording).toBe("box_hard");
       expect(spoken).toHaveLength(2);
-      spoken[0].onend();
+      spoken[0].onEnded();
       expect(duck).toHaveBeenLastCalledWith(true);
       radio.query("box", { box: false }, 2.2);
-      expect(spoken.at(-1).text).toMatch(/stay out/);
-      radio.speakCue("Red flag. Stop.", 5);
-      radio.query("box", { box: true, nextCompound: "S" }, 2.3);
-      expect(spoken.at(-1).text).toMatch(/Red flag/);
-      spoken.at(-1).onend();
+      expect(spoken.at(-1).recording).toBe("stay_out");
+      radio.speakCue("Red flag. Stop.", 5, { code: "red_flag" });
+      radio.query("box", request("S"), 2.3);
+      expect(spoken.at(-1).recording).toBe("red_flag");
+      spoken.at(-1).onEnded();
       expect(duck).toHaveBeenLastCalledWith(false);
     } finally {
       radio.cancelSpeech();
-      vi.unstubAllGlobals();
     }
   });
 

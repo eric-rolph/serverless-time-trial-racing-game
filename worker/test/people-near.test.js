@@ -216,6 +216,31 @@ describe("who is drawn", () => {
     return { _actors: Array.from({ length: n }, (_, i) => actor(i)), _bodyMult: mult, _bodyArr, _body: mult.map((m) => ({ instanceColor: { array: new Float32Array(128 * m * 3).fill(0.4) }, instanceMatrix: { needsUpdate: false } })), _trim: mult.map((m) => ({ array: new Float32Array(128 * m * 4).fill(0.4) })) };
   }
 
+  it("keeps the ground shadow off the parent when the seated child cheers", () => {
+    const { near } = stage(), L = walkers(1), a = L._actors[0];
+    const shade = near.root.getObjectByName("Shade below people");
+    Object.assign(a, { onScreen: true, posed: true, fr: new Float32Array(48), y: 1.34, attachTo: 3 });
+    a.fr[22] = a.y + .6;
+    near.adopt(L);
+    expect(shade.count).toBe(0);
+    a.attachTo = -1;
+    a.y = 0;
+    a.setDown = { lift: 1.34 };
+    a.lift = 1.34;
+    near.adopt(L);
+    expect(shade.count).toBe(0);
+    a.lift = .09;
+    near.adopt(L);
+    expect(shade.count).toBe(1);
+    expect(shade.instanceMatrix.array[13]).toBeCloseTo(.02);
+    const part = shade.geometry.getAttribute("aDark").array[0];
+    a.lift = 0;
+    a.setDown = null;
+    near.adopt(L);
+    expect(part).toBeGreaterThan(0);
+    expect(part).toBeLessThan(shade.geometry.getAttribute("aDark").array[0]);
+  });
+
   it("builds its small shaders while the game loads, before any file is there, and only once", () => {
     const { near } = stage(), seen = [], home = { name: "picture" }, renderer = {
       at: home, getRenderTarget() { return this.at; }, setRenderTarget(t) { this.at = t; }, getActiveCubeFace: () => 0, getActiveMipmapLevel: () => 0,

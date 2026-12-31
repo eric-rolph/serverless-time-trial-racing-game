@@ -82,7 +82,7 @@ diffuseColor.a = vShade.z * falloff;`);
 function shadowMaterials(uniforms) {
   const seen = new THREE.MeshBasicMaterial({ colorWrite: false, depthWrite: false }), cast = new THREE.MeshDepthMaterial({ depthPacking: THREE.RGBADepthPacking, side: THREE.DoubleSide });
   seen.name = "Shadow caster only";
-  cast.customProgramCacheKey = () => "NearPeopleShadow_v1";
+  cast.customProgramCacheKey = () => "NearPeopleShadow_v2";
   cast.onBeforeCompile = (shader) => {
     Object.assign(shader.uniforms, uniforms);
     shader.vertexShader = shader.vertexShader
@@ -376,6 +376,10 @@ void nearVertex(out vec3 oPos, out vec3 oNrm) {
     vec3 ln = vec3(dot(b0.xyz, n), dot(b1.xyz, n), dot(b2.xyz, n));
     if (k == 2 && (kind == 0 || kind == 9) && nFrom != 2 && nCurl > 0.001) moveJaw(nCurl, iN.y, nUv.zw, l, ln);
     vec3 bindNormal = ln;
+    // The gesture wrist stores palm contact above the normal grip range.
+    // The negative right-hand channel belongs to the pit wall.
+    bool releasing = nFrom == 1 && nWrist.y >= 11.0;
+    float clap = nFrom == 1 && nWrist.y > 6.5 ? max(0.0, nCurl - 1.0) : 0.0;
     if (nFrom == 0 && k == 6 && ((fl & ${F.CUP}) != 0 || nCurl > 1.0) && arm > 1.91) {
       // A seated patron keeps the serving in hand from rest to the lips.
       // Here the alpha carries wrist pitch. The prop scales with its owner.
@@ -396,15 +400,15 @@ void nearVertex(out vec3 oPos, out vec3 oNrm) {
       // Bend the fingers towards the palm, leaving the wrist in the
       // forearm frame. The pose texture carries grip in its spare alpha.
       float side = k == 4 ? 1.0 : -1.0;
-      float s = side * nCurl * smoothstep(2.2, 2.94, arm);
+      float s = side * (clap > 0.0 ? 0.0 : nCurl) * smoothstep(2.2, 2.94, arm);
       float c = sqrt(max(0.0, 1.0 - s * s));
       mat2 flex = mat2(c, -s, s, c);
       vec2 knuckle = vec2(-0.018 * side, body == ${BODY.heavy} ? -0.362 : -0.317);
-      // A closed fist bends again beyond the knuckle. Leave the palm,
-      // cups and handoffs on the ordinary grip curve.
-      if (nFrom == 1 && nCurl > 0.88 && all(equal(nWrist, vec2(0.0)))) {
+      vec2 rest = l.xy, restNormal = ln.xy;
+      if (nFrom == 1 && nCurl > 0.88 && (releasing || all(equal(nWrist, vec2(0.0))))) {
         vec2 joint = knuckle - vec2(0.010 * side, 0.058);
-        float bend = side * 1.50 * smoothstep(0.88, 0.975, nCurl) * smoothstep(-0.014, 0.023, joint.y - l.y);
+        float close = 1.50 * smoothstep(0.88, 0.975, nCurl);
+        float bend = side * close * smoothstep(-0.014, 0.023, joint.y - l.y);
         float sn = sin(bend), cs = cos(bend);
         mat2 distal = mat2(cs, -sn, sn, cs);
         l.xy = joint + distal * (l.xy - joint);
@@ -412,6 +416,40 @@ void nearVertex(out vec3 oPos, out vec3 oNrm) {
       }
       l.xy = knuckle + flex * (l.xy - knuckle);
       ln.xy = flex * ln.xy;
+      if (nFrom == 1 && nWrist.y > 6.5 && clap == 0.0 && nCurl > 0.48) {
+        // Only a spectator's raised fist. Each bind hand has a different
+        // knuckle centre (xy), finger length (z) and relaxed curl (w).
+        vec4 rig;
+        if (body == ${BODY.man}) rig = vec4(0.003, 0.341, 0.088, 0.043);
+        else if (body == ${BODY.woman}) rig = vec4(0.011, 0.336, 0.109, 0.024);
+        else if (body == ${BODY.child}) rig = vec4(0.007, 0.350, 0.100, 0.029);
+        else if (body == ${BODY.heavy}) rig = vec4(0.021, 0.399, 0.096, 0.024);
+        else if (body == ${BODY.elder}) rig = vec4(0.010, 0.330, 0.106, 0.038);
+        else if (body == ${BODY.jacket}) rig = vec4(0.000, 0.324, 0.099, 0.026);
+        else rig = vec4(-0.008, 0.351, 0.095, 0.008);
+        // The simplified fingers span the whole palm in one triangle.
+        // Shorten their arc so the tip cannot fold back through its base.
+        bool coarse = nEx.z == 1.0;
+        if (coarse && body == ${BODY.child}) rig.yz += vec2(0.018, -0.018);
+        float h = -rest.y - rig.y, t = max(0.0, h) / rig.z;
+        float pressure = smoothstep(0.36, 0.975, nCurl);
+        float angle = (coarse ? 2.0 : 4.07) * pressure;
+        float radius = rig.z * (1.0 - (coarse ? 0.48 : 0.20) * pressure) / angle;
+        float x = (-side * rest.x - rig.x - rig.w * t * pressure)
+          * (1.0 - 0.30 * pressure * smoothstep(0.0, 0.4, t));
+        // Preserve thickness inside the curve without inverting the skin.
+        float d = radius - x, span = radius * 0.31;
+        float r = d >= span ? d : span / (2.0 - d / span);
+        float sn = sin(angle * t), cs = cos(angle * t);
+        vec2 folded = vec2(-side * (rig.x + radius - r * cs), -rig.y - min(0.0, h) - r * sn);
+        // Use the longest blend that still lets the tips pass around
+        // the palm instead of taking a shortcut through it.
+        float closed = coarse ? 0.70 : body == ${BODY.man} ? 0.82 : 0.92;
+        float amount = smoothstep(0.48, closed, nCurl) * smoothstep(-0.038, 0.0, h);
+        if (releasing) amount *= nWrist.y - 11.0;
+        l.xy = mix(l.xy, folded, amount);
+        ln.xy = mix(ln.xy, mat2(cs, -side * sn, side * sn, cs) * restNormal, amount);
+      }
     }
     if (nFrom == 0 && (k == 4 || k == 6) && arm > 1.91 && any(notEqual(nLap, vec2(0.0)))) {
       // The hand changes direction at the cuff, not at the elbow.
@@ -421,16 +459,55 @@ void nearVertex(out vec3 oPos, out vec3 oNrm) {
       l.yz = turn * l.yz; l.xy = pitch * l.xy;
       ln.yz = turn * ln.yz; ln.xy = pitch * ln.xy;
       l.y -= 0.241;
-    } else if (nFrom == 1 && (k == 4 || k == 6) && arm > 1.27 && any(notEqual(nWrist, vec2(0.0)))) {
+    } else if (nFrom == 1 && (k == 4 || k == 6) && arm > 1.27 && !releasing && any(notEqual(nWrist, vec2(0.0)))) {
       // Pronation comes from the forearm. Spreading the roll back
       // towards the elbow keeps the wrist from pinching on a steep sip.
       float pronation = smoothstep(1.27, 2.13, arm);
       float cuff = smoothstep(1.91, 2.20, arm);
       // Bring each palm to the underside of the board. The larger
       // model's thumb base sits 10 mm higher than the jacketed hand.
+      // The last component carries one bend plus the wrist mode.
+      // A spectator has pre-curled fingers and a shorter palm than
+      // the simple rig. Account for the cuff width before turning it.
+      bool gesture = nWrist.y > 6.5;
       bool palmUp = nWrist.y > 2.5;
       float fit = body == ${BODY.dress} ? 0.013 : body == ${BODY.man} ? -0.007 : -0.003;
-      if (palmUp) {
+      vec2 settle = vec2(0.0);
+      if (gesture) {
+        // The skin above widens with the sleeve. Offset both wrists
+        // by that extra thickness so the palms meet across the body.
+        if (body == ${BODY.man}) fit = -0.0175 - 0.018 * girth;
+        else if (body == ${BODY.woman}) fit = -0.0105 - 0.014 * girth;
+        else if (body == ${BODY.child}) fit = -0.0146 - 0.018 * girth;
+        else if (body == ${BODY.heavy}) fit = -0.0117 - 0.016 * girth;
+        else if (body == ${BODY.elder}) fit = -0.0136 - 0.014 * girth;
+        else if (body == ${BODY.jacket}) fit = -0.0129 - 0.014 * girth;
+        else fit = 0.0013 - 0.010 * girth;
+        // Turn the thumb away and roll both pads in as the fingers uncurl.
+        if (clap > 0.0) {
+          // Roll, bend and pad offset in this body's forearm frame.
+          // Coarse knuckles need a little more bend at contact.
+          vec4 palm;
+          if (body == ${BODY.man}) palm = vec4(0.300, -0.060, -0.00595 - 0.0170 * girth, 0.094 + 0.009 * girth);
+          else if (body == ${BODY.woman}) palm = vec4(0.375, 0.065, 0.00707 - 0.0168 * girth - 0.006 * girth * girth, 0.091);
+          else if (body == ${BODY.child}) palm = vec4(0.300, 0.015, 0.00318 - 0.0172 * girth, 0.155 + 0.032 * girth);
+          else if (body == ${BODY.heavy}) palm = vec4(0.375, -0.035, 0.00325 - 0.0166 * girth, 0.087 + 0.012 * girth);
+          else if (body == ${BODY.elder}) palm = vec4(0.150, -0.060, -0.00127 - 0.0160 * girth, 0.138 + 0.025 * girth);
+          else if (body == ${BODY.jacket}) palm = vec4(0.300, -0.035, 0.00632 - 0.0145 * girth, 0.183 + 0.042 * girth);
+          else palm = vec4(0.225, -0.185, 0.00855 - 0.0090 * girth, 0.094 + 0.033 * girth);
+          // A tucked elbow changes the plane the palm rotates in.
+          // Keep the pad facing the other hand as it rolls in, and
+          // allow for the 5 mm between the two rigs' wrist pivots.
+          // The open-floor wrist pitch is 0.284 plus the 0.474 rig offset.
+          float tilt = clamp((k == 4 ? 1.0 : -1.0) * (nWrist.y - 8.0) - 0.758, -0.24, 0.18);
+          palm.z -= tilt * (0.00447 - 0.00115 * tilt + (body == ${BODY.heavy} ? 0.021 * min(0.0, girth) : 0.0));
+          palm.y += (0.53 + 0.27 * tilt) * palm.x * palm.x * tilt;
+          palm.x *= 1.0 + tilt * (0.61 + tilt * (0.91 + 0.84 * tilt));
+          fit = mix(fit, palm.z, clap);
+          if (nEx.z == 1.0) palm.y -= palm.w;
+          settle = palm.xy * (k == 4 ? clap : -clap);
+        } else fit *= 1.0 - smoothstep(0.46, 0.75, nCurl);
+      } else if (palmUp) {
         if (body == ${BODY.dress}) fit = 0.019;
         else if (body == ${BODY.heavy} || body == ${BODY.man}) fit = -0.010;
         else if (body == ${BODY.jacket}) fit = 0.001;
@@ -439,7 +516,7 @@ void nearVertex(out vec3 oPos, out vec3 oNrm) {
       l.x += (k == 4 ? -1.0 : 1.0) * fit * cuff * smoothstep(0.0, 0.12, length(nWrist));
       // A flat palm supports the tray from below. Its bend is across
       // the wrist, about the same axis as the closing fingers.
-      vec2 angles = vec2(nWrist.x * pronation, (nWrist.y - (palmUp ? 4.0 : 0.0)) * cuff);
+      vec2 angles = vec2((nWrist.x + settle.x) * pronation, (nWrist.y + settle.y - (gesture ? 8.0 : palmUp ? 4.0 : 0.0)) * cuff);
       vec2 cs = cos(angles), sn = sin(angles);
       mat2 bend = mat2(cs.y, sn.y, -sn.y, cs.y);
       mat2 roll = mat2(cs.x, -sn.x, sn.x, cs.x);
@@ -500,7 +577,7 @@ void nearVertex(out vec3 oPos, out vec3 oNrm) {
   float open = nHas(fl, ${F.OPEN_GROUND}), hgt = (pos.y - iP.w) / max(iP.z, 0.1), ao = mix(mix(0.50, 0.66, open), 1.0, smoothstep(0.0, 1.05, hgt)) * mix(0.93, 1.0, open);
   float lot = fract(sin((seed * 7.3 + 0.17) * 12.9898 + 0.31 * 78.233) * 43758.5453); // the shade he stands in at night, as in crowd-mesh.js
   ao *= mix(1.0, 0.40 + 0.80 * lot * lot, 0.85 * uCrowdNight);
-  vNA = vec4(nUv.xy, arm, leg);
+  vNA = vec4(nUv.xy, arm, arm > 1.91 ? 0.0 : leg);
   vec2 cell = nUv.xy * vec2(4.0, 2.0), in_ = fract(cell);
   vNFace = vec4(nUv.z, nUv.w * 2.0 - 0.5, in_.x < 0.8 ? (floor(cell) + vec2(in_.x * 1.25, in_.y)) * vec2(0.25, 0.5) : vec2(-1.0));
   vNSure = nEx.w / 255.0;
@@ -727,7 +804,7 @@ const OPTS = { cloudShadows: true, dualCascade: true, aerialPerspective: true, c
 function nearMaterial(uniforms, atmosphere) {
   const mat = new THREE.MeshStandardMaterial({ roughness: 0.86, metalness: 0.0, side: THREE.DoubleSide });
   mat.name = "People close by";
-  mat.customProgramCacheKey = () => `ApexNearPeople2027_v7|${atmoCacheKey(OPTS)}`;
+  mat.customProgramCacheKey = () => `ApexNearPeople2027_v8|${atmoCacheKey(OPTS)}`;
   mat.onBeforeCompile = (shader) => {
     atmosphere?.(shader, OPTS);
     Object.assign(shader.uniforms, uniforms, CAMP_LAMPS);
@@ -879,6 +956,13 @@ export function readPeople(buffer) {
       const { rows, cols, g } = gridOf(lod), start = w, tri = at(Uint16Array, l.idx);
       pos.set(at(Int16Array, l.pos), from * 4); nrm.set(at(Int8Array, l.nrm), from * 4); uv.set(at(Uint16Array, l.uv), from * 4); bone.set(at(Uint8Array, l.bone), from * 4); wt.set(at(Uint8Array, l.wt), from * 4); ex.set(at(Uint8Array, l.ex), from * 4);
       if (lod < 2) fitSleeves(s, lod, tri, from, pos, bone, wt, ex);
+      else {
+        // These hands have lost the ridge at the knuckles. The leg
+        // coordinate is unused on the hand, so mark only those vertices.
+        for (let j = from * 4; j < (from + l.n) * 4; j += 4) {
+          if ((bone[j] === 4 || bone[j] === 6) && ex[j + 1] > 152 && !ex[j]) ex[j + 2] = 1;
+        }
+      }
       if (body === BODY.man) fitOpenPalm(from, l.n, s.bind[6], pos, bone, ex, uv, lod);
       for (let i = 0; i < tri.length; i++) idx[w++] = tri[i] + from;
       from += l.n;
@@ -997,7 +1081,11 @@ export function createNearPeople({ atmosphere, crowdVertex, uniforms: crowd, poo
     let n = 0;
     for (let q = 0; q < A.length && n < SHADE_MAX; q++) {
       const a = A[q], f = a.fr;
-      if (!a.active || !a.shown || a.ghost || a.zeroed || !a.posed || !a.onScreen || a.act === RIDING) continue;
+      if (!a.active || !a.shown || a.ghost || a.zeroed || !a.posed || !a.onScreen || a.act === RIDING || a.attachTo >= 0) continue;
+      // A cheer temporarily replaces the riding pose. Only bring the contact
+      // shadow back on the ground as the child's shoes approach it.
+      const contact = a.setDown ? 1 - ramp(.015, .18, a.lift) : 1;
+      if (contact <= 0) continue;
       const ex = a.x - eye.x, ey = a.y - eye.y, ez = a.z - eye.z;
       if (ex * ex + ey * ey + ez * ez > SHADOW_R * SHADOW_R * wide * wide) continue;
       // Frames of nine turns and a place: 0 between the feet, 12 pelvis, 36 head
@@ -1016,7 +1104,7 @@ export function createNearPeople({ atmosphere, crowdVertex, uniforms: crowd, poo
       const gx = lie[s + 2] || 0, gz = lie[s + 3] || 0;
       M[k] = uz * w; M[k + 1] = (uz * gx - ux * gz) * w; M[k + 2] = -ux * w; M[k + 4] = 0; M[k + 5] = 1; M[k + 6] = 0; M[k + 8] = ux * h; M[k + 9] = (ux * gx + uz * gz) * h; M[k + 10] = uz * h;
       M[k + 12] = mx; M[k + 13] = a.y + 0.02 + (mx - a.x) * gx + (mz - a.z) * gz; M[k + 14] = mz; M[k + 15] = 1;
-      dark.array[n++] = 0.36 + 0.36 * low;
+      dark.array[n++] = contact * (0.36 + 0.36 * low);
     }
     actorShades = shade.count = n; shade.visible = n > 0;
     if (n) shade.instanceMatrix.needsUpdate = dark.needsUpdate = true;
@@ -1198,17 +1286,36 @@ export function createNearPeople({ atmosphere, crowdVertex, uniforms: crowd, poo
   };
   const pose = poseLife.image.data, pair = [0, 0], used = new Uint8Array(FACES.length);
   /** Point k of bone b in row r: matrix m of `kept`, moved by y in its own frame */
-  function writeBone(r, b, m, y, hand = null, wrist = null, side = 0) {
+  function writeBone(r, b, m, y, hand = null, wrist = null, side = 0, gesture = -1, release = 0) {
     const e = life.kept, i = (r * 12 + m) * 16, o = (r * POINTS + b * 3) * 4;
     const x0 = e[i + 12] + e[i + 4] * y, y0 = e[i + 13] + e[i + 5] * y, z0 = e[i + 14] + e[i + 6] * y;
     pose[o] = x0; pose[o + 1] = y0; pose[o + 2] = z0;
     // The finger shader takes the sine of the bend at the knuckle.
     // Clear it on reuse, including callers with a fixed open hand.
-    // Positive grip closes the fingers. Only the pit-wall slap
-    // opens the right hand beyond the relaxed curve.
+    // Grip occupies 0..1. Negative values open the pit-wall slap,
+    // values above one bring together two spectator palms.
     pose[o + 3] = side && wrist?.[5] ? -wrist[5] : hand ? Math.sin(Math.min(1.45, Math.max(0, hand[2]))) : 0;
-    pose[o + 7] = wrist ? wrist[side * 2] : 0;
-    pose[o + 11] = wrist ? wrist[side * 2 + 1] + (wrist[4] & (1 << side) ? 4 : 0) : 0;
+    // The coarse spectator skin bends across the cuff, then turns
+    // the palm. The detailed skin measures roll the opposite way.
+    // Cup and tray grips already have a solved wrist of their own.
+    const free = hand && !(wrist?.[side * 2] || wrist?.[side * 2 + 1] || wrist?.[4] || wrist?.[5]);
+    if (gesture >= 0 && free) {
+      const dir = side ? -1 : 1;
+      const open = 1 - ramp(.45, .84, hand[2]);
+      if (gesture > 0 && hand[2] < 0) {
+        const contact = gesture * ramp(0, .055, -hand[2]);
+        if (contact > .0001) pose[o + 3] = 1 + contact;
+      }
+      pose[o + 7] = -dir * hand[0] * open;
+      pose[o + 11] = 8 + dir * (hand[1] + .474 * gesture) * open;
+    } else if (release > 0 && free) {
+      // Above the standing wrist range, only the finger bend remains.
+      pose[o + 7] = 0;
+      pose[o + 11] = 11 + ramp(0, 1, release);
+    } else {
+      pose[o + 7] = wrist ? wrist[side * 2] : 0;
+      pose[o + 11] = wrist ? wrist[side * 2 + 1] + (wrist[4] & (1 << side) ? 4 : 0) : 0;
+    }
     pose[o + 4] = x0 + e[i + 4]; pose[o + 5] = y0 + e[i + 5]; pose[o + 6] = z0 + e[i + 6];
     pose[o + 8] = x0 + e[i + 8]; pose[o + 9] = y0 + e[i + 9]; pose[o + 10] = z0 + e[i + 10];
   }
@@ -1284,8 +1391,8 @@ export function createNearPeople({ atmosphere, crowdVertex, uniforms: crowd, poo
         // kept: 0 pelvis, 1 torso, 2 head, 3-4 upper arms, 5-6 forearms, 7-8 thighs, 9-10 shins, 11 hair
         writeBone(i, 0, 0, -0.05); writeBone(i, 1, 1, 0); writeBone(i, 2, 2, 0);
         faceCue(a, L._props?.[a.propR], pose, (i * POINTS + 6) * 4);
-        writeBone(i, 3, 3, 0); writeBone(i, 4, 5, 0, a.leftHand, a.cupWrist);
-        writeBone(i, 5, 4, 0); writeBone(i, 6, 6, 0, a.rightHand, a.cupWrist, 1);
+        writeBone(i, 3, 3, 0); writeBone(i, 4, 5, 0, a.leftHand, a.cupWrist, 0, a.gestureWrist);
+        writeBone(i, 5, 4, 0); writeBone(i, 6, 6, 0, a.rightHand, a.cupWrist, 1, a.gestureWrist, a.fistRelease);
         writeBone(i, 7, 7, 0); writeBone(i, 8, 9, 0); if (a.fr) { writeFoot(i, 9, a.fr, 72); writeFoot(i, 12, a.fr, 84); } else { writeBone(i, 9, 9, -0.38); writeBone(i, 12, 10, -0.38); } writeBone(i, 10, 8, 0); writeBone(i, 11, 10, 0);
       } else if (!mine) continue;
       if (!mine) { life.key[i] = id; life.face[i] = -1; }

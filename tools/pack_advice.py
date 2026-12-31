@@ -108,4 +108,7 @@ def pack():
 
 
 if __name__ == "__main__":
+    index = PUBLIC / "js/advice-catalog.js"
+    if index.exists() and "tools/pack_cast.py" in index.read_text("utf8"):
+        raise SystemExit("This tree uses the race radio cast. Rebuild both sets with tools/pack_cast.py.")
     pack()
