@@ -9672,7 +9672,7 @@ function advance(dtMs, frameEndMs = Infinity, betweenFrames = false) {
           _ffbHints.flatSpotSev = _flatSpotSev;
           _ffbHints.bumpstop = subBumpstopNow;
           _ffbShiftDir = 0;
-          ffb.livingRoad = livingRoad; ffb.roadTexture = roadGrain; ffb.frontLoadN = .5 * ((roadSample.loads[0] || 0) + (roadSample.loads[1] || 0));
+          ffb.livingRoad = livingRoad; ffb.ground(sim, roadSample.loads);
           ffb.sample(rackNm * fade, DT_MS / 1000, _ffbHints);
         }
         telemetry.record(curr, ticks.length, own, sim, ffb, false, null, null, lockDeg);
@@ -9852,7 +9852,7 @@ function advance(dtMs, frameEndMs = Infinity, betweenFrames = false) {
       _ffbHints.flatSpotSev = _flatSpotSev;
       _ffbHints.bumpstop = subBumpstopNow;
       _ffbShiftDir = 0;
-      ffb.livingRoad = livingRoad; ffb.roadTexture = roadGrain; ffb.frontLoadN = .5 * ((roadSample.loads[0] || 0) + (roadSample.loads[1] || 0));
+      ffb.livingRoad = livingRoad; ffb.ground(sim, roadSample.loads);
       ffb.sample(rackNm * fade * handover, DT_MS / 1000, _ffbHints);
     }
     const isLapDone = (status & STATUS.LAP_COMPLETE) !== 0;

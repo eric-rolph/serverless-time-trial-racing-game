@@ -12,7 +12,7 @@
 // Firmware support varies. A sent command is not confirmation of the physical
 // wheel's output. Keep a way to disable the base independently of the page.
 
-import { receivers } from "./haptics.js";
+import { KERB_PULSE, kerbBeat, kerbGate, kerbUnder, receivers } from "./haptics.js";
 
 const FANATEC_VID = 0x0eb7;
 const LOGITECH_VID = 0x046d;
@@ -23,6 +23,17 @@ const REPORT_MS = 8;
 // On a living road (docs/FFB.md, "Living road"): what is left of the kerb punch and of the suspension jolt, which were
 // made for a road that gave the rack nothing, and the strength of the grain on bedded-in asphalt at 4 kN and speed [C].
 const LIVING_KERB = 0.4, LIVING_JOLT = 0.5, GRAIN_NM = 0.09;
+// The voice of each kind of kerb on a living road, in the order of haptics.js: flat paint, teeth, rumble strip, sausage.
+// Strength at 4 kN on the tyre in N m, and whole swings in each knock, so that none leaves a pull behind; the strip has no
+// knocks but a pitch, 30 Hz at walking pace and 36 from 250 km/h on. All of it lies between 20 and 40 Hz, where a hundred
+// reports a second still carry it [C].
+const KERB_VOICE = Object.freeze([
+  null,
+  { nm: 0.14, swings: 1 },
+  { nm: 0.70, swings: 2 },
+  { nm: 0.65, hz: 30, more: 6 },
+  { nm: 1.00, swings: 1 },
+]);
 const KEEPALIVE_MS = 50;
 const STALE_MS = 100;
 const IMPACT_SLEW = 380; // simulated N·m/s
@@ -327,6 +338,10 @@ export class FanatecFFB {
     this.roadTexture = 0; // sim.tireTexture() of the front tyres, mean: 1 = bedded-in asphalt
     this.frontLoadN = 0; // mean load of the front tyres (N)
     this._texPhase = this._texDrift = 0;
+    this.kerb = 0; // kind of kerb under the front tyre that presses harder on one (haptics.js, kerbUnder), 0 = none
+    this.kerbSide = 0; // -1 = under the right tyre, +1 = under the left one
+    this.kerbLoadN = 0;
+    this._kerbKind = this._kerbEnv = this._kerbBeats = this._kerbPhase = 0;
     // What the wheel's path really carries: reports per second and how long a write takes, measured as they go out.
     this.reportHz = 0;
     this.writeMs = 0;
@@ -700,6 +715,37 @@ export class FanatecFFB {
     this._rimAt = at;
   }
 
+  /** The ground under the front tyres, once per physics tick before sample(): its grain and the kind of a kerb. */
+  ground(sim, loads) {
+    const right = loads[0] || 0, left = loads[1] || 0, a = kerbUnder(sim, 0), b = kerbUnder(sim, 1), onLeft = b && (!a || left > right);
+    this.roadTexture = 0.5 * ((sim.tireTexture?.(0) ?? 0) + (sim.tireTexture?.(1) ?? 0));
+    this.frontLoadN = 0.5 * (right + left);
+    this.kerb = onLeft ? b : a;
+    this.kerbSide = onLeft ? 1 : a ? -1 : 0;
+    this.kerbLoadN = onLeft ? left : right;
+  }
+
+  /** Torque of the kerb's voice. The ribs of a rumble strip pass 56 times a second at 60 km/h and 185 times at 200: the
+   *  tyre swallows most of that and the reports the rest. So each kind speaks at a pitch that arrives, and it is the
+   *  rhythm that tells them apart. Every beat begins with a push away from the kerb (+ turns the
+   *  rim to the right) and swings around zero. */
+  _kerbTorque(dt, speed) {
+    if (this.kerb && this.livingRoad) {
+      if (this.kerb !== this._kerbKind) { this._kerbKind = this.kerb; this._kerbBeats = this._kerbPhase = 0; }
+      const want = Math.sqrt(Math.max(0.5, Math.min(1.5, this.kerbLoadN / 4000)));
+      this._kerbEnv += (want - this._kerbEnv) * (1 - Math.exp(-dt / 0.012));
+      this._kerbWay = this.kerbSide;
+    } else if (this._kerbEnv > 0) this._kerbEnv = this._kerbEnv < 0.01 ? 0 : this._kerbEnv * Math.exp(-dt / 0.035); // a wheel that hops for a moment does not break the rhythm
+    if (!this._kerbEnv) { this._kerbKind = 0; return 0; }
+    const voice = KERB_VOICE[this._kerbKind], beat = kerbBeat(this._kerbKind, speed), gate = kerbGate(this._kerbKind, this._kerbBeats);
+    const hz = voice.hz ? voice.hz + voice.more * Math.min(1, speed / 70) : voice.swings * beat / KERB_PULSE[this._kerbKind];
+    this._kerbBeats = (this._kerbBeats + dt * beat) % 1000;
+    if (!gate) { this._kerbPhase = 0; return 0; }
+    const nm = this._kerbWay * Math.sin(this._kerbPhase) * voice.nm * gate * this._kerbEnv * Math.min(1, speed / 8);
+    this._kerbPhase = (this._kerbPhase + dt * 2 * Math.PI * hz) % (2 * Math.PI);
+    return nm;
+  }
+
   /** Sample once per physics tick (400 Hz). No HID traffic in the normal hot path.
    *  Optional 3rd arg `hints` accepts `{ kerbDelta, frontUndersteer, speedMps, steer, yawRate, frontLock, rawSteer, rimTimeMs, frontUtil, shiftDir, wheelDamage, flatSpotSev, bumpstop, wheelContact }`. */
   sample(torqueNm, dtSec, hints = null) {
@@ -872,7 +918,9 @@ export class FanatecFFB {
       //     than that (0.02 m at 60 m/s: 3 kHz). What a hand feels of them is not their rate but how strong they are.
       //     So the grain speaks at a pitch the reports can carry, 24 to 52 Hz rising with speed, never a pure tone, and
       //     as strong as the kernel says the ground is rough, the tyre loaded and the car quick. Zero-mean.
+      //     On a kerb it steps back for the kerb's own voice.
       let grainNm = 0;
+      const kindNm = this._kerbTorque(dtClamped, spd);
       if (this.livingRoad && this.roadTexture > 0 && spd > 3) {
         const hz = 24 + 28 * Math.min(1, spd / 70);
         this._texPhase = (this._texPhase + dtClamped * 2 * Math.PI * hz) % (Math.PI * 200);
@@ -880,14 +928,14 @@ export class FanatecFFB {
         const wander = 0.62 + 0.38 * Math.sin(this._texDrift) * Math.sin(this._texDrift * 0.37 + 1.1);
         const load = Math.sqrt(Math.max(0, Math.min(2.5, this.frontLoadN / 4000)));
         grainNm = (0.62 * Math.sin(this._texPhase) + 0.38 * Math.sin(this._texPhase * 1.37 + 1.3)) * wander
-          * GRAIN_NM * Math.min(2.5, this.roadTexture) * load * Math.min(1, spd / 25) * moveGate;
+          * GRAIN_NM * Math.min(2.5, this.roadTexture) * load * Math.min(1, spd / 25) * moveGate * (1 - 0.8 * Math.min(1, this._kerbEnv));
       }
 
       // One output slot can span a reversal. A timed rim reports the
       // driver's current movement, not the area under the previous push.
       const rimNm = dampNm + bumpstopNm;
       this._rimNm = at !== null ? rimNm : 0;
-      const synthNm = this.pureRack ? 0 : (kerbNm + lockNm + gyroNm + scrubNm + shiftNm + flatSpotNm + suspBumpNm + grainNm);
+      const synthNm = this.pureRack ? 0 : (kerbNm + lockNm + gyroNm + scrubNm + shiftNm + flatSpotNm + suspBumpNm + grainNm + kindNm);
       this._tactileImpulse += (synthNm + (at === null ? rimNm : 0) + (this._cue ? this._cueTorque(dtClamped) : 0)) * dtSec;
       this._usImpulse += (this.pureRack ? 0 : this._tactileUndersteer) * dtSec;
     }

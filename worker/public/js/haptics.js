@@ -124,6 +124,38 @@ export function roadContactMask(wheels, loads, partFlags = 0) {
   return mask;
 }
 
+/**
+ * The kind of kerb a tyre of a living road stands on (docs/ROAD-SURFACE.md section 8): 0 none, 1 flat painted, 2 teeth,
+ * 3 rumble strip, 4 sausage. The kernel gives a texture only there and only to a tyre on the ground, so the old circuits
+ * keep the cues they had.
+ */
+export function kerbUnder(sim, i) {
+  if (!(sim.tireTexture?.(i) > 0)) return 0;
+  const code = sim.tireMaterial?.(i) ?? 0;
+  return (code & 255) === 6 ? 1 + ((code >> 8) & 3) : 0;
+}
+
+/**
+ * Where in its rhythm a kerb is, 0 to 1 = silent to full: the same for wheel and pad, so that a hand learns it once.
+ * `beat` counts beats. Flat paint: a short tick. Teeth: a knock with a gap as long. Rumble strip: no gap at all.
+ * Sausage: two thumps and a rest.
+ */
+export const KERB_PULSE = Object.freeze([0, 0.15, 0.56, 1, 0.17]); // length of a knock as a share of its beat
+export function kerbGate(kind, beat) {
+  const t = beat % 1, long = KERB_PULSE[kind];
+  return t < long ? 1 : kind === 4 && t >= 0.30 && t < 0.30 + long ? 0.7 : 0;
+}
+
+/** Beats per second of each kind at a speed in m/s. A flat kerb ticks at every second to eighth block of its paint, 2.5 m
+ *  apart: the blocks themselves would soon be a buzz, and that is the rumble strip's. */
+export function kerbBeat(kind, speed) {
+  if (kind === 1) { const blocks = speed / 2.5; return blocks / Math.max(1, Math.ceil(blocks / 6)); }
+  return kind === 2 ? 7 + 2.5 * Math.min(1, speed / 70) : kind === 4 ? 3.4 + 1.2 * Math.min(1, speed / 70) : 0;
+}
+
+// What a pad plays for each kind: heavy motor, light motor. The bumps of its springs come on top.
+const PAD_KERB = [[0, 0], [0, 0.14], [0.26, 0.14], [0.05, 0.30], [0.46, 0.10]];
+
 // Capture contact before averaging sides or holding a peak. Filtering at
 // the display frame would lose brief real strikes between two frames.
 export class RoadSample {
@@ -186,6 +218,7 @@ export class RoadSample {
     if (!continuous) this.frontUndersteer = 0;
     this.frontUndersteer += (target - this.frontUndersteer) * .12;
     this.stop = clamp((stop - STOP_FROM) / STOP_RANGE);
+    motors.ground?.(sim);
     const v = this.rate;
     // Signed motion is useful at the rack. Opposite spring movement on
     // the same side should still reach that hand on a controller.
@@ -286,6 +319,7 @@ export class GamepadHaptics {
     this.gridPhase = 0;
     this.enginePhase = 0;
     this.kerbSawPhase = 0;
+    this.kerbKind = this.kerbLeft = this.kerbRight = this.kerbBeats = 0;
     this.pitLimPhase = 0;
     this.intensity = 1.0;
     this._pendingImpact = false;
@@ -343,6 +377,16 @@ export class GamepadHaptics {
     if (bs > this._subBumpstop) this._subBumpstop = bs;
   }
 
+  /** Once per physics tick: the kerb of a living road under any of the four tyres, held until the next picture. */
+  ground(sim) {
+    for (let i = 0; i < 4; i++) {
+      const kind = kerbUnder(sim, i);
+      if (!kind) continue;
+      if (kind !== this.kerbKind) { this.kerbKind = kind; this.kerbBeats = 0; }
+      if (i % 2) this.kerbLeft = 1; else this.kerbRight = 1;
+    }
+  }
+
   /** Trigger a short low-frequency actuator pulse on chassis impact (0..1.5). */
   impact(severity) {
     if (!Number.isFinite(severity) || severity <= 0) return;
@@ -392,6 +436,7 @@ export class GamepadHaptics {
     this.gridPhase = 0;
     this.enginePhase = 0;
     this.kerbSawPhase = 0;
+    this.kerbKind = this.kerbLeft = this.kerbRight = this.kerbBeats = 0;
     this.pitLimPhase = 0;
     this._pendingImpact = false;
     this._pulseStrong = 0;
@@ -767,6 +812,15 @@ export class GamepadHaptics {
       pitLimWeak = 0.18 * limEnv * cut;
     }
 
+    // The kind of kerb, by its rhythm. At speed the springs hardly move on a rumble strip: the tyre swallows ribs that
+    // pass 60 to 180 times a second, and without this a strip would feel like flat paint.
+    const onKerb = Math.max(this.kerbLeft, this.kerbRight), gate = onKerb > 0.05 ? onKerb * moving * kerbGate(this.kerbKind, this.kerbBeats) : 0;
+    const kindStrong = gate * PAD_KERB[this.kerbKind][0], kindWeak = gate * PAD_KERB[this.kerbKind][1];
+    const kindLeft = this.kerbLeft * gate, kindRight = this.kerbRight * gate;
+    this.kerbBeats = (this.kerbBeats + dt * kerbBeat(this.kerbKind, speed)) % 1000;
+    this.kerbLeft *= Math.exp(-dt / 0.03);
+    this.kerbRight *= Math.exp(-dt / 0.03);
+
     const kerbStrong = moving * fade(peakBump, 0.28, 1.55) * 0.56 * kerbMod;
     this.kerbEnv = Math.max(this.kerbEnv * Math.exp(-dt / 0.040), kerbStrong);
     const gravelStrong = offTrack ? moving * clamp(speed / 30) * 0.24 : 0;
@@ -776,7 +830,7 @@ export class GamepadHaptics {
       this.shiftEnv,
       this.bumpstopEnv,
       pulseStrong,
-      this.kerbEnv + gravelStrong + rearStrong + draftStrong + lockStrong + scrapeStrong + wheelDmgStrong + pitLimStrong + engStrong,
+      this.kerbEnv + kindStrong + gravelStrong + rearStrong + draftStrong + lockStrong + scrapeStrong + wheelDmgStrong + pitLimStrong + engStrong,
       gridStrong,
     ), 0, 0.92);
 
@@ -824,7 +878,7 @@ export class GamepadHaptics {
     const weakRaw = clamp(Math.max(
       lockWeak,
       pulseWeak,
-      scrubWeak + gravelWeak + rearWeak + scrapeWeak + wheelDmgWeak + pitLimWeak + engWeak + grainWeak,
+      scrubWeak + gravelWeak + rearWeak + scrapeWeak + wheelDmgWeak + pitLimWeak + engWeak + grainWeak + kindWeak,
       redlineWeak,
       gridWeak,
     ), 0, 0.88);
@@ -839,10 +893,10 @@ export class GamepadHaptics {
       ? moving * fade(peakBumpR - peakBumpL * 0.45, 0.28, 1.55) * 0.34 * kerbMod
       : 0;
     const leftTriggerRaw = useTriggers
-      ? clamp(Math.max(moving * effLockAbs * 0.90 * absPulse, kerbTrigL), 0, 0.92)
+      ? clamp(Math.max(moving * effLockAbs * 0.90 * absPulse, kerbTrigL, 0.18 * kindLeft), 0, 0.92)
       : 0;
     const rightTriggerRaw = useTriggers
-      ? clamp(Math.max(moving * effRearTraction * 0.85 * throttleEmphasis, kerbTrigR), 0, 0.88)
+      ? clamp(Math.max(moving * effRearTraction * 0.85 * throttleEmphasis, kerbTrigR, 0.18 * kindRight), 0, 0.88)
       : 0;
 
     // Apply user master intensity scale [0..1]
@@ -856,8 +910,8 @@ export class GamepadHaptics {
     this._pendingImpact = false;
     this._pendingPulse = false;
     if (strong < 0.015 && weak < 0.015 && leftTrigger < 0.015 && rightTrigger < 0.015) {
-      // Between two beats of a signal the motors run out by themselves
-      if (this._cue) this.activeStrong = this.activeWeak = this.activeLeftTrigger = this.activeRightTrigger = 0;
+      // Between two beats of a signal or of a kerb the motors run out by themselves
+      if (this._cue || onKerb > 0.05) this.activeStrong = this.activeWeak = this.activeLeftTrigger = this.activeRightTrigger = 0;
       else if (this.activeStrong > 0 || this.activeWeak > 0 ||
           this.activeLeftTrigger > 0 || this.activeRightTrigger > 0) this.stop();
       return;
