@@ -867,6 +867,17 @@ Throwaway code in a copy of the kernel outside the repository, same compiler fla
 - **Old tracks:** this kernel against `10cd1d32` on the stored version 2 laps, twelve pairs: between −1.2 and +1.6 %, mean +0.3 %. The limit of 2 % is met in every pair, for the first time on a quiet PC. Against the kernels before package 3b nothing was measured again.
 - Not measured: a browser; the referee on Cloudflare. `test_tyre2_life` builds and runs in under 40 s beside `test_surface`.
 
+**Package 4, measured on 30 December** with `tools/surface-cost.mjs --tyre2` and `--tyre2 --relief` one after the other, the PC to itself through the queue (`--alone`), best of nine, **one pass each**. Kernel `f9877a36`. Microseconds per step, dry / wet / kerbs:
+
+| Circuit | Step |
+|---|---|
+| Version 3 with map, car and tyre, without the living road | 8.55 / 8.60 / 8.33 |
+| The same with the living road | 8.32 / 8.49 / 7.12 |
+
+- **The living road is not slower**: one table look-up takes the place of three sines, a washboard and a seam at each of the five points under a tyre. On the lap over the kerbs it is 15 % quicker in this pass.
+- The version 2 lap of the same kernel, which both runs also measure, read 7.62 / 7.80 / 9.26 in the first and 8.97 / 7.96 / 8.01 in the second: one pass scatters by up to 15 % from run to run, so "not slower" is what this pass can carry, no more.
+- Loading: the table is built once (about 10 to 50 ms more in Node for 1.9 to 4.2 km, measured while other jobs ran) and takes 2 bytes per cell of 0.25 by 0.30 m, 64 cells across: 2.0 MB for 4 km.
+
 ## 14. Packages, in build order
 
 New code goes into new files. Package 0 puts every call into `vehicle.c`, `road.c` and `sim.c` once.
@@ -1198,7 +1209,8 @@ Checks after the repair (30 December, at `83103e5`, kernel `fcc17645`, built twi
 | The targets of the brief | [ROAD-SURFACE](ROAD-SURFACE.md) §8, the table: five bands, tone, pieces, wheel torque, lap time and the two wheel tracks met; kurtosis, rough against smooth (1.96) and a wheel off the ground met in part |
 | Each kerb with two wheels at 60, 120 and 200 km/h; the sausage left straight at 100 km/h | **Not driven as a matrix.** On laps over the kerbs: no load reaches the 20 kN clamp (17.2 kN at most, on a rumble strip). A wheel in the air for no longer than 0.15 s: **not met, and not met before** (inside front wheel, 0.4 to 1.1 s over teeth, up to 0.6 s over a flat slab) |
 | Plain asphalt at 200 km/h: load ripple under 6 % | **Not met, and not met before**: 10 to 21 % front and 7 to 13 % rear on straights (version 2's road: 11 to 16 and 9 to 13 %) |
-| Step cost | §13 |
+| Step cost | Not above the road without the bit: 8.32 / 8.49 / 7.12 µs against 8.55 / 8.60 / 8.33 (§13; one pass) |
+| Tests on the merged tree (30 December, kernel `f9877a36`, each through the queue) | Native: 22 programs, all pass (`test_relief` 48 checks); the tyre bench reports one moved row, B16 grass, which the release's kernel `b2bbbdca` moved and did not record. Worker: 308 files in six parts, 4,577 tests; two files failed and one is repaired (`applied-haptics`, which reads a piece of `app.js` and needed two new names). **One test still fails**: `street-city`, "is a town" on rot-916939: the town the game lays round a circuit by the hash of its file has no church, hall or garage for the new bytes of Raven Bluff. Generator: `test_surface_map` 16, `test_designer` 20, `test_quality` 9 pass; `test_practice` fails as it did before this package (club and gp "need regeneration"). Type check clean. Stock corpus: all twelve logs verify. House laps drive on the new Raven Bluff (28 of 33 finished) |
 
 Release: packages 0 to 4 and 6 form the kernel release. Packages 7, 8 and the kernel part of 9 ship in it if their checks pass by then; otherwise their bits stay off, and switching them on later needs a second reset only if their code must change. Packages B and 5 and the client part of 9 need no kernel.
 
