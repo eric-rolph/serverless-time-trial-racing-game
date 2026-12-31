@@ -9159,7 +9159,7 @@ export function* buildScenery(track, hash = null, heroAssets = null, { prepare, 
       const twist = toward(m.twist, goYaw !== null ? 0 : THREE.MathUtils.clamp(off, -0.95, 0.95), 5 * dt);
       const moving = goYaw !== null || m.state !== 0 || cx !== m.cx || cz !== m.cz;
       if (moving && turn && goYaw === null && Math.abs(off) > 0.05) stride = Math.max(stride, .12);
-      if (plantMarshal(m, i, yaw, off, looking, moving, Math.min(.05, dt))) pivotDirty = true;
+      if (plantMarshal(m, i, yaw, off, looking, moving, dt)) pivotDirty = true;
       const nd = toward(m.duck, duck, dt * 4.2), ns = toward(m.stride, stride, dt * 5), nl = toward(m.lean, lean, dt * 2.2);
       if (Math.abs(yaw - m.yaw) > 1e-4 || m.x + m.ox !== m.drawnX || m.z + m.oz !== m.drawnZ || cx !== m.cx || cz !== m.cz) {
         m.strides += Math.hypot(m.x + m.ox + cx - m.drawnX - m.cx, m.z + m.oz + cz - m.drawnZ - m.cz) * (m.state === 4 ? 4.45 : 2.7);

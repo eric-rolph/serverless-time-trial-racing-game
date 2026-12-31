@@ -223,4 +223,32 @@ describe("Ordinary flag marshals", () => {
     expect(steps).toBeGreaterThan(2);
     expect(steps).toBeLessThanOrEqual(12);
   });
+
+  it("lets a turning boot catch up with a double-speed replay at 24 Hz", () => {
+    const saved = world.breakageRate;
+    try {
+      world.breakageRate = 2;
+      world.destructibleWorld.resetDestructibles();
+      world.setFlagMode(0);
+      step(0);
+      const matrix = new THREE.Matrix4();
+      posts.getMatrixAt(0, matrix);
+      const post = new THREE.Vector3().setFromMatrixPosition(matrix);
+      const across = new THREE.Vector3().setFromMatrixColumn(matrix, 0);
+      const ahead = new THREE.Vector3().setFromMatrixColumn(matrix, 2);
+      const { aPivot } = posts.geometry.attributes;
+      const car = post.clone().addScaledVector(across, -18 * Math.sin(2.85)).addScaledVector(ahead, -18 * Math.cos(2.85));
+      let twist = 0, lift = 0;
+      for (let j = 0; j < 24 * 9; j++) {
+        step(1 / 24, j < 14 || j >= 156 ? far : car);
+        twist = Math.max(twist, Math.abs(aPivot.getX(0)), Math.abs(aPivot.getY(0)));
+        lift = Math.max(lift, Math.abs(aPivot.getZ(0)));
+      }
+      expect(lift).toBeGreaterThan(.01);
+      expect(twist).toBeLessThan(1);
+    } finally {
+      world.breakageRate = saved;
+      world.destructibleWorld.resetDestructibles();
+    }
+  });
 });
