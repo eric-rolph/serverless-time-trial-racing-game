@@ -77,8 +77,16 @@ function intrusion(fig, crew, i, k, vertices) {
 }
 
 // Mirror the garage and the call. Include both a slow and a fast frame rate.
-for (const [side, hurry, hz] of [[-1, false, 60], [1, true, 60], [-1, true, 24], [1, false, 120]]) {
-  it(`keeps lifted blankets clear of helmets and nearby crew in garage ${side}, hurry ${hurry} at ${hz} Hz`, () => {
+for (const [side, hurry, hz, recall = 13, again = Infinity] of [
+  [-1, false, 60], [1, true, 60], [-1, true, 24], [1, false, 120],
+  // Low rates catch the last step around the stack and a rear crossing.
+  [-1, true, 22], [-1, true, 30], [1, true, 30],
+  // Withdraw the call, then send the crew back out with a wheel in the aisle.
+  [1, false, 22, 3.5, 6], [1, false, 60, 3.5, 6], [-1, false, 60, 3.5, 6],
+  [1, true, 30, 1.8, 2.2], [1, true, 60, 14, 22.15],
+]) {
+  const repeat = Number.isFinite(again), suffix = repeat ? ` on recall at ${recall}s` : "";
+  it(`keeps lifted blankets clear of helmets and nearby crew in garage ${side}, hurry ${hurry} at ${hz} Hz${suffix}`, () => {
     const crew = new PitCrew(1, side, true), fig = new PitFigures({ THREE });
     const car = { x: 0, z: -220, y: .3, yaw: 0, v: 0, lift: 0, prog: 0,
       corner: [0, 0, 0, 0], wheels: Array.from({ length: 4 }, () => [0, 0, 0]) };
@@ -93,8 +101,9 @@ for (const [side, hurry, hz] of [[-1, false, 60], [1, true, 60], [-1, true, 24],
       expect(crew.dress(fig, { suit: [1, 1, 1], hat: [1, 1, 1], trim: [1, 1, 1] })).toBe(true);
       const carried = [0, 0, 0, 0];
       let depth = 0, where = "";
-      for (let tick = -8 * hz; tick <= 33 * hz; tick++) {
-        car.home = tick < 0 || tick >= 13 * hz;
+      const start = repeat ? 0 : -8 * hz, end = repeat ? (again + 12) * hz : 33 * hz;
+      for (let tick = start; tick <= end; tick++) {
+        car.home = tick < (repeat ? hz / 2 : 0) || (tick >= recall * hz && tick < again * hz);
         car.hurry = hurry && !car.home;
         crew.update(1 / hz, car);
         if (tick < 0 || tick % Math.floor(hz / 20)) continue;
@@ -119,6 +128,7 @@ for (const [side, hurry, hz] of [[-1, false, 60], [1, true, 60], [-1, true, 24],
           }
         }
       }
+      if (repeat) expect(crew.room.out).toBe(true);
       expect(Math.min(...carried)).toBeGreaterThan(20);
       expect(depth, where).toBeLessThan(.003);
     } finally {

@@ -92,7 +92,10 @@ export class PitRoom {
         const yaw = !stool ? -side * 1.9 : stool[2] ? -side * Math.PI / 2 : 0;
         const wait = DELAY[near][end][job];
         const normal = load ? wait * 1.9 : WALK_OUT[near][end][job];
-        this.ways.push(this._way(n, { thick: kinds[k * 3 + job] === 1, stool: !!stool, yaw, wait, normal, pick, load }));
+        // Distance along each near-rear route to a waiting point before
+        // the far tyre crosses. Gun at [1.15, 1.83], remover at [2.15, 2.25].
+        const stopLine = near === "near" && end === "rear" && !load ? (job ? 5.35 : 6.25) : 0;
+        this.ways.push(this._way(n, { stopLine, thick: kinds[k * 3 + job] === 1, stool: !!stool, yaw, wait, normal, pick, load }));
       }
       // The far mechanic arrives first and needs the top tyre. Both
       // pairs use the same doorway, with the rear pair going first.
@@ -176,8 +179,26 @@ export class PitRoom {
       else if (w.onTop && next?.held > .4) {
         // The lower tyre is still upright. Brake into the turn while
         // the other carrier lowers it, then walk the last step in.
-        to = Math.max(to, -Math.max(.15, (w.s - stop - 1.48) * 3));
+        const hold = w.order === 0 ? 1.55 : 1.48; // wider rear tread
+        to = Math.max(to, -Math.max(w.order === 0 ? .03 : .15, (w.s - stop - hold) * 3));
       }
+    }
+    // Give the loaded rear carrier priority. Brake at the walking solver's
+    // 9 m/s^2 limit and open the crossing as the wheel goes by. Someone
+    // already through on a recall can continue straight to the mark.
+    if (!home && w.stopLine && w.s < w.stopLine + 1.45) {
+      const carrier = this.loads[0];
+      if (!carrier.there && carrier.toStack < 2.85) {
+        const room = w.stopLine - w.s + 1.2 * Math.max(0, carrier.toStack - (gun ? 1 : .6));
+        to = Math.min(to, Math.sqrt(18 * Math.max(0, room)));
+      }
+    }
+    // The near front gun operator crosses the first front tyre's route.
+    // Give someone already in the turn time to pass before stepping out.
+    if (!home && w.order === 2 && w.held === 1 && w.s === stop) {
+      const operator = this.ways[this.side > 0 ? 0 : 3];
+      const gap = operator.len - operator.s;
+      if (gap > .90 && gap < 2.65) to = 0;
     }
     to *= w.slow ?? 1; if (home && w.s <= 0) to = 0;
     // Leave room for the first carrier to turn away with the
@@ -322,15 +343,24 @@ export class PitRoom {
       // The far rear has to come round the axle as well.
       const rear = !near && i >= 6;
       const turnIn = hurry ? (near ? 1.2 : rear ? 1.9 : 2.2) : rear ? .95 : .82;
+      // After a brief recall the far front tyre can already be at the mark.
+      // Step around its inboard edge before planting for the gun.
+      if (!near && i < 6) {
+        const gap = len - w.s;
+        z -= .14 * smooth(this.loads[2].down / .6) * smooth((2.5 - gap) / .8) * smooth(gap / .90);
+      }
       const finalYaw = (i % 2 ? 1 : -1) * Math.PI / 2;
       yaw += Math.atan2(Math.sin(finalYaw - yaw), Math.cos(finalYaw - yaw)) * smooth(1 - (len - w.s) / turnIn);
     }
     // Face the stack before tipping the wheel. Turning as it goes
     // down sweeps the tread through the neighbouring stack.
-    if (atStack || (home && w.load && w.held > 0 && w.s - stop < .82)) {
+    // On approach the top carrier turns in the last step, so the
+    // trailing leg clears the lower wheel before the knees bend.
+    const approaching = !home && w.onTop && w.s < stop && !w.held;
+    if (atStack || ((approaching || (home && w.load && w.held > 0)) && Math.abs(w.s - stop) < .82)) {
       const q = STACKS[i < 6 ? 0 : 1];
       const facing = Math.atan2(this.side * q[0] - x, q[1] - z);
-      const turn = atStack ? 1 : smooth(1 - (w.s - stop) / .82);
+      const turn = atStack ? 1 : smooth(1 - Math.abs(w.s - stop) / .82);
       yaw += Math.atan2(Math.sin(facing - yaw), Math.cos(facing - yaw)) * turn;
     }
     b.place(x, z, yaw, bends ? STOOP : w.load && w.held > 0 ? LOAD : fast ? RUN : WALK);

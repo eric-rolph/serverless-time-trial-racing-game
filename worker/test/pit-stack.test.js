@@ -145,6 +145,16 @@ describe("the two stacks in the garage doorway", () => {
     });
   }
 
+  for (const time of [4.8, 4.9]) {
+    it(`keeps the wider rear wheels apart on a 24 Hz return after ${time}s`, () => {
+      const s = dispatch(-1, 24);
+      s.call(time, false);
+      s.call(20, true);
+      expect(s.slots()).toEqual(s.initial);
+      s.check();
+    });
+  }
+
   it("waits to put the far rear down when a call is cancelled mid-turn", () => {
     const s = dispatch(-1, 120);
     s.call(4.25, false);
