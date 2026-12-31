@@ -512,6 +512,8 @@ function drawGlove(ctx, px, layer, team) {
   ctx.fillStyle = ink(dark, 128, KNIT);
   ctx.fillRect(0, 0, ATLAS.w, ATLAS.h);
   const dots = (x, y, w, h, pitch, r, shade, lift) => {
+    // Printed silicone is a film: half the size the pads were drawn at first, and a quarter as high
+    pitch *= .6; r *= .5; lift = Math.round(128 + (lift - 128) * .25);
     ctx.fillStyle = ink(shade, lift, PRINT);
     for (let row = 0, yy = y + pitch / 2; yy < y + h; yy += pitch * .866, row++) for (let xx = x + pitch / 2 + (row % 2) * pitch / 2; xx < x + w - r; xx += pitch) {
       ctx.beginPath();
@@ -526,7 +528,8 @@ function drawGlove(ctx, px, layer, team) {
   const folds = (x0, x1, y, spread, n, depth, kind, dark = .16) => {
     for (let k = 0; k < n; k++) {
       const yy = y + (rnd() - .5) * 2 * spread, a = x0 + (x1 - x0) * rnd() * .22, b = x1 - (x1 - x0) * rnd() * .22, sag = (rnd() - .5) * 3.4, end = (rnd() - .5) * 3.2;
-      const shade = dark * (.5 + rnd()), deep = Math.round(depth - 14 + 26 * rnd()), wide = .7 + 1.1 * rnd();
+      // Thin cloth wrinkles wide and shallow: a narrow deep line reads as engraved
+      const shade = dark * (.3 + .6 * rnd()), deep = Math.round(128 + (depth - 14 + 26 * rnd() - 128) * .5), wide = 1.1 + 1.6 * rnd();
       const line = (off, style, w) => { ctx.strokeStyle = style; ctx.lineWidth = w; ctx.beginPath(); ctx.moveTo(a, yy + off); ctx.quadraticCurveTo((a + b) / 2, yy + sag + off, b, yy + end + off); ctx.stroke(); };
       ctx.lineCap = "round";
       if (high) { line(-wide * .9, `rgb(${256 - deep + 20},${256 - deep + 20},${256 - deep + 20})`, wide * 1.3); line(0, `rgb(${deep},${deep},${deep})`, wide); }
@@ -603,9 +606,10 @@ function drawGlove(ctx, px, layer, team) {
     dots(x0, py0 + 6, w, 30, 3.1, 1.15, print, 205);
     dots(x0, py0 + 40, w, 52, 4.4, 1.7, print, 200);
   }
-  // The ball of the thumb and the web are one plain patch of suede, sewn on: nothing printed that could stretch
-  {
-    const x0 = mid + half + 2.2, w = px0 + pw - x0;
+  // The ball of the thumb and the web are one plain patch of suede, sewn on: nothing printed that could stretch.
+  // On both halves of the palm: the right hand reads the sheet mirrored, and wore the print on its thumb's ball
+  for (const x0 of [mid + half + 2.2, px0]) {
+    const w = pw / 2 - half - 2.2;
     ctx.fillStyle = ink(suede, 128, SUEDE); ctx.fillRect(x0, py0 + 4, w, 92);
     ctx.fillStyle = ink("#34363b", 170, SUEDE); ctx.fillRect(x0, py0 + 96, w, .9);
     ctx.fillStyle = ink("#c9cdd2", 150, SUEDE);
