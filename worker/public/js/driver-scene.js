@@ -196,7 +196,24 @@ function palmDrop(index, middle, thumb) {
   return kit.reach((tilt + 0.015) / 0.02) * kit.reach((curl + 0.033) / 0.06);
 }
 
-function settleBoot(b, g, i, ground) {
+// A walker can ask for less than the rig's 20 mm/s rest threshold
+// on the first update of a high-refresh display. Seed only the
+// missing part of that first push. Stopping still uses the normal
+// deceleration, including a zero request from the path planner.
+function stepDriver(m, dt, v, yaw) {
+  const vx = v[0], vz = v[1];
+  if (!m.speed && dt * 2.8 <= 0.0201) {
+    const speed = Math.hypot(vx, vz);
+    if (speed > 0.02) {
+      const start = (0.0201 - dt * Math.min(2.8, 4.5 * speed)) / speed;
+      m.vx = vx * start;
+      m.vz = vz * start;
+    }
+  }
+  m.walk(dt, vx, vz, yaw);
+}
+
+function settleBoot(b, g, i, ground, weight) {
   // Match the uphill and downhill grade with the ankle. Leave
   // the gait target and the knee solve alone.
   const u = g.u;
@@ -220,7 +237,7 @@ function settleBoot(b, g, i, ground) {
   const grade = Math.min(0.32, g.grade + Math.max(g.grade, 0) * clamp(g.pitch * 1.9, 0, 1.1));
   const angle = Math.hypot(grade, bank);
   if (angle > 0.001) {
-    axisQ(_q, (sx * bank - sz * grade) / angle, 0, (sz * bank + sx * grade) / angle, angle * (early + late));
+    axisQ(_q, (sx * bank - sz * grade) / angle, 0, (sz * bank + sx * grade) / angle, angle * (early + late) * weight);
     const ankle = b.pos[foot], joint = b.pos[toe];
     sub(_v, joint, ankle);
     turn(_v, _q, _v);
@@ -231,7 +248,7 @@ function settleBoot(b, g, i, ground) {
   // Uncurl over the first quarter-stride. At the start of the
   // swing the ball still bears weight and the toe cannot drop.
   if (early > 0 && g.pitch > 0) {
-    axisQ(_q, 1, 0, 0, -0.6 * g.pitch * early);
+    axisQ(_q, 1, 0, 0, -0.6 * g.pitch * early * weight);
     qmul(b.rot[toe], b.rot[toe], _q);
   }
 }
@@ -315,6 +332,7 @@ class Actor {
     this.spot = null;
     this.crossing = false;
     this.yielding = -1;
+    for (const g of m.gait) g.bankBlend = undefined;
     this.passing = 0;
     this.loosening = this.tucking = false;
     this.stance = this.exchange = 0;
@@ -609,19 +627,32 @@ class Actor {
       if (go) { // it comes straight at him, whatever he is doing
         m.lookAt(AT.WORLD, go.v.x, m.y + 1.3, go.v.z, 8);
         sp.steer(BODY_ID + this.slot, go.x, go.z, dt, this.o.out2);
-        m.walk(dt, this.o.out2[0], this.o.out2[1], this.face ?? m.yaw);
+        stepDriver(m, dt, this.o.out2, this.face ?? m.yaw);
       } else if ((v[0] || v[1]) && !this._traffic(v)) {
         sp.steer(BODY_ID + this.slot, v[0], v[1], dt, this.o.out2);
         if (this.crossing && !m.limp) this.brakeForFeet(this.o.out2);
-        m.walk(dt, this.o.out2[0], this.o.out2[1], this.face ?? Math.atan2(v[0], v[1]));
+        stepDriver(m, dt, this.o.out2, this.face ?? Math.atan2(v[0], v[1]));
       } else m.walk(dt, 0, 0, this.face ?? m.yaw);
     }
     if (this.crossing && m.hipsAuto && !m.limp) this.giveRoom(dt);
     if (this.loosening) this.drawBack();
     m.update(dt);
     if (m.props.gloveR.hang || m.props.gloveL.hang) this.glovePose();
-    if (m.hipsAuto && this.st.clearOfCar) {
-      for (let i = 0; i < 2; ++i) if (m.feet[i].auto) settleBoot(m.body, m.gait[i], i, m.ground);
+    if (this.st.clearOfCar) {
+      for (let i = 0; i < 2; ++i) {
+        const g = m.gait[i], foot = m.feet[i], automatic = m.hipsAuto && foot.auto;
+        // The leg solver hands a flat ankle to manual poses. A boot
+        // still on its mark keeps the bank through that handoff.
+        // Ease out as it lifts and back in on returning to a stride.
+        if (g.bankBlend === undefined) {
+          if (!automatic) continue;
+          g.bankBlend = 1;
+        }
+        const planted = automatic || foot.f === AT.WORLD &&
+          Math.hypot(foot.wp[0] - g.x, foot.wp[1] - g.y, foot.wp[2] - g.z) < 0.035;
+        g.bankBlend = clamp(g.bankBlend + (planted ? dt : -dt) / 0.16, 0, 1);
+        if (g.bankBlend > 0) settleBoot(m.body, g, i, m.ground, kit.reach(g.bankBlend));
+      }
     }
     this._touch();
     const st = this.st, b = m.body;

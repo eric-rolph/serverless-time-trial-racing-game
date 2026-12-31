@@ -1,4 +1,5 @@
 import { expect, it } from "vitest";
+import { CrewSpace } from "../public/js/crew-space.js";
 import { DriverScene } from "../public/js/driver-scene.js";
 import { AT, BONES, kit, readFigure, _test } from "../public/js/driver-figure.js";
 
@@ -293,4 +294,74 @@ it("keeps the seam between the finger pads when the wrist rolls", () => {
   expect(glove.wp[1]).toBeGreaterThan(-0.035);
   expect(glove.wp[1]).toBeLessThan(-0.017);
   expect(Math.abs(glove.wp[0])).toBeLessThan(0.015);
+});
+
+// Exercise the real path planner and the scene substeps used on screen.
+// A walking driver's registered shape is still the standing envelope.
+it.each([20, 30, 60, 120, 140, 144, 165, 240, 0])("gets two drivers past one another at %i Hz (zero means uneven frames)", hz => {
+  const space = new CrewSpace(), scene = new DriverScene({ seed: 6 });
+  scene.lastSpace = space;
+  const a = standing(scene, 0, -2.4), b = standing(scene, 1, 2.4);
+  b.m.place(0, 2.4, Math.PI);
+  b.st.yaw = Math.PI;
+  a.crossing = b.crossing = true;
+  a.it = a.walkTo(0, 2.4, 1.55, 0.12);
+  b.it = b.walkTo(0, -2.4, 1.55, 0.12);
+  const frames = [0.016, 0.020, 0.043, 0.017, 0.025, 0.067, 0.012];
+  let gap = Infinity, t = 0;
+  for (let i = 0; t < 5; ++i) {
+    const dt = hz ? 1 / hz : frames[i % frames.length];
+    t += dt;
+    scene.update(dt, null, space);
+    gap = Math.min(gap, Math.hypot(a.m.x - b.m.x, a.m.z - b.m.z));
+    if (a.m.z > 2.15 && b.m.z < -2.15) break;
+  }
+  expect(gap).toBeGreaterThan(0.60);
+  expect(a.m.z).toBeGreaterThan(2.15);
+  expect(b.m.z).toBeLessThan(-2.15);
+});
+
+it.each([30, 60, 120, 144])("holds the bank under both boots through a scripted stop at %i Hz", hz => {
+  for (const [x, z] of [[0.16, -0.15], [-0.06, 0.15]]) {
+    const scene = new DriverScene({ seed: 6 });
+    scene.ground = (u, v) => x * u + z * v;
+    const a = standing(scene, 0);
+    scene.update(1 / hz);
+    const b = a.m.body, feet = [BONES.footL, BONES.footR, BONES.toeL, BONES.toeR];
+    const start = feet.map(i => [...b.rot[i]]);
+    a.plant(0, 0, 0.3);
+    let alignment = 1;
+    for (let i = 0; i < hz; ++i) {
+      if (i === hz / 2) a.m.onFeet(0.3);
+      scene.update(1 / hz);
+      for (let k = 0; k < feet.length; ++k) {
+        const q = b.rot[feet[k]];
+        alignment = Math.min(alignment, Math.abs(start[k].reduce((sum, v, j) => sum + v * q[j], 0)));
+      }
+    }
+    expect(alignment).toBeGreaterThan(0.99996); // within one degree
+  }
+});
+
+it("shares the first glove across the scene's irregular display updates", () => {
+  const scene = new DriverScene({ seed: 6 }), a = standing(scene, 0);
+  a.it = a.gloves();
+  const frames = [1 / 24, 1 / 25, 1 / 20, 1 / 144, 0.016, 0.021, 0.061];
+  const delta = kit.V(), { gloveR, gloveL } = a.m.props;
+  let hand = null, last = null, changes = 0, peak = 0;
+  for (let i = 0; i < 18 * frames.length; ++i) {
+    const dt = frames[i % frames.length];
+    scene.update(dt);
+    if (!gloveR.on) continue;
+    if (last) {
+      if (hand !== gloveR.f) changes++;
+      peak = Math.max(peak, kit.len(kit.sub(delta, gloveR.wp, last)) / dt);
+    }
+    hand = gloveR.f;
+    last = [...gloveR.wp];
+  }
+  expect(changes).toBe(1);
+  expect(peak).toBeLessThan(2);
+  expect(gloveL.on).toBeTruthy();
+  expect(a.m.bare).toEqual([1, 1]);
 });
