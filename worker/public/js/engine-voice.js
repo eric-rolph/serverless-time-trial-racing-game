@@ -321,6 +321,16 @@ export class EngineVoice {
       const m = TAU * this.motorPh, q = TAU * this.regenPh;
       const hum = this.motor * 0.033 * (sin(m) + 0.45 * sin(2 * m + 0.4)) + this.regen * 0.034 * (sin(q) + 0.4 * sin(2 * q + 0.6) + 0.18 * sin(3 * q));
       small += this.motorBody.step(hum * (1 + 0.5 * wA)) + (.43 + high * .36) * hum;
+      // Secondary motion of the reciprocating assembly. Four reversals
+      // per 720 degrees keep winding down even with the fuel shut off.
+      // Drive the sound from the actual crank angle, never re-trigger
+      // an oscillator on gear engagement. Back torque loads the mounts.
+      const strain = strokes * (.5*open + .24*this.recentLoad + .64*back);
+      if (strain > .001) {
+        const secondary = sin(4*TAU*this.phase);
+        small += strain * (secondary * (.49 + .19*this.rock + .13*push)
+          + (.20+.30*this.lash) * hard + .23*knock);
+      }
       this.hp[2] += this.kHp * (small - this.hp[2]); aux[i] = tanh((small - this.hp[2]) * 1.4) * 0.88;
     }
   }
