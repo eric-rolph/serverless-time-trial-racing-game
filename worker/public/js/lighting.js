@@ -51,6 +51,7 @@ const LAMP_GAIN = 1.9, LAMP_FULL = 8.4;
 // of it two metres out, RUNOFF_LIGHT from BESIDE_TO metres on, and LAMP_SPILL once FENCE_TO metres behind the first barrier.
 // A road without a barrier is taken to have one NO_FENCE metres from its edge. SHADE_TO: metres the grid looks out.
 const BESIDE_FROM = 1.5, BESIDE_TO = 5.5, RUNOFF_LIGHT = 0.74, FENCE_TO = 7, NO_FENCE = 14, SHADE_TO = 36, LAMP_SPILL = 0.15;
+const GLOWS = 8; // places with a light of their own colour that a circuit may have
 const GROUND_BOUNCE = 0.07; // share of the sunlight that comes back up from the ground
 const DOME_R = 1400;
 const SHADOW_HALF = 24;
@@ -280,12 +281,19 @@ export const WORLD_ATMO = {
   uNearestPoleColor: { value: new THREE.Color(0xf4eee4) },
   uNearestPoleInt: { value: 0.0 },
   uLampGlint: { value: Array.from({ length: 6 }, () => new THREE.Vector4(0, -999, 0, 0)) }, // the lamps whose sheen lies on the road, as streaks when it is wet: place and strength, the strongest first
+  // Light that is not the race lamps': the warm floodlights of the stands, the cold glow of a big screen. Place and metres it
+  // reaches, and its colour times its strength. Fixed for a circuit, so nothing comes or goes as the camera moves
+  uGlowAt: { value: Array.from({ length: GLOWS }, () => new THREE.Vector4(0, -999, 0, 1)) },
+  uGlowTint: { value: Array.from({ length: GLOWS }, () => new THREE.Vector3()) },
   uPoleGlow: { value: [new THREE.Vector4(0, -999, 0, 0), new THREE.Vector4(0, -999, 0, 0)] }, // place and strength of the two lamps that light the haze
   uHeroShadowWeight: { value: 1.0 },
   uLocalShade: { value: 0.0 },
   uFastShadow: { value: 0.0 },
 };
 
+// Colours of light as a camera balanced for the 5,700 K of the race lamps sees them: floodlights of 3,000 K on the stands,
+// the mixed white of a big screen
+const STAND_GLOW = [1.0, 0.74, 0.49], SCREEN_GLOW = [0.55, 0.72, 1.0];
 const LAMP_NIGHT = 0.7; // how much more the lamps give in the full night than in the dusk, where the sky still helps
 const LAMP_KEY = 0.55; // share of the lamp light that comes from one side and casts shadows
 
@@ -437,9 +445,21 @@ vec4 atmoLampTexel(vec3 wp) {
   if (at.x < 0.002 || at.x > 0.998 || at.y < 0.002 || at.y > 0.998) return vec4(0.0);
   return textureLod(uCircuitLightMap, at, 0.0);
 }
+uniform vec4 uGlowAt[${GLOWS}];
+uniform vec3 uGlowTint[${GLOWS}];
 vec3 atmoLamps(vec3 wp) {
-  // Once it is dark the cameras open up for the lit road: it is the brightest thing in the picture, not a grey band
-  return vec3(0.985, 0.985, 0.975) * (atmoLampTexel(wp).r * 8.0 * uNightLampStrength * (1.0 + ${LAMP_NIGHT.toFixed(2)} * uNightDarken) * ${clampScale(circuitLightScale)});
+  if (uNightLampStrength < 0.004) return vec3(0.0);
+  // Stands and screens light what is near them in their own colour, where the race lamps are aimed away
+  vec3 glow = vec3(0.0);
+  for (int i = 0; i < ${GLOWS}; i++) {
+    vec3 d = wp - uGlowAt[i].xyz;
+    float q = 1.0 - dot(d, d) / (uGlowAt[i].w * uGlowAt[i].w);
+    if (q > 0.0) glow += uGlowTint[i] * (q * q);
+  }
+  // Once it is dark the cameras open up for the lit road: it is the brightest thing in the picture, not a grey band.
+  // Under the race lamps their white is all the eye and the camera see: the other colours show where those are aimed away
+  float race = atmoLampTexel(wp).r * 8.0;
+  return (vec3(0.985, 0.985, 0.975) * (race * (1.0 + ${LAMP_NIGHT.toFixed(2)} * uNightDarken)) + glow * (1.0 - smoothstep(0.4, 2.4, race))) * (uNightLampStrength * ${clampScale(circuitLightScale)});
 }
 ` : ""}float atmoCloudVis(vec3 wp, float strength) {
   float cloudAct = smoothstep(0.06, 0.20, uSunDir.y) * smoothstep(0.05, 0.25, uSunDisc) * smoothstep(0.08, 0.36, uCloudCover);
@@ -1889,6 +1909,7 @@ export class Lighting {
     WORLD_ATMO.uCircuitLightMap.value = getFallbackCircuitLightMap();
     WORLD_ATMO.uCircuitBounds.value.set(0, 0, 0, 0);
     WORLD_ATMO.uNightLampStrength.value = 0.0;
+    for (const tint of WORLD_ATMO.uGlowTint.value) tint.set(0, 0, 0);
     this._A = COND.golden;
     this._B = COND.golden;
     this._u = 0;
@@ -2579,7 +2600,12 @@ export class Lighting {
       const color = new THREE.Color(0xf4f8ff), normal = new THREE.Vector3(0, 0, -1).transformDirection(roof.matrixWorld);
       for (const at of roof.userData.strips) strips.push({ pos: new THREE.Vector3(...at).applyMatrix4(roof.matrixWorld), color, normal, level: 1, reach: STRIP_REACH, power: STRIP_POWER });
     }
-    // The stands and banks have lamps of their own, soft and all round: a night race is watched by people who can be seen
+    // The stands and banks have lamps of their own, soft and all round: a night race is watched by people who can be seen.
+    // Theirs is an older, warmer light than the race lamps'. The biggest gatherings get it as a glow of its own colour
+    const glows = [], crowds = new Map(), lone = [];
+    for (const j of this.scene.children.find((o) => o.userData.layout)?.userData.layout.raceDaySites?.jumbotrons ?? []) {
+      glows.push({ x: j.pos[0], y: j.pos[1] + 5, z: j.pos[2], reach: 30, tint: SCREEN_GLOW, power: 1.5 });
+    }
     for (const venue of this.scene.getObjectByName("Spectators")?.children ?? []) {
       const a = venue.userData.records, cells = new Map();
       if (!a?.length || /^Rail/.test(venue.name)) continue;
@@ -2588,8 +2614,26 @@ export class Lighting {
         c.x += a[o]; c.y += a[o + 1]; c.z += a[o + 2]; c.n++;
         cells.set(key, c);
       }
-      for (const { x, y, z, n } of cells.values()) if (n >= 12) strips.push({ pos: new THREE.Vector3(x / n, y / n + 7, z / n), color: STAND_LIGHT, normal: NO_SIDE, level: 1, reach: STAND_REACH, power: STAND_POWER });
+      for (const c of cells.values()) {
+        if (c.n < 12) continue;
+        const key = `${Math.round(c.x / c.n / 48)},${Math.round(c.z / c.n / 48)}`, g = crowds.get(key) ?? { x: 0, y: 0, z: 0, n: 0, cells: [] };
+        g.x += c.x; g.y += c.y; g.z += c.z; g.n += c.n; g.cells.push(c);
+        crowds.set(key, g);
+      }
     }
+    [...crowds.values()].sort((a, b) => b.n - a.n).forEach((g) => {
+      if (glows.length >= GLOWS) return lone.push(...g.cells);
+      let reach = 0;
+      for (const c of g.cells) reach = Math.max(reach, Math.hypot(c.x / c.n - g.x / g.n, c.z / c.n - g.z / g.n));
+      glows.push({ x: g.x / g.n, y: g.y / g.n + 4, z: g.z / g.n, reach: reach + 26, tint: STAND_GLOW, power: 2.6 });
+    });
+    // What is left over keeps a lamp in the map of the race lamps, as all of them had
+    for (const { x, y, z, n } of lone) strips.push({ pos: new THREE.Vector3(x / n, y / n + 7, z / n), color: STAND_LIGHT, normal: NO_SIDE, level: 1, reach: STAND_REACH, power: STAND_POWER });
+    WORLD_ATMO.uGlowAt.value.forEach((v, i) => {
+      const g = glows[i];
+      v.set(g?.x ?? 0, g?.y ?? -999, g?.z ?? 0, g?.reach ?? 1);
+      WORLD_ATMO.uGlowTint.value[i].fromArray(g ? g.tint : [0, 0, 0]).multiplyScalar(g?.power ?? 0);
+    });
     _lamps = this._poleLampPos;
     const bakedMap = bakeCircuitLightMap(this._poleLampPos.concat(strips), track, faces.userData.fence);
     this._relightMap = bakedMap.relight ?? null;
