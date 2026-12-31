@@ -120,16 +120,20 @@ describe("Shoulder rides at the circuit", () => {
   });
 
   // During an alarm the pair should fold together. Check the wrist against
-  // the moving shin and the forearm against the rider's actual head frame.
-  it.each([[137, 60, 4], [208, 120, 2], [185, 30, 6], [899, 24, 4]])(
-    "guides the rider down and shields the face, seed %i at %i Hz", (seed, hz, at) => {
+  // the moving shin, then follow the supporting forearm toward the ribs.
+  // A wrist held high can pass the shin check and miss the whole landing.
+  it.each([
+    [137, 60, 4, 6, 0], [208, 120, 2, 6, 0], [185, 30, 6, 6, 0], [899, 24, 4, 6, 0],
+    [365, 60, 4, 6, 0], [119, 30, 6, 6, 0], [899, 60, 4, 0, -6], [905, 120, 2, 0, -6],
+  ])(
+    "guides the rider down and shields the face, seed %i at %i Hz", (seed, hz, at, dx, dz) => {
       const { cl, parent, kid, step } = family(seed);
       for (let frame = 0; frame < at * hz; frame++) step(frame, hz);
       const start = origin(parent, 12).y;
-      cl.notify("crash", { pos: new THREE.Vector3(parent.x + 6, parent.y, parent.z), severity: .9, nearStand: true });
+      cl.notify("crash", { pos: new THREE.Vector3(parent.x + dx, parent.y, parent.z + dz), severity: .9, nearStand: true });
       const lift = kid.lift, line = new THREE.Line3(), nearest = new THREE.Vector3();
-      let reach = 0, cover = Infinity, crouch = 0, room = Infinity, back = 0;
-      for (let i = 0; i < hz * .42; i++) {
+      let reach = 0, support = 0, cover = Infinity, crouch = 0, room = Infinity, back = 0;
+      for (let i = 0; i < hz * .52; i++) {
         step(at * hz + i, hz);
         const u = 1 - kid.lift / lift;
         const hip = origin(kid, 12), wrist = origin(parent, 48);
@@ -137,12 +141,26 @@ describe("Shoulder rides at the circuit", () => {
         const elbow = new THREE.Vector3().setFromMatrixPosition(bone(cl, 5, 2 * parent.mi));
         line.set(elbow, wrist).closestPointToPoint(face, true, nearest);
         const gap = nearest.distanceTo(face) - .135 * kid.scale - .038 * parent.scale;
-        room = Math.min(room, gap);
+        const shoulder = new THREE.Vector3().setFromMatrixPosition(bone(cl, 4, 2 * parent.mi));
+        line.set(shoulder, elbow).closestPointToPoint(face, true, nearest);
+        room = Math.min(room, gap, nearest.distanceTo(face) - .135 * kid.scale - .052 * parent.scale);
         back = Math.max(back, (parent.x - hip.x) * Math.sin(parent.yaw) + (parent.z - hip.z) * Math.cos(parent.yaw));
         if (u > .24 && u < .52) {
           const knee = new THREE.Vector3().setFromMatrixPosition(bone(cl, 7, 2 * kid.mi));
           line.set(knee, origin(kid, 72)).closestPointToPoint(wrist, true, nearest);
           reach = Math.max(reach, nearest.distanceTo(wrist));
+        }
+        if (u > .55 && u < .95) {
+          const chest = bone(cl, 1, kid.mi);
+          const palm = wrist.clone().addScaledVector(new THREE.Vector3().fromArray(parent.fr, 51), -.08);
+          line.set(elbow, palm);
+          let distance = Infinity;
+          for (const x of [-.08, 0, .08]) for (const y of [.02, .13, .24, .35]) {
+            const point = new THREE.Vector3(x, y, 0).applyMatrix4(chest);
+            line.closestPointToPoint(point, true, nearest);
+            distance = Math.min(distance, point.distanceTo(nearest));
+          }
+          support = Math.max(support, distance - .10 * kid.scale - .034 * parent.scale);
         }
         if (u > .41 && u < .59) {
           crouch = Math.max(crouch, start - origin(parent, 12).y);
@@ -151,6 +169,7 @@ describe("Shoulder rides at the circuit", () => {
       }
       expect(back).toBeLessThan(.28);
       expect(reach).toBeLessThan(.15);
+      expect(support).toBeLessThan(.055);
       expect(crouch).toBeGreaterThan(.32);
       expect(cover).toBeLessThan(.17);
       expect(room).toBeGreaterThan(0);

@@ -3744,7 +3744,7 @@ export class CrowdLife {
     a.routeD = a.turnAhead = a.vergeTurn = 0;
     a.leaving = false; a.leaveT = 0; a.leaveWait = 0; a.exiting = false;
     a.attachTo = -1; a.ride = null; a.setDown = null;
-    if (a.ridePose) a.ridePose.release = -1;
+    if (a.ridePose) { a.ridePose.release = -1; a.ridePose.lift = 0; }
     a.stand = v ? v.stand : -1; // anyone cast into a stand scene stands on its tiers
     a.railSlot = -1; a.railWait = 0;
     a.inPit = !!v && (v.type === V_PIT || v.type === V_PIT_CHEER || v.type === V_PIT_HIGHFIVE);
@@ -5600,8 +5600,7 @@ export class CrowdLife {
 
   _guideRider(a, tg, u) {
     // Set targets before the joint springs and speed limits. Release
-    // the far shin first. Sweep the near forearm under the other leg,
-    // then fold it clear of the child's head on the way into cover.
+    // the far shin first and keep the other arm under the rider.
     const settle = smooth01((u - .77) / .31);
     if (a.role === R_PARENT) {
       const fold = smooth01((u + .10) / .36);
@@ -5611,11 +5610,20 @@ export class CrowdLife {
       tg[SR] = mix(.04, tg[SR], settle);
       tg[HY] = mix(.52, tg[HY], settle);
       tg[HP] = mix(.44, tg[HP], settle);
-      const guide = smooth01((u - .06) / .29), clear = smooth01((u - .39) / .29);
-      tg[LR] = mix(mix(-.70, 1.98, guide), tg[LR], settle);
-      tg[LA] = mix(.33 - .18 * guide - .20 * clear, tg[LA], settle);
-      tg[LT] = mix(-1.26 + .36 * guide - .28 * clear, tg[LT], settle);
-      tg[LE] = mix(2.54 + .06 * guide, tg[LE], settle);
+      // Slip the forearm under the knee, roll the palm toward the ribs
+      // and open the elbow as the child descends. A small rider reaches
+      // the crook of the elbow earlier than a tall one.
+      const knee = smooth01((u - .11) / .21), ribs = smooth01((u - .22) / .44);
+      const lower = smooth01((u - .465 - 1.25 * (a.ridePose.spread - .398)) / .33);
+      const release = smooth01((u - .78) / .32);
+      const reach = mix(mix(-.57, 1.87, knee), -.35, ribs);
+      const spread = mix(mix(.31, .12, knee), .50, ribs);
+      const twist = mix(mix(-1.36, -.88, knee), -.75, ribs);
+      const curl = mix(mix(2.49, 2.28, knee), 2.44, ribs);
+      tg[LR] = mix(mix(reach, .04, lower), tg[LR], release);
+      tg[LA] = mix(mix(spread, -.12, lower), tg[LA], release);
+      tg[LT] = mix(mix(twist, -.50, lower), tg[LT], release);
+      tg[LE] = mix(mix(curl, .70, lower), tg[LE], release);
       const free = smooth01((u - .08) / .23);
       tg[RR] = mix(-.9, tg[RR], free);
       tg[RA] = mix(-.02, tg[RA], free);
@@ -8342,12 +8350,17 @@ export class CrowdLife {
     else if (a.react && this._canReact(a)) act = a.react;
     // The rider feels the carrier move before the usual startle delay
     // has expired. Keep the alarm and escape clocks in charge of travel.
-    let lowering = 2;
+    let lowering = 2, guardingRider = false;
     if ((a.panicStage === 1 || a.panicStage === 5) && !a.taken && !a.own && !a.dodge && !a.moving &&
-        a.ridePose?.release >= 0) {
-      lowering = (a.time - a.ridePose.release - .5 * dt) * 4.5 / a.ridePose.lift;
-      if (lowering < 1) act = A_DUCK;
-      else a.ridePose.release = -1;
+        a.ridePose?.lift > 0) {
+      if (a.ridePose.release >= 0) {
+        lowering = (a.time - a.ridePose.release - .5 * dt) * 4.5 / a.ridePose.lift;
+        if (lowering >= 1) a.ridePose.release = -1;
+      }
+      // The feet may land before the startle delay expires. Hold the
+      // crouch across that gap without advancing the escape clock.
+      guardingRider = a.role === R_PARENT && a.pair >= 0;
+      if (lowering < 1 || guardingRider) act = A_DUCK;
     }
     if (a.f_ground && act === A_NAP) act = A_GROUND_SIT;
     a.speaking = act === A_TALK;
@@ -8552,6 +8565,12 @@ export class CrowdLife {
         tg[SR] = 0.34 * flank;
         tg[LR] += 0.42 * flank; tg[RR] -= 0.42 * flank;
         tg[LA] += 0.35 * Math.max(0, flank); tg[RA] += 0.35 * Math.max(0, -flank);
+        // Keep the elbow in front as the rider lands on this side.
+        // The normal sideways flinch can sweep it through the child.
+        if (guardingRider) {
+          tg[SB] = .32; tg[SR] = .12;
+          tg[LR] = 1.33; tg[LA] = .03; tg[LT] = .50; tg[LE] = 1.47;
+        }
         rate = 14 + 8 * (s * 23 % 1);
         break;
       }
@@ -9351,6 +9370,9 @@ export class CrowdLife {
       for (let c = SB; c <= HP; c++) { tg[c] += osc[c]; osc[c] = 0; }
     }
 
+    // A crash behind the pair can turn both chests inward. Leave the
+    // child's head a clear path and follow the wreck with the eyes.
+    if (guardingRider) tg[SY] = Math.min(-.04, tg[SY]);
     if (lowering < 1 && act === A_DUCK) {
       rate = 20;
       this._guideRider(a, tg, lowering);
