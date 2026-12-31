@@ -15,12 +15,19 @@ export const COLOURS = { green: { cloth: GREEN, dark: DARK, eye: LEATHER, stitch
 export const ROPE_COLOUR = [0.70, 0.64, 0.46], STEEL = [0.42, 0.44, 0.46], RED = [0.55, 0.03, 0.02];
 const BOX = new Float64Array(9), COLS = [-1, -0.62, 0, 0.62, 1];
 
+/** The surface of straps, ropes and wedges: coloured by its corners, in the shadow of the clouds by day and in the light of the masts by night. */
+export function gearMaterial(T, atmosphere, roughness) {
+  const m = new T.MeshStandardMaterial({ vertexColors: true, roughness });
+  if (typeof atmosphere === "function") { m.userData.hasAtmo = true; m.customProgramCacheKey = () => "apex-recovery-gear-1"; m.onBeforeCompile = (shader) => atmosphere(shader, { cloudShadows: true, dualCascade: true, aerialPerspective: true, cloudStrength: 0.62 }); }
+  return m;
+}
+
 export class LiftGear {
-  constructor(T) {
+  constructor(T, atmosphere = null) {
     const g = this.geo = new T.BufferGeometry(), attr = (n) => { const a = new T.BufferAttribute(new Float32Array(VERTS * n), n); a.setUsage(T.DynamicDrawUsage); return a; };
     this.pos = attr(3); this.nor = attr(3); this.col = attr(3); this.idx = new T.BufferAttribute(new Uint16Array(TRIS * 3), 1); this.idx.setUsage(T.DynamicDrawUsage);
     g.setAttribute("position", this.pos); g.setAttribute("normal", this.nor); g.setAttribute("color", this.col); g.setIndex(this.idx); g.setDrawRange(0, 0);
-    const m = this.mesh = new T.Mesh(g, new T.MeshStandardMaterial({ vertexColors: true, roughness: 0.84 })); m.name = "Straps and ropes of the recovery"; m.frustumCulled = false; m.castShadow = true; m.receiveShadow = true; m.visible = false;
+    const m = this.mesh = new T.Mesh(g, gearMaterial(T, atmosphere, 0.84)); m.name = "Straps and ropes of the recovery"; m.frustumCulled = false; m.castShadow = true; m.receiveShadow = true; m.visible = false;
     this.v = this.i = 0; this.a = new Float64Array(3); this.tg = new Float64Array(3);
   }
   begin() { this.v = this.i = 0; }

@@ -46,6 +46,16 @@ describe("a lift that does not go by the book", () => {
     expect(three).toBe(true); expect(up).toBeGreaterThan(100); expect(tilt).toBeLessThan(0.35); ends(r); r.rd.dispose();
   }, 120000);
 
+  it("nobody packs up while the car hangs on the crane, however late it has become", async () => {
+    let late = false, left = 0; const r = await scene("gp", 7, {}, (rd) => { const sc = rd.scenes[0]; if (!sc.on) return; if (sc.lift === 3 && !late) { late = true; sc.t = 236; } if (sc.lift > 2 && sc.lift < 8 && sc.pack) left++; });
+    expect(late).toBe(true); expect(left).toBe(0); ends(r); r.rd.dispose();
+  }, 120000);
+
+  it("the one who takes the strap off is called away: the truck still gets home", async () => {
+    let gone = false; const r = await scene("gp", 7, {}, (rd) => { const sc = rd.scenes[0]; if (sc.on && sc.rig.off > 0.3 && !gone) { gone = true; sc.pack = true; } });
+    expect(gone).toBe(true); ends(r); r.rd.dispose();
+  }, 120000);
+
   it("the picture stands still for a while in the middle of it: nothing flies off", async () => {
     let was = null, jump = 0, held = false; const r = await scene("gp", 7, {}, (rd, t, dt) => {
       const sc = rd.scenes[0]; if (sc.loaded !== 1) return; const p = sc.rig.load.p;

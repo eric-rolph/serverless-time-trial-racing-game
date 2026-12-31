@@ -1022,7 +1022,7 @@ void main() {
       this.root.add(m);
     }
     this.blobs.name = "Rescue contact shadows"; this.blobs.renderOrder = 1;
-    this.gear = new LiftGear(T); this.root.add(this.gear.mesh); this.crane = new CraneCrew(this);
+    this.gear = new LiftGear(T, this.applyWorldAtmosphere); this.root.add(this.gear.mesh); this.crane = new CraneCrew(this);
     this.lights = new RescueLights(T); this.glows = this.lights.glows; this.root.add(this.glows, this.lights.pools);
     this._powder = Array.from({ length: 5 }, () => ({ on: false, x: 0, y: 0, z: 0, r: 0, a: 0, k: 0 }));
   }
@@ -1838,7 +1838,7 @@ void main() {
     if (!sc.pack) {
       const calm = !sc.burning && !sc.upside;
       if (sc.standDown ? sc.packT > 2.6 : calm && (sc.level < 2 ? sc.sweepT > 9 : sc.sweepT > 12 && lifted && (sc.lift === L_NONE || sc.lift === L_DONE) && (over ? sc.driverDone || !sc.hasCar : sc.okT > 40))) sc.pack = true;
-      if (sc.t > 240) sc.pack = true; // whatever has gone wrong, it ends
+      if (sc.t > (sc.lift > L_NONE && sc.lift < L_DONE ? 420 : 240)) sc.pack = true; // whatever has gone wrong, it ends; but nobody walks away from a car on the hook
       sc.packT += sc.standDown ? dt : 0;
     } else if (sc.loaded) sc.keepT += dt;
     for (let k = 0; k < 5; k++) {
@@ -3892,8 +3892,8 @@ void main() {
     const C = v.crane, G = sc.rig, t = sc.landedT; void dt;
     this.crane.unhookAt(sc, v, this._v0); this._polar(v, this._v0.x, this._v0.y + LINE, this._v0.z);
     const k = smooth((t - 1.4) / 2.6), up = 0.22 * Math.sin(Math.PI * k); C.yaw = this._cy * k; v.aimCrane(mix(sc.r1, this._cr, k), mix(sc.u1, this._cu, k) + up); C.yaw = this._cy * k; sc.hookLow = t > 4.5;
-    if (!this.cast || t > 32 && !G.off) { G.hookFree = true; if (G.state < 5) G.state = 5; } // nobody there to do it
-    if (!G.hookFree || G.off && G.off < 1.9) return false;
+    if (!this.cast || t > 32 && !G.off || t > 48) { G.hookFree = true; if (G.state < 5) G.state = 5; } // nobody there to do it
+    if (!G.hookFree || t < 48 && G.off && G.off < 1.9) return false;
     sc.m0 = C.main; sc.j0 = C.jib; sc.e0 = C.ext; sc.c0 = C.yaw; return true;
   }
 

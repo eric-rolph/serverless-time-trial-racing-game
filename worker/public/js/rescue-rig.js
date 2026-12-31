@@ -118,8 +118,9 @@ export class LiftRig {
   /** The car stands on the deck and the hook hangs beside it: both eyes off, the strap out through the hoop hand over hand, and over the shoulder. */
   unhook(c, v, dt) {
     this.off += dt; const t = this.off, s = Math.sin(c.yaw), k = Math.cos(c.yaw), out = ramp(1.5, 1.9, t); this.hook(v, K3);
+    v.toWorld(this.rd._v0, this.offSide * v.spec.W / 2, 1.30, 0); const edge = this.rd._v0.y; // the deck may be higher than his chest where the road is banked
     const pull = t > 1.5 && t < 4.2 ? 0.5 - 0.5 * Math.cos((t - 1.5) * 2 * Math.PI / 0.68) : 0; // arm over arm
-    for (let i = 0; i < 2; i++) { const o = i ? T1 : T0, q = i ? -1 : 1, a = i ? pull : 1 - pull, f = mix(0.26, 0.56, a); o[0] = mix(K3[0] + k * q * 0.05, c.px + s * f + k * q * 0.10, out); o[1] = mix(K3[1] + (i ? 0.03 : -0.05), c.py + mix(1.15, 1.42, a) * c.scale, out); o[2] = mix(K3[2] - s * q * 0.05, c.pz + k * f - s * q * 0.10, out); }
+    for (let i = 0; i < 2; i++) { const o = i ? T1 : T0, q = i ? -1 : 1, a = i ? pull : 1 - pull, f = mix(0.26, 0.56, a); o[0] = mix(K3[0] + k * q * 0.05, c.px + s * f + k * q * 0.10, out); o[1] = mix(K3[1] + (i ? 0.03 : -0.05), Math.max(edge, c.py + mix(1.15, 1.42, a) * c.scale), out); o[2] = mix(K3[2] - s * q * 0.05, c.pz + k * f - s * q * 0.10, out); }
     const over = ramp(4.2, 4.9, t); this.from = 1.32; this.reach(c, T0, T1, ramp(0, 0.55, t) * (1 - over) + 0.01, 0.05, 0.5); this.from = 1.06; this._fingers(c, t < 4.8 ? "GRIP" : ""); c.act = "TAKES OFF"; c.hold = -1;
     this.latch = ramp(0.7, 0.95, t) * (1 - ramp(1.35, 1.6, t)); set(this.gripA ??= new Float64Array(3), T0[0], T0[1], T0[2]); set(this.gripB ??= new Float64Array(3), T1[0], T1[1], T1[2]);
     if (t > 1.45 && this.state === 3) { this.state = 4; this.hookFree = true; }

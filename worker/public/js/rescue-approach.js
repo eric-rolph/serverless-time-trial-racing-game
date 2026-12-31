@@ -10,6 +10,7 @@
  *   A.place(c, sc, j) · A.ok(c, sc) · A.perform(c, sc, dt) · A.draw()
  */
 import { armTo } from "./crew-space.js";
+import { gearMaterial } from "./lift-gear.js";
 import { MIN, SIDE } from "./wreck-rest.js";
 
 export const T_CLEAR = 16, T_CHECK = 17, T_WEDGE = 18;
@@ -36,7 +37,7 @@ function wedgeGeometry(T) {
 export class Approach {
   constructor(rd) {
     this.rd = rd; const T = rd.T;
-    const m = this.mesh = new T.InstancedMesh(wedgeGeometry(T), new T.MeshStandardMaterial({ vertexColors: true, roughness: 0.7 }), rd.scenes.length * 8);
+    const m = this.mesh = new T.InstancedMesh(wedgeGeometry(T), gearMaterial(T, rd.applyWorldAtmosphere, 0.7), rd.scenes.length * 8);
     m.name = "Wheel wedges"; m.frustumCulled = false; m.castShadow = true; m.receiveShadow = true; m.count = 0; m.visible = false; m.instanceMatrix.setUsage(T.DynamicDrawUsage);
     this.q = new T.Quaternion(); this.e = new T.Quaternion(); this.v = new T.Vector3(); this.one = new T.Vector3(1, 1, 1); this.up = new T.Vector3(0, 1, 0); this.m = new T.Matrix4();
   }
