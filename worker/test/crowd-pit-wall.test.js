@@ -167,7 +167,74 @@ describe("pit-wall celebration", () => {
       expect(a.moving || a.panicStage !== 0).toBe(false);
       expect(a.fr[46] - a.y).toBeLessThan(.91);
     }
-    expect(staff.every(a => a.active && a.leaving)).toBe(true);
+    expect(staff.every(a => a.active && a.busy && !a.moving && a.railWait > 0)).toBe(true);
+    cl.dispose();
+  });
+
+  for (const [event, hz] of [["crash", 120], ["fire", 60], ["fire", 24]]) {
+    it(`withdraws the open hand at ${hz} Hz on ${event} and staffs the next stop`, () => {
+      const { cl, tick, scenes, finish } = rail(5, 1, -3.6, hz);
+      finish("perfect");
+      const [v] = scenes(), ids = Array.from(v.a.slice(0, v.n));
+      const crew = ids.map(id => cl._actors[id]);
+      for (let i = 0; i < 3 * hz && (v.phase === 0 || v.t < .53); i++) tick();
+      const [l, r] = crew;
+      expect(l.cupWrist[5]).toBeGreaterThan(.99);
+      // A regular-length rail should put the hands ahead of the box.
+      expect((l.x + r.x) / 2).toBeGreaterThan(4);
+      const pos = new THREE.Vector3((l.x + r.x) / 2, .36, -6.25);
+      const right = a => new THREE.Vector3().fromArray(a.fr, 69);
+      let prev = crew.map(right);
+      cl.notify(event, { pos, level: 3, severity: 1, id: 3, durationSec: 5, radius: 2.1 });
+      let peak = 0, nearest = Infinity, evacuated = false;
+      for (let j = 0; j < hz * 2; j++) {
+        tick();
+        const cur = crew.map(right);
+        for (let k = 0; k < crew.length; k++) {
+          peak = Math.max(peak, prev[k].distanceTo(cur[k]) * hz);
+          evacuated ||= !!crew[k].panicStage;
+        }
+        prev = cur;
+      }
+      expect(evacuated).toBe(true);
+      expect(peak).toBeLessThan(10);
+      expect(l.cupWrist[5]).toBe(0);
+      if (event === "fire") {
+        const onWall = () => cl._actors.filter(a => a.active && a.railSlot >= 0);
+        for (let i = 0; i < hz * 21; i++) {
+          tick();
+          if (i === hz * 18) cl.notify("checkered", { win: true });
+          const people = onWall();
+          for (const a of people) for (const b of people)
+            if (a !== b) nearest = Math.min(nearest, Math.hypot(a.x - b.x, a.z - b.z));
+        }
+        expect(nearest).toBeGreaterThan(.48);
+        expect(onWall().length).toBeGreaterThan(4);
+        expect(crew.every(a => !a.moving && !a.leaving && a.vig === cl._pit.vig)).toBe(true);
+        finish("perfect");
+        const [again] = scenes();
+        expect(Array.from(again.a.slice(0, again.n))).toEqual(ids);
+      }
+      cl.dispose();
+    });
+  }
+
+  it("uses the same flag group while the camera stays on the wall", () => {
+    const { cl, tick } = rail(5, 1, -3.6, 24);
+    const people = () => cl._actors.filter(a => a.active && a.railSlot >= 0);
+    const flags = () => people().filter(a => a.railSlot >= 3 && a.railSlot < 9);
+    cl.notify("checkered", { win: true });
+    for (let j = 0; j < 23 * 24; j++) tick();
+    const ids = flags().map(a => a.i);
+    expect(ids).toHaveLength(6);
+    cl.notify("checkered", { win: true });
+    for (let j = 0; j < 2 * 24; j++) tick();
+    expect(flags().map(a => a.i)).toEqual(ids);
+    expect(flags().every(a => a.busy && !a.leaving)).toBe(true);
+    const all = people();
+    expect(all).toHaveLength(10);
+    for (const a of all) for (const b of all)
+      if (a !== b) expect(Math.hypot(a.x - b.x, a.z - b.z)).toBeGreaterThan(.6);
     cl.dispose();
   });
 });
