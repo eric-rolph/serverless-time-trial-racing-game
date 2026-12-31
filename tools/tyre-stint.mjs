@@ -22,12 +22,13 @@
 // friction of C3 at the reference pressure inside its window.
 //
 // --life <factor> drives the same circuit with the life of package 7 (wear by zone, graining, blistering; §8):
-// 1 is real life, a short race up to 8, 0 the bit with nothing moving. Then "with pressure and compound" also
+// 1 is real life, a short race up to 6, 0 the bit with nothing moving. Then "with pressure and compound" also
 // carries the tread that is left, and each lap adds a line: tread worn off the three zones of a front and a rear
 // tyre (% of 5 mm), graining and blistering of the tyre (% of full), and the grip both hold back at the line.
 // --plan gives --lateral lap by lap (the last one stays): a driver who pushes and then settles. --trace writes
 // one line per 0.05 s of the last lap: time, speed, the middle zone and bulk of the front left and the rear left
-// tyre and their pressures, for the swing of the surface within a lap.
+// tyre and their pressures, for the swing of the surface within a lap. A tyre that is worn through comes apart
+// (physics/src/tyre2_life.c); the run says which one and where, and the guide then stops.
 
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
@@ -83,7 +84,7 @@ export async function stint({ wasm, circuit = "gp", laps = 2, compound = 1, fron
   // and what a tyre loses from a quarter below the reference pressure down.
   const term = (bar, reference) => { const ratio = bar / reference, d = 0.22 * (ratio - 1); return (1 - 0.30 * d + 0.195 * d * d) * (1 - 0.55 * Math.max(0, 0.75 - ratio) / 0.75); };
   let name = 3;
-  let lap = fresh(), loaded = false, done = false;
+  let lap = fresh(), loaded = false, done = false, apart = null;
   sim.loadTrack = (...a) => { if (loaded) return; loaded = true; load.apply(sim, a); sim.setCompound(compound); if (life != null) setWear.call(sim, life); name = sim.compoundName(compound) || 3; };
   const set = sim.setSetup;
   sim.setSetup = s => { if (sim.state().tick === 0) set.call(sim, s); };
@@ -97,6 +98,8 @@ export async function stint({ wasm, circuit = "gp", laps = 2, compound = 1, fron
     lap.ticks++;
     if (trace && out.length === laps - 1 && lap.ticks % 20 === 0) trace.push([lap.ticks / TICK_RATE, 3.6 * sim.state().speed, e.sim_tire_layer(1, 1), e.sim_tire_layer(1, 3), e.sim_tire_layer(3, 1), e.sim_tire_layer(3, 3), e.sim_tire_pressure(1), e.sim_tire_pressure(3)]);
     lap.top = Math.max(lap.top, 3.6 * sim.state().speed);
+    // A carcass that has come apart (worn through, too hot, or driven without air): which tyre, and where.
+    if (life != null && !apart) for (let w = 0; w < 4; w++) if (e.sim_tire_life(w, 12) >= 1) { apart = { wheel: w, lap: out.length + 1, at: sim.state().lapProgress }; break; }
     for (let w = 0; w < 4; w++) {
       const g = e.sim_tire_grip(w);
       lap.least = Math.min(lap.least, g);
@@ -123,17 +126,31 @@ export async function stint({ wasm, circuit = "gp", laps = 2, compound = 1, fron
     if (!done) { why ||= "the guide stopped"; break; }
   }
   const hash = ((e.sim_state_hash_hi() >>> 0).toString(16).padStart(8, "0") + (e.sim_state_hash_lo() >>> 0).toString(16).padStart(8, "0"));
-  return { out, why, last: lap, at: sim.state().lapProgress, name, hash, set: [e.sim_tire_set_pressure?.(1) ?? 0, e.sim_tire_set_pressure?.(3) ?? 0] };
+  return { out, why, apart, last: lap, at: sim.state().lapProgress, name, hash, set: [e.sim_tire_set_pressure?.(1) ?? 0, e.sim_tire_set_pressure?.(3) ?? 0] };
 }
 
 const fix = (list, d = 0) => list.map(x => x.toFixed(d)).join(" ");
-export function show(name, { out, why, last, at, name: compound, set, hash }, quiet = false) {
+/** Laps a tyre lasts: to `share` of the tread on its worst zone (between the lines, by a straight line), and to
+ *  the lap in which its carcass came apart; null where the run did not get there. */
+export function lasts({ out, apart }, share = 0.75) {
+  const worst = l => Math.max(...l.life.flatMap(w => w.slice(0, 3)));
+  let cliff = null;
+  for (let i = 0, before = 0; i < out.length && cliff == null; i++) {
+    const now = worst(out[i]);
+    if (now >= share) cliff = i + (share - before) / (now - before);
+    before = now;
+  }
+  return { cliff, apart: apart ? apart.lap - 1 + apart.at : null };
+}
+
+export function show(name, { out, why, apart, last, at, name: compound, set, hash }, quiet = false) {
   console.log(name || `  C${compound}, set to ${set[0].toFixed(2)} / ${set[1].toFixed(2)} bar at 70 C; state hash at the end ${hash}`);
   if (!quiet) out.forEach((l, i) => console.log(
     `  lap ${String(i + 1).padStart(2)}: ${l.seconds.toFixed(2)} s  front ${fix(l.frontLayers)} C ${l.frontBar.toFixed(3)} bar  rear ${fix(l.rearLayers)} C ${l.rearBar.toFixed(3)} bar  ` +
     `hottest zone ${l.hot.toFixed(0)} C, thermal grip least ${l.least.toFixed(3)} mean ${l.grip.toFixed(4)}, with pressure and compound ${l.both.toFixed(4)}, top ${l.top.toFixed(0)} km/h`));
   if (!quiet) out.forEach((l, i) => l.life && console.log(`  lap ${String(i + 1).padStart(2)} tread worn %: ` + ["FR", "FL", "RR", "RL"].map((n, w) =>
     `${n} ${fix(l.life[w].slice(0, 3).map(x => 100 * x), 1)} grain ${(100 * l.life[w][9]).toFixed(0)} blister ${(100 * l.life[w][10]).toFixed(0)} held ${(100 * l.life[w][13]).toFixed(2)}`).join(" | ")));
+  if (apart) console.log(`  the ${["front right", "front left", "rear right", "rear left"][apart.wheel]} tyre came apart in lap ${apart.lap} at ${(100 * apart.at).toFixed(0)} % of the lap`);
   if (why) console.log(`  stopped in lap ${out.length + 1} after ${(last.ticks / TICK_RATE).toFixed(1)} s at ${(100 * at).toFixed(0)} % of the lap: ${why}`);
 }
 
