@@ -27,7 +27,7 @@ TYRE, RAIL, WALL = (1.1, .55, 1.1), (2.0, .38, .15), (2.5, .60, .22)
 PROP_CLEAR = 1.25; FENCE = 8.85                       # metres from the road edge to the game's own perimeter fence
 START_DEEP = 34.0
 PAD_LEN, PAD_DEEP = 40.0, 18.0
-GRID_MAX = 27000
+GRID_MAX = 34000                                      # measured: a lap of 5 km in a circle of 900 m needs 33 500
 
 
 # ---------------------------------------------------------------- places for people
@@ -554,7 +554,7 @@ def gates(land, c, C, m, places, props, rays):
             bad.append(f"{name}={value:.4g}")
 
     # plan
-    need("length_m", c["L"], 2850 <= c["L"] <= 4600); need("lap_s", c["lap"], 55 <= c["lap"] <= D.LAP_MAX + 2)
+    need("length_m", c["L"], 3400 <= c["L"] <= 5250); need("lap_s", c["lap"], 55 <= c["lap"] <= D.LAP_MAX + 2)
     need("closure_m", c["err"], c["err"] < .01)
     d = np.roll(q, -1, 0) - q; h = np.arctan2(d[:, 1], d[:, 0]); turn = np.abs((np.roll(h, -1) - h + math.pi) % (2 * math.pi) - math.pi) / D.DEG
     need("turn_deg_per_sample", turn.max(), turn.max() < 9.)
@@ -584,7 +584,7 @@ def gates(land, c, C, m, places, props, rays):
     V, T = m["verts"], m["tris"]; a, b, e = V[T[:, 0]], V[T[:, 1]], V[T[:, 2]]; N = np.cross(b - a, e - a); A = np.linalg.norm(N, axis=1)
     need("tri_min_area2", A.min(), A.min() > 1e-6); up = N[:, 1] / np.maximum(A, 1e-12); need("normal_y_min", up.min(), up.min() > .2)
     grid, ap = m["grid"], m["apron"]
-    need("grid_verts", len(grid.verts), len(grid.verts) < GRID_MAX); need("grid_tris", len(grid.tris), len(grid.tris) < 51000)
+    need("grid_verts", len(grid.verts), len(grid.verts) < GRID_MAX); need("grid_tris", len(grid.tris), len(grid.tris) < 64000)
     need("land_above_ground", grid.verts[:, 1].min() - land.ground, grid.verts[:, 1].min() >= land.ground + .005)
     need("rim_step_m", rim_step(grid) - land.ground, rim_step(grid) - land.ground < .08)
     # seam: walk along the aprons' outer edge and look at both surfaces
@@ -705,9 +705,13 @@ def lay(cand, seed, variant, name, biome, salt=0):
     land = Land(c, C, D.stream(seed, variant, 3, cand["try"], salt), biome)
     if not land.ok:
         return None
-    land.set_bank(c["bank"]); land.frames(); corners = D.corner_list(c, land.n)
+    land.set_bank(c["bank"], C["cross"]); land.frames(); corners = D.corner_list(c, land.n)
     c["features"] = features.measure(c["plans"], c["k"], c["width"], land)
     m = Q.measure(c["xz"], land.y, c["width"], corners); points, parts = Q.score(m, name)
+    made = Q.principles(m)
+    if c["steep"] and np.abs(land.bank[(int(c["steep"]["s0"] / c["ds"]) + np.arange(int((c["steep"]["s1"] - c["steep"]["s0"]) / c["ds"]) + 1)) % land.n]).max() > .10:
+        made.add("banked")
+    c["signature"] = [x for x in c["marks"] if x in made]     # what the seed asked for and the finished road has
     return c, land, corners, m, round(points, 3), parts
 
 
@@ -761,7 +765,7 @@ def export(b, seed, variant, name, biome, info, attempt):
         "props": b["props"],
         "sections": [{"name": f"T{k + 1}-{o['type']}", "i0": o["i0"], "i1": o["i1"]} for k, o in enumerate(corners)],
         "circuit": dict(name=title, character=name, variant=int(variant), quality=b["points"], parts={k: round(float(x), 3) for k, x in b["parts"].items()},
-                        remarkable=sorted(Q.remarkable(b["drive"])), **c["info"], **land.stats, gates=info),
+                        remarkable=sorted(Q.remarkable(b["drive"])), marks=list(c["marks"]), signature=c["signature"], **c["info"], **land.stats, gates=info),
         "ext": ext,
         **surface_map.request(),                            # version 3 with a surface map, when asked for
     }
@@ -779,7 +783,7 @@ def generate_designer(seed: int, variant: int = 0, character: str | None = None,
                 if laid:
                     # A dip or crest of over a g at the racing speed throws the car about: the last choice
                     rough = 30 * (round(laid[3]["press"], 2) > 1.05 or round(laid[3]["light"], 2) < -1.25)
-                    tries.append((-round(laid[4] + D.LOOKS * cand["score"] - rough, 3), cand["try"], salt, laid, cand))
+                    tries.append((-round(laid[4] + D.LOOKS * cand["score"] + D.MARK * len(laid[0]["signature"]) - rough, 3), cand["try"], salt, laid, cand))
         dead = set()
         for total, at, salt, laid, cand in sorted(tries, key=lambda x: x[:3]):
             if at in dead:

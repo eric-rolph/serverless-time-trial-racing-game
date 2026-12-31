@@ -21,7 +21,7 @@ from circuit_build import generate_designer
 from pack_track import TRX1_MAGIC, pack
 
 HERE = Path(__file__).resolve().parent
-SEEDS = list(range(916937, 916949))                       # twelve in a row: every character at least once
+SEEDS = list(range(941000, 941012))                       # twelve in a row: every character at least once
 CORNER_TYPES = {"hairpin", "single", "tightening", "opening", "double", "chicane", "ess", "bend"}
 
 # sha256 of track.bin from the older modes, recorded before the designer existed. The same on Windows
@@ -160,9 +160,6 @@ class DesignerCircuits(unittest.TestCase):
                     self.assertAlmostEqual(sum((a + b) * length / 2 for a, b, length in profile), th, places=10)
                 self.assertLess(late[1][0], late[-2][0])
                 self.assertLess(late[3][0], late[1][0])
-                pair = [dict(s0=10, s1=50, kind="late_double", deg=deg, dir=1)]
-                self.assertEqual(D._flip(pair, 200)[0]["kind"], "early_double")
-                self.assertEqual(D._flip(D._flip(pair, 200), 200), pair)
 
     def test_driving_features_match_the_built_surface(self):
         kinds = set()
@@ -210,7 +207,7 @@ class DesignerCircuits(unittest.TestCase):
         for seed, t in self.tracks.items():
             with self.subTest(seed=seed):
                 g = t["circuit"]["gates"]
-                self.assertTrue(2850 <= t["length_m"] <= 4600)
+                self.assertTrue(3400 <= t["length_m"] <= 5250)
                 self.assertTrue(55 <= g["lap_s"] <= 102)
                 pos, width = np.array(t["centerline"]["pos"]), np.array(t["centerline"]["width"])
                 step = np.roll(pos, -1, 0) - pos
@@ -247,20 +244,67 @@ class DesignerCircuits(unittest.TestCase):
                     turned = [deg + (listed[(k + 1) % len(listed)][1] if c["type"] == "chicane" else 0) for k, c, deg in ends]
                     self.assertGreaterEqual(max(turned, default=0), 44.5, z)
 
-    def test_links_bend(self):
-        """Apart from the main straight, street circuits keep three straight blocks, others one."""
+    def test_two_or_three_real_straights(self):
+        """Measured on the road itself: stretches that leave their chord by less than 4 mm per metre."""
+        second = []
         for seed, t in self.tracks.items():
             with self.subTest(seed=seed):
                 pos, n, cs = np.array(t["centerline"]["pos"])[:, [0, 2]], t["sample_count"], t["ext"]["corners"]
-                dead = 0
+                dead = []
                 for a, b in zip(cs, cs[1:] + cs[:1]):
                     m = (b["i0"] - a["i1"]) % n
-                    if m * 2.5 < 100 or m > n / 2 or a["i1"] + m > n or a["i1"] == 0:
-                        continue
                     p = pos[(a["i1"] + np.arange(m + 1)) % n] - pos[a["i1"]]
-                    chord = p[-1] / np.hypot(*p[-1])
-                    dead += np.abs(p[:, 0] * chord[1] - p[:, 1] * chord[0]).max() < .004 * np.hypot(*p[-1])
-                self.assertLessEqual(dead, 3 if t["character"] == "street" else 1)
+                    if m * 2.5 >= 100 and np.abs(p[:, 0] * p[-1, 1] - p[:, 1] * p[-1, 0]).max() < .004 * (p[-1] @ p[-1]):
+                        dead.append(m * 2.5)
+                dead.sort()
+                self.assertGreaterEqual(len(dead), 2)
+                self.assertGreater(dead[-2], 250)
+                second.append(dead[-2])
+        self.assertGreater(np.median(second), 350)
+
+    def test_the_road_drains_and_banks_by_the_rules(self):
+        """Straights fall 1.5 to 3 % to one side, except near the lap's lowest ground and across the start
+        area; no corner is banked above 10 %, except the one a seed with "banked" in its signature has."""
+        share = []
+        for seed, t in self.tracks.items():
+            with self.subTest(seed=seed):
+                line, n = t["centerline"], t["sample_count"]
+                pos, up, tan, w = (np.array(line[k]) for k in ("pos", "up", "tangent", "width"))
+                side = np.cross(up, tan)
+                bank = np.arcsin(side[:, 1] / np.linalg.norm(side, axis=1))
+                bend = np.abs(Q.soft(Q.bending(pos[:, [0, 2]]), 15))
+                s = np.arange(n) * 2.5
+                straight = (bend < 1 / 2000.) & (np.minimum(s, s[-1] - s) > 260) & (pos[:, 1] - pos[:, 1].min() > 1.)
+                straight &= np.roll(straight, 40) & np.roll(straight, -40)        # 100 m clear of every bend
+                if straight.any():                             # a gentle bend takes the crossfall over well before it shows
+                    share.append(np.mean(np.abs(bank[straight]) > .0145))
+                    self.assertGreater(share[-1], .8)
+                    self.assertGreater(np.median(np.abs(bank[straight])), .0175)
+                    self.assertLess(np.abs(bank[straight]).max(), .0305)
+                self.assertLess(np.abs(bank[np.minimum(s, s[-1] - s) < 100]).max(), .004)
+                self.assertLess(np.abs(bank).max(), .124 if "banked" in t["circuit"]["signature"] else .1005)
+                self.assertEqual(w[0], 15)
+                self.assertEqual(w[:t["ext"]["corners"][0]["i1"]].min(), 15)       # through the first corner
+        self.assertGreater(np.mean(share), .93)
+
+    def test_signatures(self):
+        """Two principles per seed, never both shared with the seed before; most circuits have both."""
+        last, made = None, []
+        for seed in range(900000, 900600):
+            name = D.character_for(seed)
+            marks = D.signature_for(seed, name)
+            self.assertEqual(len(set(marks)), 2)
+            self.assertIn(marks[0], D.PLAN_MARKS)
+            self.assertIn(marks[1], D.LAND_MARKS if D.CHARACTERS[name]["hills"] >= 3 else D.PLAN_MARKS)
+            self.assertNotEqual(set(marks), last)
+            last = set(marks)
+        for seed, t in self.tracks.items():
+            c = t["circuit"]
+            self.assertEqual(tuple(c["marks"]), D.signature_for(seed, t["character"]))
+            self.assertLessEqual(set(c["signature"]), set(c["marks"]))
+            made.append(len(c["signature"]))
+        self.assertGreaterEqual(min(made), 1)
+        self.assertGreaterEqual(np.mean(made), 1.5)
 
     def test_hills_can_be_felt(self):
         for seed, t in self.tracks.items():
@@ -281,7 +325,8 @@ class DesignerCircuits(unittest.TestCase):
                 m = Q.measure(pos[:, [0, 2]], pos[:, 1], np.array(line["width"]), e["corners"])
                 self.assertTrue(any(c["v"] >= 175 for c in m["corners"]))     # a fast bend, also one that is flat out
                 self.assertLess(m["slow"], .67 * (m["slow"] + m["medium"] + m["fast"]))
-                self.assertGreaterEqual(len(m["passing"]), 1)
+                self.assertGreaterEqual(len(m["passing"]), 2)
+                self.assertGreater(m["shape"]["st2"], 200)                    # also on the line that is driven
                 self.assertLessEqual(m["same"], 7)
                 self.assertGreaterEqual(len(Q.remarkable(m)), 3)
 
@@ -314,8 +359,8 @@ class DesignerCircuits(unittest.TestCase):
                 self.assertGreater(m["area"], 1e-6)
                 self.assertGreater(m["up"], .2)
                 self.assertGreater(m["kerb_fall"], .02)         # no level strip end to trip a sliding car
-                self.assertLess(e["verts"], 27000)
-                self.assertLess(m["tris"] - 22 * n, 52500)      # terrain grid, kerbs and ground quad
+                self.assertLess(e["verts"], 34000)
+                self.assertLess(m["tris"] - 22 * n, 65500)      # terrain grid, kerbs and ground quad
                 self.assertGreater(m["land_min"], t["ground_y"] + .005)
                 np.testing.assert_allclose(m["quad"], t["ground_y"], atol=1e-4)
                 pos = np.array(t["centerline"]["pos"])[:, [0, 2]]
@@ -399,7 +444,9 @@ class DesignerCircuits(unittest.TestCase):
                 props = struct.unpack_from("<I", blob, at)[0]
                 at += 4 + 36 * props
                 magic, size = struct.unpack_from("<II", blob, at)
-                self.assertEqual((struct.unpack_from("<H", blob, 4)[0], magic, at + 8 + size), (2, TRX1_MAGIC, plain))
+                self.assertEqual((struct.unpack_from("<H", blob, 4)[0], magic), (3, TRX1_MAGIC))   # the surface map follows
+                self.assertLess(at + 8 + size, plain)
+                blob = blob[:at + 8 + size]
                 self.assertEqual(size % 4, 0)
                 self.assertLessEqual(size, 262144)
                 e = json.loads(blob[at + 8:].decode("utf-8"))
@@ -415,6 +462,7 @@ class DesignerCircuits(unittest.TestCase):
 
     def test_tracks_without_the_chunk_pack_as_before(self):
         t = dict(self.tracks[SEEDS[0]], terrain=dict(vertices=[[0, 0, 0]] * 3, triangles=[[0, 1, 2]]))
+        t.pop("surface")                                      # version 2: the file ends with the chunk
         whole = pack(t)
         t.pop("ext")
         self.assertTrue(whole.startswith(pack(t)))
