@@ -267,7 +267,7 @@ export class Field {
     // The high edge is most exposed at sustained full load. Hold
     // back that band once the rate of climb settles.
     const hard = cabin ? loaded*unit(1-push)*unit(level*3) : 0;
-    const grit = this.loop("rasp","rasp",t,edge*(.52+1.03*chest+.34*slow+.39*push+.14*shift+.36*pumping+.73*impact)*(tv ? 2.4 : cabin ? .67+.14*loaded+.16*level+.11*inletTail-.29*hard+.31*pumping : 1.46),
+    const grit = this.loop("rasp","rasp",t,edge*(.52+1.03*chest+.34*slow+.39*push+.14*shift+.36*pumping+.73*impact)*(tv ? 2.4 : cabin ? .67+.14*loaded+.16*level+.11*inletTail-.42*hard+.31*pumping : 1.46),
       note/6000,.05,a.channels.exhaust,inletTail > .07 ? .105 : .026);
     // Exhaust pressure falls on lift. The rotating assembly still
     // excites the upper wall modes as the motor brakes the car.
@@ -307,7 +307,7 @@ export class Field {
     // Cutting ignition does not stop the crank. The lower firing order
     // also comes through the crankcase while the pipe goes quiet.
     const carried = rotating*(a._cutting ? .36*(1-.44*this.cutFlow) : .43*gap*(1-.74*held));
-    this.loop("power","power",t,idle+carried+flow*(tv ? 1.29+1.34*away : cabin ? 1.81-.27*loaded-.08*hard+.21*push+pumping*(.51+1.17*(1-coast)**2*(1-level)) : 1.14)*(1-.47*level)*(1-(.83-.74*held)*shift),
+    this.loop("power","power",t,idle+carried+flow*(tv ? 1.29+1.34*away : cabin ? 1.81-.27*loaded-.08*hard-.19*rotating+.21*push+pumping*(.51+1.17*(1-coast)**2*(1-level)) : 1.14)*(1-.47*level)*(1-(.83-.74*held)*shift),
       note/6000,0,a.channels.exhaust);
     // Structure-borne strain persists while the shafts spin. The
     // donor's pitched lines were removed before the loop was cut.
@@ -321,11 +321,14 @@ export class Field {
       // The engine is still coupled on overrun. Carry the vibration
       // through the gears bus, independent of the exhaust duck.
       const driven = unit((a._prevSpeed-7)/22);
-      const caseLevel = awake*balance*(.17+.18*this.charge+.13*push+.18*pumping+
-        driven*(.49+.21*(1-load))+.92*movement)*
+      // Suspension strikes still pass through the tub when the
+      // gearbox unloads. Only the steady bearing noise recedes.
+      const roll = 1 - .23*load*driven - .13*coupled;
+      const caseLevel = awake*balance*((.17+.18*this.charge+.13*push+.18*pumping+
+        driven*(.49+.21*(1-load)))*roll+.92*movement)*
         (1-.46*impact)*(1-.24*gap)*(a._misfireMul ?? 1);
       const side = -.12+.59*movement*(right-left)/(left+right+.02);
-      this.loop("case","case",t,caseLevel,rate*(.51+.10*level+.41*unit(a._prevSpeed/60)),side,a.channels.gears,movement>.23 ? .021 : .095);
+      this.loop("case","case",t,caseLevel,rate*(.51+.10*level+.41*unit(a._prevSpeed/60)),side,a.channels.gears,coupled > .05 ? .012 : movement>.23 ? .021 : .095);
     }
     // The case still turns through a torque cut. On the overrun the
     // lower order outlasts the short rush of compressed air.
@@ -378,8 +381,13 @@ export class Field {
       // This recording has a strong low line. Small, smooth changes in
       // contact spacing stop both front tyres holding adjacent notes.
       const patch = asphalt && c<2 ? this.texture(c,t,x.speed,rate) : 1;
+      // From inside, the two tyre beds and helmet buffeting used to
+      // fill the same 160–315 Hz band. Keep pavement and slip changes,
+      // but ease the steady bed once both front tyres are rolling fast.
+      const cabin = a._lastCam === "cockpit" || a._lastCam === "helmet";
+      const clean = cabin && !x.spin ? unit((x.speed-26)/38)*(1-unit((x.slip-.55)*2)) : 0;
       const rolling = asphalt ? (1.42+1.65*v+.31*unit(x.slip-.7)) *
-        patch : 1;
+        patch * (1-.58*clean) : 1;
       this.loop(c,road[0],t,pressure * mix * road[1] * (.5+v) * rolling,
         (.48+.94*v)*rate*road[2]*(1+c*.021+.135*(patch-1)),side,a.channels.road);
     }

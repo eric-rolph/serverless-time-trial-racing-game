@@ -75,13 +75,14 @@ export class EngineVoice {
     const B = (hz, q) => new Band(rate, hz, q);
     this.chest = B(150, 0.8); this.throat = B(420, 0.7); this.edge = B(2100, 0.6); this.roarBand = B(1500, 0.45); this.jet = B(1000, 0.35); this.scream = B(1500, 0.7); this.mouth = B(2600, 0.75);
     this.snorkel = B(190, 1.1); this.trumpet = B(560, 0.9); this.airRush = B(1700, 0.5); this.popBand = B(520, 0.8); this.popEdge = B(1700, 0.9);
-    this.whistle = B(2600, 5); this.whistle2 = B(3900, 4); this.flutter = B(1300, 1.8); this.clunk = B(560, 2.2); this.clack = B(1900, 2.4); this.valves = B(2300, 3.2); this.tap = this.tapWas = 0; this.hunt = 0; this.huntTo = 0; this.huntIn = 0; this.motorBody = B(1300, 1.2);
+    this.whistle = B(2600, 5); this.whistle2 = B(3900, 4); this.flutter = B(1300, 1.8); this.clunk = B(780, 3.1); this.clack = B(1340, 3.4); this.valves = B(2300, 3.2); this.tap = this.tapWas = 0; this.hunt = 0; this.huntTo = 0; this.huntIn = 0; this.motorBody = B(1300, 1.2);
     this.open = 0; this.rev = 900; this.boost = 0; this.heat = 0.4; this.wander = 0; this.wanderTo = 0; this.wanderIn = 0; this.blip = 0; this.dop = 1; this.spin = 0; this.lash = 0; this.lashPh = 0; this.brake = 0; this.speed = 0;
     this.recentLoad = 0;
     this.lastTorque = this.slack = this.slackRate = 0;
     this.residual = 0;
     this.bankPressure = this.idleCharge = 0;
     this.takeup = 0; this.catchGain = 1; this.cutRpm = 0; this.charge = 1; this.cutOn = false; this.cutIn = 0; this.unburnt = 0; this.pitPh = 0; this.shiftCut = 0; this.cutAge=0; this.lastUp = 0; this.lastBlip = 0; this.lastGear = -1; this.surge = 0; this.surgePh = 0; this.ventOpen=false; this.clunkEnv = 0;
+    this.unloaded = 0; this.knockTime = .008;
     this.motor = 0; this.motorPh = 0; this.regen = 0; this.spinPh = 0; this.hp = [0, 0, 0, 0]; this.pre = 0;
     this.t15 = coef(0.015, rate); this.t30 = coef(0.030, rate); this.t4 = coef(0.004, rate); this.t100 = coef(0.1, rate); this.t400 = coef(0.4, rate); this.kHp = coef(1 / (TAU * 32), rate);
     this.ctl = 0; this.every = Math.max(1, Math.round(rate / 1500));
@@ -173,7 +174,18 @@ export class EngineVoice {
       let pitCut = false;
       if (pit > 0.25 && (load > 0.02 || pit > 0.7)) { this.pitPh += 16 / r; if (this.pitPh >= 1) this.pitPh -= 1; pitCut = this.pitPh < 0.55 * pit; }
       const dead = this.cutOn || this.shiftCut > 0 || pitCut;
-      if (this.lastGear >= 0 && Math.abs(gear - this.lastGear) > 0.5) this.clunkEnv = Math.max(this.clunkEnv, this.lastGear === 0 ? 1 : (.44-.032*gear)*(.45+.55*load));
+      // The input shaft keeps turning during the spark cut. The
+      // cover loses its load as the dogs let go, well before the
+      // new ratio seats. Reapply the load faster in a close ratio.
+      if (this.shiftCut > 0) this.unloaded += (1-this.unloaded)*this.t4;
+      else if (this.unloaded > .001) this.unloaded *= 1 - this.t30*(1+.13*gear);
+      else this.unloaded = 0;
+      if (this.lastGear >= 0 && Math.abs(gear - this.lastGear) > 0.5) {
+        const tall = clamp((gear-1)*.2,0,1);
+        const bite = this.lastGear === 0 ? 1 : (.69-.39*tall)*(.35+.65*load);
+        this.knockTime = .009-.004*tall;
+        this.clunkEnv = Math.max(this.clunkEnv, bite);
+      }
       this.lastGear = Math.round(gear);
 
       // The crank
@@ -317,9 +329,9 @@ export class EngineVoice {
       // Expose the two banks through the collector when the shafts
       // pick up slack. The charge dies away while the crank keeps turning.
       const release = 1 - open;
-      out += high * (.79 * hard * open + (.72 + .59*this.lash) * rush + .061*open*(a-b));
+      out += high * (.79 * hard * open + (.72 + .59*this.lash) * rush + .017*open*(a-b));
       if (release > .15 || this.lash > .01)
-        out += smooth(.54,.92,rpm/redline)*(a-b)*((.72 + .54*this.recentLoad)*smooth(.15,1,release) + .95*this.lash);
+        out += smooth(.54,.92,rpm/redline)*(a-b)*((.46 + .43*this.recentLoad)*smooth(.15,1,release) + .58*this.lash);
       // The turning crank still shakes the case behind the driver's seat.
       out += this.rock * release * rev * (.32 + 1.24*this.recentLoad);
       this.mouth.step(out); out = this.mouth.lp; // the open end of a pipe lets the highest notes go to the sides
@@ -375,6 +387,7 @@ export class EngineVoice {
       let air = this.snorkel.step(column + knockLoad + .25*pipeEnd) + this.trumpet.step((1-.34*this.takeup)*(draw + (.93-.44*rev)*push)) + .69*this.airRush.step(draw * (.5 + .8*open));
       box0.x[box0.i] = air - 0.45 * z1; box1.x[box1.i] = air + 0.45 * z0; if (++box0.i >= box0.x.length) box0.i = 0; if (++box1.i >= box1.x.length) box1.i = 0;
       air = tanh((air + .32 * (z0 + z1)) * .54); this.hp[1] += this.kHp * 3 * (air - this.hp[1]); air -= this.hp[1]; this.hp[3] += this.kHp * 3 * (air - this.hp[3]);
+      // The air column remains audible through the interruption.
       inlet[i] = (air - this.hp[3]) * 1.28;
       if (!aux) continue;
 
@@ -389,7 +402,7 @@ export class EngineVoice {
         small += this.flutter.step(wB) * (.24+.76*pulse*pulse) * this.surge
           * (.87+.6*high) * smooth(0,.31,this.surgePh);
       }
-      if (this.clunkEnv > 1e-3) { this.clunkEnv *= 1 - 1 / (0.012 * r); small += (this.clunk.step(wA) * 2.2 + this.clack.step(wB) * 1.2) * this.clunkEnv; }
+      if (this.clunkEnv > 1e-3) { this.clunkEnv *= 1 - 1 / (this.knockTime * r); small += (this.clunk.step(wA) * 2.4 + this.clack.step(wB) * 1.6) * this.clunkEnv; }
       // Valves and gears of the camshafts: quiet metallic ticks, only to be made out while the engine idles. Each is a knock
       // that rings, not a burst of noise: dozens of those a second run together into static.
       const knock = this.tap - this.tapWas; this.tapWas = this.tap; this.tap *= 1 - 1 / (0.0004 * r); small += this.valves.step(knock) * (0.03 + .115 * idle);
@@ -411,6 +424,8 @@ export class EngineVoice {
       // free revving, and heavy engine braking already loads the case.
       const driven = gear >= 1 && back > 0
         ? release*clamp(this.speed/32,0,1)*smooth(0,.28,back)*(1-back) : 0;
+      // Unloading a gear takes the load off the teeth, not the cam
+      // drive. The same six valve events still turn with the crank.
       const strain = strokes * (.43*open + .33*this.recentLoad + .47*back + .47*driven);
       if (strain > .001) {
         const angle = TAU*this.phase;
@@ -421,12 +436,17 @@ export class EngineVoice {
         // On the trailing pedal the short, bright impacts retreat
         // faster than the low vibration. Keep the cam phase running
         // even between strokes with little or no charge.
+        const free = this.unloaded*open;
         const contact = (.27+.73*open)*this.charge;
         const lowCam = sin(7*angle), highCam = sin(15*angle);
         const lift = lowCam + (.49+.36*contact)*highCam;
-        small += strain * (secondary * (.48 + .26*this.rock + .22*push + .12*driven - .19*held - .075*high)
+        small += strain * (secondary * (.48 + .26*this.rock + .22*push + .12*driven - .20*held - .067*high)
           + lift*(.17+.07*open+.06*back+.17*this.lash+.07*secondary*(1-high)+.09*driven-.11*held)
           + (.32+.36*this.lash)*hard + 1.68*contact*knock);
+        // Compression strokes still shake the mount. Their force
+        // changes with trapped pressure as the plenum refills.
+        if (free > .001) small += strain*free*(.25+.31*this.charge)*
+          (suck - 3.6/Math.PI)*(.86+.23*this.rock);
         // The cover carries both the cam and the shaft. Once the
         // shafts load up, four and eight reversals per turn break
         // through the low engine note. Compute both on the same
@@ -437,18 +457,27 @@ export class EngineVoice {
           // eleventh crank orders. The latter breaks through under
           // load, especially where it excites the case near 2 kHz.
           const upper = fourth - 2*lowCam*highCam;
-          const pull = .5+.5*contact;
+          const pull = (.5+.5*contact)*(1-free*(.63-.043*gear));
           const train = sin(5*angle)*(.42+.66*this.bankPressure) + sin(9*angle)*(.24+.56*release);
           // At speed, keep the load ripple on the shorter, higher
           // cam impacts. Applying it to both cams also reinforces
           // the half-firing order in the intake on every revolution.
           const edge = highCam*secondary;
-          const caseRing = (.22+.18*this.rock)*fourth + (.23+.69*push)*eighth;
+          // A short gear pulls hard against its mount. As the ratios
+          // close, more of the high ring comes through the casting.
+          const loads = smooth(1,6,gear);
+          const caseRing = (.22+.18*this.rock-.065*held)*fourth
+            + (.23+.69*push-.055*held*loads)*eighth;
           // The loaded flank carries this mode. It dies out under
           // torque interruption, even when crank speed stays high.
-          const ring = contact*contact*(.15+.41*smooth(9500,11600,rpm))*
-            (.29+.71*smooth(4,7,gear))*(.74+this.bankPressure+.43*push);
-          small += high*strain*(.63*train + 1.12*pull*caseRing + .24*edge + .48*ring*upper);
+          // The same crank order is strongest at the top of a long
+          // pull. Avoid a persistent whistle while the car is still
+          // getting up to speed. The shaft keeps its phase on a cut.
+          const offset = (rpm - 11450) / 550;
+          const fast = smooth(73,82,this.speed)*smooth(5,7,gear);
+          const ring = contact*contact*(.057+.41*fast/(1+offset*offset))*
+            (.74+this.bankPressure+.43*push);
+          small += high*strain*((.63-.15*held)*train + (1.12-.14*held)*pull*caseRing + .24*edge + .48*ring*upper);
         }
         // The first returning pressure pulse also travels through
         // the engine mounts, ahead of the filtered exhaust note.

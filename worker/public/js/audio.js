@@ -422,7 +422,9 @@ function createAcousticSpaces(ctx, vehicleOut, impactOut) {
     [1.78,-.29,-.12], [2.25,-.11,-.26],
     [4.6,.21,.16], [6.1,.11,.18],
   ], .006, 3720, 0x51a7c3d1, .078);
-  const cockHp = filter(ctx, "highpass", 220, 0.707);
+  // Low notes reach the cockpit directly. A short open surround
+  // reflects less of the long waves than the higher engine orders.
+  const cockHp = filter(ctx, "highpass", 365, 0.707);
   const cockSend = gain(ctx, 0);
   vehicleOut.connect(cockHp).connect(cockConv).connect(cockSend);
 
@@ -4996,7 +4998,7 @@ export class EngineAudio {
     // Filter their duplicate through the rubber-mounted intake, keeping
     // the low speed pulse and the suction on a stationary pedal tap.
     if (this.inletMount) target(this.inletMount, 48 + height * (crank / 60) * (2.3+.62*load), t, .032);
-    if (this.coverMount) target(this.coverMount, 95 + height * (crank / 60) * (1.11+.32*load), t, .032);
+    if (this.coverMount) target(this.coverMount, 95 + height * (crank / 60) * (1.11+.56*load), t, .032);
     target(this.airboxLowFreq, clampHz((142 + 18 * load) * pitch, 65, 580, nyq), t, 0.03);
     target(this.induction, camIndBase * (load * (0.45 + rev) * pull + (cockpit && !loop ? .24*idleBoost + .83*overrun : 0)) * (0.65 + 0.35 * misfireMul) * (1-.84*shock), t, cockpit && overrun > .25 && !shock ? .14 : .035);
     // Camera-voiced Output 2 (`aux`): sits organically beneath the soaring V6 roar & straight-cut gearbox whine!
@@ -5445,7 +5447,10 @@ export class EngineAudio {
 
     // Pull only the sustained mesh whine back as the tire loads up. Its
     // upper partials can mask the front contact. The paddle still cuts through.
-    target(this.gearLevel, isNeutralGear ? 0 : meshLevel * (1 - .40 * bite) * (1-.89*shock), t, .038);
+    // Leave the final drive audible over a ratio change. The closer
+    // the new pair, the less torque has to come off the teeth.
+    const unloading = cockpit && tracked ? .80 - .39*fade(gIdx, 1, 6) : .89;
+    target(this.gearLevel, isNeutralGear ? 0 : meshLevel * (1 - .40 * bite) * (1-unloading*shock), t, .038);
     const understeerBias = roadVoices && fade(frontPeak - rearPeak, 0.08, 0.45);
     const oversteerBias = roadVoices && fade(rearPeak - frontPeak, 0.08, 0.45);
     let maxComp = 0;

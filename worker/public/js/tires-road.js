@@ -1902,8 +1902,11 @@ export class TiresRoadSynth {
 
         // Open DRS flap lightens rear-wing drag buffet while introducing velvety laminar slot-gap airflow & 180 ms unload sweep
         const drsBufRelief = 1 - 0.28 * drs;
-        const bufL = this.windBuffetL.stepUnitBP(pL * eddyL) * (0.44 + 0.20 * cock) * (1 + 0.84 * draft) * vortexModL * drsBufRelief;
-        const bufR = this.windBuffetR.stepUnitBP(pR * eddyR) * (0.44 + 0.20 * cock) * (1 + 0.84 * draft) * vortexModR * drsBufRelief;
+        // A steady pressure fluctuation under the visor is softer
+        // than a burst of wake. Preserve buffeting when following.
+        const thrum = .44 + cock * (.20 - .31 * (1-draft));
+        const bufL = this.windBuffetL.stepUnitBP(pL * eddyL) * thrum * (1 + 0.84 * draft) * vortexModL * drsBufRelief;
+        const bufR = this.windBuffetR.stepUnitBP(pR * eddyR) * thrum * (1 + 0.84 * draft) * vortexModR * drsBufRelief;
         const rushL = this.windRushL.stepUnitBP((pL * 0.85 + wL * 0.15) * eddyL) * (0.14 - 0.04 * cock) * (1 - 0.24 * draft);
         const rushR = this.windRushR.stepUnitBP((pR * 0.85 + wR * 0.15) * eddyR) * (0.14 - 0.04 * cock) * (1 - 0.24 * draft);
         const airL = this.windAirL.stepUnitBP(pL * 0.72 + wL * 0.28) * 0.026 * (1 - 0.86 * cock) * (1 - 0.68 * draft);
