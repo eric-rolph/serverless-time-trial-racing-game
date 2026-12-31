@@ -144,6 +144,38 @@ describe("the driver's body in the seat", () => {
     expect(Math.max(...ride(() => ({}), 0.5, 60, body).map((r) => r.z))).toBeGreaterThan(15);
   });
 
+  it("breathes slowly on a straight, holds the breath in a fast corner for some seconds, and breathes harder late in a race", () => {
+    const breaths = (rows) => rows.filter((r, k) => k && r.flow > 0 && rows[k - 1].flow <= 0).length;
+    const breathe = (input, seconds, body = new SeatBody()) => {
+      const rows = [];
+      for (let k = 1; k <= seconds * 60; k++) { body.step({ dt: 1 / 60, speed: 75, ...input(k / 60) }); rows.push({ t: k / 60, flow: body.breath.flow, effort: body.breath.effort }); }
+      return rows;
+    };
+    const fresh = breathe(() => ({}), 60), late = breathe(() => ({ tired: 1 }), 60);
+    expect(breaths(fresh)).toBeGreaterThan(16);
+    expect(breaths(fresh)).toBeLessThan(24);
+    expect(breaths(late)).toBeGreaterThan(breaths(fresh) * 1.3);
+    expect(late.at(-1).effort).toBeGreaterThan(fresh.at(-1).effort + 0.3);
+    const corner = breathe((t) => ({ latG: t > 10 && t < 13 ? 3 : 0 }), 16);
+    expect(corner.filter((r) => r.t > 10.1 && r.t < 12.9).every((r) => r.flow === 0)).toBe(true);
+    expect(Math.min(...corner.filter((r) => r.t > 13 && r.t < 14.2).map((r) => r.flow))).toBeLessThan(-0.3); // let go behind it
+    const long = breathe(() => ({ latG: 3 }), 8);
+    expect(long.filter((r) => r.t > 4.5).some((r) => r.flow !== 0)).toBe(true); // nobody holds it for ever
+  });
+
+  it("tells what the belts and the wind do, and pulls the belts tight once before the start", () => {
+    const body = new SeatBody(), heard = [];
+    ride((t) => { heard.push([t, body.belts]); return { lonG: t > 1 ? -3.5 : 0, speed: 80 }; }, 3, 60, body);
+    expect(Math.max(...heard.filter(([t]) => t > 1 && t < 1.3).map(([, b]) => b))).toBeGreaterThan(0.6);
+    expect(Math.max(...heard.filter(([t]) => t > 2 || t < 0.9).map(([, b]) => b))).toBeLessThan(0.05); // held: quiet
+    expect(body.visorWind).toBeGreaterThan(0.8);
+    const grid = new SeatBody(), rows = ride((t) => ({ strapped: t > 1 }), 3, 60, grid);
+    expect(rows[10].y).toBeCloseTo(5, 6);
+    expect(Math.abs(rows.at(-1).y)).toBeLessThan(0.05);
+    expect(grid.visor).toBeGreaterThan(0.98);
+    expect(new SeatBody().step({}).y).toBeCloseTo(0, 9);
+  });
+
   it("is still when the driver chooses calm, and starts level on a hill", () => {
     for (const r of ride((t) => ({ latG: 3 * Math.sin(t), lonG: -3, gaze: 0.1, speed: 80, rough: 1, tow: 1, strength: 0 }), 3)) {
       expect(Math.abs(r.x) + Math.abs(r.y) + Math.abs(r.z) + Math.abs(r.yaw) + Math.abs(r.roll)).toBe(0);

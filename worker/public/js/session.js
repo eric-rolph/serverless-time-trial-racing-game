@@ -293,6 +293,13 @@ const QUALITY = {
   medium: { resolution: 80, frameTarget: "0", postFx: true },
   high: { resolution: 100, frameTarget: "0", postFx: true },
 };
+/** How much of the drive is felt in the seat. Each one only sets the single options of the cockpit, which stay where they are. */
+export const SEAT = {
+  calm: { headMotion: 0, horizonLock: 100, visorEdge: false },
+  natural: { headMotion: 65, horizonLock: 80, visorEdge: true, cameraLock: false },
+  raw: { headMotion: 100, horizonLock: 50, visorEdge: true, cameraLock: false },
+};
+
 function choices(box, sets, attribute, order) {
   if (!box) return () => {};
   const reflect = () => {
@@ -455,7 +462,7 @@ function setupScreenFov() {
 export function sessionPreferences(input) {
   setupTabs(input);
   const saved = store.get;
-  const options = ["cameraLock","chaseMotion","virtualWheel","drivingLine","showGhost","cockpitFov","horizonLock","headMotion","units","turnCues",
+  const options = ["cameraLock","chaseMotion","virtualWheel","drivingLine","showGhost","cockpitFov","horizonLock","headMotion","visorEdge","units","turnCues",
     "fixedCockpitFov","fovAspect","fovDiagIn","fovDistCm","lineShapes","lineOpacity"];
   const update = () => {
     $("fovText").textContent = $("cockpitFov").value + "°";
@@ -473,6 +480,7 @@ export function sessionPreferences(input) {
   if (matchMedia("(prefers-reduced-motion: reduce)").matches) {
     if (saved("headMotion") === null) $("headMotion").value = 0;
     if (saved("horizonLock") === null) $("horizonLock").value = 100;
+    if (saved("visorEdge") === null) $("visorEdge").checked = false;
     if (saved("cameraLock") === null) $("cameraLock").checked = true;
   }
   const mode = lineMode(saved("line-mode"), saved("drivingLine") ?? (lineOn.checked ? "true" : null), firstSteps.rookie());
@@ -518,6 +526,7 @@ export function sessionPreferences(input) {
   $("injuries").value = saved("injuries") === "hidden" ? "hidden" : "shown";
   $("injuries").addEventListener("input", (e) => store.set("injuries", e.target.value));
   choices($("graphicsLevel"), QUALITY, "quality", ["auto", "low", "medium", "high"]);
+  choices($("seatFeel"), SEAT, "seat", ["calm", "natural", "raw"]);
   $("hintsAgain").onclick = () => { firstSteps.again(); $("hintsAgain").textContent = "On again"; };
 
   const master = $("mixMaster"), volume = $("quickVolume");

@@ -943,8 +943,9 @@
         <div class="row"><label for="haloMode">Halo in front of you <kbd>H</kbd></label>
           <select id="haloMode"><option value="hidden" selected>Hidden</option><option value="ghosted">See-through</option><option value="solid">Solid</option></select></div>
         <div class="row"><label for="virtualWheel">Steering wheel and hands<small>Hide them if a real wheel is in front of you</small></label><input type="checkbox" id="virtualWheel" checked></div>
-        <div class="row"><label for="horizonLock">Steady horizon<small>Less tilt over kerbs and bumps</small></label><input type="range" id="horizonLock" min="0" max="100" step="5" value="65"><output id="horizonText">65%</output></div>
-        <div class="row"><label for="headMotion">Head movement</label><input type="range" id="headMotion" min="0" max="100" step="5" value="65"><output id="headMotionText">65%</output></div>
+        <div class="row"><label for="horizonLock">Steady horizon<small>Less tilt over kerbs and bumps</small></label><input type="range" id="horizonLock" min="0" max="100" step="5" value="80"><output id="horizonText">80%</output></div>
+        <div class="row"><label for="headMotion">Movement in the seat<small>Braking, corners, road and kerbs, by a few millimetres</small></label><input type="range" id="headMotion" min="0" max="100" step="5" value="65"><output id="headMotionText">65%</output></div>
+        <div class="row"><label for="visorEdge">Visor<small>Its soft edge, dust and drops on it</small></label><input type="checkbox" id="visorEdge" checked></div>
         <div class="row"><label for="seatY">Seat height <kbd>Alt+↑↓</kbd></label><input id="seatY" type="range" min="-55" max="65" step="5" value="0"><output id="seatYVal">0 mm</output></div>
         <div class="row"><label for="seatZ">Seat forward or back <kbd>Alt+←→</kbd></label><input id="seatZ" type="range" min="-95" max="95" step="5" value="0"><output id="seatZVal">0 mm</output></div>
         <div class="row"><label for="seatPitch">Look up or down <kbd>Alt+[ ]</kbd></label><input id="seatPitch" type="range" min="-5.7" max="5.7" step="0.5" value="0"><output id="seatPitchVal">0.0°</output><button id="resetSeatErgo" type="button">Reset</button></div>

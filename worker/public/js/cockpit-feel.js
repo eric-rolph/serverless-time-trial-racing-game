@@ -79,7 +79,7 @@ export class CockpitFeel {
     this._compDelta = new Float64Array(4);
     this._headScale = 0.65;
     this.body = new SeatBody();
-    this._seat = { dt: 0, latG: 0, lonG: 0, pitch: 0, roll: 0, gaze: 0, moving: 0, strength: 0, steady: 0, idle: true, speed: 0, carried: 1, rough: 0, tow: 0, slide: 0 };
+    this._seat = { dt: 0, latG: 0, lonG: 0, pitch: 0, roll: 0, gaze: 0, moving: 0, strength: 0, steady: 0, idle: true, speed: 0, carried: 1, rough: 0, tow: 0, slide: 0, tired: 0, strapped: true };
     this.reset();
   }
 
@@ -237,6 +237,8 @@ export class CockpitFeel {
     flatSpotSev = null,
     wheelSpin = null,
     apexCurv = 0,
+    tired = 0,
+    strapped = true,
   } = {}) {
     const dt = clamp(finite(dtSec, 1 / 60), 0.001, 0.05);
     const hLock = clamp(finite(horizonLock, 0.65), 0, 1);
@@ -742,6 +744,7 @@ export class CockpitFeel {
     seat.dt = dt; seat.latG = latG; seat.lonG = lonG; seat.pitch = att.pitch; seat.roll = att.roll;
     seat.gaze = gazeInto(0.15 * heldRim(st) + 0.85 * wheelForBend(rawApexCurv)) * (1 - counterBlend) + vSlip * 0.35 * counterBlend;
     seat.speed = spd; seat.tow = draftLevel; seat.carried = contacts ? this._carried(tireLoads) : 0; seat.rough = this.rough;
+    seat.tired = tired; seat.strapped = strapped;
     seat.moving = moving; seat.strength = gGain / 0.65; seat.steady = hLock; seat.idle = idle;
     const eye = this.body.step(seat);
 

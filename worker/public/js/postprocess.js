@@ -2009,6 +2009,19 @@ void main() {
   vig *= 1.0 - 0.26 * uSeat.y * smoothstep(0.12, 0.60, r2);
   col *= vig;
 
+  #ifndef LIGHT
+  // The edge of the visor's opening, far too near to the eye to be sharp: a shadow at the brow and in the corners, and in a
+  // low sun it glows
+  if (uSeat.x > 0.001) {
+    vec2 e = (centered - uSeat.zw) * vec2(2.0, 2.12) + vec2(0.0, 0.04);
+    e *= e;
+    float brow = smoothstep(0.80, 2.30, dot(e, e));
+    vec2 sunWay = uSunUv - vUv;
+    float glow = uVisorSun * exp(-dot(sunWay, sunWay) * 2.0) * brow * (1.0 - 0.6 * brow);
+    col = col * (1.0 - 0.80 * uSeat.x * brow) + max(uSunColor, vec3(0.0)) * (0.10 * uSeat.x * glow);
+  }
+  #endif
+
   // Analytic Curved 3D Helmet Visor Aperture with Shallow-DoF Optical Blur & Sleek Perimeter Tear-Off Tab (0 ms when uHelmetCam <= 0.01)
   #ifndef LIGHT
   if (uHelmetCam > 0.01) {

@@ -2353,6 +2353,13 @@ let _visorSpray = 0;
 let _visorGrime = 0;
 let _tearOffActive = false;
 let _tearOffProgress = 0;
+let straightFor = 0; // s of full speed on a straight with clear air: when a driver has a hand free
+/** The outer film comes off the visor. */
+function pullTearOff() {
+  _tearOffActive = true;
+  _tearOffProgress = 0;
+  audio.playVisorTear();
+}
 let _playerActiveCompound = "S";
 let _lastBoxKeyMs = -Infinity;
 let prevChaseSlipMag = 0;
@@ -4490,7 +4497,7 @@ const flagStabEl = $("flagStab"), flagLockEl = $("flagLock"), flagClipEl = $("fl
 const drivingLineEl = $("drivingLine"), showGhostEl = $("showGhost"), cameraLockEl = $("cameraLock");
 const cockpitFovEl = $("cockpitFov"), virtualWheelEl = $("virtualWheel"), turnCuesEl = $("turnCues");
 const fixedCockpitFovEl = $("fixedCockpitFov");
-const horizonLockEl = $("horizonLock"), headMotionEl = $("headMotion"), chaseMotionEl = $("chaseMotion");
+const horizonLockEl = $("horizonLock"), visorEdgeEl = $("visorEdge"), headMotionEl = $("headMotion"), chaseMotionEl = $("chaseMotion");
 const mFfbEl = $("mFfb"), ffbPeakEl = $("ffbPeak"), ffbClipEl = $("ffbClip"), mSteerEl = $("mSteer");
 const rimAngleEl = $("rimAngle"), brakePctEl = $("brakePct"), mThrottleEl = $("mThrottle");
 const mBrakeEl = $("mBrake"), mHandbrakeEl = $("mHandbrake"), gpNameEl = $("gpName");
@@ -6306,9 +6313,7 @@ addEventListener("keydown", e => {
   if (started && act === "page") return cycleMfdPage();
   if (started && page === "KeyO" && isCockpitLike(cameraMode)) {
     if (e.repeat || _tearOffActive || frozen || carGivenUp || countdownMs > 0 || !running()) return;
-    _tearOffActive = true;
-    _tearOffProgress = 0;
-    audio.playVisorTear();
+    pullTearOff();
     setStatus("Visor clean");
     return;
   }
@@ -8615,7 +8620,7 @@ const _feelParams = {
   idle: true, horizonLock: 0.65, headMotion: 0.65, stableView: false,
   rpm: 900, draftLevel: 0, velSlip: 0,
   subtickShock: _feelShock, scrapeIntensity: 0, wheelDamage: new Float32Array(4), engineDamage: 0,
-  flatSpotSev: wheelContact.activeFlat, wheelSpin: _wheelSpinArr, apexCurv: 0,
+  flatSpotSev: wheelContact.activeFlat, wheelSpin: _wheelSpinArr, apexCurv: 0, tired: 0, strapped: true,
 };
 const _audioTireUtil = new Float32Array(4);
 const _audioTireLoad = new Float32Array(4);
@@ -11130,6 +11135,8 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
   _feelParams.flatSpotSev = viewer ? null : wheelContact.activeFlat;
   _feelParams.wheelSpin = _wheelSpinArr;
   _feelParams.apexCurv = apexCurvNow;
+  _feelParams.tired = Math.min(1, curr.tick / TICK_RATE / 2400); // forty minutes at the wheel
+  _feelParams.strapped = viewer || countdownMs < 2300;
   const feel = cockpitFeel.step(_feelParams);
   // Drain 400 Hz subtick shock peak-hold after cockpitFeel consumes it
   _feelShock.maxVel = 0;
@@ -12432,7 +12439,7 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
   }
 
   // Dynamic Cockpit & Helmet Visor Spray, Grime & Interactive 220 ms Tear-Off Wipe (forced 0 when still or non-cockpit)
-  const visorActive = started && !photo.active && isCockpitLike(cameraMode);
+  const visorActive = started && !photo.active && isCockpitLike(cameraMode) && visorEdgeEl.checked;
   // Finish an accepted pull even if the driver changes seats midway.
   if (_tearOffActive) {
     _tearOffProgress += dtSec / 0.22;
@@ -12460,6 +12467,9 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
         const offGrime = (visualOffTrack && curr.speed > 8) ? 0.075 * dtSec : 0;
         const smokeGrime = (radDmg > 0.35 || engDmg > 0.45) ? 0.04 * dtSec : 0;
         _visorGrime = Math.min(1, _visorGrime + distGrime + draftGrime + offGrime + smokeGrime);
+        // A visor that has got really dirty is cleaned where a driver does it: on a straight, by himself
+        straightFor = curr.speed > 55 && Math.abs(liveLatG) < 0.4 && lastBrake < 0.05 ? straightFor + dtSec : 0;
+        if (_visorGrime > 0.7 && straightFor > 1 && !_tearOffActive && !carGivenUp) pullTearOff();
       }
     } else {
       _visorSpray *= Math.exp(-2.5 * dtSec);
@@ -12562,7 +12572,8 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
     _postFxParams.cockpit = started && !photo.active && isCockpitLike(cameraMode);
     _postFxParams.helmetCam = isHelmetNow ? 1 : 0;
     _postFxParams.helmetLag = _helmetLagVec;
-    _postFxParams.seat.set(0, cockpitFeel.body.focus, 0, 0);
+    const body = cockpitFeel.body; // the helmet slides on the head by a part of what the body moves
+    _postFxParams.seat.set(visorEdgeEl.checked && cameraMode === "cockpit" ? 0.4 + 0.6 * body.visor : 0, body.focus, -0.0006 * body.out.x, -0.0009 * body.out.z);
     _postFxParams.shiftGlowCol = car.userData.shiftGlowCol ?? null;
     _postFxParams.impactChroma = (!started || photo.active) ? 0 : _impactChroma;
     _postFxParams.latG = liveLatG;
