@@ -125,3 +125,33 @@ Check [the drawn knees, shins and shoes](../worker/test/pit-legs.test.js) as wel
 At frames 290 through 295 of the urgent front-left pickup, follow the left fingertips. Keeping the lead boot planted brings the knee towards the wrist. Once the knee is in place, the free hand sweeps around the outside of the pad and comes back as the torso straightens. Its offset fades before the next grasp. Compare both suit sizes, both sides of the garage and all four guns. The [glove check](../worker/test/pit-gloves.test.js) uses the fingers of the skinned hand. Contact while resting a hand on the knee, the trigger hand and the other seven seats still need separate review.
 
 Use the same two-track sweep as above with the Club test first. Repeat the second half with `--from 60`. For collision evidence, run `tools/crew_clip.mjs` on the same layouts, seeds and frame rates. The rig tests cover the planted foot, the free ankle, the shoe geometry and the hand targets. They do not establish sight lines through a full team or performance on a minimum-spec GPU.
+
+## A driver crosses a working area
+
+The driver brakes for a standing person before planting the last foot. A moving driver can pass a little closer by turning the shoulder. During glove removal the stationary driver draws both hands back with the chest when someone passes in front. The empty glove follows the solved fingertips, which can be several centimetres away from the requested hand target.
+
+Use the [driver crossing tests](../worker/test/driver-passing.test.js) at 24, 30, 60, 90 and 120 Hz. Repeat the ordered `crew_clip` sweep on Club and GP, running cases 0–59 and then 60–119. Reinitialise the layouts between halves. A single case without its predecessors can produce different bystanders.
+
+* In GP 41, watch the toe and the medic’s shoe between 36.13 and 38.50 seconds. Verify that a planted foot stays put and that the driver has room to turn. Look at the other person’s balance as well.
+* In GP 77, watch the moving driver's right arm near 49.33 seconds. Inspect the glove, fingers and sleeve from above as the first glove changes hands. Count contact with a passer separately from contact with the hand that holds the glove.
+* On the bank, compare the lowest point on both skinned boots with the road beneath each vertex. Check the height of the pelvis relative to the road. Clean contact alone can hide an abrupt change in height.
+
+The first combined comparison on `a2ec70b6` and `8bfa3459` removed both person-to-person contacts in 120 incidents. The 30 Hz mesh replays removed 38 intersecting poses in GP 41 and eight in GP 77. They also exposed four frames of the bare hand intersecting its own loose glove, two handovers with a large gap to the new holder and a downhill step with a 164 mm dip. Keep these cases in the retest.
+
+### The cuff changes hands
+
+Watch the right glove first. The fingers close over its seam and the cuff swings below them. The withdrawing wrist appears while the sleeve still covers the opening. The hold follows the solved index finger, middle finger and thumb of each hand. As the wrist rolls, a folded middle finger already supplies part of the drop. During the exchange both hands contribute to that correction.
+
+Use the glove test at 20, 24, 25, 30, 36, 48, 50, 60, 75, 90, 120 and 144 Hz. In GP 77, examine 49.10–49.14 seconds and 50.70 seconds from above as well as from the front. Treat the closest hand and the new owner of the prop as separate measurements. A version that passed the standing test left a 19.7 mm gap with the wrist turned. A version that passed at 60 Hz still kicked the glove at 144 Hz.
+
+The replay of `c8276fd3` against `f98b7c29` found no contacts with the passing driver in 145 frames and no intersections with the withdrawing hand after it appeared. Across 150 visible glove samples, the largest gap between the nearest sampled glove and hand vertices was 7.7 mm. At both handover samples when the incoming hand was over 10 mm away, the previous hand was within 6.4 mm. The sleeve remains stiff, the switch to the bare wrist still occurs within one update and the gripping fingertips can overlap the loose fabric.
+
+The ordered 120-case replay has no stalls or reported collisions. Seven driver times changed, at most 0.60 s later, and eight road clearance times changed, at most 6.80 s later. Check timing alongside contact after changes to steering, the response crews or road grades. A separate slope trial smoothed the GP 77 dip but introduced contact in GP 41. The dip remains open.
+
+### High-refresh starts and returning to a planted pose
+
+A very short first frame can leave the driver's initial push below the rig's 0.02 m/s rest threshold. The free-walking actor now supplies the missing fraction on a nonzero step. During a change to a manual pose the bank stays with the supporting boot. A lift eases it out over 0.16 s. Check the ankle and toe separately when the automatic gait resumes.
+
+Follow two real DriverScene actors through CrewSpace, including a head-on approach. Use offsets of 0, 0.15, 0.35, 0.50 and 0.80 m, the twelve rates above plus 140, 165 and 240 Hz, and a repeating uneven sequence of 16, 20, 43, 17, 25, 67 and 12 ms. On `f98b7c29` both drivers failed to leave their marks in 20 of these 80 trials. On `2c6e47ce` all 80 completed within 3.48 s and the smallest distance between their roots was 0.674 m. A pair of roots alone cannot establish mesh clearance. The new tests also pass uneven updates to DriverScene across the glove exchange. The earlier twelve-rate checks call the actor directly. At 20–25 Hz the scene subdivides those display intervals.
+
+In the ordered GP 49 replay the driver finished 3.5 s sooner while the full response took 6.8 s longer. Outrigger deployment started 4.13 s later, the hook phase lasted 11.23 s instead of 6.50 s and packing began 9.03 s later. The reported end time includes vehicle departure. Repeat both the clearance and timing checks after any changes to the rescue sequence.
