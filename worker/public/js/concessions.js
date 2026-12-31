@@ -67,11 +67,14 @@ function trayPose(a, torso, tray, take, away = 0, stand = null, reach = 0) {
   const s = Math.sin(a.yaw), c = Math.cos(a.yaw), h = a.scale;
   const across = stand ? Math.abs(s * stand.rx + c * stand.rz) : 0;
   const turn = ease(across * 1.36);
-  const level = TRAY_LIFT * ease((away - 0.80) / 0.20) + 0.16 * turn + mix(a.y + 1.075 * h, a.fr[torso + 10] + 0.115 * h, 0.18);
+  // In the raised galley the server ducks in place, still carrying the
+  // tray. Lower it with the chest and leave space for the folded elbows.
+  const duck = a.anchor?.booth?.truck ? Math.max(0, a.y + 0.93 * h - a.fr[torso + 10]) : 0;
+  const level = TRAY_LIFT * ease((away - 0.80) / 0.20) + 0.16 * turn - 0.44 * duck + mix(a.y + 1.075 * h, a.fr[torso + 10] + 0.115 * h, 0.18);
   const support = 1 - ease(reach / 0.76);
   // Slide to the side without drawing the rear lip into the server's
   // chest. Keep both wrists near that rear edge to leave elbow room.
-  const dx = 0.084 - 0.069 * support + 0.010 * take + TRAY_SHIFT * away - 0.04 * turn, dz = 0.418 - 0.035 * turn;
+  const dx = 0.084 - 0.069 * support + 0.010 * take + TRAY_SHIFT * away - 0.04 * turn, dz = 0.418 - 0.035 * turn + 0.58 * duck;
   tray.x = a.x + c * dx + s * dz;
   tray.y = level;
   tray.z = a.z - s * dx + c * dz;

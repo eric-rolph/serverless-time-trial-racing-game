@@ -539,6 +539,64 @@ it("keeps merchandise, blocked approaches and damaged counters out of food sales
   cl.dispose();
 });
 
+// An interruption drops the order, but the server may still have a tray.
+// Include the tick when the handoff loses its arm and wrist targets.
+it.each([["aisle", 24], ["food_truck", 60], ["booth", 120]])(
+  "withdraws both hands from an interrupted %s order at %i Hz", (kind, hz) => {
+    const { cl, tick, dt, booth } = fixture(kind, 7, 0.3, 0, 2, 1 / hz);
+    assert.ok(cl.triggerVignette("vendor", new THREE.Vector3()));
+    const v = cl._vigs.find(v => v.active), sale = v.sale;
+    const { staff, buyer, item, tray } = sale;
+    for (let i = 0; i < 20 * hz && (!v.phase || (v.t - sale.wait) * sale.pace < 2.15); i++) tick();
+    assert.ok(v.phase === 1 && sale.close === 1 && !sale.release);
+    const wrists = () => [staff, buyer].flatMap(a => [a.fr.slice(57, 60), a.fr.slice(69, 72)]);
+    let arms = wrists(), board = tray && xyz(tray);
+    cl._scare(buyer, buyer.x - 1, buyer.y, buyer.z, 1);
+    for (let n = 0; n < hz; n++) {
+      tick();
+      const now = wrists();
+      // The buyer runs for cover after the initial withdrawal.
+      for (let i = 0; i < (n ? 2 : 4); i++) {
+        const speed = norm(now[i], arms[i]) / dt;
+        assert.ok(speed < 7, `wrist ${i} at ${n} moved at ${speed} m/s`);
+      }
+      if (tray) {
+        assert.equal(tray.owner, staff.i);
+        assert.ok(norm(xyz(tray), board) / dt < 2.5);
+        if (n % 4 === 0) checkTray(staff, tray, n * dt > .8);
+        board = xyz(tray);
+      } else if (n % 4 === 0) checkShelf(staff, booth, true);
+      arms = now;
+    }
+    assert.ok(!v.active && !staff.sale && !buyer.sale && buyer.panicStage);
+    assert.equal(item.owner, -1);
+    cl.dispose();
+  });
+
+it.each([0.75, 2.15])("keeps the tray supported when fire interrupts the galley order at %f seconds", t => {
+  const { cl, tick, dt, booth } = fixture("food_truck", 7);
+  cl.externalRescue = true;
+  assert.ok(cl.triggerVignette("vendor", new THREE.Vector3()));
+  const v = cl._vigs.find(v => v.active), sale = v.sale;
+  const { staff, buyer, tray } = sale;
+  for (let n = 0; n < 900 && (!v.phase || (v.t - sale.wait) * sale.pace < t); n++) tick();
+  assert.equal(v.phase, 1);
+  cl.notify("fire", { id: 3, pos: new THREE.Vector3(buyer.x, buyer.y, buyer.z), radius: 2 });
+  const points = sleeves();
+  let board = xyz(tray);
+  for (let n = 0; n < 60; n++) {
+    cl._stepFires(dt); cl._keepBack(); tick();
+    assert.equal(tray.owner, staff.i);
+    assert.ok(norm(board, xyz(tray)) / dt < 6);
+    checkTray(staff, tray, n * dt > .8);
+    checkShelf(staff, booth);
+    if (n % 4 === 0) sleeveClearance(points, staff, tray);
+    board = xyz(tray);
+  }
+  assert.ok(!v.active && staff.react && buyer.panicStage);
+  cl.dispose();
+});
+
 it.each([0.50, 1.48, 2.76])("releases the tray and stock from the last hand pose when startled at %f seconds", t => {
   const { cl, tick } = fixture("food_truck");
   assert.ok(cl.triggerVignette("vendor", new THREE.Vector3()));

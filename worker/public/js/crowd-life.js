@@ -395,6 +395,44 @@ function smooth01(t) {
   return c * c * (3 - 2 * c);
 }
 
+// Orders can end at any point, including while both people hold the cup.
+// Remember the solved arms on the actors. A new scene may reuse the sale.
+const RETURN_TRAY = .72;
+function stopServing(a, sale) {
+  if (!a.posed || a.zeroed) return;
+  const exit = a.saleExit;
+  exit.start = a.time;
+  for (let i = 0; i < ARMS.length; i++) exit.arms[i] = a.fin[ARMS[i]];
+  for (let i = 0; i < 5; i++) exit.arms[ARMS.length + i] = a.cupWrist[i];
+  if (a === sale.staff) {
+    exit.lean = a.fin[SB];
+    exit.reach = clamp(sale.staffUp * (sale.tray ? 1.18 : 1), 0, 1);
+    exit.take = sale.pull * (1 - sale.release);
+    exit.away = smooth01((sale.lift - .24) / .76) * (1 - smooth01((sale.take - .24) / .76));
+  }
+}
+
+function leaveSale(a, exit, keep) {
+  // Preserve the left hand's support if the server still has the tray or counter.
+  const supported = a.cupWrist[4] & 1;
+  if (supported && a.propL >= 0 && !exit.take) return; // both hands already follow the tray
+  for (let i = supported ? 4 : 0; i < ARMS.length; i++) {
+    const k = ARMS[i], delta = exit.arms[i] - a.fin[k];
+    a.fin[k] += keep * (k === LR || k === RR || k === LT || k === RT ? wrapPi(delta) : delta);
+  }
+  for (let i = supported ? 2 : 0; i < 4; i++) {
+    const delta = exit.arms[ARMS.length + i] - a.cupWrist[i];
+    a.cupWrist[i] += keep * (i % 2 ? delta : wrapPi(delta));
+  }
+  if (supported && a.propL >= 0) {
+    // Lift the empty fingers past the rim before the descending shoulder
+    // can carry them through the board.
+    const lean = Math.max(0, a.fin[SB] - exit.lean);
+    a.fin[RR] += (lean + exit.take * (1 - exit.away) * .34 * smooth01((a.time - exit.start) / .08)) * keep;
+  }
+  a.cupWrist[4] |= exit.arms[ARMS.length + 4];
+}
+
 // ---------------------------------------------------------------- pooled records
 class Actor {
   constructor(i, THREE) {
@@ -437,6 +475,7 @@ class Actor {
     this.seed = 0; this.time = 0;
     this.propR = -1; this.propL = -1; this.capProp = -1;
     this.dropSpeed = 0;
+    this.saleExit = i < MAX_CROWD ? { start: -1, arms: new Float32Array(ARMS.length + 5), take: 0, away: 0, reach: 0, lean: 0 } : null;
     this.sale = null; this.sip = this.toss = this.spillStart = this.sipDelay = 0;
     this.leftHand = new Float32Array(5); this.rightHand = new Float32Array(5);
     this.lipY = 0.112; this.lipZ = 0.108;
@@ -3106,8 +3145,9 @@ export class CrowdLife {
 
   _cancelSale(v) {
     const sale = v.sale, a = sale.staff, b = sale.buyer, item = sale.item;
-    if (b?.sale === sale) b.sale = null;
+    if (b?.sale === sale) { stopServing(b, sale); b.sale = null; }
     if (a?.sale !== sale) return;
+    stopServing(a, sale);
     a.sale = null;
     if (!item.active) return;
     if (item.owner === b.i) {
@@ -3254,6 +3294,7 @@ export class CrowdLife {
   _enter(a, role, x, y, z, yaw, v) {
     a.active = true;
     a.fixation = null;
+    if (a.saleExit) a.saleExit.start = -1;
     a.sale = null; a.sip = a.toss = a.spillStart = a.sipDelay = 0;
     a.lipY = 0.112; a.lipZ = 0.108; a.skinBody = -1; a.skinGirth = 0;
     a.fig = -1; a.hands = null; a.simple = false; a.look = this._variant ?? -1;
@@ -8805,6 +8846,7 @@ export class CrowdLife {
       this.medical?.shot?.support?.(a, F_TORSO);
       this.medical?.supportHelmet?.(a, F_TORSO);
     }
+    const exit = a.saleExit, retreat = exit ? a.time - exit.start : Infinity;
     a.cupWrist.fill(0);
     // The cup and palms follow the last frame of the torso and head.
     // Injury and evasion always take priority over carrying or reaching.
@@ -8816,8 +8858,19 @@ export class CrowdLife {
         else a.sale.receive(a, F_TORSO, F_HEAD);
       } else {
         const left = this._props[a.propL], right = this._props[a.propR];
-        if (left?.kind === P_TRAY) trayPose(a, F_TORSO, left, 0, 0, this._stands[a.stand]);
-        else if (a.role === R_VENDOR && booth && !booth.truck && !a.react) counterReady(a, F_TORSO, booth);
+        if (left?.kind === P_TRAY) {
+          if (retreat < RETURN_TRAY) {
+            // The customer can recoil first. Let the empty hand clear the edge,
+            // bring the tray back and then slide the palm underneath.
+            trayPose(a, F_TORSO, left, exit.take * (1 - smooth01(retreat / .30)),
+              exit.away * (1 - smooth01((retreat - .12) / .43)), this._stands[a.stand],
+              exit.reach * (1 - smooth01((retreat - .30) / (RETURN_TRAY - .30))));
+          } else trayPose(a, F_TORSO, left, 0, 0, this._stands[a.stand]);
+        } else if (a.role === R_VENDOR && booth && !booth.truck && !a.react) {
+          // Retrace the lift over the worktop before straightening the elbow.
+          const up = retreat < RETURN_TRAY ? exit.reach - Math.max(0, retreat - .17) / (RETURN_TRAY - .17) : 0;
+          counterReady(a, F_TORSO, booth, up);
+        }
         if (left?.kind === P_CUP && left.sub !== NAPKIN) carryItem(a, F_TORSO, F_HEAD, left, 1, 0, 0);
         if (right?.kind === P_CUP && right.sub !== NAPKIN) carryItem(a, F_TORSO, F_HEAD, right, -1, a.sip, a.toss);
         else if (right?.kind === P_SNACK) {
@@ -8831,6 +8884,7 @@ export class CrowdLife {
           meetPalms(a, this._A(scene, scene.a[0] === a.i ? 1 : 0), scene.t, scene.f[5]);
       }
     }
+    if (retreat < .28 && !a.taken && !a.own && !a.cast && !a.sale) leaveSale(a, exit, 1 - smooth01(retreat / .28));
     if (a.releasePalm && a.releasePalm[0] > a.time && !(a.cupWrist[4] & 2) &&
         !a.taken && !a.own && !a.cast) withdrawPalm(a);
     // arms (L = +X side, R = -X side)
