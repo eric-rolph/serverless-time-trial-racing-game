@@ -95,6 +95,8 @@ describe("lamp truss of a street circuit", () => {
     expect(panes.geometry.getAttribute("aLamp").count).toBe(row.length);
     expect(panes.userData.lampKit).toBe(TRUSS_LAMP);
     expect(steel.geometry.attributes.position.count / 3 * steel.count).toBeLessThan(80000); // triangles of the whole row, which runs nearly all the way round
+    // a thousand pieces of thin steel are not drawn twice more in every frame, for the paint's reflections and the wet road's mirror
+    for (const mesh of [steel, panes, pylons]) expect(mesh.userData.skipProbe).toBe(true);
     // every lit face looks down and at the road
     const n = new THREE.Vector3().fromBufferAttribute(panes.geometry.getAttribute("normal"), 0), m = new THREE.Matrix4();
     row.forEach((l, k) => {
@@ -138,6 +140,16 @@ describe("lamp truss of a street circuit", () => {
       }
       was = now;
     }
+    // A long lens sees lamps far away: those in its view come before nearer ones beside it and behind it, and their columns are as narrow in its picture as in any other
+    const eye = new THREE.PerspectiveCamera(8, 16 / 9, 0.1, 3000), a = lamps[from].pos, b = lamps[from + 40].pos;
+    eye.position.set(a.x * 2 - b.x, a.y, a.z * 2 - b.z); eye.lookAt(b); eye.updateMatrixWorld();
+    Lighting.prototype._lampGlints.call(light, b, eye, 1);
+    expect(WORLD_ATMO.uLampLens.value).toBeLessThan(0.2);
+    const seen = WORLD_ATMO.uLampRow.value.filter((v, k) => k % 2 === 0 && v.w > 0.3).filter((v) => new THREE.Vector3(v.x, v.y, v.z).sub(eye.position).dot(eye.getWorldDirection(new THREE.Vector3())) > 0);
+    expect(seen.length).toBeGreaterThanOrEqual(4);
+    eye.fov = 60; eye.updateProjectionMatrix();
+    Lighting.prototype._lampGlints.call(light, b, eye, 1);
+    expect(WORLD_ATMO.uLampLens.value).toBe(1);
     // By day in the rain the lamps burn too, but the road shows the grey sky and not them
     WORLD_ATMO.uNightDarken.value = 0;
     Lighting.prototype._lampGlints.call(light, at, null, 1);
