@@ -12,7 +12,7 @@
 //     staggered starting grid boxes, and multi-tone mowed alpine turf + grass normal map;
 //   • Crisp broadcast-style Minimap with racing stroke, checkered start bar, heading chevron & ghost.
 import * as THREE from "../vendor/three.module.js";
-import { edgeGeometry, edgeMaterial, EDGE_FACES, gridBoxTexture, marksGeometry, PAINT_ROWS, paintedKerbs, rimRule, SLAB_ROWS, tramGeometry, TRAM_FACES } from "./trackside-edge.js";
+import { edgeGeometry, edgeMaterial, EDGE_FACES, gridBoxTexture, marksGeometry, PAINT_ROWS, paintedKerbs, rimRule, SHOULDER_FALL, SLAB_ROWS, tramGeometry, TRAM_FACES } from "./trackside-edge.js";
 import { STONE_GLSL, stoneTexture } from "./trackside-road.js";
 import { tracksideTexture } from "./trackside-tex.js";
 import { BOOK, BOOK_GLSL, roadBook, roadSurfaces, surfaceLook, wornLine } from "./surface-looks.js";
@@ -3526,7 +3526,7 @@ varying float vMarkFraction;`,
         before = here;
         const wide = paintWidth(Math.min(kf, len - 1 - kf)), u = kerbCyclesLoop * (along / kerbTotalLen) / 24;
         for (const [d, h, v, stands = 1] of PROFILE) {
-          const p = sampleShoulderFrac(s, frac, sign, d <= 0.07 ? d : d * wide, d < 0 ? 0.35 : 0.85), ground = d < 0 ? p.roadY : Math.max(p.terrY, p.roadY * (1 - 0.5 * d) + p.terrY * 0.5 * d);
+          const p = sampleShoulderFrac(s, frac, sign, d <= 0.07 ? d : d * wide, d < 0 ? 0.35 : 0.85), ground = d < 0 ? p.roadY : fileKerbs ? Math.max(p.terrY, p.roadY - SHOULDER_FALL * d) : Math.max(p.terrY, p.roadY * (1 - 0.5 * d) + p.terrY * 0.5 * d);
           const share = kinds ? stands * kerbShare(kinds, s, frac, 0, 2) : 1; // how far it has come out of the ground
           kerbPos.push(p.x, kinds ? p.terrY + (ground + h - p.terrY) * share - 0.012 * (1 - share) : ground + h, p.z);
           kerbUv.push(u, v);

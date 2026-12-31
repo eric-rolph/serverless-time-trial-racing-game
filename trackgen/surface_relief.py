@@ -35,9 +35,9 @@ KERB_FLAT, KERB_TEETH, KERB_RUMBLE, KERB_SAUSAGE = 0, 1, 2, 3
 # on the roughest character, that the two differ by at least a factor of two, and that a single thing stands out of
 # the road around it (scratch tools of the lane).]
 CHARACTERS = {
-    "modern":   dict(fine=0.72, wave=0.82, spread=0.06, joints=1.5, patches=0.5, trenches=0.0, humps=0.3, covers=0.0, bumps=0.5, slabs=0.0, edges=0.0, swells=0.7),
-    "classic":  dict(fine=0.84, wave=1.05, spread=0.35, joints=2.0, patches=1.2, trenches=0.8, humps=1.0, covers=0.0, bumps=1.2, slabs=0.0, edges=0.0, swells=1.6),
-    "patched":  dict(fine=1.05, wave=1.60, spread=0.50, joints=3.5, patches=4.0, trenches=1.6, humps=0.6, covers=0.3, bumps=1.0, slabs=0.0, edges=0.0, swells=3.0),
+    "modern":   dict(fine=0.72, wave=0.77, spread=0.06, joints=1.5, patches=0.5, trenches=0.0, humps=0.3, covers=0.0, bumps=0.5, slabs=0.0, edges=0.0, swells=0.7),
+    "classic":  dict(fine=0.80, wave=1.00, spread=0.35, joints=2.0, patches=1.2, trenches=0.8, humps=1.0, covers=0.0, bumps=1.2, slabs=0.0, edges=0.0, swells=1.7),
+    "patched":  dict(fine=1.00, wave=1.75, spread=0.50, joints=3.5, patches=4.0, trenches=1.6, humps=0.6, covers=0.3, bumps=1.0, slabs=0.0, edges=0.0, swells=3.4),
     "street":   dict(fine=0.88, wave=1.15, spread=0.40, joints=4.0, patches=3.0, trenches=1.6, humps=0.8, covers=4.0, bumps=1.0, slabs=0.0, edges=0.0, swells=2.0),
     "slabs":    dict(fine=0.84, wave=1.05, spread=0.15, joints=1.5, patches=1.2, trenches=0.5, humps=0.5, covers=0.0, bumps=0.8, slabs=0.22, edges=0.0, swells=1.6),
     "mountain": dict(fine=0.80, wave=0.90, spread=0.30, joints=1.5, patches=0.8, trenches=0.5, humps=2.2, covers=0.0, bumps=0.9, slabs=0.0, edges=2.0, swells=1.4),
@@ -174,8 +174,8 @@ def lay(track, plan_):
     bend = np.convolve(np.concatenate([np.abs(kappa[-4:]), np.abs(kappa), np.abs(kappa[:4])]), np.ones(9) / 9, "valid")
     light = np.minimum(1.0, 1.6 * pull) * np.clip(0.70 + bend / 0.012, 0, 1)
     light = np.where(distance[:n] < 160.0, np.maximum(light, 0.8), light)       # and behind the line they start from rest
-    fine = np.minimum(fine * (1 + 0.35 * brake) * (1 - 0.65 * light), 0.36 + 1.8 * (1 - light))
-    wave = np.minimum(wave * (1 + 0.20 * brake) * (1 - 0.45 * light), 0.60 + 2.2 * (1 - light))
+    fine = np.minimum(fine * (1 + 0.35 * brake) * (1 - 0.65 * light), 0.32 + 1.6 * (1 - light))
+    wave = np.minimum(wave * (1 + 0.20 * brake) * (1 - 0.45 * light), 0.52 + 2.0 * (1 - light))
 
     # Bumps where everybody brakes: a short row in the last part of each braking zone, on the side the cars are on.
     d = Dice(seed, 9)
@@ -197,7 +197,7 @@ def lay(track, plan_):
             wide = d(2.6, 4.2)
             k = station(s)
             rows.append(dict(kind="bump", at=s, length=d(1.8, 3.4), width=wide, lateral=outside * (half[k] - wide / 2 - d(0.4, 1.4)),
-                             height=(1 if b % 2 == 0 else -0.7) * d(0.009, 0.018) * (0.6 + 0.6 * hard)))
+                             height=(1 if b % 2 == 0 else -0.7) * d(0.010, 0.019) * (0.6 + 0.6 * hard)))
             taken.append((s - 2, s + 2))
             s -= d(6.0, 10.0)
             if s < float(distance[i]):
@@ -229,18 +229,19 @@ def lay(track, plan_):
         for _ in range(count):
             for _try in range(24):
                 s = d(30, length - 30)
-                if where(s) and free(s):
+                if not where(s):
+                    continue
+                t = dict(kind=kind, at=s, **make(d, station(s)))
+                reach = t["length"] / 2
+                if free(s, APART + reach):
+                    things.append(t)
+                    taken.append((s - reach, s + reach))
                     break
-            else:
-                continue
-            things.append(dict(kind=kind, at=s, **make(d, station(s))))
-            reach = things[-1]["length"] / 2
-            taken.append((s - reach, s + reach))
 
     fast = lambda s: speed[station(s)] > 45 and light[station(s)] < 0.4
     calm = lambda s: light[station(s)] < 0.5
     tame = lambda i: min(1.0, 72.0 / speed[i])               # where cars are fastest a big one gets planed down
-    spread("hump", c["swells"] * 0.55, 10, lambda d, i: dict(length=d(4.5, 9.0), height=tame(i) * d(0.019, 0.030), skew=d(-0.15, 0.15)), fast)
+    spread("hump", c["swells"] * 0.55, 10, lambda d, i: dict(length=d(4.5, 9.0), height=tame(i) * d(0.0195, 0.0305), skew=d(-0.15, 0.15)), fast)
     spread("trench", c["swells"] * 0.45, 11, lambda d, i: dict(length=d(4.5, 8.5), height=-tame(i) * d(0.016, 0.024), skew=d(-0.15, 0.15)), fast)
     across = lambda d, i, wide: d(-(half[i] - wide / 2 - 0.3), half[i] - wide / 2 - 0.3)
     spread("trench", c["trenches"], 4, lambda d, i: dict(length=d(1.6, 3.2), skew=d(-0.30, 0.30), height=-d(0.010, 0.017),
@@ -274,7 +275,8 @@ def lay(track, plan_):
         if t["kind"] != "slab-joint":
             off = np.abs((middle - t["at"] + length / 2) % length - length / 2) - t["length"] / 2
             near = np.maximum(near, np.clip((AROUND + 5.0 - off) / 5.0, 0, 1))
-    fine *= 1 - (1 - CALM) * near
+    fine = np.maximum(fine * (1 - (1 - CALM) * near), 0.30)                      # no road is glass: the hands still feel it
+    wave = np.maximum(wave, 0.42)
 
     things = [t for t in things if 5.0 < t["at"] < length - 5.0]
     things.sort(key=lambda t: t["at"])

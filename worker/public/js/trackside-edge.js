@@ -295,11 +295,14 @@ export function tramGeometry({ n, distance, kappa, at }) {
 
 /** Cross-section of a flat painted kerb: m from the edge of the road, height above the ground, place in the kerb picture. */
 export const PAINT_ROWS = [[-0.03, 0.004, 0.05], [0.07, 0.024, 0.16], [0.58, 0.032, 0.50], [1.06, 0.027, 0.83], [1.14, -0.08, 0.98]];
-/** The same on a living road, as its kernel has the slab (surface_relief.c): it goes back to the ground over its last 16 cm. */
-export const SLAB_ROWS = [0.94, 0.98, 1.02, 1.06, 1.10].reduce((rows, d) => {
-  const t = (1.10 - d) / 0.16;
-  return [...rows, [d, 0.028, 0.80 + (d - 0.94) * 1.1, t * t * (3 - 2 * t)]];
-}, [[-0.03, 0.004, 0.05, 1], [0.035, 0.014, 0.10, 1], [0.07, 0.028, 0.16, 1], [0.58, 0.028, 0.50, 1]]);
+/** The same on a living road, as its kernel has the slab (surface_relief.c): it lies on the shoulder, falls by 13.7 % where the
+ *  shoulder falls by 14.7, and goes back to the ground over its last 30 cm. The height is the one above the shoulder. */
+const slabHigh = (d) => { const t = Math.max(0, Math.min(1, d / 0.12)); return 0.008 * t * t * (3 - 2 * t) + (SHOULDER_FALL - 0.137) * Math.max(0, d); };
+export const SHOULDER_FALL = 1.175 / 8;
+export const SLAB_ROWS = [0.80, 0.875, 0.95, 1.025, 1.10].reduce((rows, d) => {
+  const t = (1.10 - d) / 0.30;
+  return [...rows, [d, slabHigh(d), 0.70 + (d - 0.80) * 0.92, t * t * (3 - 2 * t)]];
+}, [[-0.03, 0.004, 0.05, 1], [0.06, slabHigh(0.06), 0.11, 1], [0.12, slabHigh(0.12), 0.18, 1], [0.58, slabHigh(0.58), 0.50, 1]]);
 /**
  * Flat painted kerbs of the faster corners, as on a Grand Prix circuit: inside at the apex, outside at the turn-in and on the way out.
  * Paint only: the physics knows the raised ones (raised(s)), and beside those and in the pit area (clear(s)) none is painted.

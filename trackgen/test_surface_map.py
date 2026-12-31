@@ -95,8 +95,31 @@ class LivingRoad(unittest.TestCase):
         for name, (m, _) in self.maps.items():
             with self.subTest(name=name):
                 fine = np.array([s["fine"] for s in m["stations"]]); wave = np.array([s["wave"] for s in m["stations"]])
-                self.assertTrue(0.45 <= fine.min() and fine.max() <= 3.2 and 0.40 <= wave.min() and wave.max() <= 3.0, (fine.min(), fine.max(), wave.min(), wave.max()))
+                self.assertTrue(0.29 <= fine.min() and fine.max() <= 3.2 and 0.40 <= wave.min() and wave.max() <= 3.0, (fine.min(), fine.max(), wave.min(), wave.max()))
                 self.assertGreater(len(np.unique(fine)), 5)           # stretches of different age
+
+    def test_a_single_thing_lies_alone(self):
+        import surface_relief as R
+        for name, (m, g) in self.maps.items():
+            with self.subTest(name=name):
+                # A row of braking bumps and a stretch of slabs count as one thing.
+                big = [t for t in m["single"] if t["kind"] not in ("bump", "slab-joint")]
+                for a, b in zip(big, big[1:]):
+                    self.assertGreater(b["at"] - b["length"] / 2 - a["at"] - a["length"] / 2, R.APART - 1.0, (a, b))
+                fine = np.array([s["fine"] for s in m["stations"]])
+                at = np.array([int(np.searchsorted(g["distance"], t["at"], side="right") - 1) for t in big if t["length"] < 10])
+                beside = np.concatenate([fine[(at - 12) % g["n"]], fine[(at + 12) % g["n"]]])   # 30 m away
+                self.assertLess(np.mean(fine[at % g["n"]]), 0.92 * beside.mean(), "the road around it is calmer than elsewhere")
+
+    def test_where_the_front_wheels_are_light_the_road_is_calm(self):
+        import surface_relief as R
+        for name, (m, g) in self.maps.items():
+            with self.subTest(name=name):
+                fine = np.array([s["fine"] for s in m["stations"]])
+                speed, brake, pull = R.pace(g)
+                out = (pull > 0.5) & (brake < 0.05)
+                self.assertGreater(out.sum(), 5)
+                self.assertLess(fine[out].mean(), 0.75 * fine[pull < 0.1].mean())
 
     def test_circuits_have_characters_of_their_own(self):
         import surface_relief as R
@@ -106,7 +129,7 @@ class LivingRoad(unittest.TestCase):
             t = S.read_track(raw + stored(name))["track"]
             named[name] = R.character_of(t, self.maps[name][1])
         self.assertGreaterEqual(len(set(named.values())), 4, named)
-        level = {name: float(np.mean([s["fine"] for s in m["stations"]])) for name, (m, _) in self.maps.items()}
+        level = {name: float(np.mean([s["wave"] for s in m["stations"]])) for name, (m, _) in self.maps.items()}
         self.assertGreater(max(level.values()) / min(level.values()), 1.5, level)
         self.assertEqual(R.character_of(dict(ext=dict(character="street")), self.maps["gp"][1]), "street")
         self.assertEqual(set(R.BY_KIND.values()) | set(R.ORDER), set(R.CHARACTERS))

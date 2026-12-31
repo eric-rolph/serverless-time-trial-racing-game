@@ -22,8 +22,9 @@ function height(d, blend, saw) {
 }
 
 // What the kernel adds on a living road (docs/ROAD-SURFACE.md section 8, relief_kerb): ribs along a rumble strip, and a
-// sausage along the back of a kerb with teeth.
+// sausage along the back of a kerb with teeth. The teeth end under it: a sausage is round (relief_smooth).
 export const RIB_PERIOD = 0.30;
+const SAW_MEAN = 0.010; // half a tooth
 const SAUSAGE_AT = 0.86, SAUSAGE_HALF = 0.20, SAUSAGE_HIGH = 0.050;
 const HUMP = [-1.10, -1, -0.82, -0.62, -0.42, -0.21, 0, 0.21, 0.42, 0.62, 0.82, 1, 1.10];
 
@@ -99,7 +100,7 @@ export function makeKerbSampler(track, kappa, asphalt, rows, terrainY) {
     place(i, u, sign);
     return HUMP.map((q) => {
       const d = SAUSAGE_AT + SAUSAGE_HALF * q, t = Math.max(0, 1 - q * q), h = Math.abs(q) > 1 ? -0.015 : 0.003 + SAUSAGE_HIGH * share * t * t - 0.012 * (1 - share);
-      return center.clone().addScaledVector(side, half + d).addScaledVector(up, height(d, blend, saw) + h);
+      return center.clone().addScaledVector(side, half + d).addScaledVector(up, height(d, blend, saw + share * t * t * (SAW_MEAN - saw)) + h);
     });
   };
   return ringAt;
