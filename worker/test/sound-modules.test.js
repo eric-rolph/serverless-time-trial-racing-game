@@ -286,6 +286,10 @@ describe("the way to the audio thread", () => {
         expect(url, f).toBeTruthy();
         expect(page).toContain(url);
         const code = readFileSync(join(dir, "out", url), "utf8").replace(/export\{[^}]*\};?/, "").replaceAll("import.meta.url", '""');
+        if (f === "rival-loops.js") {
+          expect(code).toContain(made.addresses.get("engine-voice.js"));
+          expect(code).not.toContain("./engine-voice.js");
+        }
         new Function("registerProcessor", "AudioWorkletProcessor", "sampleRate", "currentTime", code)(register, AudioWorkletProcessor, 48000, 0);
       }
       expect(known.sort()).toEqual(["ar01-brakes", "ar01-crash", "ar01-crowd", "ar01-crowd-places", "ar01-four", "ar01-music", "ar01-rivals", "ar01-tires-road", "ar01-trackside"]);

@@ -62,7 +62,11 @@ export function rivalVoiceOf(id, fallback = 0) {
 }
 
 /** The player's own engine, or the older one where that does not load. */
-const engineModel = () => import("./engine-voice.js").then((m) => m.EngineVoice).catch(() => import("./combustion.js").then((m) => m.Combustion));
+// The player already loads this file by its versioned worklet address.
+// Reuse that response in the loop worker and its main-thread fallback.
+// Keep the older motor bundled in case the worklet file is unavailable.
+const engineModel = () => import(new URL("./engine-voice.js", import.meta.url).href)
+  .then(m => m.EngineVoice).catch(() => import("./combustion.js").then(m => m.Combustion));
 
 // ---------------------------------------------------------------------------------------------------------------------
 // Rendering the loops (worker, or the page in small slices when there is no worker)
