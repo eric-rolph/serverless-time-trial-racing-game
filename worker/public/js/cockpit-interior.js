@@ -9,6 +9,7 @@
  */
 import * as THREE from "../vendor/three.module.js";
 import { thighSag } from "./driver-rig.js";
+import { FOLD_SIZE, FOLD_TILE, SUIT_FOLDS, SUIT_FOLD_GLSL, foldAt } from "./suit-folds.js";
 
 const clamp01 = (t) => (t < 0 ? 0 : t > 1 ? 1 : t);
 const smooth = (t) => { t = clamp01(t); return t * t * (3 - 2 * t); };
@@ -197,14 +198,6 @@ function suitSheet() {
   for (const [dx, dy] of [[-17, 12], [0, -18], [17, 12], [9, 12], [0, -3], [-9, 12]]) ctx.lineTo(X(90) + dx, Y(0.215) + dy);
   ctx.fill();
   ctx.fillRect(X(90) - 17, Y(0.215) + 16, 34, 5);
-  // Creases pressed into the cloth: short, sharp and never parallel, behind the knee, in the crook of the hip and above the boot
-  for (let i = 0; i < 46; i++) {
-    const where = i % 3, z = where === 0 ? 0.36 + rnd() * 0.10 : where === 1 ? 0.0 + rnd() * 0.13 : 0.62 + rnd() * 0.09;
-    const deg = where === 0 ? 200 + rnd() * 140 : where === 1 ? 60 + rnd() * 130 : rnd() * 360, len = 16 + rnd() * 34, tilt = (rnd() - 0.5) * 26;
-    const x = X(deg), y = Y(z), bend = (rnd() - 0.5) * 8;
-    line([[x - len, y - tilt], [x, y + bend], [x + len, y + tilt]], 1.6 + rnd() * 1.4, dark(0.10 + rnd() * 0.10));
-    line([[x - len, y - tilt + 2.6], [x, y + bend + 2.6], [x + len, y + tilt + 2.6]], 1.2, pale(0.07 + rnd() * 0.06));
-  }
   // Hem: an elastic rib, sewn on
   ctx.fillStyle = dark(0.14);
   ctx.fillRect(0, Y(z1), W, Y(0.722) - Y(z1));
@@ -403,56 +396,57 @@ function buildLiner({ floorY, q }) {
   return merge(geos);
 }
 
-/** A place on the left leg's cloth at z, at the angle a around it (0 = outside, a quarter turn = on top): writes x, y and the depth of the fold there. */
-function legPoint(z, a, out) {
+const _fold = [0, 1];
+/**
+ * A place on a leg's cloth (drawn as the left leg; s = -1 takes the right leg's folds) at z, at the angle a around it
+ * (0 = outside, a quarter turn = on top): writes x, y, the height of the folds there (suit-folds.js: simulated cloth)
+ * and how open the place is. `smooth` leaves the folds out of x and y.
+ */
+function legPoint(z, a, out, s = 1, plain = false) {
   const ca = Math.cos(a), sa = Math.sin(a);
   const n = across(LEG, z, "n"), rx = across(LEG, z, "rx"), ry = sa > 0 ? across(LEG, z, "rt") : across(LEG, z, "rb");
-  let x = rx * Math.sign(ca) * Math.abs(ca) ** (2 / n), y = ry * Math.sign(sa) * Math.abs(sa) ** (2 / n);
-  const top = smooth(sa * 0.5 + 0.5), under = 1 - top;
-  let fold = 0;
-  // A crease is a narrow valley with flat cloth between, and no two run alike: `wander` bends each and lets it fade out
-  const wander = Math.sin(z * 37 + a * 2.1) * Math.sin(z * 13.7 - a * 1.3 + 1.7), fade = 0.55 + 0.45 * Math.sin(z * 23 - a * 2.6 + 0.6);
-  const crease = (phase) => -(Math.max(0, Math.cos(phase)) ** 4);
-  // Hip: creases that fan from the crotch outwards and forwards over the top of the thigh
-  fold += 0.0044 * bell(z, 0.06, 0.075) * top * fade * crease(z * 105 + ca * 3.2 + wander * 1.4);
-  // Knee: little on top where the cloth is stretched, bunched underneath in the crook
-  fold += (0.0012 * top + 0.0060 * under) * bell(z, 0.405, 0.060) * fade * crease(z * 215 + ca * 2.2 + wander * 1.2);
-  // Shin: long folds that wind around, and the cloth gathered above the boot
-  fold += 0.0026 * smooth((z - 0.45) / 0.06) * fade * crease(z * 58 + a * 3.0 + wander * 1.6);
-  fold += 0.0034 * bell(z, 0.715, 0.028) * crease(z * 360 + ca * 1.6 + wander);
-  // Everywhere: the cloth is never quite smooth
-  fold += 0.0012 * Math.sin(z * 95 + a * 5) * Math.sin(z * 41 - a * 3);
-  // The cuff is drawn together by its elastic
-  fold -= 0.002 * smooth((z - 0.725) / 0.02);
-  const r = Math.hypot(x, y) || 1;
-  out[0] = across(LEG, z, "cx") + x + (x / r) * fold;
-  out[1] = across(LEG, z, "cy") - thighSag(z) + y + (y / r) * fold;
-  out[2] = fold;
+  const x = rx * Math.sign(ca) * Math.abs(ca) ** (2 / n), y = ry * Math.sign(sa) * Math.abs(sa) ** (2 / n);
+  const z0 = LEG[0].z, z1 = LEG[LEG.length - 1].z, u = a / (Math.PI * 2), v = (z - z0) / (z1 - z0), tile = s > 0 ? FOLD_TILE.legLeft : FOLD_TILE.legRight;
+  // The mesh has a point every centimetre: it takes the folds' broad shape, the material draws the rest
+  let fold = 0, open = 0;
+  for (const [du, dv, w] of FOLD_TAPS) { foldAt(tile, u + du, v + dv, _fold); fold += _fold[0] * w; open += _fold[1] * w; }
+  // Under the lap the cloth is held down; the cuff is drawn together by its elastic
+  fold = fold * smooth((z - z0) / 0.03) * (1 - smooth((z - 0.735) / 0.012)) - 0.002 * smooth((z - 0.725) / 0.02);
+  const r = Math.hypot(x, y) || 1, k = plain ? 0 : fold;
+  out[0] = across(LEG, z, "cx") + x + (x / r) * k;
+  out[1] = across(LEG, z, "cy") - thighSag(z) + y + (y / r) * k;
+  out[2] = fold; out[3] = open;
   return out;
 }
-const _leg = [0, 0, 0];
-/** One leg from the hip into the boot, with the folds a thin suit makes on a leg that is nearly straight. */
+const FOLD_TAPS = [[0, 0, 0.36], [0.012, 0, 0.16], [-0.012, 0, 0.16], [0, 0.006, 0.16], [0, -0.006, 0.16]];
+const _leg = [0, 0, 0, 1];
+/** One leg from the hip into the boot. Its normals are those of the smooth leg: the material leans them by the folds' slope. */
 function buildLeg(s, q, floorY) {
-  const rings = Math.round(90 * q), sides = Math.round(36 * q), z0 = LEG[0].z, z1 = LEG[LEG.length - 1].z;
-  return sheet(sides, rings, (u, v, out) => {
+  const rings = Math.round(90 * q), sides = Math.round(36 * q), z0 = LEG[0].z, z1 = LEG[LEG.length - 1].z, moved = [];
+  const geo = sheet(sides, rings, (u, v, out) => {
     const z = lerp(z0, z1, v), a = u * Math.PI * 2, ca = Math.cos(a), sa = Math.sin(a);
-    const [x, y, fold] = legPoint(z, a, _leg), top = smooth(sa * 0.5 + 0.5), inner = smooth(-ca * 0.5 + 0.5);
+    legPoint(z, a, _leg, s);
+    moved.push(s * _leg[0], _leg[1]);
+    const [x, y] = legPoint(z, a, _leg, s, true), top = smooth(sa * 0.5 + 0.5), inner = smooth(-ca * 0.5 + 0.5);
     out[0] = s * x; out[1] = y; out[2] = z;
-    // Shade: deep folds, the seam down the inside of the leg and the underside are darker
+    // Shade: the seam down the inside of the leg and the underside are darker
     // The lap lies over the thigh: no edge there, a crease with shade in it
     const tuck = 0.45 + 0.55 * smooth((y - lapTop(x, z)) / 0.016);
-    const shade = (1 + 45 * Math.min(0, fold)) * (1 - 0.22 * bell(a, Math.PI - 0.1, 0.03)) * (0.7 + 0.3 * tuck);
+    const shade = (1 - 0.22 * bell(a, Math.PI - 0.1, 0.03)) * (0.7 + 0.3 * tuck);
     out[3] = out[4] = out[5] = clamp01(shade);
     const sky = skyAt(y, z, floorY(Math.min(z, 0.62)) - 0.02);
-    out[6] = clamp01(sky * (0.45 + 0.55 * top) * (1 - 0.45 * inner * (1 - top * 0.6)) * (1 + 90 * Math.min(0, fold)) * tuck);
+    out[6] = clamp01(sky * (0.45 + 0.55 * top) * (1 - 0.45 * inner * (1 - top * 0.6)) * tuck);
     out[7] = u; out[8] = v * SUIT.legV;
   }, { closed: true, flip: s > 0 });
+  const p = geo.attributes.position;
+  for (let i = 0; i < p.count; i++) p.setXY(i, moved[i * 2], moved[i * 2 + 1]);
+  return geo;
 }
 /** The hem of a trouser leg: turned in and drawn onto the boot's collar by its elastic, so that the leg is closed all round. */
 function buildHem(s, q) {
   const z1 = LEG[LEG.length - 1].z, cx = across(LEG, z1, "cx"), cy = across(LEG, z1, "cy") - thighSag(z1);
   return sheet(Math.round(36 * q), 3, (u, v, out) => {
-    const [x, y] = legPoint(z1, u * Math.PI * 2, _leg), r = Math.hypot(x - cx, y - cy), k = lerp(1, (COLLAR + 0.0008) / r, smooth(v));
+    const [x, y] = legPoint(z1, u * Math.PI * 2, _leg, s), r = Math.hypot(x - cx, y - cy), k = lerp(1, (COLLAR + 0.0008) / r, smooth(v));
     out[0] = s * (cx + (x - cx) * k); out[1] = cy + (y - cy) * k; out[2] = z1 + 0.0045 * Math.sin(v * Math.PI * 0.8);
     out[3] = out[4] = out[5] = 0.86 - 0.5 * v; out[6] = 0.5 - 0.3 * v;
     out[7] = u; out[8] = SUIT.legV;
@@ -487,14 +481,14 @@ function buildPiping(s, q, hex, floorY) {
   const u0 = 0.040, u1 = 0.064, us = [u0];
   for (let i = Math.ceil(u0 * sides); i / sides < u1; i++) if (i / sides > u0) us.push(i / sides);
   us.push(u1);
-  const A = [0, 0, 0], B = [0, 0, 0];
+  const A = [0, 0, 0, 1], B = [0, 0, 0, 1];
   return sheet(us.length - 1, rings - from, (u, v, out) => {
     const z = lerp(z0, z1, (from + Math.round(v * (rings - from))) / rings), at = us[Math.round(u * (us.length - 1))];
     const i = Math.min(sides - 1, Math.floor(at * sides + 1e-9)), t = at * sides - i;
-    legPoint(z, i / sides * Math.PI * 2, A); legPoint(z, (i + 1) / sides * Math.PI * 2, B);
-    const x = lerp(A[0], B[0], t), y = lerp(A[1], B[1], t), fold = lerp(A[2], B[2], t), a = at * Math.PI * 2;
+    legPoint(z, i / sides * Math.PI * 2, A, s); legPoint(z, (i + 1) / sides * Math.PI * 2, B, s);
+    const x = lerp(A[0], B[0], t), y = lerp(A[1], B[1], t), open = lerp(A[3], B[3], t), a = at * Math.PI * 2;
     out[0] = s * (x + 0.0004 * Math.cos(a)); out[1] = y + 0.0004 * Math.sin(a); out[2] = z;
-    const shade = 1 + 45 * Math.min(0, fold);
+    const shade = lerp(0.6, 1.03, open);
     out[3] = r * shade; out[4] = g * shade; out[5] = b * shade;
     out[6] = clamp01(skyAt(y, z, floorY(Math.min(z, 0.62)) - 0.02) * 0.8);
     out[7] = u; out[8] = z * 9;
@@ -944,6 +938,33 @@ function answersDark(mat, dark) {
   };
   mat.needsUpdate = true;
 }
+/** The suit's legs: the folds of suit-folds.js lean the normal and shade the cloth. The lap (upper part of the sheet) has none. */
+function folded(mat) {
+  const before = mat.onBeforeCompile, f = (v) => v.toFixed(4);
+  mat.customProgramCacheKey = () => "apex_interior_suit_folds_2";
+  mat.onBeforeCompile = (shader, renderer) => {
+    before(shader, renderer);
+    shader.uniforms.uSuitFolds = SUIT_FOLDS.uSuitFolds;
+    // Which leg: the left one lies at +x
+    shader.vertexShader = ("varying float vSuitX;\n" + shader.vertexShader).replace("#include <begin_vertex>", "#include <begin_vertex>\nvSuitX = position.x;");
+    shader.fragmentShader = "varying float vSuitX;\n" + SUIT_FOLD_GLSL + shader.fragmentShader
+      .replace("#include <map_fragment>", `#include <map_fragment>
+        vec2 lgSt = vec2(fract(vMapUv.x), vMapUv.y / ${f(SUIT.legV)}), lgDx = dFdx(vMapUv) * vec2(1.0, ${f(1 / SUIT.legV)}), lgDy = dFdy(vMapUv) * vec2(1.0, ${f(1 / SUIT.legV)});
+        float lgLeg = step(vSuitX, 0.0), lgOn = (1.0 - smoothstep(0.985, 1.0, lgSt.y)) * smoothstep(0.0, 0.04, lgSt.y);
+        vec4 lgFold = apexFold(${FOLD_TILE.legLeft}.0 + ${FOLD_TILE.legRight - FOLD_TILE.legLeft}.0 * lgLeg, lgSt, lgDx, lgDy);
+        diffuseColor.rgb *= mix(1.0, mix(0.60, 1.03, lgFold.w), lgOn);`)
+      .replace("#include <normal_fragment_maps>", `#include <normal_fragment_maps>
+        {
+          vec3 lgSx = dFdx(-vViewPosition), lgSy = dFdy(-vViewPosition);
+          vec3 lgR1 = cross(lgSy, normal), lgR2 = cross(normal, lgSx);
+          float lgDet = dot(lgSx, lgR1) * faceDirection;
+          vec2 lgRise = lgFold.xy * vec2(${f(FOLD_SIZE.leg[0])}, ${f(FOLD_SIZE.leg[1])}) * lgOn;
+          vec3 lgG = sign(lgDet) * (dot(lgRise, lgDx) * lgR1 + dot(lgRise, lgDy) * lgR2);
+          normal = normalize(abs(lgDet) * normal - lgG);
+        }`);
+  };
+  return mat;
+}
 const QUALITY = { high: 1, medium: 0.62, low: 0.36 };
 
 /**
@@ -965,8 +986,8 @@ export function buildCockpitInterior({ team, level = "high", footwellDrop, carbo
     carbon: shaded(new THREE.MeshStandardMaterial({ color: 0x9a9ca0, map: carbonTex.map ?? null, normalMap: carbonTex.normalMap ?? null,
       normalScale: new THREE.Vector2(0.5, 0.5), roughness: 0.38, metalness: 0.10, envMapIntensity: 1.0 }), dark),
     // The legs wear the cloth of the sleeves: the same knit and the same cool sheen (car.js, sleeve material)
-    suit: shaded(new THREE.MeshPhysicalMaterial({ color: 0xffffff, map: suitSheet(), normalMap: suitKnit, normalScale: new THREE.Vector2(0.62, 0.62), roughness: 0.90, metalness: 0,
-      sheen: 0.42, sheenRoughness: 0.76, sheenColor: new THREE.Color(0x3e4656), envMapIntensity: 0.24 }), dark),
+    suit: folded(shaded(new THREE.MeshPhysicalMaterial({ color: 0xffffff, map: suitSheet(), normalMap: suitKnit, normalScale: new THREE.Vector2(0.62, 0.62), roughness: 0.90, metalness: 0,
+      sheen: 0.42, sheenRoughness: 0.76, sheenColor: new THREE.Color(0x3e4656), envMapIntensity: 0.24 }), dark)),
     cloth: shaded(new THREE.MeshStandardMaterial({ color: 0xffffff, normalMap: clothTex.normalMap ?? null, normalScale: new THREE.Vector2(0.7, 0.7), roughness: 0.96, metalness: 0, envMapIntensity: 0.2 }), dark),
     hard: shaded(new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.62, metalness: 0.0, envMapIntensity: 0.6 }), dark),
     metal: shaded(new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.36, metalness: 0.85, envMapIntensity: 0.8 }), dark),

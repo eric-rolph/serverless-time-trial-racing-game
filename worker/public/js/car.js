@@ -13,6 +13,7 @@ import {
 import { applyWorldAtmosphere, HERO_SHADOW_LAYER, WORLD_ATMO } from "./lighting.js";
 import { createAnatomicalDriverRig, FOREARM_LEN, HUMERUS_LEN } from "./driver-rig.js";
 import { dressGloveMaterial } from "./cockpit-glove.js";
+import { FOLD_SIZE, SUIT_FOLDS, SUIT_FOLD_GLSL } from "./suit-folds.js";
 import { buildCockpitWheel, WHEEL_GRIP } from "./cockpit-wheel.js";
 import { buildMirror, mirrorGround, onMirrorEdge } from "./car-mirrors.js";
 import { buildCockpitInterior, clearTub } from "./cockpit-interior.js";
@@ -2927,12 +2928,6 @@ const DRY_WALL_SPEC = 0.32;
 const DRY_WALL_ENV = 0.46;
 // At night the lit road ahead and the lamps along it are the only light a tyre gets. The scene
 // has no bounce light, so that share is worked out here from the rubber's own colour.
-/**
- * Folds of the driver's sleeve. The cloth is gathered in the crook of the elbow and drawn tight
- * outside it: folds are narrow and high inside, run round the arm and fade out, and they grow
- * with the bend. Long slack folds run down the arm from there, and the cloth bunches up against
- * the glove. `p` is the position on the straight arm, the result a height in metres.
- */
 // Race dirt: rubber and dust smeared back along the car, uneven like a dirty windscreen, plus specks.
 // x: smear 0..1, y: specks 0..1. The car's length is z; the smears are eight times as long as wide.
 const RACE_DIRT = `
@@ -2952,35 +2947,15 @@ vec2 apexRaceDirt(vec3 p, float px) {
 
 // Where the sleeve ends on the arm, m from the shoulder, as driver-rig.js builds it
 const SLEEVE_END = HUMERUS_LEN + 0.84 * FOREARM_LEN, glsl = (v) => v.toFixed(4);
-const SLEEVE_FOLD = `
+/**
+ * Folds of the driver's sleeve, from the simulated cloth of suit-folds.js. `p` is the place on the straight arm; the
+ * tiles lie with the crook of the elbow at a quarter of the way round, so the folds turn with the arm's bend.
+ */
+const SLEEVE_FOLD = SUIT_FOLD_GLSL + `
 varying vec3 vSleeveP;
 uniform vec3 uSleeveBend;
-float apexElbowFold(vec3 p) {
-  float bend = length(uSleeveBend.xy);
-  vec2 crook = uSleeveBend.xy / max(bend, 1e-3);
-  vec2 around = p.xy / max(length(p.xy), 1e-4);
-  float gather = smoothstep(-0.80, 0.95, dot(around, crook));
-  float side = crook.x * around.y - crook.y * around.x;
-  float s = p.z - uSleeveBend.z;
-  float phase = s / mix(0.050, 0.025, gather) * 6.2832 + 0.55 * side + 0.8 * sin(p.z * 57.0 + side * 2.6);
-  float crest = 0.5 - 0.5 * cos(phase);
-  return (crest * sqrt(crest) - 0.30) * gather * exp(-s * s / 0.0042) * min(bend, 1.3) * 0.0034;
-}
-float apexSleeveFold(vec3 p) {
-  float bend = length(uSleeveBend.xy);
-  vec2 crook = uSleeveBend.xy / max(bend, 1e-3);
-  vec2 around = p.xy / max(length(p.xy), 1e-4);
-  float inside = dot(around, crook), side = crook.x * around.y - crook.y * around.x;
-  float slack = 0.5 + 0.5 * cos(p.z * 118.0 + 2.3 * side + 1.4 * inside + 1.5 * sin(p.z * 37.0 + 2.1 * side));
-  float reach = smoothstep(0.02, 0.10, p.z) * (1.0 - smoothstep(${glsl(SLEEVE_END - 0.03)}, ${glsl(SLEEVE_END - 0.003)}, p.z));
-  float h = slack * slack * reach * (0.45 + 0.55 * smoothstep(-0.7, 0.8, inside + 0.5 * side)) * (0.5 + 0.5 * min(bend, 1.2)) * 0.0030;
-  // Along the forearm the thin cloth winds a little, as a sleeve does on a turned arm: long slanting folds of uneven depth
-  float wind = p.z * 74.0 + 2.0 * atan(around.y, around.x) + 1.3 * sin(p.z * 23.0);
-  float ridge = 0.5 + 0.5 * cos(wind);
-  h += ridge * ridge * ridge * smoothstep(${glsl(HUMERUS_LEN + 0.03)}, ${glsl(HUMERUS_LEN + 0.10)}, p.z) * (1.0 - smoothstep(${glsl(SLEEVE_END - 0.055)}, ${glsl(SLEEVE_END - 0.01)}, p.z)) * (0.55 + 0.45 * sin(p.z * 31.0 + 4.0 * around.x)) * 0.0024;
-  float up = ${glsl(SLEEVE_END)} - p.z; // way up from the edge of the cuff
-  h += smoothstep(0.0, 0.004, up) * exp(-max(up, 0.0) / 0.030) * (0.5 + 0.5 * cos(up * 400.0 + 1.9 * around.x + 1.1 * around.y + 1.2 * sin(up * 90.0))) * 0.0032;
-  return h + apexElbowFold(p);
+vec2 apexSleeveSt(vec3 p) {
+  return vec2(fract((atan(p.y, p.x) - atan(uSleeveBend.y, uSleeveBend.x)) / 6.2832 + 0.25), p.z / ${glsl(SLEEVE_END)});
 }
 `;
 
@@ -10770,13 +10745,19 @@ export function buildCar(colorOrLivery = SCARLET, opacity = 1, withWheels = fals
         // Set by the driver rig: direction of the crook of the elbow times the bend, and the elbow's z.
         const sleeveBend = { value: new THREE.Vector3(0, 0, 0.27) };
         mat.userData.sleeveBend = sleeveBend.value;
-        mat.customProgramCacheKey = () => "apex_driver_sleeve_team_2026_v7";
+        mat.customProgramCacheKey = () => "apex_driver_sleeve_team_2026_v9";
         mat.onBeforeCompile = (shader) => {
           shader.uniforms.uSleeveBend = sleeveBend;
+          shader.uniforms.uSuitFolds = SUIT_FOLDS.uSuitFolds;
           shader.vertexShader = (SLEEVE_FOLD + shader.vertexShader)
             .replace("#include <begin_vertex>", `#include <begin_vertex>
               vSleeveP = position;
-              transformed += normalize(vec3(position.xy, 1e-4)) * (apexSleeveFold(position) - 0.0008 * min(1.0, length(uSleeveBend.xy)));`);
+              {
+                // The mesh has a ring every centimetre: it takes the broad shape of the folds, the normal below the rest
+                vec2 slSt = apexSleeveSt(position);
+                float slUp = mix(apexFoldHeight(0.0, slSt, 2.5), apexFoldHeight(2.0, slSt, 2.5), apexSleevePose(length(uSleeveBend.xy)));
+                transformed += normalize(vec3(position.xy, 1e-4)) * (slUp * smoothstep(0.0, 0.012, ${glsl(SLEEVE_END)} - position.z));
+              }`);
           shader.uniforms.uSuitAccent = sleeveAccentUniform;
           shader.uniforms.uShiftGlowCol = shiftGlowCol;
           shader.uniforms.uCockpitNightFill = cockpitNightFill;
@@ -10788,14 +10769,14 @@ export function buildCar(colorOrLivery = SCARLET, opacity = 1, withWheels = fals
                 `#include <normal_fragment_maps>
                 {
                   // The folds are finer than the mesh: lean the normal by the slope of the cloth.
-                  float slH = slFold;
                   // The knit itself, where the picture is close enough to hold it: wales 1.1 mm wide
                   float slWale = atan(vSleeveP.y, vSleeveP.x) * 36.0, slCourse = vSleeveP.z * 700.0;
-                  slH += cos(6.2832 * slWale) * (0.65 + 0.35 * cos(6.2832 * slCourse)) * 0.00008 * (1.0 - smoothstep(0.12, 0.38, fwidth(slWale) + fwidth(slCourse)));
+                  float slH = cos(6.2832 * slWale) * (0.65 + 0.35 * cos(6.2832 * slCourse)) * 0.00008 * (1.0 - smoothstep(0.12, 0.38, fwidth(slWale) + fwidth(slCourse)));
                   vec3 slSx = dFdx(-vViewPosition), slSy = dFdy(-vViewPosition);
                   vec3 slR1 = cross(slSy, normal), slR2 = cross(normal, slSx);
                   float slDet = dot(slSx, slR1) * faceDirection;
-                  vec3 slG = sign(slDet) * (dFdx(slH) * slR1 + dFdy(slH) * slR2);
+                  vec2 slRise = vec2(slSlope.x * ${glsl(FOLD_SIZE.sleeve[0])}, slSlope.y * ${glsl(FOLD_SIZE.sleeve[1])});
+                  vec3 slG = sign(slDet) * ((dFdx(slH) + dot(slRise, slDx)) * slR1 + (dFdy(slH) + dot(slRise, slDy)) * slR2);
                   normal = normalize(abs(slDet) * normal - slG);
                 }`,
               )
@@ -10808,9 +10789,14 @@ export function buildCar(colorOrLivery = SCARLET, opacity = 1, withWheels = fals
                   vec3 slDye = mix(uSuitAccent, vec3(dot(uSuitAccent, vec3(0.2126, 0.7152, 0.0722))), 0.10);
                   diffuseColor.rgb = mix(diffuseColor.rgb, slDye * (diffuseColor.r * 0.56), slCloth);
                 #endif
-                // Little light reaches the bottom of a fold; its crest is rubbed a shade paler
-                float slFold = apexSleeveFold(vSleeveP);
-                diffuseColor.rgb *= mix(0.66, 1.05, smoothstep(-0.0004, 0.0026, slFold));`,
+                // Where on the sleeve's tiles, and how that changes from one picture point to the next (the way round wraps)
+                vec2 slSt = apexSleeveSt(vSleeveP), slAr = normalize(vSleeveP.xy + vec2(1e-5, 0.0));
+                vec2 slDx = vec2((slAr.x * dFdx(slAr.y) - slAr.y * dFdx(slAr.x)) / 6.2832, dFdx(slSt.y));
+                vec2 slDy = vec2((slAr.x * dFdy(slAr.y) - slAr.y * dFdy(slAr.x)) / 6.2832, dFdy(slSt.y));
+                vec4 slFolds = mix(apexFold(0.0, slSt, slDx, slDy), apexFold(2.0, slSt, slDx, slDy), apexSleevePose(length(uSleeveBend.xy)));
+                vec2 slSlope = slFolds.xy * smoothstep(0.0, 0.012, ${glsl(SLEEVE_END)} - vSleeveP.z);
+                // Little light reaches the bottom of a fold
+                diffuseColor.rgb *= mix(0.60, 1.03, slFolds.w);`,
               )
               .replace(
                 "#include <emissivemap_fragment>",
