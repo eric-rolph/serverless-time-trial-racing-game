@@ -4,6 +4,7 @@ import { Vector3 } from "../public/vendor/three.module.js";
 import { makeKerbSampler } from "../public/js/kerb-profile.js";
 import { buildTrackMeshes, parseTrack, smoothedCurvature } from "../public/js/track.js";
 import { parseTrackBytes } from "../public/js/world-colliders.js";
+import { storedTwin, version2 } from "../../tools/v3-twin.mjs";
 
 function ribbon(track) {
   const pos = new Float32Array(track.S * 2 * 3);
@@ -117,11 +118,12 @@ it("draws the kerbs of a version 3 circuit as those of its version 2 twin, which
   const own = { createImageData: (w, h) => ({ data: new Uint8ClampedArray(w * h * 4) }), getImageData: (x, y, w, h) => ({ data: new Uint8ClampedArray(w * h * 4) }), measureText: () => ({ width: 1 }),
     createLinearGradient: () => ({ addColorStop() {} }), createRadialGradient: () => ({ addColorStop() {} }) };
   vi.stubGlobal("document", { createElement: () => ({ getContext: () => new Proxy(own, { get: (target, key) => target[key] ?? (() => {}) }) }) });
-  const kerbs = (path) => {
-    const bytes = Uint8Array.from(readFileSync(new URL(path, import.meta.url)));
+  const kerbs = (file) => {
+    const bytes = Uint8Array.from(file);
     return buildTrackMeshes(parseTrack(bytes.buffer)).getObjectByName("Kerbs").geometry.attributes.position.array;
   };
-  const old = kerbs("../../tools/fixtures/tracks/rot-916939/track.bin"), now = kerbs("../../assets/tracks/rot-916939/track.bin");
+  // 15: a map, but no living road, which has kerbs of its own (living-road.test.js)
+  const old = kerbs(readFileSync(version2("rot-916939"))), now = kerbs(storedTwin("rot-916939", 15));
   expect(now.length).toBe(old.length);
   let far = 0;
   for (let i = 0; i < now.length; i++) far = Math.max(far, Math.abs(now[i] - old[i]));
