@@ -64,7 +64,7 @@ export class PitCrew {
     this.side = sideX; this.spare = spare; this.turn = Math.round(seed * 3);
     this.kinds = Array.from({ length: spare ? CREW + 4 : CREW }, (_, i) => ((i * 7 + seed * 3) % 5 < 2 ? CREW_B : CREW_A));
     this.people = this.kinds.map((kind, i) => new Body(seed + i * 1.37, kind === CREW_B));
-    this.signal = { turn: 0, rate: 0, face: 0, rollRate: 0, curl: new Float64Array(3), recalled: false };
+    this.signal = { turn: 0, rate: 0, face: 0, rollRate: 0, curl: new Float64Array(3), recalled: false, offset: 0 };
     this.rows = null; this.guns = null; this.jacks = null;
     // corners as the pit lane counts them: front left, front right, rear left, rear right
     this.corners = [0, 1, 2, 3].map((k) => ({ g: k % 2 ? -1 : 1, e: k < 2 ? 1 : -1, x: 0, y: REST, z: 0, p: 0, sx: 0, sz: 0, keep: 1,
@@ -101,6 +101,7 @@ export class PitCrew {
     this.t += dt; const was = this.mode;
     if (this.fresh) { for (const b of this.people) b.fresh = true; for (const q of this.corners) q.tx = q.ty = q.tz = q.zy = undefined; this.fx = this.fz = this.bx = this.bz = undefined; }
     if (car.near && dt > 0 && !this.fresh) this.brakes += (clamp((this.v - car.v) / dt, 4, 14) - this.brakes) * (1 - Math.exp(-7 * dt)); else if (!car.near) this.brakes = 8.5;
+    const slowing = dt > 0 ? (this.v - car.v) / dt : 0;
     this.v = car.v;
     if (car.released && was !== "wait") this.mode = "go"; else if (car.serving) this.mode = "serve"; else if (was === "go" && !car.unseen) this.mode = "go"; // nothing is put back while somebody looks
     else if (car.coming) this.mode = "ready"; else this.mode = "wait";
@@ -115,10 +116,31 @@ export class PitCrew {
     // A slow car can enter the lane without ever raising the hurry flag.
     if (this.fresh || car.unseen || car.released || this.mode === "wait") this.reentry = null;
     else if (this.mode === "go" && ((car.hurry && car.z < -30) || (car.coming && car.z < -8))) {
-      this.reentry ??= { back: this.wing.side ? 0 : 1, fromWing: this.wing.side, age: 0, cue: 0 };
+      this.reentry ??= { back: this.wing.side ? 0 : 1, fromWing: this.wing.side, age: 0, cue: 0, called: false, clear: 0 };
     }
-    const prep = this.reentry, returned = prep && was === "go" && this.mode === "serve";
-    if (prep) prep.back = Math.max(0, prep.back - dt / 1.1);
+    const ordered = this.spare && (car.wingSwap ?? !!car.hurt);
+    // During the approach a well-defined braking arc gives a
+    // better stop estimate than the nominal point under the sign.
+    const predicted = this.reentry && slowing > 2 ? car.z + .5 * car.v * (car.v / slowing + dt) : Infinity;
+    let prep = this.reentry;
+    const returned = prep && was === "go" && this.mode === "serve";
+    // Visual anticipation only. The service controller owns the
+    // actual 4.2 m stop window and 1.35 m/s threshold.
+    const brakingInBox = Math.abs(predicted) <= 4.25;
+    if (prep) {
+      // A car can cross the marks without ever serving or releasing.
+      // Allow one sidestep before the axle reaches the pad. A side
+      // lift stands further upstream than a jack under the nose.
+      const sideJack = this.wing.way > 0 || ordered;
+      const close = car.z - this.az > -Math.max(sideJack ? 3.3 : 0, car.v * .89 - (sideJack ? 0 : 1.3));
+      const missed = close && (car.z > 4.2 || (predicted > 4.2 && car.v >= 1.35));
+      prep.called ||= car.coming;
+      const pacing = car.v < 5 && car.z < 3 && car.z - this.az < .25;
+      const standBy = this.mode === "go" && ((missed && !pacing) || (!car.coming && (prep.called || !car.hurry)));
+      prep.clear = clamp(prep.clear + (standBy ? dt / .84 : -dt / (car.v < 2.5 ? .69 : .83)), 0, 1);
+      prep.back = Math.max(0, prep.back - dt / 1.1);
+      if (standBy && !car.coming && !car.hurry && prep.clear === 1 && !this.wing.way) prep = this.reentry = null;
+    }
     if (was === "go" && this.mode !== "go" && !revoked && !returned) {
       // A driver can be stopped again while the signaller is still visible.
       // Keep that arm in motion while the box resets for the next service.
@@ -147,15 +169,27 @@ export class PitCrew {
     else if (this.mode === "wait" || this.mode === "ready") { if (car.hurt && this.spare && car.z < -30) W.side = true; else if (!car.hurt) W.side = false; }
     if (prep && this.mode === "go") {
       // A second wing change needs both carriers waiting for a new part.
-      W.side = this.spare && !!car.hurt;
+      // The service request ends at z = 6. At a missed mark the rear
+      // axle can still be beside the far carrier. Keep both people on
+      // their own side until the whole car clears their crossing.
+      const across = prep.cue > 0 && W.side && !car.coming && car.near && car.z > -8 && car.z < this.az + 5.5;
+      W.side = across || (!!(car.coming || car.hurry) && ordered);
+      if (!staging && !across) prep.cue = 0;
       W.on = false; W.w = 0; W.missing = !!car.missingNose;
-      W.way = clamp(W.way + (W.side && !prep.back ? dt / 2.45 : -dt / 2.85), 0, 1);
+      // The formal order can arrive as late as the pit mouth.
+      // While the car approaches, wait partway around the nose
+      // so either lifting position is still within walking distance.
+      const unknown = !prep.called && car.hurry && car.z < -17;
+      const mark = prep.back ? 0 : W.side ? 1 : unknown ? .40 : 0;
+      W.way = mark > W.way ? Math.min(mark, W.way + dt / 2.45) : Math.max(mark, W.way - dt / 2.85);
     } else W.way = clamp(W.way + (W.side ? dt / 1.9 : -dt / 2.4), 0, 1);
     if (this.fresh) W.way = W.side ? 1 : 0;
     if (prep) {
       // Wait for the signaller and spare carriers to leave the crossing.
       prep.age += dt;
-      prep.cue = staging && prep.age >= 0.95 ? prep.cue + dt : 0;
+      // A late call alone is not time to send a carrier across
+      // a fast car. Require braking or room to finish the crossing.
+      if (staging && prep.age >= .95 && (prep.cue > 0 || brakingInBox || car.z < -2.12 * car.v)) prep.cue += dt;
     }
     if (this.mode === "wait" || this.mode === "ready") {
       W.on = false; W.w = 0;
@@ -171,14 +205,32 @@ export class PitCrew {
     if (this.mode !== "go" || staging) {
       // They wait at the marks. Only when he will miss them by more than an arm's length do they walk to where he is going to stop.
       const serve = this.mode === "serve"; let ga = 0;
-      if (serve) { this.gx = car.x; this.gz = car.z; ga = this.gyaw = car.yaw; } else if ((this.mode === "ready" || staging) && car.near && car.v < 9) {
+      // Follow a braking driver, never walk a jack down the lane
+      // alongside a car that has no intention of stopping.
+      if (staging) {
+        // A crawling driver can trigger service at the very first mark.
+        // Walk there before the car, then pace it inside the box.
+        if (car.v < 5 && !brakingInBox) {
+          this.gz = clamp(car.z + car.v * car.v / 16, -4.2, 4.2);
+        } else if (brakingInBox && car.z > -36) {
+          const mark = Math.max(-4.2, predicted - .11);
+          if (Math.abs(mark - this.gz) > .1) this.gz = mark;
+        } else if (car.z < -9) this.gz = this.gyaw = 0;
+        else if (car.v < 9 && car.z < 4.2) this.gz = Math.min(4.2, Math.max(this.gz, car.z + car.v * car.v / 26));
+        // The garage side of a passing car can already be in the
+        // operator's path before the driver starts to brake.
+        const x = car.z > -36 && Math.abs(car.x) < 2.35 ? car.x : 0;
+        if (Math.abs(x - this.gx) > .05) this.gx = x;
+      } else if (serve) { this.gx = car.x; this.gz = car.z; ga = this.gyaw = car.yaw; } else if (this.mode === "ready" && car.near && car.v < 9) {
         // nobody knows yet how hard he will brake: they only move when he is past the marks, or short of them, either way
         const first = car.z + car.v * car.v / (2 * Math.max(this.brakes, 9.5)), last = car.z + car.v * car.v / (2 * Math.min(this.brakes, 8)), stop = first > 0.35 ? first : last < -0.35 ? last : 0;
         if (Math.abs(stop) < 4.6 && Math.abs(stop - this.gz) > 0.3) this.gz = stop;
         if (car.v < 7 && Math.abs(car.x - this.gx) > 0.25) this.gx = car.x;
       } else if (this.mode === "wait") this.gx = this.gz = 0;
-      const k = this.fresh ? 1 : 1 - Math.exp(-(serve ? 14 : 9) * dt), step = (this.mode === "wait" ? 1.1 : WALK) * dt;
-      this.ax += this.fresh ? this.gx - this.ax : clamp((this.gx - this.ax) * k, -step, step); this.az += this.fresh ? this.gz - this.az : clamp((this.gz - this.az) * k, -step, step); this.ayaw += (ga - this.ayaw) * (this.fresh ? 1 : 1 - Math.exp(-7 * dt));
+      const k = this.fresh ? 1 : 1 - Math.exp(-(prep ? 17 : serve ? 14 : 9) * dt), step = (this.mode === "wait" ? 1.1 : staging && car.z < -9 ? 1.25 : prep ? 3.45 : WALK) * dt;
+      const lateral = staging ? Math.min(WALK * dt, step) : step;
+      this.ax += this.fresh ? this.gx - this.ax : clamp((this.gx - this.ax) * k, -lateral, lateral);
+      this.az += this.fresh ? this.gz - this.az : clamp((this.gz - this.az) * k, -step, step); this.ayaw += (ga - this.ayaw) * (this.fresh ? 1 : 1 - Math.exp(-7 * dt));
     }
     // the jacks go under the car as soon as it is nearly there
     const there = car.near && Math.abs(car.z - this.az) < 1.2, close = this.mode === "serve" || (this.mode === "ready" && there && car.v < 3.6);
@@ -187,9 +239,14 @@ export class PitCrew {
     this.under = clamp(this.under + (close && !fall ? dt / 0.26 : fall ? -dt / 0.26 : this.mode === "serve" ? 0 : -dt / 0.3), 0, 1);
     // and the one at the rear walks in behind the tyre once it has passed him
     const past = car.near && car.z - 1.72 > this.az + mix(REAR[1], TAIL, brisk(this.behind)) - (this.behind < 0.15 ? 0.13 : 0), swing = this.mode === "serve" || (this.mode === "ready" && past && car.v < 9);
-    this.behind = clamp(this.behind + (swing && !fall ? dt / 0.62 : fall && this.gone > 0.5 ? -dt / 1.3 : fall || this.mode === "serve" || (this.mode === "ready" && car.near && car.z > -9) ? 0 : -dt / 1.3), 0, 1);
+    // Stay outside the wheel track until the rear axle is across
+    // the jack. A return is still in the GO pose while the car brakes.
+    const tail = staging && car.near && (brakingInBox || car.v < 1.35) && car.v < 4.2 && car.z - this.bz > (car.v < 1.35 ? 2.02 : 1.63);
+    const hold = fall || this.mode === "serve" || (this.mode === "ready" && car.near && car.z > -9);
+    if (tail || (swing && !fall)) this.behind = Math.min(1, this.behind + dt / (prep ? .41 : .62));
+    else if (!hold || (fall && this.gone > .5)) this.behind = Math.max(0, this.behind - dt / 1.3);
     // Revoke the lift command immediately. The jack positions keep moving.
-    if (this.fresh || revoked || returned) { this.under = this.behind = 0; }
+    if (this.fresh || revoked) this.under = this.behind = 0;
     const c = Math.cos(this.ayaw), s = Math.sin(this.ayaw);
     for (let k = 0; k < 4; k++) {
       const q = this.corners[k], w = car.wheels?.[k];
@@ -222,9 +279,14 @@ export class PitCrew {
     // ---- the wheels
     // Until service starts, the spent wheel still stands on the apron.
     // Aim at the arriving hub without moving that tyre or gripping an empty spot.
+    if (this.mode !== "go") q.approach = null;
     const u = clamp((p - REMOVE) / 0.22, 0, 1), w = clamp((p - 0.46) / (FIT - 0.46), 0, 1), old = staging ? (q.approach ??= {}) : q.old, neu = q.fresh;
     let o = 0.34 * smooth(u / 0.45) + 0.40 * smooth((u - 0.42) / 0.58), l = (underWing && g === this.side ? -0.57 : -0.68) * smooth((u - 0.30) / 0.70);
-    old.x = X(o, l); old.z = Z(o, l); old.y = mix(q.y, REST, smooth(u)) + 0.05 * Math.sin(Math.PI * u); old.yaw = -g * e * 0.30 * smooth(u); old.out = o; old.on = u <= 0; old.away = u;
+    // A drive-through may have moved every work mark. Do not put
+    // the old tyre at that new mark when the call is withdrawn.
+    if (!go || !q.approach) {
+      old.x = X(o, l); old.z = Z(o, l); old.y = mix(q.y, REST, smooth(u)) + 0.05 * Math.sin(Math.PI * u); old.yaw = -g * e * 0.30 * smooth(u); old.out = o; old.on = u <= 0; old.away = u;
+    }
     o = mix(0.66, 0.36, smooth(w / 0.5)) * (1 - smooth((w - 0.52) / 0.48)); l = 0.72 * (1 - smooth(w / 0.60));
     neu.x = X(o, l) + q.sx * mb; neu.z = Z(o, l) + q.sz * mb; neu.y = mix(REST, q.y, smooth(w / 0.45)) + 0.03 * Math.sin(Math.PI * w); neu.yaw = g * e * 0.30 * (1 - smooth(w / 0.8)); neu.on = w >= 1; neu.way = w;
 
@@ -478,19 +540,33 @@ export class PitCrew {
 
   /** The nose has to come off: the front jack goes to the side of the car, between those who take the wheels. */
   _aside(dt, b) {
-    const W = this.wing, G = this.side, go = this.mode === "go", way = W.way, t = brisk(way) * 4, i = Math.min(3, t | 0), u = t - i, A = AROUND, at = (k) => { const a = A[Math.max(0, i - 1)][k], p = A[i][k], q = A[i + 1][k], d = A[Math.min(4, i + 2)][k]; return p + 0.5 * u * (q - a + u * (2 * a - 5 * p + 4 * q - d + u * (3 * (p - q) + d - a))); };
-    const near = smooth((way - 0.6) / 0.4), c = Math.cos(this.ayaw * near), s = Math.sin(this.ayaw * near), yaw = G * at(2) + this.ayaw * near, dx = Math.sin(yaw), dz = Math.cos(yaw), mx = G * at(0), mz = at(1), back = (1 - smooth(this.under)) * 0.20 * near;
-    const px = this.ax * near + c * mx + s * mz + dx * (1 - back), pz = this.az * near - s * mx + c * mz + dz * (1 - back), lift = clamp(this.lift, 0, 1.05);
+    const W = this.wing, G = this.side, way = W.way, t = brisk(way) * 4, i = Math.min(3, t | 0), u = t - i, A = AROUND, at = (k) => { const a = A[Math.max(0, i - 1)][k], p = A[i][k], q = A[i + 1][k], d = A[Math.min(4, i + 2)][k]; return p + 0.5 * u * (q - a + u * (2 * a - 5 * p + 4 * q - d + u * (3 * (p - q) + d - a))); };
+    // On a missed stop, keep the pad outside the tyre path while
+    // reversing the turn. Match the yaw and grip spacing in _front.
+    const clear = this.reentry ? smooth(this.reentry.clear) : 0;
+    const line = this.reentry && !W.side && this.mode === "serve" ? smooth(this.serve / .22) : 0;
+    const bend = Math.max(line, 1 - smooth(way / .3));
+    const near = smooth((way - 0.6) / 0.4), c = Math.cos(this.ayaw * near), s = Math.sin(this.ayaw * near), yaw = mix(G * at(2) + this.ayaw * (near - bend), G * (1.15 - Math.PI) - this.ayaw, bend * clear), dx = Math.sin(yaw), dz = Math.cos(yaw), mx = G * at(0), mz = at(1), back = (1 - smooth(this.under)) * 0.20 * near;
+    const along = this.reentry ? 1 : near;
+    const px = this.ax * along + c * mx + s * mz + dx * (1 - back), pz = this.az * along - s * mx + c * mz + dz * (1 - back), lift = clamp(this.lift, 0, 1.05);
     // The normal route begins at the stand. On a return the wheels of the
     // jack start at the nose instead. Join the same curve without a jump.
     this.fx = px; this.fz = pz;
     if (this.reentry) {
-      const blend = smooth(way / 0.3);
-      this.fx = mix(this.ax - dx * 0.35, px, blend);
-      this.fz = mix(this.az + NOSE - dz * 0.35, pz, blend);
+      const toe = (1 - smooth(this.under)) * .35;
+      const x = this.ax + NOSE * Math.sin(this.ayaw) - dx * toe + 1.10 * G * clear;
+      const z = this.az + NOSE * Math.cos(this.ayaw) - dz * toe + .35 * clear;
+      // Keep the outside edge of the pad clear until the front
+      // wheel passes. Then move inward with the lift stroke.
+      const taking = this.mode === "go" ? 1 : 1 - smooth(this.serve / .30);
+      const around = smooth((way - .24) / .34) * taking * smooth(this.reentry.age / .48);
+      const outside = mix(px, this.ax + G * 1.16, around);
+      this.fx = mix(mix(outside, this.ax + G * 1.42, clear), x, bend);
+      this.fz = mix(pz, z, bend);
       b.quick = 4.2;
     }
-    this._lever(0, this.fx, this.fz, dx, dz, lift, dt); this._man(b, this.jack[0], dx, dz, lift, 14); void go;
+    this._frontLever(dx, dz, lift, dt);
+    this._man(b, this.jack[0], dx, dz, lift, 14, .37 + .09 * clear * bend);
     this._aim(b, this.mode === "serve" ? this.ax : this.driver[0], 0.6, this.mode === "serve" ? this.az + 0.4 : this.driver[2]); b.solve(dt);
   }
 
@@ -501,34 +577,62 @@ export class PitCrew {
     const talk = (b.clock / 9 + i * 0.4) % 2 < 1; this._aim(b, talk ? 0 : this.driver[0], 1.25, talk ? (i ? -4 : 3) : this.driver[2]); b.solve(dt);
   }
 
+  // During a return the roll toward the new mark and the sweep
+  // around the nose happen together. Limit their combined travel at
+  // the grip. Move the frame and its lifting pad as one rigid tool.
+  _frontLever(dx, dz, lift, dt) {
+    const f = this.jack[0], moving = this.reentry && this.mode === "go";
+    const x = f[9] + .985 * f[3] - .686 * f[6];
+    const z = f[11] + .985 * f[5] - .686 * f[8];
+    this._lever(0, this.fx, this.fz, dx, dz, lift, dt);
+    if (!moving) return;
+    const vx = x - (f[9] + .985 * f[3] - .686 * f[6]);
+    const vz = z - (f[11] + .985 * f[5] - .686 * f[8]);
+    const distance = Math.hypot(vx, vz), limit = 4.06 * dt;
+    if (distance <= limit) return;
+    const extra = 1 - limit / distance, u = extra * vx, v = extra * vz;
+    f[9] += u; f[11] += v;
+    this.pads[0][9] += u; this.pads[0][11] += v;
+    this.fx += u; this.fz += v;
+  }
+
   _front(dt) {
     if (this.wing.way > 0) { this._aside(dt, this.people[12]); return; }
     const b = this.people[12], G = this.side, c = Math.cos(this.ayaw), s = Math.sin(this.ayaw), go = this.mode === "go" || this.holdingClear, wait = this.mode === "wait";
     // out of the way of the car as soon as it is down again
-    const flee = this.reentry ? smooth(this.reentry.back) : go ? after(this.fall, 0.10, 0.45) : 0, beta = mix(0.62, 1.15, flee), back = (1 - smooth(this.under)) * 0.35, dx = -G * Math.sin(beta - this.ayaw * G), dz = -Math.cos(beta - this.ayaw * G);
+    const flee = this.reentry ? smooth(Math.max(this.reentry.back, this.reentry.clear)) : go ? after(this.fall, 0.10, 0.45) : 0, beta = mix(0.62, 1.15, flee), back = (1 - smooth(this.under)) * 0.35, dx = -G * Math.sin(beta - this.ayaw * G), dz = -Math.cos(beta - this.ayaw * G);
     const px = this.ax + s * NOSE - dx * back + G * (wait ? 0.9 : 0) + G * 1.10 * flee, pz = this.az + c * NOSE - dz * back + 0.35 * flee + (wait ? 0.3 : 0);
-    const most = this.fresh || this.fx === undefined ? 1e9 : (go ? 4.5 : SOFT * 0.62) * dt; this.fx = (this.fx ?? px) + clamp(px - (this.fx ?? px), -most, most); this.fz = (this.fz ?? pz) + clamp(pz - (this.fz ?? pz), -most, most);
+    const most = this.fresh || this.fx === undefined ? 1e9 : (go || this.reentry ? 4.5 : SOFT * 0.62) * dt; this.fx = (this.fx ?? px) + clamp(px - (this.fx ?? px), -most, most); this.fz = (this.fz ?? pz) + clamp(pz - (this.fz ?? pz), -most, most);
     const lift = clamp(this.lift, 0, 1.05) * (go ? 1 : 1 - smooth((Math.hypot(px - this.fx, pz - this.fz) - 0.03) / 0.10));
     if (this.parked[0] > 0) { this._parked(0, b, this.fx, this.fz, dx, dz, dt); return; }
-    this._lever(0, this.fx, this.fz, dx, dz, lift, dt);
-    this._man(b, this.jack[0], dx, dz, lift, go || this.serve > 0.6 ? 14 : 8, 0.37 + 0.09 * smooth(flee * 4));
+    this._frontLever(dx, dz, lift, dt);
+    if (this.reentry) b.quick = 4.2;
+    // Step in behind the bar as it swings around. Leaving a full
+    // arm's length throughout the turn breaks the outside grip.
+    this._man(b, this.jack[0], dx, dz, lift, this.reentry ? 19 : go || this.serve > 0.6 ? 14 : 8,
+      this.reentry ? .37 + .09 * flee - .31 * flee * (1 - flee) : .37 + .09 * smooth(flee * 4));
     if (wait) this._aim(b, this.driver[0], 1.2, this.driver[2]); else this._aim(b, this.driver[0], 0.7, this.driver[2]);
     b.solve(dt);
   }
 
   _rear(dt) {
     const b = this.people[13], G = this.side, c = Math.cos(this.ayaw), s = Math.sin(this.ayaw), r = brisk(this.behind), beta = REAR[2] - this.ayaw * G, dx = -G * Math.sin(beta), dz = Math.cos(beta);
-    const back = (this.mode === "go" && !this.reentry) || this.holdingClear ? (1 - smooth(this.under)) * 0.35 : 0, px = mix(this.ax + G * REAR[0], this.ax + s * TAIL, r) - dx * back, pz = mix(this.az + REAR[1], this.az + c * TAIL, r) - dz * back;
+    // Take the pad across first. Advancing along the same straight
+    // line as the original service can clip the passing rear slick.
+    const back = (this.mode === "go" && !this.reentry) || this.holdingClear ? (1 - smooth(this.under)) * 0.35 : 0;
+    const px = mix(this.ax + G * REAR[0], this.ax + s * TAIL, r) - dx * back;
+    const pz = mix(this.az + REAR[1], this.az + c * TAIL, this.reentry ? r * r : r) - dz * back;
     const free = this.fresh || this.bx === undefined;
     let mx = px - (this.bx ?? px), mz = pz - (this.bz ?? pz);
     // Reserve travel for the end of the handle as a returning car turns.
     const turning = this.reentry && Math.abs(this.gyaw - this.ayaw) > 0.02;
-    const m = Math.hypot(mx, mz), most = free ? 1e9 : (turning ? WALK : SOFT) * dt;
+    const m = Math.hypot(mx, mz), most = free ? 1e9 : (turning ? WALK : this.reentry ? 4.0 : SOFT) * dt;
     if (m > most) { mx *= most / m; mz *= most / m; }
     this.bx = (this.bx ?? px) + mx; this.bz = (this.bz ?? pz) + mz;
     const lift = clamp(this.lift, 0, 1.05) * (1 - smooth((m - 0.03) / 0.10)); if (this.parked[1] > 0) { this._parked(1, b, this.bx, this.bz, dx, dz, dt); return; }
     this._lever(1, this.bx, this.bz, dx, dz, lift, dt);
-    this._man(b, this.jack[1], dx, dz, lift, this.serve < 0.6 ? 9 : 13);
+    if (this.reentry) b.quick = 4.2;
+    this._man(b, this.jack[1], dx, dz, lift, this.reentry ? 18 : this.serve < 0.6 ? 9 : 13);
     this._aim(b, this.mode === "serve" ? this.ax : this.driver[0], this.mode === "wait" ? 1.2 : 0.5, this.mode === "serve" ? this.az - 1 : this.driver[2]);
     b.solve(dt);
   }
@@ -536,11 +640,18 @@ export class PitCrew {
   /** The one ahead of the car: a flat hand holds it, an arm down the lane lets it go. */
   _release(dt, car) {
     // on the side of the garages: across the lane he would stand before the camera that shows the stop
-    const b = this.people[14], G = this.side, go = this.mode === "go", wait = this.mode === "wait", x = G * 1.55, aim = this.az + (this.wing.side ? 9.6 : 4.4), z = this.rz = this.fresh || this.rz === undefined ? aim : this.rz + clamp(aim - this.rz, -1.9 * dt, 1.9 * dt);
+    const b = this.people[14], G = this.side, go = this.mode === "go", wait = this.mode === "wait";
+    // Stay at the edge of the lane until the car clears the stop hand.
+    const s = this.signal;
+    if (this.fresh || car.unseen) s.offset = 0;
+    else if (this.reentry || !go || !car.near) {
+      const target = this.reentry ? Math.max(0, G * this.ax) : 0;
+      s.offset += clamp(target - s.offset, -1.9 * dt, 1.9 * dt);
+    }
+    const x = G * (1.55 + s.offset), aim = this.az + (this.wing.side ? 9.6 : 4.4), z = this.rz = this.fresh || this.rz === undefined ? aim : this.rz + clamp(aim - this.rz, -1.9 * dt, 1.9 * dt);
     if (this.room.guide(14, b, dt, this.home, this.hot, x, z, this.people)) { b.solve(dt); return; }
     // The box can remain in its previous GO pose until it is out of view.
     // A new request to stop takes priority, even over a visible old release.
-    const s = this.signal;
     if (!go || car.released || car.unseen || b.fresh) s.recalled = false;
     if (go && (car.coming || car.home) && !car.released) s.recalled = true;
     const stop = (!wait && !go) || (s.recalled && car.coming);
