@@ -30,6 +30,7 @@ add_library(sim STATIC
     src/wasm_api.c
     src/car2.c
     src/surface.c
+    src/surface_relief.c
     src/tyre2.c
     src/roadstate.c
     src/grip_combine.c

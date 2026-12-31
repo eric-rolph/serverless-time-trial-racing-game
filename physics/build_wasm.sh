@@ -45,7 +45,7 @@ BOX3D_SRC=(
 )
 
 SRC=( src/sim.c src/road.c src/drs.c src/vehicle.c src/crash.c src/wasm_api.c
-      src/car2.c src/surface.c src/tyre2.c src/roadstate.c src/grip_combine.c )
+      src/car2.c src/surface.c src/surface_relief.c src/tyre2.c src/roadstate.c src/grip_combine.c )
 for f in "${BOX3D_SRC[@]}"; do
     SRC+=( "box3d/src/$f" )
 done

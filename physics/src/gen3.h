@@ -163,6 +163,12 @@ typedef struct SurfaceContact
 // Bytes of the SRF1 chunk after its 8-byte header. 0 = ok, else a SIM_ERR_*.
 int32_t surface_load( Road* r, uint32_t format, const unsigned char* body, uint32_t len );
 void surface_free( Road* r );
+
+// surface_relief.c — the unevenness of the road, laid once at load behind
+// SIM_FEATURE_RELIEF and read by road_query (package 4).
+int32_t relief_build( Road* r );
+void relief_free( Road* r );
+void relief_at( const struct Relief* m, float s, float l, float* out_h, float* out_dh_ds, float* out_dh_dl );
 // Once per tick and wheel. `speed` of the car and `wetness` of the session
 // are for the water film.
 void surface_contact( const Road* r, const RoadQuery* q, int wheel, float speed, float wetness, SurfaceContact* out );

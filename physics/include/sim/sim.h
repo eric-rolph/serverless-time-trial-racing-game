@@ -501,7 +501,7 @@ uint32_t sim_limits( uint32_t which );
 #define SIM_FEATURE_WEATHER ( 1u << 8 )	  // weather timeline, wind (package 9)
 // What this kernel has built. A track that asks for anything else is refused
 // with SIM_ERR_BAD_FEATURES, so a bit can never mean two things.
-#define SIM_FEATURE_READY ( SIM_FEATURE_CONTROLS | SIM_FEATURE_SURFACE | SIM_FEATURE_CAR2 | SIM_FEATURE_TYRE2 )
+#define SIM_FEATURE_READY ( SIM_FEATURE_CONTROLS | SIM_FEATURE_SURFACE | SIM_FEATURE_CAR2 | SIM_FEATURE_TYRE2 | SIM_FEATURE_RELIEF )
 
 uint32_t sim_features( void ); // of the loaded track, 0 without one
 

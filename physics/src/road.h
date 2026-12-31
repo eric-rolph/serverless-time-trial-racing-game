@@ -77,6 +77,7 @@ typedef struct Road
 	uint32_t features;
 	struct SurfaceMap* surface;
 	struct RoadState* state;
+	struct Relief* relief; // surface_relief.c, SIM_FEATURE_RELIEF only
 } Road;
 
 typedef struct RoadQuery

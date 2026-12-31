@@ -19,6 +19,7 @@
 // contributes whole periods — no floor/fmod needed).
 
 #include "road.h"
+#include "gen3.h"
 
 #include <stdlib.h>
 
@@ -284,6 +285,18 @@ static void sAsphaltMicro( float s, float total_len, float l, float half, float 
 	*out_dh_dl = dh_dl;
 }
 
+// The road's own unevenness: the table of a version 3 track with relief, else the waves above.
+static void sMicro( const Road* r, float s, float total_len, float l, float half, float bz, float dbz_ds, float* out_h,
+					float* out_dh_ds, float* out_dh_dl )
+{
+	if ( r->relief != NULL )
+	{
+		relief_at( r->relief, s, l, out_h, out_dh_ds, out_dh_dl );
+		return;
+	}
+	sAsphaltMicro( s, total_len, l, half, bz, dbz_ds, out_h, out_dh_ds, out_dh_dl );
+}
+
 static float sRoadPoolBasin( const RoadQuery* q )
 {
 	if ( q->kind == ROAD_KIND_GRASS || q->half_width <= 0.0f )
@@ -452,6 +465,7 @@ int road_load( Road* r, const RoadSample* samples, uint32_t count, int grass_fal
 	r->features = 0u; // sim.c sets these three for a version 3 track
 	r->surface = NULL;
 	r->state = NULL;
+	r->relief = NULL;
 
 	// Off-corridor grass height (docs/ROAD-SURFACE.md §6, shared formula):
 	// min over centerline samples of pos.y, minus ROAD_GROUND_DROP. Computed
@@ -843,7 +857,7 @@ void road_query( const Road* r, b3Vec3 p, uint32_t hint, RoadQuery* out )
 			// Parabolic crown + laser-scanned micro-undulations + washboard + seams.
 			float ratio = l / half;
 			float h_micro, dm_ds, dm_dl;
-			sAsphaltMicro( s_pos, total_len, l, half, bz, dbz_ds, &h_micro, &dm_ds, &dm_dl );
+			sMicro( r, s_pos, total_len, l, half, bz, dbz_ds, &h_micro, &dm_ds, &dm_dl );
 			h = -ROAD_CROWN_M * ratio * ratio + h_micro;
 			dh_dl = -2.0f * ROAD_CROWN_M * l / ( half * half ) + dm_dl;
 			dh_ds = dm_ds * ds_per_world;
@@ -862,7 +876,7 @@ void road_query( const Road* r, b3Vec3 p, uint32_t hint, RoadQuery* out )
 				float f_asp = 1.0f - sRamp( 0.0f, 1.2f, over );
 				float df_asp_dl = -sRampDeriv( 0.0f, 1.2f, over ) * sign_l;
 				float h_micro, dm_ds, dm_dl;
-				sAsphaltMicro( s_pos, total_len, l, half, bz, dbz_ds, &h_micro, &dm_ds, &dm_dl );
+				sMicro( r, s_pos, total_len, l, half, bz, dbz_ds, &h_micro, &dm_ds, &dm_dl );
 				h_sh += f_asp * h_micro;
 				dh_sh_dl += df_asp_dl * h_micro + f_asp * dm_dl;
 				dh_sh_ds += f_asp * dm_ds * ds_per_world;

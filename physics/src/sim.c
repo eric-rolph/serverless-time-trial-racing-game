@@ -237,6 +237,7 @@ static void sFreeTrack( Track* t )
 {
 	roadstate_free( &t->road );
 	surface_free( &t->road );
+	relief_free( &t->road );
 	road_free( &t->road );
 	drs_free( &t->drs );
 	free( t->samples );
@@ -673,6 +674,10 @@ int32_t sim_load_track( sim_ptr_t ptr, uint32_t len )
 		if ( rc == 0 )
 		{
 			rc = roadstate_load( &t->road );
+		}
+		if ( rc == 0 && ( features & SIM_FEATURE_RELIEF ) != 0u )
+		{
+			rc = relief_build( &t->road );
 		}
 		if ( rc != 0 )
 		{
