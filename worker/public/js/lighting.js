@@ -313,23 +313,24 @@ vec3 lampRowOnWet(vec3 at, float lean, float rough) {
     float whole = floor(b.w), most = b.w - whole > 0.25 ? whole : whole - 1.0, d = to.x * e.y - to.y * e.x;
     float k = endA * endB < 0.0 ? clamp((toA.x * to.y - toA.y * to.x) / (abs(d) < 1e-4 ? 1e-4 : d), 0.0, 1.0) * whole : abs(endA) < abs(endB) ? 0.0 : whole;
     float k0 = clamp(floor(k + 0.5), 0.0, most), k1 = clamp(k < k0 ? k0 - 1.0 : k0 + 1.0, 0.0, most);
-    vec3 A = mix(a.xyz, b.xyz, k0 / whole), B = mix(a.xyz, b.xyz, k1 / whole), L = A - at;
+    vec3 A = mix(a.xyz, b.xyz, k0 / whole), B = mix(a.xyz, b.xyz, k1 / whole), P = mix(a.xyz, b.xyz, k / whole), L = P - at;
     float far = length(L);
-    // a lamp this side of the place does not lie in it
+    // Everything but the columns themselves goes by the place on the truss that is looked at, so nothing steps from lamp to lamp
+    // A lamp this side of the place on the road does not lie in it
     float beyond = smoothstep(0.0, 3.0, dot(L.xz, to));
     if (beyond <= 0.0) continue;
     L /= far;
     vec3 H = normalize(L + V);
     float tilt = sqrt(max(1.0 - H.y * H.y, 0.0)) / rough, tall = 1.0 / (1.0 + tilt * tilt);
-    vec2 wayA = A.xz - from, wayB = B.xz - from;
+    vec2 wayA = A.xz - from, wayB = B.xz - from, way = P.xz - from;
     vec2 beside = vec2(to.x * wayA.y - to.y * wayA.x, to.x * wayB.y - to.y * wayB.x) / vec2(max(length(wayA), 0.5), max(length(wayB), 0.5)) / wide;
-    float gap = k1 == k0 ? abs(endA - endB) / whole : abs(beside.x - beside.y); // from one column to the next, in widths
+    float gap = abs(e.x * way.y - e.y * way.x) / (whole * max(dot(way, way), 0.25) * wide); // from one column to the next, in widths
     vec2 line = exp(-beside * beside), dA = rowDice(floor(A.xz * 3.0)), dB = rowDice(floor(B.xz * 3.0));
     if (k1 == k0) line.y = 0.0;
     vec3 one = (line.x * (0.55 + 0.9 * dA.x)) * mix(vec3(0.90, 1.0, 0.965), vec3(1.0, 0.94, 0.85), dA.y) + (line.y * (0.55 + 0.9 * dB.x)) * mix(vec3(0.90, 1.0, 0.965), vec3(1.0, 0.94, 0.85), dB.y);
     // Closer together than a column is wide: the piece is one stretch of light with soft ends, however it bends away
     float dense = 1.77 * whole / max(abs(endA - endB), 1e-3) * 0.5 * abs(endA / sqrt(1.0 + endA * endA) - endB / sqrt(1.0 + endB * endB));
-    one = mix(vec3(0.955, 0.97, 0.91) * (dense / (1.0 + dense)), one, smoothstep(1.3, 2.2, gap));
+    one = mix(vec3(0.955, 0.97, 0.91) * (dense / (1.0 + dense)), one, smoothstep(1.8, 2.8, gap));
     float mirror = 0.045 + 0.955 * pow(1.0 - max(dot(V, H), 0.0), 5.0);
     // the light of a lamp far down the row is spread over more road, and that of a wide column too
     sum += one * (a.w * tall * tall * mirror * beyond / (1.0 + far * far / 3000.0) * min(1.0, 0.0085 / wide + 0.25));

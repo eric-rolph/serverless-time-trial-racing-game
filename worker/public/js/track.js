@@ -1943,10 +1943,10 @@ if (apexWetFilm > 0.02 && uNightLampStrength > 0.01) {
   vec2 rowAside = normalize(vec2(vWorldPos.z - cameraPosition.z, cameraPosition.x - vWorldPos.x));
   float rowLean = (apexFine.b - 0.5) * 0.014 + (apexMed.r - 0.5) * 0.008 + (apexMicroA.a - 0.5) * 0.006 + dot(apexRippleSlope, rowAside) * 0.35;
   rowLean *= min(1.0, 2.5 * max(cameraPosition.y - vWorldPos.y, 0.0) / max(distance(cameraPosition.xz, vWorldPos.xz), 0.5)); // seen flat, the film leads it only up and down
-  float rowFilm = mix(smoothstep(0.40, 0.60, 0.6 * apexFine.g + 0.4 * apexMed.b), 1.0, apexPuddle);
+  float rowFilm = mix(smoothstep(0.36, 0.64, 0.6 * apexFine.g + 0.4 * apexMed.b), 1.0, apexPuddle);
   vec3 row = lampRowOnWet(vWorldPos, rowLean, mix(0.115, 0.060, apexPuddle))
     * (apexWetFilm * (0.22 + 0.95 * rowFilm) * (0.45 + 0.8 * apexFine.a + 0.4 * apexMicroA.b) * mix(5.4, 7.0, apexPuddle));
-  outgoingLight += row / (1.0 + 0.45 * row.g); // many lamps on one place: white, but not a hole in the picture
+  outgoingLight += row / (1.0 + 0.95 * row.g); // many lamps on one place: white, but not a hole in the picture
 }
 // Fast analytic red rear-rain-light broken puddle glint (wet) + subtle localized
 // dry-night crimson taillight grazing asphalt sheen directly 0.4..3.2 m behind diffuser (0 extra lights)
