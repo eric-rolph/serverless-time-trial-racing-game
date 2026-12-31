@@ -789,6 +789,131 @@ function cradleBall(life, a, b, hold) {
   }
 }
 
+// A short backhand. The actors stay on their patch of grass. _tFrisbee
+// still owns the clock, route, handoffs and interruptions.
+const DISC_SIDE = .097, DISC_BACK = .103, DISC_PAD = .068;
+const discWrist = new Float64Array(12);
+const discSide = s => DISC_SIDE + .018 * s;
+const discBack = s => DISC_BACK + .013 * s;
+const discPad = s => .011 + DISC_PAD * s;
+// The near hands start partly curled. Keep the finger pads at the same
+// height under the rim across the seven binds, in people-near body order.
+const DISC_BEND = [.011, .011, 0, .039, 0, 0, .020];
+const DISC_GRIP = [.25, .12, .16, .19, .15, .28, .23].map(curl => [.05, .02, curl, .58, .38]);
+
+function discPlay(life, a) {
+  const v = life._vigs[a.vig];
+  if (v?.type !== V_FRISBEE || !v.active || !a.busy || a.panicStage || a.dodge ||
+      a.taken || a.own || a.cast || a.react || !life._A(v, a.i === v.a[0] ? 1 : 0)) return null;
+  return v;
+}
+
+function discGrip(a, v, palms) {
+  const send = v.a[v.k] === a.i, t = v.t;
+  const meet = send ? !v.phase && a.act === A_CATCH ? 1 - smooth01(t / .24) : 0 :
+    v.phase === 2 ? smooth01((t - .8) / .24) : 0;
+  const pad = mix(DISC_BEND[a.skinBody] || 0, -.008, meet) + .125 * a.skinGirth;
+  for (let side = 0; side < 2; side++) {
+    let w = 0;
+    if (send) {
+      if (side) w = v.phase === 2 ? 1 - smooth01(t / .28) : 1;
+      else if (!v.phase && a.act === A_CATCH) w = 1 - smooth01((t - .11) / .25);
+    } else if (v.phase === 2) w = smooth01((t - .55) / .46);
+    if (!w) continue;
+    const k = side * 2, sign = side ? -1 : 1, f = a.fr, j = side ? F_HANDR : F_HANDL;
+    // Face the pads upward in the actual forearm frame. The simple hand
+    // mirrors its bend and has straight fingers in the bind pose.
+    const roll = clamp(Math.atan2(sign * f[j + 7], -sign * f[j + 1]), -1.70, 1.70);
+    const across = f[j + 1] * Math.cos(roll) - f[j + 7] * Math.sin(roll);
+    const bend = clamp(Math.atan2(-sign * f[j + 4], -sign * across) + sign * pad, -.80, .80);
+    a.cupWrist[k] = roll * w;
+    a.cupWrist[k + 1] = bend * w;
+    a.cupWrist[4] |= 1 << side;
+    const p = a.mi * 8 + k * 2;
+    palms[p] = mix(palms[p], -sign * roll, w);
+    palms[p + 1] = mix(palms[p + 1], sign * bend, w);
+    palms[p + 2] = mix(palms[p + 2], .99, w);
+  }
+}
+
+function discPose(a, v, other, disc, P) {
+  const send = v.a[v.k] === a.i, air = v.phase === 2, t = v.t;
+  const throwTime = v.phase === 1 ? t : air ? .42 + t : 0;
+  const load = send ? smooth01(throwTime / .18) : 0;
+  const turn = smooth01((throwTime - .17) / .28);
+  const settle = air ? smooth01((t - .14) / .61) : 0;
+  const backhand = load * (1 - settle);
+  const receive = send ? v.phase === 0 && a.act === A_CATCH ? 1 - smooth01(t / .4) : 0 :
+    air ? smooth01((t - .43) / .37) : 0;
+  // Plant the right foot before release, then step back. The receiver
+  // gets the other foot down before closing both hands on the rim.
+  const step = send && v.phase && (!air || t < .29);
+  P[HL] = .12 + (!send && air && t > .33 || receive > .35 ? .135 : 0);
+  P[KL] = .31; P[HR] = .15 + (step ? .20 : 0); P[KR] = .32; P[HA] = .065;
+  P[BOB] = -.016 - .032 * receive - .016 * backhand;
+  P[SB] = .075 + .185 * receive + .065 * backhand;
+  P[SY] = (.50 - .77 * turn) * backhand;
+  P[SR] = .065 * backhand * (1 - 2 * turn);
+  P[LR] = .26 + .08 * backhand; P[LA] = .18 + .26 * backhand; P[LE] = .68 - .20 * backhand;
+  P[RR] = .24; P[RA] = .18; P[RE] = .62; P[RT] = .22;
+  // Keep the head on the incoming disc as the shoulders turn.
+  const target = !send && air ? disc : other;
+  const dx = target.x - a.x, dz = target.z - a.z;
+  const dy = target.y + (target === disc ? 0 : 1.22 * other.scale) - a.y - 1.53 * a.scale;
+  P[HY] = clamp(wrapPi(Math.atan2(dx, dz) - a.yaw) - P[SY], -.93, .93);
+  P[HP] = clamp(-Math.atan2(dy, Math.hypot(dx, dz)) - P[SB], -.56, .75);
+}
+
+// Full-size rim against each palm. Vary arm extension, not the disc,
+// for the shorter partner. Keep the existing angle and rate limits.
+function discReach(a, v, P) {
+  const s = a.scale, send = v.a[v.k] === a.i, t = v.t, air = v.phase === 2;
+  const held = send && !v.phase && a.act === A_CATCH;
+  const incoming = !send && air;
+  if (!send && !air || send && air && t >= .76) return;
+  const clock = v.phase === 1 ? t : air && send ? .42 + t : 0;
+  const wind = smooth01(clock / .205);
+  const swing = smooth01((clock - .198) / .167);
+  const follow = smooth01((clock - .415) / .232);
+  const push = smooth01((clock - .325) / .157);
+  const give = held ? 1 - smooth01(t / .31) : 0;
+  const close = incoming ? smooth01((t - .58) / .51) : give;
+  const ready = incoming ? smooth01((t - .24) / .55) : 0;
+  const release = send && air ? smooth01((t - .13) / .60) : 0;
+  const left = incoming ? ready : held ? 1 - smooth01((t - .12) / .35) : 0;
+  const right = incoming ? ready : 1 - release;
+  // Hold below the chest. Draw across the left side and extend toward
+  // the partner. The free hand opens as the disc approaches.
+  const x = send ? (-.135 + .224 * wind - .106 * swing - .175 * follow) * (1 - give) * s : 0;
+  const y = (1.09 + .085 * wind + .075 * push - .04 * close + .09 * ready * (1 - close)) * s;
+  const z = mix((.363 - .023 * wind + .205 * push) * s + DISC_BACK, .42, close);
+  const gap = .095 * s * (1 - close);
+  const d = a.tread, ca = Math.cos(P[HA]);
+  const l = THIGH * Math.cos(P[HL]) + SHIN * Math.cos(P[HL] - P[KL]);
+  const r = THIGH * Math.cos(P[HR]) + SHIN * Math.cos(P[HR] - P[KR]);
+  const over = d.dx * s, high = d.up > 0 ? (d.up - HIP_H - Math.max(l, r) * ca - P[BOB]) * s : 0;
+  for (let side = -1; side <= 1; side += 2) {
+    const w = side < 0 ? right : left;
+    if (!w) continue;
+    const o = side < 0 ? RR : LR, k = side < 0 ? RT : LT;
+    const lift = P[o], spread = P[o + 1], elbow = P[o + 2], twist = P[k];
+    const rim = discSide(s) + (!send || side > 0 ? gap : 0);
+    const palm = y - discPad(s);
+    // Rotating about the cuff moves the hand centre 49 mm beyond it.
+    // Feed that change back into the elbow so the catch stays level.
+    let py = palm;
+    for (let i = 0; i < 3; ++i) {
+      armTo(P, side, over, high, 0, 0, s, x + side * rim, py, z - discBack(s), .67, true);
+      if (i < 2) {
+        wristFrame(a, P, side, flatWrist, discWrist);
+        py = palm - .049 * discWrist[4];
+      }
+    }
+    P[o] = mix(lift, P[o], w); P[o + 1] = mix(spread, P[o + 1], w);
+    P[o + 2] = mix(elbow, P[o + 2], w); P[k] = mix(twist, P[k], w);
+  }
+}
+
 class Prop {
   constructor(kind, idx) {
     this.kind = kind;
@@ -6131,7 +6256,7 @@ export class CrowdLife {
         disc.x = disc.vx + (tx - disc.vx) * u + Math.cos(face) * bow * 0.7;
         disc.y = disc.vy + (hy - disc.vy) * u + bow * 0.85;
         disc.z = disc.vz + (tz - disc.vz) * u - Math.sin(face) * bow * 0.7;
-        disc.rx = 0.18 * Math.cos(face); disc.rz = -0.18 * Math.sin(face); disc.ry += dt * 22;
+        disc.rx = 0.18 * bow * Math.cos(face); disc.rz = -0.18 * bow * Math.sin(face); disc.ry += dt * 22;
         if (u >= 1) { this._attachProp(disc.gi, to.i, AT_HAND_R); this._setAct(from, A_IDLE); v.k ^= 1; v.phase = 0; v.t = 0; }
         break;
       }
@@ -8238,7 +8363,8 @@ export class CrowdLife {
     G.clock(a.x, a.z, a.yaw, a.scale, dt);
     // Only standing spectators with their hands free. Seated, working,
     // scripted and emergency poses keep their own timing and contacts.
-    const ordinaryFan = a.role <= R_PARENT && a.act !== A_CARRY_KID && !a.cast && !a.own && !a.taken && !a.set &&
+    const play = a.busy && discPlay(this, a);
+    const ordinaryFan = !play && a.role <= R_PARENT && a.act !== A_CARRY_KID && !a.cast && !a.own && !a.taken && !a.set &&
       !a.hands && !a.dodge && !a.panicStage && !a.sale && !a.exact && !a.brace &&
       a.propL < 0 && a.propR < 0 && a.attachTo < 0 && a.railSlot < 0;
     const standing = ordinaryFan && !a.moving && !G.flight && !G.sits && G.walk < .1;
@@ -8259,7 +8385,11 @@ export class CrowdLife {
     a.feetWant = 0;
     // relaxed default
     tg[LA] = 0.09; tg[RA] = 0.09; tg[LE] = 0.16; tg[RE] = 0.16; tg[HL] = 0.03; tg[HR] = 0.03; tg[KL] = 0.06; tg[KR] = 0.06;
-    switch (act) {
+    if (play) {
+      discPose(a, play, this._actors[play.a[a.i === play.a[0] ? 1 : 0]], this._props[play.f[1]], tg);
+      legsSet = !a.moving;
+      rate = 11;
+    } else switch (act) {
       case A_IDLE: case A_WALK: case A_RUN:
         freeArms = true;
         if (act === A_IDLE && !(a.moving && a.f_delay <= 0) && !this._vigs[a.vig]?.response &&
@@ -9033,9 +9163,9 @@ export class CrowdLife {
     const crew = isCrew(a.role);
     const assigned = crew && a.cast && a.lookMode === L_POINT && !a.dodge && !a.panicStage;
     const gaze = a.gazeT > 0 && !(a.gazeWait > 0) && !a.panicStage && !a.dodge && !assigned && !a.sale?.ready &&
-      !this._checkingPhone(a);
+      !(play && a.gazeCar) && !this._checkingPhone(a);
     const hasLook = act !== A_TURN_AWAY && act !== A_HUDDLE && act !== A_LIE && act !== A_LEAP
-      && ((gaze && this._gazeAt(a, this._v3)) || this._lookTarget(a, this._v3) || (a.lookMode === L_NONE && (act === A_IDLE || folded) && !a.cast && this._idleCarLook(a)));
+      && ((gaze && this._gazeAt(a, this._v3)) || this._lookTarget(a, this._v3) || (a.lookMode === L_NONE && (act === A_IDLE || folded) && !a.cast && !play && this._idleCarLook(a)));
     // The angular lead below vanishes when the head settles. Give the eye
     // shader the same world point, including the height of a crouching driver.
     a.tracking = crew && hasLook && !a.taken && !a.exact && !a.panicStage && !a.dodge;
@@ -9074,7 +9204,7 @@ export class CrowdLife {
         const span = 2.3 + 2.1 * (s * 3.7 % 1), q = Math.sin(Math.floor(t / span + s * 7) * 127.1 + s * 311.7) * 43758.5453, h = q - Math.floor(q);
         if (h > 0.45) { tg[HY] = clamp(tg[HY] + (h - 0.725) * 2.2, -1.15, 1.15); tg[HP] += ((h * 57 % 1) - 0.6) * 0.22; if (!own) tg[SY] += (h - 0.725) * 0.35; }
       }
-    } else if (!own && act !== A_LIE && !phone) {
+    } else if (!own && act !== A_LIE && !phone && !play) {
       osc[HY] += 0.18 * Math.sin(t * 0.23 + s * 11) + 0.08 * Math.sin(t * 0.61 + s * 3);
       osc[HP] += 0.05 * Math.sin(t * 0.47 + s * 5);
     }
@@ -9378,6 +9508,7 @@ export class CrowdLife {
       // already folded arm through the pane guard twice causes a jump.
       for (let c = LR; c <= RE; c++) a.gestureMemory[NPOSE + 4 + c - LR] = fin[c];
     }
+    if (play) discReach(a, play, fin);
     if (!a.set) this._limits(fin, act !== A_LIE && Math.abs(fin[RP]) < 0.3, !a.own || isCrew(a.role) && !a.brace && !a.exact);
     if (a.stand >= 0 && a.attachTo < 0) {
       const st = this._stands[a.stand], back = (a.x - st.ox) * st.fx + (a.z - st.oz) * st.fz;
@@ -9467,6 +9598,15 @@ export class CrowdLife {
     if (a.role === R_SECURITY && !a.dodge && !a.panicStage && !a.taken &&
         (a.vergeTurn || act === A_PICKUP && this._vigs[a.vig]?.type === V_BEACHBALL)) l = r = HANDS.TUCK;
     const exchange = this._vigs[a.vig];
+    if (exchange?.type === V_FRISBEE && discPlay(this, a)) {
+      // Begin closing before impact, then keep the throwing hand on
+      // the rim while the other lets go. The fingers open on release.
+      const send = exchange.a[exchange.k] === a.i, t = exchange.t;
+      const grasp = send ? !exchange.phase && a.act === A_CATCH && t < .13 : exchange.phase === 2 && t > .86;
+      const grip = DISC_GRIP[a.skinBody] || DISC_GRIP[3];
+      l = grasp ? grip : HANDS.LOOSE;
+      r = grasp || send && exchange.phase !== 2 ? grip : HANDS.LOOSE;
+    }
     if (exchange?.response?.take && a.i === exchange.a[1]) r = HANDS.GRIP;
     if (a.sale && !a.panicStage && !a.dodge) r = a.sale.grip(a);
     else if (a.role === R_VENDOR && a.propL >= 0 && this._props[a.propL].kind === P_TRAY && !a.panicStage && !a.dodge) r = HANDS.PALM;
@@ -9858,6 +9998,8 @@ export class CrowdLife {
       fTrans(tmp, 0, 0, -FARM, 0);
       fCopy(fr, side === 0 ? F_HANDL : F_HANDR, tmp, 0);
     }
+    const exchange = a.busy && discPlay(this, a);
+    if (exchange) discGrip(a, exchange, this._palm.array);
     if (a.role === R_SECURITY && a.cupWrist[4] === 3 && (a.vergeTurn || a.act === A_PICKUP)) {
       const palm = this._palm.array, j = a.mi * 8;
       const w = a.vergeTurn ? 1 : smooth01((a.actT - .08) / .52);
@@ -10092,6 +10234,14 @@ export class CrowdLife {
 
   _writeFree(p, arr, o) {
     if (p.placed) { this._writePlaced(p, arr, o); return; }
+    // Spin about the tilted disc normal to keep the rim level at handoff.
+    if (p.kind === P_KIT && p.sub === T_FRISBEE && !p.sim) {
+      const f = this._tmp;
+      fInit(f, 0, p.scale, p.x, p.y, p.z);
+      fRotX(f, 0, p.rx); fRotZ(f, 0, p.rz); fRotY(f, 0, p.ry);
+      fWrite(f, 0, arr, o);
+      return;
+    }
     this._euler.set(p.rx, p.ry, p.rz);
     this._m4.makeRotationFromEuler(this._euler);
     const e = this._m4.elements, s = p.scale;
@@ -10167,7 +10317,18 @@ export class CrowdLife {
           }
           oy = -0.05; oz = 0.03;
         }
-        else if (p.sub === T_FRISBEE) { oy = -0.09; oz = 0.03; }
+        else if (p.sub === T_FRISBEE) {
+          // The hand holds the near-right rim of a full-size disc.
+          // Its diameter is independent of the holder's height.
+          const sn = Math.sin(a.yaw), cs = Math.cos(a.yaw);
+          const x = discSide(a.scale), z = discBack(a.scale);
+          p.x = fr[F_HANDR + 9] + cs * x + sn * z;
+          p.y = fr[F_HANDR + 10] + .049 * fr[F_HANDR + 4] + discPad(a.scale);
+          p.z = fr[F_HANDR + 11] - sn * x + cs * z;
+          p.rx = p.rz = 0;
+          this._writeFree(p, arr, o);
+          return;
+        }
         else if (p.sub === T_LEASH) { this._writeLeash(p, a, arr, o); return; }
         break;
       case P_GROUND:
