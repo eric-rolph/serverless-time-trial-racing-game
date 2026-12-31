@@ -1946,7 +1946,10 @@ void main() {
   }
   #endif
 
-  vec3 hdr = max(sceneCol + bloomMerged * bloomAmt + anamorphic + lensGhost + lensDirt + visorGlintCol, vec3(0.0));
+  // The small lens at the driver's eye looks out of a dark tub at the sky: its glass spreads a little of the bright
+  // parts over the picture as a veil, more towards the edges. Goes with the bloom when that is switched off
+  vec3 seatVeil = bloomWide * (uBloomStrength * clamp(uCockpit, 0.0, 1.0) * (0.05 + 0.10 * smoothstep(0.15, 0.95, r2)));
+  vec3 hdr = max(sceneCol + bloomMerged * bloomAmt + anamorphic + lensGhost + lensDirt + visorGlintCol + seatVeil, vec3(0.0));
 
   // Exposure (artist target × zero-stall 1×1 GPU auto-exposure) and AgX tone mapping
   float totalExp = uExposure * vAutoExposure;
@@ -1996,7 +1999,8 @@ void main() {
   #endif
 
   // Optical cinema-lens cos-4 vignette (gentle, deepens slightly at high speed)
-  float vig = 1.0 - smoothstep(0.20, 0.98, r2) * (0.19 + 0.08 * speedFactor);
+  // (the small wide lens of a camera at the driver's eye darkens its corners more)
+  float vig = 1.0 - smoothstep(0.20, 0.98, r2) * (0.19 + 0.08 * speedFactor + 0.12 * clamp(uCockpit, 0.0, 1.0));
   col *= vig;
 
   // Analytic Curved 3D Helmet Visor Aperture with Shallow-DoF Optical Blur & Sleek Perimeter Tear-Off Tab (0 ms when uHelmetCam <= 0.01)
@@ -2155,7 +2159,8 @@ void main() {
   vec2 grainSeed = gl_FragCoord.xy + fract(uTime * 23.713) * vec2(137.3, 289.7);
   float grainN = ign(grainSeed) - ign(grainSeed + vec2(37.1, 19.7));
   float srgbLum = dot(srgb, vec3(0.2126, 0.7152, 0.0722));
-  float grainAmp = mix(0.006, 0.0012, smoothstep(0.08, 0.82, srgbLum));
+  // From the seat the camera is set for the bright road, so the dark tub sits in the sensor's noise
+  float grainAmp = mix(0.006 + 0.010 * clamp(uCockpit, 0.0, 1.0), 0.0012, smoothstep(0.08, 0.82, srgbLum));
   srgb = clamp(srgb + grainN * grainAmp + dither, 0.0, 1.0);
 
   gl_FragColor = vec4(srgb, 1.0);

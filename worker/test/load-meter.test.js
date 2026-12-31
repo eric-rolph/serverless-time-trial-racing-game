@@ -162,6 +162,7 @@ describe("the loading bar", () => {
       ...names("js/assets.js", /loadGLB\("\/(models\/[\w.]+)"\)/g),
       ...names("js/assets.js", /\["((?:tree|ground)_\w+)", (?:true|false), \d+\]/g).map((n) => `textures/${n}.webp`),
       ...names("js/trackside-tex.js", /^ {2}(\w+): \[\[/gm).map((n) => `textures/${n}.webp`),
+      ...(read("js/assets.js").includes("loadSuitFolds(),") ? names("js/suit-folds.js", /FOLD_FILE = "\/([\w/.]+)"/g) : []),
     ];
     const land = landFiles("alpine").filter((f) => !f.includes("/land/"));
     expect(asked.sort()).toEqual([...FILES, ...land].sort());
