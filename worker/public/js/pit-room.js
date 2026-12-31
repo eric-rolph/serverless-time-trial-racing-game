@@ -404,10 +404,10 @@ export class PitRoom {
       if (b.lastSeat) b.hipTo[1] = b.lastSeat + (b.hipTo[1] - b.lastSeat) * smooth(w.s / .42);
     }
     if (gun && home && w.stool && w.s < 0.85) b.seatHeight = (w.thick ? 0.704 : 0.685) + this.base - this.floor(x);
-    // Once the wheel is upright, look over the tread to keep the
-    // visor clear as the carrier turns through the doorway.
+    // Lift the gaze with the tread so the visor clears the top edge
+    // and the carrier can see the doorway before stepping out.
     b.look[0] = x + Math.sin(yaw) * 4;
-    b.look[1] = bends ? 0.4 : w.load && w.held === 1 ? 1.5 : 1.2;
+    b.look[1] = w.load && (bends || w.held > 0) ? .4 + 1.2 * smooth(w.held) : 1.2;
     b.look[2] = z + Math.cos(yaw) * 4;
     if (w.load && (w.held > 0 || bends)) { /* the hands are on the wheel: see carry() */ } else if (fast) for (let k = 0; k < 2; k++) this._swing(b, k); else { b.rest(0); b.rest(1); }
     return true;

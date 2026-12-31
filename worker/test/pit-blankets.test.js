@@ -78,7 +78,7 @@ function intrusion(fig, crew, i, k, vertices) {
 
 // Mirror the garage and the call. Include both a slow and a fast frame rate.
 for (const [side, hurry, hz, recall = 13, again = Infinity] of [
-  [-1, false, 60], [1, true, 60], [-1, true, 24], [1, false, 120],
+  [-1, false, 60], [1, true, 60], [1, true, 64], [-1, true, 24], [1, false, 120],
   // Low rates catch the last step around the stack and a rear crossing.
   [-1, true, 21], [1, true, 21], [-1, true, 22], [-1, true, 30], [1, true, 30],
   // Withdraw the call, then send the crew back out with a wheel in the aisle.
@@ -107,7 +107,10 @@ for (const [side, hurry, hz, recall = 13, again = Infinity] of [
         car.home = tick < (repeat ? hz / 2 : 0) || (tick >= recall * hz && tick < again * hz);
         car.hurry = hurry && !car.home;
         crew.update(1 / hz, car);
-        if (tick < 0 || tick % Math.floor(hz / 20)) continue;
+        // The visor passes the edge of the tyre in a fraction of the lift.
+        // Sample every tick there, before switching to the long route.
+        const lifting = hz === 64 && tick < 3 * hz;
+        if (tick < 0 || (!lifting && tick % Math.floor(hz / 20))) continue;
         crew.draw(fig);
         for (let k = 0; k < 4; k++) {
           const owner = k * 3 + 2, route = crew.room.ways[owner];
@@ -118,6 +121,8 @@ for (const [side, hurry, hz, recall = 13, again = Infinity] of [
             if (Math.hypot(at[0] - wheel.x, at[2] - wheel.z) > 1.45) continue;
             const body = bodies[crew.kinds[i]];
             const face = intrusion(fig, crew, i, k, body.heads);
+            if (lifting && i === owner && face > 0)
+              expect(face, `visor against wheel ${k} at frame ${tick}`).toBeLessThan(.001);
             // The carrier braces the wheel against their own body.
             // Check the other workers' legs and torso as well as all helmets.
             const suit = i === owner ? 0 : intrusion(fig, crew, i, k, body.suits);
