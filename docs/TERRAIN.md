@@ -110,22 +110,25 @@ Raycaster, build-time only) instead of assuming the flat ground plane.
 builds the circuit and the country around it together. The older modes and their
 files are unchanged. Four files do the work:
 
-- `circuit_designer.py` draws the lap: outline, corner shapes, links, speeds,
-  corner list, corner names and overtaking zones. Each seed likes two or three kinds of
-  remarkable corner (a great curve, a hairpin arm, esses, a flick, sweepers, a chicane) and
-  the lap is built around them. It draws many and ranks them.
+- `circuit_designer.py` draws the lap. It tells it first as a story (two or three straights, the
+  stop at the end of each, linked bends, one loaded corner, the corner that decides the next
+  straight), makes every corner a vertex with an angle and a radius and solves the lengths of the
+  straights so that the loop closes. Links between corners stay straight. Each seed has two
+  principles of well-loved circuits as its signature. See [GREAT-TRACKS](GREAT-TRACKS.md).
 - `circuit_quality.py` is the judge. It lays a racing line, drives it with the grip,
-  brakes and power of the game's own car and gives 0 to 100 points for pace, the mix of
-  slow (below 110 km/h), medium and fast corners (above 175), places to pass, rhythm,
-  corners worth remembering, hills and flow. The best plans are laid into two landscapes
-  each and judged again with their hills; the best one is built.
+  brakes and power of the game's own car and reads the lap as corners and straights. It gives
+  0 to 100 points; half of them are for what laps of real circuits have: straights, how much the
+  lap turns, how long and how even its corners are. The rest is for pace, the mix of slow, medium
+  and fast corners, places to pass, rhythm, corners worth remembering, hills and flow. The best
+  plans are laid into two landscapes each and judged again with their hills; the best one is built.
   `python trackgen/circuit_quality.py path/to/track.bin` prints the same for any circuit.
 - `terrain.py` makes the land. Seeded rolling hills come first, the road is laid
   over them as a smoothed profile, and each earthwork limits how far the land may
   differ from its own height: nothing at the road, more with every metre away.
   Some hills are made for one place on the lap: braking uphill or down a slope, a climb
   out of a slow corner, a pair of bends that falls away, a hollow before a fast corner,
-  a brow that hides one.
+  a brow that hides one, a plunge down a long straight. The hill of the seed's signature is
+  placed first. Straights fall 1.8 to 2.5 % toward the lower side of the land.
 - `circuit_build.py` places banks, camp terraces and barriers, builds the mesh and
   runs the gates. If one fails it goes on to the next candidate, always in
   the same order, so a seed always gives the same track.
@@ -141,7 +144,7 @@ aprons are left out. Where the two surfaces would differ by more than about
 4 cm, the generator rounds the land there a little more.
 
 **Terrain grid.** 12.5 m cells over a disc to `r1` (118 m past the farthest point
-of the lap), split to 6.25 and 3.125 m without cracks. It stays under 27 000
+of the lap), split to 6.25 and 3.125 m without cracks. It stays under 34 000
 vertices. At its edge the land is within 8 cm of the ground quad, which still
 catches everything beyond.
 

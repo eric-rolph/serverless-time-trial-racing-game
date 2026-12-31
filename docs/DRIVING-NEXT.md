@@ -641,7 +641,7 @@ What would have to change with it, all in one step: mass layout and inertia (`ve
 
 ## 12. Tracks
 
-**Exists:** six characters, three landscapes, per-corner bank, width 11 to 15 m, a level start straight, land with cuttings and banks, kerbs wherever a corner is tighter than 45 m, run-off as scenery.
+**Exists:** six characters, three landscapes, per-corner bank, width 11 to 15 m, a level start straight, land with cuttings and banks, kerbs wherever a corner is tighter than 45 m, run-off as scenery. Since December 2026 also: laps told as a story with two or three real straights, crossfall of 1.8 to 2.5 % on straights, banking within 10 %, a grid 15 m wide through the first corner, and a judge whose targets come from laps of real circuits ([GREAT-TRACKS](GREAT-TRACKS.md)).
 
 | Item | Rule for the generator |
 |---|---|
