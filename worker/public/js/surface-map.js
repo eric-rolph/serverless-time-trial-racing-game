@@ -8,7 +8,9 @@
 import { MATERIALS } from "./materials.js";
 
 export const SRF1_MAGIC = 0x31465253;
-export const FEATURE = { controls: 1, surface: 2, car2: 4 };
+export const FEATURE = { controls: 1, surface: 2, car2: 4, tyre2: 8, relief: 16 };
+/** The single things of a living road, by their number in the file (physics/src/surface_relief.c). */
+export const THING_KINDS = ["", "joint", "patch", "trench", "hump", "cover", "slab-joint", "bump"];
 export const KERB_KINDS = ["flat", "ramped", "rumble", "sausage"];
 
 const TABLE = MATERIALS.materials;
@@ -67,6 +69,8 @@ export function parseSurfaceMap(bytes) {
     const st = {
       left: dv.getInt16(o + 2, true) / 100, limitLeft: dv.getInt16(o + 4, true) / 100, limitRight: dv.getInt16(o + 6, true) / 100,
       crown: dv.getInt16(o + 8, true) / 10000, edges: new Float32Array(k), materials: new Uint8Array(k), params: new Uint8Array(k),
+      // How rough this stretch lies against middle age, short waves and long (0 = the file says nothing: 1 is meant).
+      fine: body[o + 10] / 64, wave: body[o + 11] / 64,
     };
     o += 12;
     for (let j = 0; j < k; j++, o += 4) {
@@ -79,7 +83,26 @@ export function parseSurfaceMap(bytes) {
   }
   if (o + grid.nx * grid.nz > body.byteLength) throw new Error("surface map cut short");
   grid.cells = body.subarray(o, o + grid.nx * grid.nz);
-  return { features, session, stations, grid, things };
+  // The single things of the road, as the kernel lays them: metres along the centreline from the first station and to
+  // its left, length along and width across (null = the whole road), height (+ = proud), lean in metres per metre.
+  o += (grid.nx * grid.nz + 3) & ~3;
+  if (o + 16 * things > body.byteLength) throw new Error("surface map cut short");
+  const single = [];
+  for (let j = 0; j < things; j++, o += 16) {
+    const wide = dv.getUint16(o + 12, true);
+    single.push({
+      kind: THING_KINDS[body[o]] ?? "", edge: (body[o + 1] || 40) / 100, height: dv.getInt16(o + 2, true) / 1e5, at: dv.getUint32(o + 4, true) / 100,
+      lateral: dv.getInt16(o + 8, true) / 100, length: dv.getUint16(o + 10, true) / 100, width: wide === 0xffff ? null : wide / 100, skew: dv.getInt8(o + 14) / 100,
+    });
+  }
+  return { features, session, stations, grid, things, single };
+}
+
+/** Whether a single thing lies under a point `s` metres along the centreline and `lateral` metres to its left. */
+export function thingCovers(thing, s, lateral, half) {
+  const wide = thing.width ?? 2 * half + 2;
+  if (Math.abs(lateral - thing.lateral) > wide / 2) return false;
+  return Math.abs(s - thing.at - thing.skew * (lateral - thing.lateral)) <= thing.length / 2;
 }
 
 /** The outer ground at a place of the world: a material number. */

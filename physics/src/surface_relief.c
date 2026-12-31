@@ -480,9 +480,11 @@ void relief_at( const struct Relief* m, float s, float l, float* out_h, float* o
 // Kerbs (DRIVING-NEXT §7). road.c gives the ground beside the road its
 // shape: the falling shoulder, and the ramp with teeth where the road bends
 // hard. This adds what tells the four kinds apart in the wheel:
-//   flat painted  the paint itself: blocks of 1.25 m, 1.5 mm thick
+//   flat painted  a slab level with the road as it is drawn, not the falling
+//                 shoulder of versions 1 and 2, and on it the paint itself:
+//                 blocks of 1.25 m, 1.5 mm thick
 //   teeth         nothing more (20 mm teeth every 0.42 m, 8 mm lip: road.c)
-//   rumble        ribs 10 mm deep every 0.30 m, across the whole strip
+//   rumble        the same slab with ribs 10 mm deep every 0.30 m
 //   sausage       a smooth hump 50 mm high and 0.40 m wide along the back
 //                 of a kerb with teeth
 // A wheel on each has its own rhythm: a soft tick at speed over 2.5 m, the
@@ -492,6 +494,10 @@ void relief_at( const struct Relief* m, float s, float l, float* out_h, float* o
 #define KERB_PAINT_PERIOD 2.5f
 #define KERB_RIB_M 0.010f
 #define KERB_RIB_PERIOD 0.30f
+#define KERB_SLAB_M 0.028f
+#define KERB_SLAB_RISE 0.07f
+#define KERB_SLAB_END 0.16f
+#define KERB_SLAB_FALL 0.0735f // half of the shoulder's 14.7 %, per metre of width, per metre
 #define KERB_SAUSAGE_M 0.050f
 #define KERB_SAUSAGE_AT 0.86f
 #define KERB_SAUSAGE_HALF 0.20f
@@ -507,6 +513,7 @@ void relief_kerb( const struct Relief* m, uint32_t i1, uint32_t i2, float u, int
 	}
 	// How much of each kind lies here: the two samples' kinds, eased over the piece between them.
 	float wb = sEase( u ), wa = 1.0f - wb, dwb = sEaseDeriv( u ) / seg_len * ds_per_world;
+	const float base = *h, base_dl = *dh_dl, base_ds = *dh_ds;
 	float add = 0.0f, add_dl = 0.0f, add_ds = 0.0f;
 	for ( uint32_t kind = KERB_FLAT; kind <= KERB_SAUSAGE; ++kind )
 	{
@@ -528,10 +535,17 @@ void relief_kerb( const struct Relief* m, uint32_t i1, uint32_t i2, float u, int
 		}
 		else
 		{
-			// Across: in over the first 12 cm, out over the last 20.
-			float in = sEase( over / 0.12f ), out = sEase( ( ROAD_KERB_WIDTH - over ) / 0.20f );
-			float win = in * out;
-			float dwin = ( sEaseDeriv( over / 0.12f ) / 0.12f * out - in * sEaseDeriv( ( ROAD_KERB_WIDTH - over ) / 0.20f ) / 0.20f ) * sign_l;
+			// A painted strip is a slab laid against the road, as it is drawn
+			// (trackside-edge.js, PAINT_ROWS): it steps up by 28 mm over its
+			// first 7 cm, falls away half as fast as the shoulder under it,
+			// and goes back to the shoulder over its last 16 cm.
+			float up = sEase( over / KERB_SLAB_RISE ), out = sEase( ( ROAD_KERB_WIDTH - over ) / KERB_SLAB_END );
+			float d_up = sEaseDeriv( over / KERB_SLAB_RISE ) / KERB_SLAB_RISE;
+			float d_out = -sEaseDeriv( ( ROAD_KERB_WIDTH - over ) / KERB_SLAB_END ) / KERB_SLAB_END;
+			float deck = -ROAD_CROWN_M - KERB_SLAB_FALL * over * over + KERB_SLAB_M * up;
+			float deck_dl = ( -2.0f * KERB_SLAB_FALL * over + KERB_SLAB_M * d_up ) * sign_l;
+			// What lies on the slab: ribs or paint, in over the first 12 cm.
+			float in = sEase( over / 0.12f ), d_in = sEaseDeriv( over / 0.12f ) / 0.12f;
 			float period = kind == KERB_RUMBLE ? KERB_RIB_PERIOD : KERB_PAINT_PERIOD;
 			float x = s / period;
 			b3CosSin cs = b3ComputeCosSin( 2.0f * B3_PI * ( x - (float)(int32_t)x ) );
@@ -550,17 +564,18 @@ void relief_kerb( const struct Relief* m, uint32_t i1, uint32_t i2, float u, int
 				wave = KERB_PAINT_M * g * g * ( 3.0f - 2.0f * g );
 				dwave = g > 0.0f && g < 1.0f ? KERB_PAINT_M * 6.0f * g * ( 1.0f - g ) * 4.0f * cs.cosine * ( 2.0f * B3_PI / period ) : 0.0f;
 			}
-			p = win * wave;
-			p_dl = dwin * wave;
-			p_ds = win * dwave * ds_per_world;
+			float top = deck + in * wave, top_dl = deck_dl + d_in * sign_l * wave;
+			p = out * ( top - base );
+			p_dl = d_out * sign_l * ( top - base ) + out * ( top_dl - base_dl );
+			p_ds = out * ( in * dwave * ds_per_world - base_ds );
 		}
 		add += w * p;
 		add_dl += w * p_dl;
 		add_ds += w * p_ds + dw * p;
 	}
-	*h += add;
-	*dh_dl += add_dl;
-	*dh_ds += add_ds;
+	*h = base + add;
+	*dh_dl = base_dl + add_dl;
+	*dh_ds = base_ds + add_ds;
 }
 
 float relief_texture( const Road* r, uint32_t sample, float l )

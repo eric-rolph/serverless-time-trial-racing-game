@@ -421,28 +421,37 @@ static void test_road( void )
 
 	// Kerbs of the long ring: its bend is too gentle for teeth, so the strips lie on the shoulder as drawn.
 	{
-		// Left: flat painted. Right: rumble. Heights against the same place 40 cm before and behind (the shoulder falls evenly).
-		float paint = 0.0f, rib = 0.0f, rib_min = 0.0f;
+		// Left: flat painted. Right: rumble. Both are slabs laid against the road, as the game draws them.
+		float lo_l = 1.0f, hi_l = -1.0f, lo_r = 1.0f, hi_r = -1.0f, rib = 0.0f;
 		double first_rib = -1.0, last_rib = -1.0;
 		int ribs = 0;
 		for ( double s = 1000.0; s < 1006.0; s += 0.01 )
 		{
-			float left = ground( &a, s, HALF + 0.55, NULL ) - ground( &bare, s, HALF + 0.55, NULL );
-			float right = ground( &a, s, -HALF - 0.55, NULL ) - ground( &bare, s, -HALF - 0.55, NULL );
-			paint = fmaxf( paint, left );
-			rib_min = fminf( rib_min, right );
-			if ( right < -0.009f && rib > -0.009f )
+			float left = ground( &a, s, HALF + 0.55, NULL );
+			float right = ground( &a, s, -HALF - 0.55, NULL );
+			lo_l = fminf( lo_l, left ), hi_l = fmaxf( hi_l, left );
+			lo_r = fminf( lo_r, right ), hi_r = fmaxf( hi_r, right );
+			float depth = right - ( -0.025f - 0.0735f * 0.55f * 0.55f + 0.028f );
+			if ( depth < -0.009f && rib > -0.009f )
 			{
 				first_rib = first_rib < 0.0 ? s : first_rib;
 				last_rib = s;
 				++ribs;
 			}
-			rib = right;
+			rib = depth;
 		}
-		CHECK( paint > 0.0012f && paint < 0.0016f, "a flat painted kerb is its paint: 1.5 mm" );
-		CHECK( rib_min < -0.0095f && rib_min > -0.0101f && ribs >= 19 && ribs <= 21 && fabs( ( last_rib - first_rib ) / ( ribs - 1 ) - 0.30 ) < 0.01,
+		CHECK( fabsf( lo_l - ( -0.025f - 0.0222f + 0.028f ) ) < 0.0012f && hi_l - lo_l > 0.0012f && hi_l - lo_l < 0.0022f,
+			   "a flat painted kerb is a slab a little below the road's edge, and on it 1.5 mm of paint in blocks" );
+		CHECK( ground( &bare, 1000.0, HALF + 0.55, NULL ) < -0.09f, "where versions 1 and 2 have the shoulder, 10 cm lower" );
+		CHECK( hi_r - lo_r > 0.0092f && hi_r - lo_r < 0.0108f && ribs >= 19 && ribs <= 21 && fabs( ( last_rib - first_rib ) / ( ribs - 1 ) - 0.30 ) < 0.01,
 			   "a rumble strip has ribs 10 mm deep every 0.30 m" );
 		CHECK( ground( &a, 1000.0, HALF - 0.5, NULL ) == ground( &bare, 1000.0, HALF - 0.5, NULL ), "a kerb changes nothing on the road" );
+		float step = 0.0f;
+		for ( double over = -0.2; over < 1.3; over += 0.01 )
+		{
+			step = fmaxf( step, fabsf( ground( &a, 1002.0, HALF + over + 0.01, NULL ) - ground( &a, 1002.0, HALF + over, NULL ) ) );
+		}
+		CHECK( step < 0.012f, "onto the slab and off it without a wall: 12 mm per centimetre at most" );
 	}
 	ring_free( &a );
 	ring_free( &b );

@@ -20,6 +20,8 @@ import { applyWorldAtmosphere, WORLD_ATMO } from "./lighting.js";
 import { nameTurns } from "./corner-names.js";
 import { onlineGridSlot } from "./online-grid-layout.js";
 import { KERB_KAPPA, makeKerbSampler, roadH } from "./kerb-profile.js";
+import { FEATURE, parseSurfaceMap } from "./surface-map.js";
+import { roadThingsMesh } from "./road-things.js";
 import { inferCircuitBiome, parseTrackExt, terrainVertexCount, trackChunk } from "./world-colliders.js";
 
 export { inferCircuitBiome };
@@ -1296,6 +1298,7 @@ uniform float uTime;
 uniform float uMoabDesert;
 uniform float uTrackLength;
 uniform float uSeamCount;
+uniform float uSeamShow;
 uniform sampler2D uRoadBook;
 uniform sampler2D uPuddleMap;
 uniform sampler2D uStoneMap;
@@ -1461,6 +1464,9 @@ float apexTarJoint   = ( 1.0 - smoothstep( 0.008, 0.022 + apexJointAA, apexJoint
 float apexJointBevel = -sign( apexJointSigned )
   * ( 1.0 - smoothstep( 0.024, 0.095, abs( apexJointSigned ) ) ) * smoothstep( 0.005, 0.020, abs( apexJointSigned ) )
   * apexNear;
+// A living road has its joints where its file lays them (road-things.js), not every 42 m.
+apexTarJoint *= uSeamShow;
+apexJointBevel *= uSeamShow;
 float laneSigned = fract( lane + 0.5 ) - 0.5;
 float seamDist = abs( laneSigned );
 float aa = max( 0.0005, fwidth( lane ) );
@@ -2424,6 +2430,14 @@ export function* buildTrackSections(track) {
   const { brake, lineOff, distance } = guide;
   group.userData.lineOff = lineOff; // Same racing groove for rubber on the road and on the tyres.
   const microSync = computeRoadMicroSync(track, kappa);
+  // A circuit with a living road (feature bit 4 of its surface map): its single things come from the file.
+  let surfaceMap = null;
+  try { surfaceMap = parseSurfaceMap(track.bytes); } catch { surfaceMap = null; }
+  const livingRoad = !!surfaceMap?.stations && (surfaceMap.features & FEATURE.relief) !== 0;
+  if (livingRoad) {
+    const things = roadThingsMesh(THREE, track, surfaceMap);
+    if (things) group.add(things);
+  }
   group.userData.microSync = microSync;
   if (!track.corners && guide.turns) track.corners = guide.turns;
   if (!Number.isFinite(track.totalLength)) track.totalLength = microSync.totalLen;
@@ -2766,6 +2780,7 @@ export function* buildTrackSections(track) {
     uMoabDesert: { value: biome === "moab" ? 1.0 : 0.0 },
     uTrackLength: { value: Math.max(1, microSync.totalLen || 1000) },
     uSeamCount: { value: microSync.seamCount },
+    uSeamShow: { value: livingRoad ? 0 : 1 },
     uRoadBook: { value: roadBookTex },
     uPuddleMap: { value: pbrMaps.puddleMap },
     uStoneMap: { value: stoneTexture() },
