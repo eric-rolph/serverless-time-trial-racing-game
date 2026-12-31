@@ -9,13 +9,13 @@ const vec = p => new Vector3(...p);
 const Y = new Vector3(0, 1, 0);
 
 export const PORTRAIT_KEY = "sttr-portrait";
-// The face is a local keepsake. Today's welcome reflects only today's result.
+// The face is a local keepsake (0 = none .. 5 = apex champion). Today's welcome reflects only today's result.
 export function reception({ tier, ms, gold, improved, rival, record, won, previous }) {
-  const medal = tier === "GOLD" ? 3 : tier === "SILVER" ? 2 : tier === "BRONZE" ? 1 : 0;
-  const exceptional = won || record || (medal === 3 && ms > 0 && ms <= gold * .98);
-  const level = exceptional ? 4 : Math.max(medal, rival ? 2 : improved ? 1 : 0);
-  const portrait = Math.max(level, /^[0-4]$/.test(previous) ? Number(previous) : 0);
-  return { level, portrait, joy: [.16, .36, .6, .81, 1][level] };
+  const medal = tier === "GOLD" ? 4 : tier === "SILVER" ? 3 : tier === "BRONZE" ? 2 : 0;
+  const exceptional = won || record || (medal === 4 && ms > 0 && ms <= gold * .98);
+  const level = exceptional ? 5 : Math.max(medal, rival ? 2 : improved ? 1 : 0);
+  const portrait = Math.max(level, /^[0-5]$/.test(previous) ? Number(previous) : 0);
+  return { level, portrait, joy: [.12, .28, .46, .66, .84, 1][level] };
 }
 
 function find(points, key, value) {

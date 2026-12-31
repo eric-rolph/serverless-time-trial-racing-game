@@ -15,9 +15,10 @@ const Z_POD = -16.5;                           // top of the raised button housi
 const Z_BACK = 14;                             // back cover of the electronics housing (est. from side views)
 const SCREEN = { v: 56, w: 88, h: 44, frameW: 97, frameH: 59, zFrame: -17, zGlass: -16.1, zPicture: -13.4 }; // frame measured 94 x 60
 const LIGHTS = { v: 90.6, pitch: 6.2, lens: 2.1 };   // 15 lamps, 6.2 mm apart, 4 mm lenses
-const FLAGS = { u: 58, v: [82, 75.5, 69] };          // two columns of three, 6.5 mm apart
+const FLAGS = { u: 67, v: [82, 75.5, 69] };          // two columns of three, 6.5 mm apart
 // Six buttons a side on a line that leans inwards: [u, v, big]. Caps 11 mm, the top one 15 mm; guards 18 and 23 mm.
-const BUTTON_PLACES = [[80, 75, 1], [74, 53, 0], [66, 32, 0], [62, 10, 0], [61, -12, 0], [59, -33, 0]];
+// The columns stand close to the grips, as on a real wheel: a thumb that lies on the grip only has to lean over.
+const BUTTON_PLACES = [[88, 76, 1], [86, 53, 0], [80, 32, 0], [72, 10, 0], [71, -12, 0], [68, -33, 0]];
 // What each cap says and does: left column first (driver's left), top to bottom. `live` names the game state it follows.
 // Every one stands for something the game has. Three letters at most, so that they can be read from the seat:
 // R reverse, BST battery boost, RAD a question to the engineer, BB brake balance (set in the garage), LCH launch,
@@ -50,8 +51,8 @@ const CENTRE = { u: 0, v: -17, ring: 20 };           // page selector, coloured 
 // Fields of its ring, clockwise from the top. The pages of the display lie around the top, the first one two fields left.
 const RING_WORDS = ["ERS", "BRK", "RACE", "DMG", "", "", "", "", "", "", "", "", "", "", "DRV", "TYRE"];
 const RING_HEX = ["#2f9e44", "#e8e8e8", "#c8281e", "#e8892a", "#1d1d1f", "#2b2d31", "#1d1d1f", "#2b2d31", "#1d1d1f", "#2b2d31", "#1d1d1f", "#2b2d31", "#1d1d1f", "#2b2d31", "#2a6fd6", "#f0c81e"];
-const THUMBWHEEL = { u: 80, v: 2, r: 7, w: 8 };      // ribbed wheels in slots beside the fourth button
-const THUMB_ROTARY = { u: 112, v: 56, r: 11 };       // drums on the ears, 24 mm: what the screen shows, height of the seat
+const THUMBWHEEL = { u: 90, v: 2, r: 7, w: 8 };      // ribbed wheels in slots beside the fourth button
+const THUMB_ROTARY = { u: 120, v: 64, r: 11 };       // drums on the ears, 24 mm: what the screen shows, height of the seat
 const DRUM_MARKS = 12;
 // Centre line of a grip [u, v, depth]: 32 mm across and 37 mm deep, a horn turning in under the plate. It bows
 // outwards, widest where the palm lies; its top runs in under the drum on the ear, its foot ends in a clamp on the
@@ -76,9 +77,9 @@ export const WHEEL_GRIP = {
   // The drum on the ear above the thumb: [x, y, radius, how far it stands off the plate]
   thumbDrum: [THUMB_ROTARY.u * MM, THUMB_ROTARY.v * MM, .013, .0112],
   // The opening in the plate beside the grip, where the thumb hooks in: [from, to] in x and y
-  thumbHole: { x: [.087, .1108], y: [.019, .041], z: [0, 0] },
+  thumbHole: { x: [.094, .1108], y: [.019, .041], z: [0, 0] },
   // Outer edge of the raised button housing beside the thumb: [y, x] from below upwards, and the depth of its face
-  podEdge: [[.018, .079], [.036, .079], [.045, .086], [.064, .096], [.091, .096]], podFront: -.0165,
+  podEdge: [[.018, .090], [.036, .091], [.045, .096], [.066, .101], [.091, .101]], podFront: -.0165,
 };
 const PADDLE = { pivot: [30, 12, 19], reach: 91, pull: .075, clutchPivot: [28, -40, 19] };
 const TRAVEL = 1.5; // mm a cap goes down
@@ -127,7 +128,7 @@ class Part {
     return g;
   }
 }
-const _v = new THREE.Vector3(), _w = new THREE.Vector3(), _n3 = new THREE.Matrix3(), _c = new THREE.Color(), _m = new THREE.Matrix4();
+const _v = new THREE.Vector3(), _w = new THREE.Vector3(), _n3 = new THREE.Matrix3(), _c = new THREE.Color(), _m = new THREE.Matrix4(), _hsl = { h: 0, s: 0, l: 0 };
 const _q = new THREE.Quaternion(), _e = new THREE.Euler(), _s = new THREE.Vector3(1, 1, 1);
 /** A place in the frame of the rim from the driver's u, v and depth in mm, with a turn about the axes. */
 const put = (m, u, v, z, rx = 0, ry = 0, rz = 0) => m.compose(_v.set(-u * MM, v * MM, z * MM), _q.setFromEuler(_e.set(rx, ry, rz)), _s);
@@ -331,11 +332,11 @@ const CLUTCH_BLADE = [[-6, -5], [30, -6], [48, -12], [72, -14], [78, -6], [76, 8
 // Its edge crosses a grip only once, level, under the ear; below that it runs inside the rubber
 const PLATE = [[0, 98], [86, 98], [99, 93], [110, 82], [131, 73], [140, 61], [140.5, 46], [136, 40], [122, 40], [122, 20], [122, -20], [120, -52], [112, -70], [98, -80], [74, -84], [60, -80], [40, -76], [0, -76]];
 // The outer edge of both openings lies inside the grip, so that the rubber itself bounds them
-const HOLE_UPPER = [[88, 43], [104, 44], [114, 38], [115, 20], [110, 16], [88, 16], [84, 22], [84, 38]];
+const HOLE_UPPER = [[95, 43], [104, 44], [114, 38], [115, 20], [110, 16], [95, 16], [92, 20], [92, 38]];
 const HOLE_LOWER = [[84, -12], [110, -12], [115, -18], [115, -44], [110, -57], [100, -65], [84, -64], [78, -56], [80, -20]];
-const POD = [[53, 91], [91, 91], [96, 85], [96, 64], [86, 45], [79, 36], [79, 18], [93, 16], [93, -12], [77, -14], [74, -38], [68, -47], [50, -47], [46, -38], [47, 0], [50, 30], [53, 52]];
+const POD = [[61, 91], [96, 91], [102, 85], [101, 66], [96, 45], [91, 36], [90, 18], [101, 16], [101, -12], [86, -14], [83, -38], [77, -47], [59, -47], [55, -38], [56, 0], [59, 30], [61, 52]];
 const HOUSING = [[0, 86], [72, 86], [80, 78], [80, 18], [74, 8], [74, -52], [62, -66], [0, -66]];
-const PLATE_SCREWS = [[20, -71], [52, -73], [133, 60], [127.5, 66.5]], POD_SCREWS = [[52, -41], [57, 59]];
+const PLATE_SCREWS = [[20, -71], [52, -73], [136, 50], [107, 77]], POD_SCREWS = [[61, -41], [66, 62]];
 
 const drumPlace = side => at(side * THUMB_ROTARY.u, THUMB_ROTARY.v, Z_PLATE, -.22, side * .3, 0);
 
@@ -473,10 +474,25 @@ function labels() {
     c.fillStyle = ink; c.textAlign = "center"; c.textBaseline = "middle";
     c.fillText(text, w / 2, h / 2 + size * .04);
   };
-  // Caps
+  // Caps. A gloved thumb rubs the print off: most on the upper four of a side, which it presses on the way
+  let seed = 5381;
+  const rnd = () => (seed = (seed * 1664525 + 1013904223) >>> 0) / 4294967296;
   BUTTONS.forEach((b, k) => {
-    const [u, v, big] = BUTTON_PLACES[k % 6], side = k < 6 ? -1 : 1, d = big ? 12.5 : 9.2;
-    print(side * u, v, Z_POD - 2.75 - .08, d * .9, d * .52, 0, 128, word(b.text, b.ink, 900, .94));
+    const [u, v, big] = BUTTON_PLACES[k % 6], side = k < 6 ? -1 : 1, d = big ? 12.5 : 9.2, used = k % 6 < 4 ? 1 : .4, draw = word(b.text, b.ink, 900, .94);
+    print(side * u, v, Z_POD - 2.75 - .08, d * .9, d * .52, 0, 128, (c, w, h) => {
+      c.globalAlpha = .92;
+      draw(c, w, h);
+      c.globalAlpha = 1;
+      c.globalCompositeOperation = "destination-out";
+      // Never so far that a cap cannot be read from the seat
+      for (let n = 0; n < 70 * used; n++) {
+        // Worn most in the middle, where the thumb's pad lands
+        const x = w * (.5 + (rnd() - .5) * (.5 + .5 * rnd())), y = h * (.5 + (rnd() - .5) * (.6 + .4 * rnd())), r = .5 + 2.2 * rnd() * rnd();
+        c.fillStyle = `rgba(0,0,0,${(.3 + .5 * rnd()).toFixed(2)})`;
+        c.fillRect(x, y, r * (1 + 2 * rnd()), r);
+      }
+      c.globalCompositeOperation = "source-over";
+    });
   });
   // Scales under the four rotaries, each its own
   for (const [u, v, , , , scale] of ROTARIES) print(u, v, Z_PLATE - .1, 34, 34, 0, 192, (c, w) => {
@@ -521,10 +537,10 @@ function labels() {
   for (const [u, , , text] of ROTARIES.slice(0, 2)) print(u, 21.6, Z_PLATE - .1, 17, 4.1, 0, 192, word(text, INK, 800));
   print(ROTARIES[2][0], -60, Z_PLATE - .1, 16, 6.4, 0, 160, word(ROTARIES[2][3], "#fff", 900, .9, "#8a3fc4"));
   print(ROTARIES[3][0], -60, Z_PLATE - .1, 16, 6.4, 0, 160, word(ROTARIES[3][3], "#fff", 900, .9, "#2a6fd6"));
-  print(-84.5, 15.2, Z_POD - .1, 12, 4.6, 0, 160, word("BAL", INK, 900));
-  print(84.5, 15.2, Z_POD - .1, 12, 4.6, 0, 160, word("MIR", INK, 900));
-  print(-119, 74, Z_PLATE - .1, 14, 4.2, .42, 128, word("MODE", INK, 900));
-  print(119, 74, Z_PLATE - .1, 14, 4.2, -.42, 128, word("SEAT", INK, 900));
+  print(-94.5, 14.8, Z_POD - .1, 12, 4.6, 0, 160, word("BAL", INK, 900));
+  print(94.5, 14.8, Z_POD - .1, 12, 4.6, 0, 160, word("MIR", INK, 900));
+  print(-121.5, 47.4, Z_PLATE - .1, 14, 4.2, 0, 128, word("MODE", INK, 900));
+  print(121.5, 47.4, Z_PLATE - .1, 14, 4.2, 0, 128, word("SEAT", INK, 900));
   print(0, -70.5, Z_PLATE - .1, 22, 2.6, 0, 256, word("AR-01 / 03", "#8d939c", 600));
 
   /** Corners of a quad, turned by `turn`: written to `put`. */
@@ -620,12 +636,50 @@ function rubber() {
   return t;
 }
 
+/** What a season leaves on the display's glass: thumb marks, the arcs of a wiping cloth and dust. Black where the glass is clean. */
+function smudges() {
+  const w = 256, h = 160, sheet = paper(w, h);
+  if (!sheet) return null;
+  const c = sheet.ctx;
+  let seed = 7411;
+  const rand = () => (seed = (seed * 1664525 + 1013904223) >>> 0) / 4294967296;
+  c.fillStyle = "#000"; c.fillRect(0, 0, w, h);
+  // Wiped with a glove: long faint arcs
+  c.lineCap = "round";
+  for (let n = 0; n < 9; n++) {
+    c.strokeStyle = `rgba(255,255,255,${(.012 + .02 * rand()).toFixed(3)})`; c.lineWidth = 6 + 18 * rand();
+    c.beginPath(); c.arc(w * (.2 + .6 * rand()), h * (1.2 + rand()), h * (.9 + .8 * rand()), Math.PI * 1.15, Math.PI * 1.85); c.stroke();
+  }
+  // Thumb marks, mostly near the edges where the wheel is held to take it off
+  for (let n = 0; n < 7; n++) {
+    const x = w * (n < 5 ? (rand() < .5 ? .04 + .16 * rand() : .8 + .16 * rand()) : .2 + .6 * rand()), y = h * (.1 + .8 * rand()), r = 9 + 7 * rand();
+    c.save(); c.translate(x, y); c.rotate(rand() * 3); c.scale(1, .68);
+    // The ridges of a print: rings, each a little broken
+    for (let k = 1; k < 7; k++) {
+      c.strokeStyle = `rgba(255,255,255,${(.03 + .04 * rand()).toFixed(3)})`; c.lineWidth = .8;
+      c.beginPath(); c.arc(0, 0, r * k / 7, rand() * 2, rand() * 2 + 3.2 + 2 * rand()); c.stroke();
+    }
+    const g = c.createRadialGradient(0, 0, 0, 0, 0, r);
+    g.addColorStop(0, "rgba(255,255,255,.035)"); g.addColorStop(1, "rgba(255,255,255,0)");
+    c.fillStyle = g; c.fillRect(-r, -r, 2 * r, 2 * r);
+    c.restore();
+  }
+  // Dust: specks, more of them along the lower edge
+  for (let n = 0; n < 420; n++) {
+    const y = h * (rand() < .45 ? 1 - .3 * rand() * rand() : rand());
+    c.fillStyle = `rgba(255,255,255,${(.03 + .1 * rand()).toFixed(3)})`; c.fillRect(w * rand(), y, .6 + rand(), .6 + rand());
+  }
+  const t = new THREE.CanvasTexture(sheet.cv);
+  t.colorSpace = THREE.SRGBColorSpace; t.anisotropy = 4;
+  return t;
+}
+
 /**
  * Builds the wheel into `rim` (the group that turns with the steering).
  * `screen`: material of the live display. `dress(shader)`: the car's night fill, lamp glow and weather for a material.
  */
 export function buildCockpitWheel({ rim, screen, level = "high", dress = null, lensMaterial }) {
-  const cloth = weave(), ink = labels(), grain = rubber();
+  const cloth = weave(), ink = labels(), grain = rubber(), marks = smudges();
   const physical = typeof THREE.MeshPhysicalMaterial === "function";
   const named = (material, key, patch) => {
     material.customProgramCacheKey = () => "apex_cockpit_wheel_" + key;
@@ -642,15 +696,15 @@ export function buildCockpitWheel({ rim, screen, level = "high", dress = null, l
       roughness: 1, metalness: 0, envMapIntensity: .9 }), "rubber"),
     // Parts that are drawn many times at once need materials of their own
     matte: housing("matte"), knob: housing("knob"), metal: anodised("metal"), thumb: anodised("thumb"),
-    // Glossy caps: every one its own colour, and its own glow when its function is on
-    cap: named(new THREE.MeshStandardMaterial({ roughness: .2, metalness: 0, envMapIntensity: 1 }), "cap", shader => {
+    // Moulded caps, handled all season: a soft sheen, no gloss. Every one its own colour, and its own glow when its function is on
+    cap: named(new THREE.MeshStandardMaterial({ roughness: .56, metalness: 0, envMapIntensity: .45 }), "cap", shader => {
       shader.vertexShader = "attribute float aGlow;\nvarying float vGlow;\n" + shader.vertexShader.replace("#include <begin_vertex>", "#include <begin_vertex>\nvGlow = aGlow;");
       shader.fragmentShader = "varying float vGlow;\n" + shader.fragmentShader.replace("#include <emissivemap_fragment>", "#include <emissivemap_fragment>\ntotalEmissiveRadiance += vColor.rgb * vGlow;");
     }),
     ink: named(new THREE.MeshStandardMaterial({ map: ink.map, color: ink.map ? 0xffffff : 0x000000, transparent: true, opacity: ink.map ? 1 : 0, depthWrite: false, roughness: .62, metalness: 0,
       polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2 }), "ink"),
-    // Clear glass adds only what it mirrors
-    glass: named(new (physical ? THREE.MeshPhysicalMaterial : THREE.MeshStandardMaterial)({ color: 0x000000, roughness: .05, metalness: 0, transparent: true, blending: THREE.AdditiveBlending,
+    // Clear glass adds only what it mirrors, and the light that finger marks and dust on it scatter
+    glass: named(new (physical ? THREE.MeshPhysicalMaterial : THREE.MeshStandardMaterial)({ color: marks ? 0xffffff : 0x000000, map: marks, roughness: .05, metalness: 0, transparent: true, blending: THREE.AdditiveBlending,
       depthWrite: false, envMapIntensity: .32 }), "glass"),
   };
   const root = new THREE.Group();
@@ -708,7 +762,8 @@ export function buildCockpitWheel({ rim, screen, level = "high", dress = null, l
   const glow = new THREE.InstancedBufferAttribute(new Float32Array(12), 1);
   const capPlace = BUTTONS.map((b, k) => { const [u, v, big] = BUTTON_PLACES[k % 6]; return [(k < 6 ? -1 : 1) * u, v, big ? 1.34 : 1]; });
   const setCap = (k, down) => { const [u, v, size] = capPlace[k]; put(_m, u, v, Z_POD + down).scale(_v.set(size, size, 1)); caps.setMatrixAt(k, _m); };
-  BUTTONS.forEach((b, k) => { setCap(k, 0); caps.setColorAt(k, _c.set(b.hex)); });
+  // Dyed plastic is greyer and darker than the same colour on a screen
+  BUTTONS.forEach((b, k) => { setCap(k, 0); _c.set(b.hex).getHSL(_hsl); caps.setColorAt(k, _c.setHSL(_hsl.h, _hsl.s * .70, _hsl.l * .62)); }); // dyed plastic gone dull and dark with use, not pale
   geo.cap.setAttribute("aGlow", glow);
   const knobs = many("wheel rotaries", geo.knob, mats.knob, 4);
   const setKnob = (k, turn) => knobs.setMatrixAt(k, put(_m, ROTARIES[k][0], ROTARIES[k][1], Z_PLATE - 3.6, 0, 0, turn));
@@ -734,18 +789,19 @@ export function buildCockpitWheel({ rim, screen, level = "high", dress = null, l
   });
 
   // What the driver last did, so that a cap goes down for a moment when its function changes
-  const press = new Float32Array(12), down = new Float32Array(12).fill(-1), lit = new Float32Array(12).fill(-1);
+  const holds = new Uint8Array(12), press = new Float32Array(12), down = new Float32Array(12).fill(-1), lit = new Float32Array(12).fill(-1);
   const last = { reverse: null, pit: null, launch: null, page: null, bias: null, thumb: -9, box: null, mirror: null, wet: false };
   const stands = new Float64Array(ROTARIES.length).fill(NaN), drumStands = new Float64Array(2).fill(NaN);
   const LIVE = Object.fromEntries(BUTTONS.map((b, k) => [b.live, k]));
-  const PRESS_SEC = .16;
+  const PRESS_SEC = .16, REACH_SEC = .13; // s a cap is down, and what the thumb needs to get to it
+  const since = new Float32Array(12).fill(9); // s a held function has been on
   /** A cap goes down once: for functions the car's telemetry does not tell (radio, practice point). */
-  const tap = name => { if (name in LIVE) press[LIVE[name]] = PRESS_SEC; };
+  const tap = name => { if (name in LIVE) press[LIVE[name]] = PRESS_SEC + REACH_SEC; };
   /** Row of the cap (0 to 3 from above) that the left (1) or right (-1) thumb is on, or -1. */
   function thumbRow(side) {
     const first = side > 0 ? 0 : 6;
     for (let k = 0; k < 4; k++) if (press[first + k] > 0) return k;
-    return down[first + 1] === 1 ? 1 : -1; // held: boost and wings
+    return holds[first + 1] ? 1 : -1; // on: boost and wings
   }
   /** Once a frame from the car's telemetry. Nothing is allocated and nothing uploaded unless a part moved. */
   function update(s) {
@@ -770,7 +826,9 @@ export function buildCockpitWheel({ rim, screen, level = "high", dress = null, l
       const name = BUTTONS[k].live;
       const held = (name === "boost" && s.boost) || (name === "wing" && s.wing);
       const on = held || (name === "reverse" && reverse) || (name === "box" && box) || (name === "pit" && pit) || (name === "launch" && launch) || (name === "rain" && s.wet);
-      const depth = held ? 1 : press[k] > 0 ? Math.sin(press[k] / PRESS_SEC * Math.PI) : 0;
+      since[k] = !held ? 0 : dt > 0 ? since[k] + dt : 9;
+      holds[k] = held ? 1 : 0;
+      const depth = held ? Math.min(1, Math.max(0, (since[k] - REACH_SEC) / .04)) : press[k] > 0 ? Math.sin(Math.min(1, press[k] / PRESS_SEC) * Math.PI) : 0;
       if (Math.abs(depth - down[k]) > .02) { down[k] = depth; setCap(k, depth * TRAVEL); moved = true; }
       const shine = on ? 1.6 : 0;
       if (shine !== lit[k]) { lit[k] = shine; glow.array[k] = shine; shone = true; }

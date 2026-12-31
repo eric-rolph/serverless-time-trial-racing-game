@@ -3,6 +3,8 @@ import { readFileSync } from "node:fs";
 import { buildLapLog, driverKey, LapInputs, myPubkeyHex, whyUnranked } from "../public/js/lap.js";
 import { forgetDatabase, KEEP_CIRCUITS, lapStore, packLog, surplus, toBase64, unpackLog } from "../public/js/lap-store.js";
 import { Outbox } from "../public/js/outbox.js";
+import { CONTROL, STOCK3, controlFlag } from "../public/js/car-setup.js";
+import { buildTrace } from "../public/js/replay-job.js";
 import { PaceBook } from "../public/js/pace.js";
 import { GhostPath } from "../public/js/replay.js";
 import { Sim } from "../public/js/sim.js";
@@ -47,6 +49,30 @@ describe("packed laps", () => {
     }
     const lap = someLap(3, 40_000);
     expect((await packLog(lap)).length).toBeLessThan(lap.length / 4);
+  });
+
+  it("come back bit for bit in every version of the lap log, and no other version is taken", async () => {
+    const two = { wing: 1, bias: -2, gearing: 3 }, three = { ...STOCK3, wing: -1, bias: 2, migration: 2, diffEntry: -1, diffMid: 3, diffExit: -3, recovery: 1, deploy: -2 };
+    for (const n of [0, 1, 7, 4000]) {
+      const q = new LapInputs(n);
+      for (let i = 0; i < n; i++) q.push({ steer: i * 37 % 4001 - 2000, throttle: i * 131 % 65536, brake: i % 9 ? 0 : 65535, flags: i % 50 ? i % 4 : controlFlag(1 + i % 7, i % 3 === 0) });
+      const sizes = [null, two, three].map(setup => buildLapLog(track, q, 0x1122334455667788n, n, setup)).map(log => log.length - 8 * n);
+      expect(sizes).toEqual([32, 36, 44]);
+      for (const setup of [null, two, three]) {
+        const log = buildLapLog(track, q, 0x1122334455667788n, n, setup);
+        expect(same(await unpackLog(await packLog(log)), log), `version ${log[4]}, ${n} ticks`).toBe(true);
+      }
+    }
+    const lap = buildLapLog(track, new LapInputs(0), 0n, 0, three);
+    for (const version of [0, 4, 258]) {
+      const strange = lap.slice();
+      strange[4] = version; strange[5] = version >> 8;
+      await expect(packLog(strange)).rejects.toThrow(/complete/);
+      const pack = Uint8Array.of(0, ...strange); // stored raw
+      await expect(unpackLog(pack)).rejects.toThrow(/damaged/);
+    }
+    // Version 2 is told by both bytes of the field: 0x0102 is not version 2.
+    await expect(packLog(Uint8Array.from({ length: 36 }, (_, i) => (i === 4 ? 2 : i === 5 ? 1 : 0)))).rejects.toThrow();
   });
 
   it("are refused when damaged", async () => {
@@ -186,6 +212,32 @@ describe("a best lap on the real kernel", () => {
     expect(turned).toBeLessThan(1e-4);
   });
 
+  it("keeps a lap with a version 3 setup as the best lap and brings it back with its setup", async () => {
+    const circuit = bytes("../../assets/tracks/club/track.bin"), hash = fnv1a64(circuit);
+    const module = new WebAssembly.Module(bytes("../../assets/practice/ar01.wasm"));
+    const run = Sim.instantiate.bind(Sim);
+    const started = vi.spyOn(Sim, "instantiate").mockImplementation(() => run(module));
+    const setup = { ...STOCK3, wing: -1, bias: 1, gearing: 1 }; // a version 2 circuit takes no control, so none is set
+    const log = await guideLap(await run(module), parseTrack(circuit.buffer), { setup, background: true, colliders: buildWorldColliders(circuit) });
+    expect([log[4], log[5]]).toEqual([3, 0]);
+
+    // What the worker does for a stored lap: the reference and the pack in one go.
+    const { reference, pack } = await buildTrace({ module, trackBuffer: circuit.buffer, log });
+    expect(same(await unpackLog(pack), log)).toBe(true);
+    expect(reference.setup).toEqual(setup);
+
+    const first = new PaceBook(key(3), circuit.buffer);
+    expect(await first.save(log, hash)).toBe(true);
+    started.mockClear();
+    const next = new PaceBook(key(3), circuit.buffer);
+    await next.restore(hash);
+    expect(started).not.toHaveBeenCalled();
+    expect(next.best.lapTicks).toBe(first.best.lapTicks);
+    expect(next.best.finalHash).toBe(first.best.finalHash);
+    expect(next.best.setup).toEqual(setup);
+    expect(same((await lapStore.get(key(3))).log, log)).toBe(true);
+  });
+
   it("says once that there is no room, and keeps the lap for this visit", async () => {
     vi.stubGlobal("indexedDB", undefined);
     vi.stubGlobal("localStorage", { length: 0, key: () => null, getItem: () => null, removeItem() {}, setItem() { throw new Error("QuotaExceededError"); } });
@@ -298,6 +350,22 @@ describe("the outbox", () => {
     expect(same(second.sent[0].bytes, log)).toBe(true);
     expect(results[0]).toMatchObject({ result: accepted, lap: { earlier: true } });
     expect(idb.data.get("outbox").size).toBe(0);
+  });
+
+  it("keeps a lap with settings changed from the wheel until the next visit", async () => {
+    const q = new LapInputs(400);
+    for (let i = 0; i < 400; i++) q.push({ steer: i, throttle: 65535, brake: 0, flags: i === 100 ? controlFlag(CONTROL.DIFF_EXIT) : i === 300 ? controlFlag(CONTROL.BRAKE_BALANCE, true) : 0 });
+    const worked = buildLapLog(track, q, 77n, 400, { ...STOCK3, deploy: 1 });
+    const first = box([cut]);
+    void first.out.send({ log: worked });
+    await until(() => first.waits.length);
+    expect(idb.data.get("outbox").size).toBe(1);
+    forgetDatabase();
+    const second = box([accepted]), results = [];
+    second.out.on("result", (e) => results.push(e));
+    expect(await second.out.resume(circuit)).toBe(1);
+    await until(() => results.length);
+    expect(same(second.sent[0].bytes, worked)).toBe(true);
   });
 
   it("does not bother the referee with laps of a circuit that has ended", async () => {

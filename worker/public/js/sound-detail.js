@@ -1,5 +1,6 @@
 import {Field} from "./sound-field.js";
 import {FieldVoice} from "./field-sound.js";
+import {materialOf} from "./surface-map.js";
 
 // Loaded after audio unlock. Native nodes work with or without the road worklet.
 // Low band, grain band, strength, grain share, repeating ridge pitch (m), loose share.
@@ -31,11 +32,22 @@ const travel = speed => Math.min(125, Math.abs(speed || 0));
 const aliases = {
   road:"freshAsphalt", 0:"freshAsphalt", 1:"rumbleKerb", 2:"grass",
   asphalt:"oldAsphalt", "asphalt-new":"freshAsphalt", "asphalt-coarse":"coarseAsphalt",
-  "asphalt-polished":"polishedAsphalt", turf:"artificialTurf", "grass-grid":"grassGrid",
+  "asphalt-polished":"polishedAsphalt", "paint-road":"paint", turf:"artificialTurf", "grass-grid":"grassGrid",
   "run-off":"pavedRunoff", "run-off-abrasive":"abrasiveRunoff", kerb:"rumbleKerb",
   "kerb-flat":"flatKerb", "kerb-ramped":"rampedKerb", "kerb-rumble":"rumbleKerb", "kerb-sausage":"sausageKerb",
 };
 const missing = new Set();
+// What the kernel reports under a tyre on a circuit with a surface map (feature bit 1): a row of the materials table
+// and the kind of a kerb. Without a map it answers 0 for every wheel, which says nothing: then the older answer of
+// road, kerb or grass stands.
+const grounds = new Map();
+function mapped(sim, i) {
+  if (!((sim?.features?.() ?? 0) & 2)) return null;
+  const code = sim.tireMaterial?.(i);
+  if (code == null) return null;
+  if (!grounds.has(code)) { const row = materialOf(code); grounds.set(code, materialName(row.name, row.kind)); }
+  return grounds.get(code);
+}
 function materialName(value, kerb) {
   if (value == null) return "oldAsphalt";
   if (value === "kerb" && kerb) value = "kerb-" + kerb;
@@ -343,7 +355,7 @@ export class Detail {
   map(c, i, wheel, extras, sim, contact, kerbGain) {
     const a = this.a, g = a.surfaces;
     const tyre = extras?.tyres?.[i];
-    const value = extras?.materials?.[i] ?? tyre?.material ?? wheel.surfaceMaterial ?? sim?.tireMaterial?.(i);
+    const value = extras?.materials?.[i] ?? tyre?.material ?? wheel.surfaceMaterial ?? mapped(sim, i);
     const id = this.wheels[c].explicit = value == null ? null : materialName(value,tyre?.kerb);
     if (!id || !contact) return;
     const edge = id === "rumbleKerb";

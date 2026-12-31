@@ -80,6 +80,10 @@ export class VoiceClips {
   session(race) {
     this.asked.clear();
     if (this.clips) this.clips.race = race;
+    // Prepare the fallback tones before the lights. The first warning
+    // otherwise synthesizes and measures the whole set mid-frame.
+    const a = this.audio;
+    if (race && this.mode !== "off" && a?.audible && a.mix?.master !== 0 && a.mix?.engineer !== 0) this.load();
     this.sync();
   }
   sync() {

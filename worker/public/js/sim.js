@@ -2,6 +2,8 @@
 // (the deployed page names the exact kernel and its referee hash).
 
 import { get } from "./loader.js";
+import { carYear, useCar } from "./car-data.js";
+import { FIELDS3, isSetup3 } from "./car-setup.js";
 
 export const STATUS = { RUNNING: 0x1, LAP_COMPLETE: 0x2, OFF_TRACK: 0x4, LAP_INVALID: 0x8, LIMITS: 0x10, ERROR: 0x80000000 };
 // Bits of the flags word of step(). DRS and BOOST are requests: the kernel
@@ -176,8 +178,10 @@ export class Sim {
       new Uint8Array(this.e.memory.buffer, this._trackPtr, trackBytes.length).set(trackBytes);
     }
     if (this.e.sim_load_track(this._trackPtr, trackBytes.length) !== 0) throw new Error("track load failed");
+    useCar(carYear(this.features())); // rivals, guide lap and driving help reckon with the car of this circuit
     if (wet && !this.e.sim_set_wetness) throw new Error("Wet sessions require the latest practice physics");
     this.wet = wet;
+    this.wetness = Math.max(0, Math.min(1, Number(wet) || 0)); // the share the kernel was told
     this.e.sim_set_wetness?.(Number(wet));
     this.e.sim_reset();
   }
@@ -185,9 +189,46 @@ export class Sim {
   reset() { this.e.sim_reset(); }
 
   /** Setup is a grid operation. Refuse to silently replay a different car. */
-  setSetup({ wing, bias, gearing }) {
+  setSetup(setup) {
+    if (isSetup3(setup)) {
+      // LAPLOG 3: twelve signed bytes, in the order of the log (CONTRACTS section 3).
+      if (!this.e.sim_set_setup3) throw new Error("This setup needs the next physics kernel");
+      this._setupPtr ||= this.e.sim_alloc(12);
+      const bytes = new Int8Array(this.e.memory.buffer, this._setupPtr, 12);
+      FIELDS3.forEach((k, i) => { bytes[i] = setup[k]; });
+      bytes[11] = 0;
+      if (!this.e.sim_set_setup3(this._setupPtr)) throw new Error("Setup unavailable outside the grid, or not on this circuit");
+      return;
+    }
+    const { wing, bias, gearing } = setup;
     if (!this.e.sim_set_setup?.(wing, bias, gearing)) throw new Error("Setup unavailable outside the grid");
   }
+
+  /** Feature bits of the loaded circuit (bit 0: live controls). 0 on older kernels and old circuits. */
+  features() { return this.e.sim_features?.() ?? 0; }
+  /** Torque of each front brake at full pressure in the last tick (N·m) on a circuit with the car bit or the
+   *  tyre bit, else 0. The kernel reports it with the car bit only. With the tyre bit alone it is the fixed
+   *  split of vehicle.c (2,250 and 1,630 N·m, one per cent of both per point of balance) times TYRE2_BRAKE:
+   *  a pedal reference worked out for 2,250 N·m locks the front wheels there. */
+  brakeFront() {
+    const mapped = this.e.sim_brake_front?.() ?? 0;
+    if (mapped > 0 || !(this.features() & 8)) return mapped;
+    return 1.18 * (2250 + .01 * (2250 + 1630) * this.control(1));
+  }
+  /** Tyre of track version 3 (feature bit 3), 0 without it. Layer 0 inner, 1 middle, 2 outer zone of the tread,
+   *  3 tread bulk, 4 carcass, 5 gas and rim, in deg C; pressure in bar (gauge). Outputs only. */
+  tireLayer(wheel, layer) { return this.e.sim_tire_layer?.(wheel, layer) ?? 0; }
+  tirePressure(wheel) { return this.e.sim_tire_pressure?.(wheel) ?? 0; }
+  /** The pressure a tyre was set to at 70 deg C (bar): the circuit's minimum plus the steps of the setup. */
+  tireSetPressure(wheel) { return this.e.sim_tire_set_pressure?.(wheel) ?? 0; }
+  /** Which of the five dry compounds C1 (hardest) to C5 a slot (0 soft, 1 medium, 2 hard) is on this circuit:
+   *  1..5, 0 without the tyre of track version 3. */
+  compoundName(slot) { return this.e.sim_compound_name?.(slot >>> 0) ?? 0; }
+  /** A puncture: the tyre loses `rate` of its air per second from now on (0.005 is a slow one, 0 stops it).
+   *  A pit stop and a reset fit tight tyres. Not part of a lap log: never in a ranked lap. */
+  tireLeak(wheel, rate) { return !!this.e.sim_tire_leak?.(wheel >>> 0, rate); }
+  /** Where a live control stands now (CONTROL in car-setup.js), in steps from stock. */
+  control(which) { return this.e.sim_control?.(which) ?? 0; }
 
   step(steer, throttle, brake, flags) {
     return this.e.sim_step(steer, throttle, brake, flags) >>> 0;
@@ -259,6 +300,9 @@ export class Sim {
   tireLoad(i) { return this.e.sim_tire_load?.(i) ?? null; }
   // SIM_SURFACE_ROAD = 0, KERB = 1, GRASS = 2. Older modules may omit it.
   tireSurface(i) { return this.e.sim_tire_surface?.(i) ?? null; }
+  // On a circuit with a surface map: the material under the tyre, bits 0-7 its number in materials.js, bits 8-15 the
+  // kind of a kerb (surface-map.js, materialOf). 0 = bedded-in asphalt, also on every older circuit. Output only.
+  tireMaterial(i) { return this.e.sim_tire_material?.(i) ?? 0; }
   tireCore(i) { return this.e.sim_tire_core?.(i) ?? null; }
   tireUtilization(i) { return this.e.sim_tire_utilization?.(i) ?? null; }
   tireGrip(i) { return this.e.sim_tire_grip?.(i) ?? null; }
@@ -312,8 +356,18 @@ export class Sim {
   setCompound(c) { this.e.sim_set_compound?.(c >>> 0); }
 
   /** Tyre wear for the session: false or 0 = none (ranked laps), true or 1 =
-   *  real, above 1 = faster. */
+   *  real, above 1 = faster. On a circuit with the tyre-life bit (64) this is the one factor of tyre life:
+   *  1 is real and what a loaded circuit starts with, so what ranked laps use there; up to 6 in a short race
+   *  (tyre-life.js). It is part of the state hash. */
   setWear(on) { this.e.sim_set_wear?.(Number(on)); }
+  /** What a stint has done to tyre 0..3 on a circuit with the tyre-life bit, 0 without it. `which` 0..2: share of
+   *  the tread worn off the inner, middle and outer zone; 3..5 graining and 6..8 blistering of those zones (0..1);
+   *  9 graining and 10 blistering of the tyre; 11 depth of the flat spot (mm); 12 damage to the carcass (1 = it has
+   *  come apart); 13 share of the grip that graining and blistering hold back; 14 grip left by the tread that is
+   *  left; 15 the life factor of the session; 16 tread worn off (mm). Outputs only. */
+  tireLife(wheel, which) { return this.e.sim_tire_life?.(wheel >>> 0, which >>> 0) ?? 0; }
+  tireGraining(wheel) { return this.tireLife(wheel, 9); }
+  tireBlistering(wheel) { return this.tireLife(wheel, 10); }
 
   /** Wear of tyre 0..3 (FR FL RR RL), 0 = new, 1 = worn out. */
   tireWear(i) { return this.e.sim_tire_wear ? this.e.sim_tire_wear(i) : 0; }

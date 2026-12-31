@@ -19,6 +19,7 @@ import circuit_quality as Q
 from check_apron import check_grid
 from circuit_build import generate_designer
 from pack_track import TRX1_MAGIC, pack
+from surface_map import SRF1_MAGIC, TYR1_MAGIC
 
 HERE = Path(__file__).resolve().parent
 SEEDS = list(range(916937, 916949))                       # twelve in a row: every character at least once
@@ -267,7 +268,7 @@ class DesignerCircuits(unittest.TestCase):
             if t["character"] in ("mountain", "flowing"):
                 with self.subTest(seed=seed):
                     y = np.array(t["centerline"]["pos"])[:, 1]
-                    self.assertGreater(np.abs(np.roll(y, -16) - y).max() / 40, .075)     # over 40 m
+                    self.assertGreater(np.abs(np.roll(y, -16) - y).max() / 40, .070)     # over 40 m; .075 before the hills were drawn for the speeds of the 2026 car
 
     def test_a_lap_worth_driving(self):
         """Measured with the car of the game: a mix of corners, places to pass, corners to remember."""
@@ -389,20 +390,27 @@ class DesignerCircuits(unittest.TestCase):
         self.assertGreater(biomes["flowing"].count("eifel") / len(biomes["flowing"]), .4)
         self.assertLess(biomes["mountain"].count("eifel") / len(biomes["mountain"]), .25)
 
+    @staticmethod
+    def surface_at(blob, at):
+        """Where the surface chunk begins: behind the circuit's own data. The tyres' follows, and the file ends."""
+        surface, size = struct.unpack_from("<II", blob, at)
+        tyres, rest = struct.unpack_from("<II", blob, at + 8 + size)
+        return at if (surface, tyres) == (SRF1_MAGIC, TYR1_MAGIC) and at + 16 + size + rest == len(blob) else -1
+
     def test_chunk(self):
         for seed, t in self.tracks.items():
             with self.subTest(seed=seed):
-                blob, plain = self.blobs[seed], len(self.blobs[seed])
+                blob = self.blobs[seed]
                 s, v, f = struct.unpack_from("<III", blob, 16)
                 checkpoints = struct.unpack_from("<H", blob, 6)[0]
                 at = 28 + 40 * s + 4 * checkpoints + 12 * v + 12 * f + 12
                 props = struct.unpack_from("<I", blob, at)[0]
                 at += 4 + 36 * props
                 magic, size = struct.unpack_from("<II", blob, at)
-                self.assertEqual((struct.unpack_from("<H", blob, 4)[0], magic, at + 8 + size), (2, TRX1_MAGIC, plain))
+                self.assertEqual((struct.unpack_from("<H", blob, 4)[0], magic, at + 8 + size), (3, TRX1_MAGIC, self.surface_at(blob, at + 8 + size)))
                 self.assertEqual(size % 4, 0)
                 self.assertLessEqual(size, 262144)
-                e = json.loads(blob[at + 8:].decode("utf-8"))
+                e = json.loads(blob[at + 8:at + 8 + size].decode("utf-8"))
                 self.assertEqual(e, t["ext"])
                 self.assertEqual((e["v"], e["seed"], e["terrain"]["cell"]), (1, seed, 12.5))
                 self.assertLess(e["terrain"]["r0"], e["terrain"]["r1"])
@@ -417,6 +425,8 @@ class DesignerCircuits(unittest.TestCase):
         t = dict(self.tracks[SEEDS[0]], terrain=dict(vertices=[[0, 0, 0]] * 3, triangles=[[0, 1, 2]]))
         whole = pack(t)
         t.pop("ext")
+        whole = whole[:4] + struct.pack("<H", 2) + whole[6:]     # but for its format number
+        t.pop("surface")
         self.assertTrue(whole.startswith(pack(t)))
         self.assertEqual(len(pack(t)), 28 + 40 * t["sample_count"] + 12 + 36 + 12 + 12 + 4 + 36 * len(t["props"]))
 

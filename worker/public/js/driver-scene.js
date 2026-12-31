@@ -207,6 +207,9 @@ class Actor {
     this.log = [];
     this.radioT = { it: null, wait: 0 };
     this.idleT = { it: null, wait: 0 };
+    this.thumbT = { it: null, wait: 0 };
+    this.hands = "wheel"; // where his hands are, for the arms he drives with: see lend()
+    this.thumb0 = this.lent = false;
   }
 
   // ---- beginning and end
@@ -242,7 +245,8 @@ class Actor {
     this.fire = !!info.fire || (on && this.fire);
     if (this.fire) this.pace = Math.min(this.pace, 1); // nobody takes his time now
     else if (this.alone && cond === "ok") this.pace = Math.min(this.pace, 0.72); // nobody comes for him yet: out, and away from the cars
-    this.idleT.it = null;
+    this.idleT.it = this.thumbT.it = null;
+    this.thumb0 = false;
     if (!on) {
       this.talked = this.lastIdle = 0;
       this.warned = this.woken = this.hurry = false;
@@ -338,8 +342,8 @@ class Actor {
       this.fig.mesh.visible = false;
     }
     this.on = this.knocked = false;
-    this.it = this.ride = this.radioT.it = this.idleT.it = null;
-    this.wreck = false;
+    this.it = this.ride = this.radioT.it = this.idleT.it = this.thumbT.it = null;
+    this.wreck = this.thumb0 = false;
     this.st.phase = "none";
     this.o.lastSpace?.drop?.(BODY_ID + this.slot);
     this.o.lastSpace?.unkeep?.(STRIP_ID + this.slot);
@@ -347,10 +351,39 @@ class Actor {
     this.way = false;
   }
 
+  /**
+   * Through his own eyes one sees the arms and gloves he drives with, not those of the figure, as long as he only sits
+   * there after a blow: the car keeps them and is told where the hands are. Returns whether it is so.
+   */
+  lend(eyes) {
+    const U = this.model?.userData, on = !!(eyes && this.knocked && this.swapped && U?.driverRig?.arms);
+    if (on !== !!this.lent) {
+      this.lent = on;
+      U?.setEmptySeatShowcase?.(!on);
+      for (const a of U?.driverRig?.arms ?? []) if (a.handPivot) a.handPivot.visible = on;
+      if (!on && U) U.seatHands = null;
+    }
+    if (!on) return false;
+    U.seatHands = this.hands;
+    U.seatThumb = this.thumb0;
+    this.fig.mesh.visible = false;
+    const W = this.ownWheel;
+    if (W) {
+      W.w.visible = true;
+      W.w.position.copy(W.p);
+      W.w.quaternion.copy(W.q);
+    }
+    return true;
+  }
   /** Empty the car's seat, or put the driver back into it. */
   _swap(out) {
     const M = this.model, U = M?.userData;
     if (!M || this.swapped === out) return;
+    if (this.lent) {
+      this.lent = false;
+      U.seatHands = null;
+      U.seatThumb = false;
+    }
     this.swapped = out;
     U?.setEmptySeatShowcase?.(out);
     for (const a of U?.driverRig?.arms ?? []) if (a.handPivot) a.handPivot.visible = !out;
@@ -500,6 +533,7 @@ class Actor {
     this._car();
     if (this.ride && this._ride()) return;
     if (this.radioT.it) beside(this.radioT, dt);
+    if (this.thumbT.it) beside(this.thumbT, dt); // the thumb on a button, beside whatever else he does
     if (!this.fire && !this.st.out && this.o.burning(this)) this._alight();
     const m = this.m;
     this.wait -= dt;
@@ -583,15 +617,17 @@ class Actor {
   say(kind, who = "driver") { this.o.say(this, who, kind); }
 
   // ---- in the seat
-  grips(d) {
+  grips(d, only = 2) {
     const m = this.m, g = this.ownWheel ? 0.137 : 0.152;
-    for (let i = 0; i < 2; i++) {
+    this.hands = only === 0 ? "radio" : "wheel";
+    for (let i = 0; i < 2; i++) if (only === 2 || only === i) {
       const s = i ? -1 : 1;
       m.hand(i, AT.WHEEL, [s * g, -0.004, -0.008], [-s * 0.15, 0.25, 1], [-s, 0, 0.05], d, { grip: "bar", pole: [s * 0.15, -1, -0.15] });
     }
   }
   lap(d, i = 2) {
     const m = this.m;
+    if (i !== 1) this.hands = "lap";
     for (let k = 0; k < 2; k++) if (i === 2 || i === k) {
       const s = k ? -1 : 1;
       m.hand(k, AT.CAR, [s * 0.10, 0.330, 0.270], [-s * 0.25, -0.12, 1], [0, -1, 0], d, { grip: "soft", pole: [s * 0.10, -1, -0.1], arc: [0, 0.05, 0] });
@@ -801,7 +837,7 @@ class Actor {
     const m = this.m;
     if (this.talked < 3) {
       yield* this.until(() => this.talked >= 2, 8);
-      this._press();
+      this._press(0);
       yield* this.until(() => this.talked >= 3, 1);
       m.nod(1, 0.07, 0.7);
       yield this.s(0.8);
@@ -809,15 +845,27 @@ class Actor {
     yield* this.until(() => this.talked >= 4, 2.5);
     yield this.s(0.25);
     this.mark("switch off");
-    m.hand(1, AT.WHEEL, [-0.06, 0.030, -0.045], [0.5, 0.35, 0.8], [0.3, -0.7, 0.6], 0.32, { grip: "one", pole: [-0.15, -1, -0.1] });
     m.lookAt(AT.WHEEL, 0, 0, 0, 5);
+    this._press(1);
     yield this.s(0.55);
     this.st.off = true;
     if (this.r() < 0.5) this.lap(0.5, 0);
     yield this.s(0.25);
   }
-  /** The left thumb finds the radio button. */
-  _press() { this.m.hand(0, AT.WHEEL, [0.085, 0.035, -0.045], [-0.5, 0.35, 0.8], [-0.3, -0.7, 0.6], 0.3, { grip: "one", pole: [0.15, -1, -0.1] }); }
+  /** A button of the wheel: the hand takes its grip again and the thumb alone presses, as when he drives. Left (0): the radio. */
+  _press(i) {
+    this.thumbT.it = this._button(i);
+    this.thumbT.wait = 0;
+  }
+  *_button(i) {
+    this.grips(0.32, i);
+    yield 0.35;
+    this.m.grip(i, "press", 0.13);
+    this.thumb0 = i === 0;
+    yield 0.26;
+    this.thumb0 = false;
+    if (this.m.hands[i].f === AT.WHEEL) this.m.grip(i, "bar", 0.2);
+  }
   /** Most of them let it out once. */
   *mood() {
     const m = this.m, k = this.r();
@@ -2115,16 +2163,24 @@ class Actor {
   /** Its top above the ground he stands on: the two sides are seldom level. */
   high(b) { return b.top - this.m.y; }
   /** Over the barrier again to the road side, further along if a wreck or a vehicle stands there now. */
-  *back() {
+  *back(gx = NaN, gz = NaN) {
     const b0 = this.wall, m = this.m, T = { ...this.o.where(m.x, m.z) }, sp = this.o.space();
     for (let k = 0; k < 3; k++) {
       for (const e of [0, 2.5, -2.5, 5, -5, 8, -8]) {
         const b = e ? this.o.barrier(b0.x + b0.nx * 1.6 + T.fx * e, b0.z + b0.nz * 1.6 + T.fz * e, this.slot) : b0;
         if (!b?.behind) continue;
         const f = b.depth / 2 + 0.40, g = b.depth / 2 + 0.36;
-        if (!sp.clear(b.x + b.nx * f, b.z + b.nz * f, 0.36, BODY_ID + this.slot)) continue;
-        if ((yield* this.walkTo(b.x - b.nx * g, b.z - b.nz * g, 1.2, 0.10)) && (yield* this.overBarrier({ ...b, nx: -b.nx, nz: -b.nz }))) {
+        if (!sp.clear(b.x + b.nx * f, b.z + b.nz * f, 0.32, BODY_ID + this.slot)) continue;
+        if ((yield* this.walkTo(b.x - b.nx * g, b.z - b.nz * g, 1.2, 0.12)) && (yield* this.overBarrier({ ...b, nx: -b.nx, nz: -b.nz }, { behind: false }))) {
           this.behind = false;
+          return true;
+        }
+      }
+      if (Number.isFinite(gx) && Number.isFinite(gz)) {
+        const cross = this.o.crossing(m.x, m.z, gx, gz, this.slot, this.fire ? this.pos : null);
+        if (cross && (yield* this.walkTo(cross.fx, cross.fz, 1.25, 0.12, true)) && (yield* this.overBarrier(cross, { behind: false, careful: true }))) {
+          this.behind = false;
+          this.wall = null;
           return true;
         }
       }
@@ -2132,16 +2188,20 @@ class Actor {
     }
     return false;
   }
-  /** Back to it, up, legs round, down on the far side. False if there is no room. */
-  *overBarrier(b) {
+  /** Back to it, look over, mount the crest with hands braced, swing legs cleanly over (tucked tighter in tire-stack gaps), and step down. False if there is no room. */
+  *overBarrier(b, opts = {}) {
     // nobody jumps onto somebody else: a step along the barrier if the far side is taken, or a moment's patience
     const sp = this.o.space(), me = BODY_ID + this.slot;
+    const tight = !!b.tight;
+    const edgeMargin = tight ? 0.36 : 0.45;
+    const minSwing = tight ? 0.38 : 0.80;
+    const farClear = tight ? 0.30 : 0.36;
     let found = null;
     for (let k = 0; k < 8 && !found; k++) {
       for (const d of [0, 0.8, -0.8, 1.6, -1.6]) {
-        if (found || Math.abs(b.a + d) > b.half - 0.45) continue;
+        if (found || Math.abs(b.a + d) > b.half - edgeMargin) continue;
         const x = b.x + b.ax * d, z = b.z + b.az * d, f = b.depth / 2 + 0.40;
-        if (this.o.swing(x, z, b.top, k > 3 ? 0.45 : 0.80) && sp.clear(x - b.nx * f, z - b.nz * f, 0.36, me) && (!d || sp.clear(x + b.nx * f, z + b.nz * f, 0.30, me))) found = { ...b, x, z, a: b.a + d };
+        if (this.o.swing(x, z, b.top, k > 3 ? (tight ? 0.38 : 0.45) : minSwing) && sp.clear(x - b.nx * f, z - b.nz * f, farClear, me) && (!d || sp.clear(x + b.nx * f, z + b.nz * f, 0.30, me))) found = { ...b, x, z, a: b.a + d };
       }
       if (!found) yield 0.5;
     }
@@ -2153,15 +2213,18 @@ class Actor {
         b = found;
       }
     }
-    const m = this.m, h = this.high(b), sg = (i) => (i ? -1 : 1), T = (t) => this.s(t);
-    yield* this.turnTo(m.x + b.nx, m.z + b.nz);
-    this.mark("over the barrier");
+    const m = this.m, h = this.high(b), sg = (i) => (i ? -1 : 1), T = (t) => this.s(t) * (opts.careful ? 1.08 : 1);
     const y0 = Math.atan2(b.nx, b.nz), mx = b.x, mz = b.z, top = m.y + h;
     const X = (f, l) => [mx + b.nx * f + Math.cos(y0) * l, mz + b.nz * f - Math.sin(y0) * l], at = X(0, 0);
+    const F = X(-b.depth / 2 - 0.34, 0), gy = this.o.ground(F[0], F[1]);
+    this.look(mx, top + 0.05, mz, 5);
+    yield* this.turnTo(m.x + b.nx, m.z + b.nz);
+    this.mark("over the barrier");
     this.spot = [at[0], at[1], 0.75]; /* both sides of it are his until he is down */
     this.plant(0.35, 0.35, 0.3);
+    const handSpan = tight ? 0.21 : 0.27;
     for (let i = 0; i < 2; i++) {
-      const p = X(b.depth * 0.2, sg(i) * 0.27);
+      const p = X(b.depth * 0.2, sg(i) * handSpan);
       if (this.free(i)) m.hand(i, AT.WORLD, [p[0], top + 0.004, p[1]], [-b.nx * 0.4 + Math.cos(y0) * sg(i) * 0.6, 0, -b.nz * 0.4 - Math.sin(y0) * sg(i) * 0.6], [0, -1, 0], T(0.5), { grip: "flat", pole: [sg(i) * 0.6, 0.1, -1] });
     }
     this.hips(0, -0.05, 0.80, 0.18, T(0.45));
@@ -2178,18 +2241,20 @@ class Actor {
     // weight settle on the rail first, especially when climbing uphill.
     while (!m.hips.done) yield 0;
     const way = this.r() < 0.5 ? 1 : -1;
+    const tuckZ = tight ? 0.36 : 0.50, tuckStep = tight ? 0.03 : 0.04;
     m.bend(-0.10, 0, 0, T(0.4));
-    for (let i = 0; i < 2; i++) m.foot(i, AT.PELVIS, [sg(i) * 0.09, -0.02, 0.50 + 0.04 * i], 0, T(0.42) + 0.10 * i, { pitch: 0.15, knee: [sg(i) * 0.12, 1, 0.25] });
+    for (let i = 0; i < 2; i++) m.foot(i, AT.PELVIS, [sg(i) * 0.09, -0.02, tuckZ + tuckStep * i], 0, T(0.42) + 0.10 * i, { pitch: 0.15, knee: [sg(i) * 0.12, 1, 0.25] });
     const lean = way > 0 ? 1 : 0,
       lap = (i) => this.free(i) && m.hand(i, AT.PELVIS, [sg(i) * 0.20, 0.25, 0.30], [-sg(i) * 0.2, 0.75, 0.6], [-sg(i), 0, 0], T(0.42), { grip: "soft", pole: [sg(i) * 0.9, -0.2, -0.6] });
     lap(1 - lean);
     yield T(0.36);
+    this.look(F[0], gy, F[1], 5);
     seat(y0 + way * Math.PI * 0.5, T(0.45));
     lap(lean);
     yield T(0.40);
     seat(y0 + way * Math.PI, T(0.45));
     yield T(0.42);
-    const F = X(-b.depth / 2 - 0.34, 0), gy = this.o.ground(F[0], F[1]), yb = y0 + way * Math.PI;
+    const yb = y0 + way * Math.PI;
     for (let i = 0; i < 2; i++) {
       const p = X(-b.depth / 2 - 0.36, -sg(i) * 0.10);
       m.foot(i, AT.WORLD, [p[0], this.o.ground(p[0], p[1]), p[1]], yb, T(0.48), { arc: [-b.nx * 0.12, 0.10, -b.nz * 0.12] });
@@ -2203,7 +2268,7 @@ class Actor {
     this.arms();
     m.bend(0.03);
     yield 0.5;
-    this.behind = true;
+    this.behind = opts.behind ?? true;
     this.spot = null;
     return true;
   }
@@ -2540,10 +2605,30 @@ class Actor {
         this.mark("goes to the medical car");
         this.arms();
         m.lookFree(4);
+        const F = this.m.frames[AT.OTHER], d = R.side ?? 1;
+        let gx = m.x, gz = m.z;
+        if (!this._ride() && this.ride === R) {
+          F.out(_v, set(_v, R.door[0] + d * 1.35, 0, R.door[1] - 0.35));
+          gx = _v[0];
+          gz = _v[2];
+        }
         if (this.behind && this.wall) {
           yield* this.fetchHelmet();
-          if (yield* this.back()) this.mark("goes to the medical car");
+          if (yield* this.back(gx, gz)) this.mark("goes to the medical car");
           else if (yield* this.round(R)) this.mark("goes to the medical car");
+        }
+        // Even if we didn't climb out behind a wall earlier, look for a clear gap over any barrier separating us from the safety vehicle.
+        if (this.ride === R && !this._ride() && !this.route(gx, gz, true)) {
+          const cross = this.o.crossing(m.x, m.z, gx, gz, this.slot, this.fire ? this.pos : null);
+          if (cross) {
+            if (this.wall && m.props.helmet.f === AT.WORLD && m.props.helmet.on) yield* this.fetchHelmet();
+            this.mark("finds a clear spot at the barrier");
+            if ((yield* this.walkTo(cross.fx, cross.fz, 1.25, 0.12, true)) && (yield* this.overBarrier(cross, { behind: false, careful: true }))) {
+              this.behind = false;
+              this.wall = null;
+              this.mark("goes to the medical car");
+            }
+          }
         }
         if (this.ride === R && (yield* this._aboard(R))) return;
         this.gone();
@@ -2755,9 +2840,10 @@ class Actor {
     const m = this.m, S = this.o.seen(this);
     this.mark(this.info.brace ? "sees it coming" : "the blow");
     this.handsIn = true;
-    for (let i = 0; i < 2; i++) {
+    this.hands = "chest";
+    for (let i = 0; i < 2; i++) { // as filmed: one hand a tenth of a second after the other, both there in 0.2 to 0.3 s
       const s = i ? -1 : 1;
-      m.hand(i, AT.CHEST, [s * 0.050, 0.030 + 0.035 * i, 0.165], [-s * 0.75, 0.62, 0.05], [0, 0.05, -1], 0.13, { grip: "fist", pole: [s * 0.35, -1, 0.15] });
+      m.hand(i, AT.CHEST, [s * 0.050, 0.030 + 0.035 * i, 0.165], [-s * 0.75, 0.62, 0.05], [0, 0.05, -1], 0.20 + 0.09 * (1 - i), { grip: "fist", pole: [s * 0.35, -1, 0.15] });
     }
     m.lookAt(AT.CAR, 0, -0.1, 0.9, 7);
     m.eyes.to(0.1, 0.12);
@@ -2789,7 +2875,7 @@ class Actor {
       else if (down && this.talked === 2 && !pressed) {
         pressed = true;
         this.idleT.it = null;
-        this._press();
+        this._press(0);
         m.nod(1, 0.07, 0.7);
         rest = 1.3;
       }
@@ -3435,8 +3521,10 @@ export class DriverScene {
       }
       if (a.fig) {
         const eyes = this._inside(a);
-        a.draw(eyes);
-        if (!eyes && this._through(a)) a.fig.mesh.visible = false;
+        if (!a.lend(eyes)) {
+          a.draw(eyes);
+          if (!eyes && this._through(a)) a.fig.mesh.visible = false;
+        }
       }
     }
   }
@@ -3853,6 +3941,68 @@ export class DriverScene {
     while (d < most && !this._solid(x + ax * (d + 0.4), z + az * (d + 0.4), 0.45)) d += 0.4;
     return d < most ? Math.max(0, d - 0.5) : most;
   }
+  /** Find the clearest climbable spot along a wall or rail separating (x, z) from (gx, gz). Works even through narrow gaps between tire stacks. */
+  crossing(x, z, gx, gz, slot, hot = null) {
+    const sp = this.space(), me = BODY_ID + slot;
+    const scratch = this._crossPts ??= new Float64Array(128);
+    const seen = new Set();
+    const candidates = [];
+    for (const [cx, cz] of [[(x + gx) * 0.5, (z + gz) * 0.5], [x, z], [gx, gz]]) {
+      for (const b of this._near(cx, cz)) {
+        if (!seen.has(b)) { seen.add(b); candidates.push(b); }
+      }
+    }
+    const segDx = gx - x, segDz = gz - z, segLen2 = segDx * segDx + segDz * segDz || 1;
+    let best = Infinity, chosen = null;
+    for (const b of candidates) {
+      if (b[7]) continue;
+      const half = Math.max(b[4], b[6]), thin = Math.min(b[4], b[6]);
+      if (half < 0.70 || thin > 0.45) continue;
+      const c = Math.cos(b[3]), s = Math.sin(b[3]), alongX = b[4] > b[6];
+      const ax = alongX ? c : s, az = alongX ? -s : c;
+      let nx = alongX ? s : c, nz = alongX ? c : -s;
+      if ((x - b[0]) * nx + (z - b[2]) * nz < 0) { nx = -nx; nz = -nz; }
+      const dDriver = (x - b[0]) * nx + (z - b[2]) * nz;
+      const dGoal = (gx - b[0]) * nx + (gz - b[2]) * nz;
+      // Driver must be on the +n side and the goal on the opposite (-n) side.
+      if (dDriver <= thin * 0.5 || dGoal >= 0.4) continue;
+      const limit = Math.max(0, half - 0.36);
+      const aClosest = clamp((x - b[0]) * ax + (z - b[2]) * az, -limit, limit);
+      const samples = [aClosest];
+      const denom = segDx * nx + segDz * nz;
+      if (Math.abs(denom) > 1e-4) {
+        const t = ((b[0] - x) * nx + (b[2] - z) * nz) / denom;
+        if (t >= 0 && t <= 1) {
+          const ix = x + segDx * t, iz = z + segDz * t;
+          samples.push(clamp((ix - b[0]) * ax + (iz - b[2]) * az, -limit, limit));
+        }
+      }
+      for (let a = -limit; a <= limit + 1e-4; a += 0.45) samples.push(clamp(a, -limit, limit));
+      const top = b[1] + b[5];
+      for (let i = 0; i < samples.length; i++) {
+        const a = samples[i];
+        const px = b[0] + ax * a, pz = b[2] + az * a;
+        if (hot && Math.hypot(px - hot[0], pz - hot[2]) < HEAT) continue;
+        // Reject catch-fences or tall structures directly over the crest, and tight gaps blocked by tire stacks.
+        if (this._solid(px, pz, 0.32, top + 0.12) || this._solid(px, pz, 0.40, top + 0.08)) continue;
+        const fx = px + nx * (thin + 0.46), fz = pz + nz * (thin + 0.46);
+        const bx = px - nx * (thin + 0.48), bz = pz - nz * (thin + 0.48);
+        const gNear = this.ground(fx, fz), gFar = this.ground(bx, bz);
+        if (top - gNear < 0.40 || top - gNear > 1.28 || top - gFar < 0.35 || top - gFar > 1.32) continue;
+        if (b[1] - b[5] > Math.min(gNear, gFar) + 0.50) continue;
+        if (!sp.clear(fx, fz, 0.30, me) || !sp.clear(bx, bz, 0.30, me)) continue;
+        const wide = !this._solid(px, pz, 0.72, top + 0.08);
+        const rough = Math.hypot(fx - x, fz - z) + Math.hypot(gx - bx, gz - bz) + (wide ? 0 : 1.5) + Math.max(0, top - gNear - 0.95) * 2.0;
+        if (rough >= best) continue;
+        // Verify both halves are reachable using the active space's pathfinder.
+        if (!sp.path(x, z, fx, fz, 0.30, me, scratch)) continue;
+        if (!sp.path(bx, bz, gx, gz, 0.30, me, scratch)) continue;
+        best = rough;
+        chosen = { x: px, z: pz, fx, fz, bx, bz, nx, nz, ax, az, a, half, top, depth: thin * 2, behind: true, tight: !wide };
+      }
+    }
+    return chosen;
+  }
   /** A barrier low enough to climb or lean on, on the way off the road. */
   barrier(x, z, slot, hot = null) {
     const T = { ...this.where(x, z) }, sp = this.space();
@@ -3861,7 +4011,7 @@ export class DriverScene {
     for (const b of this._near(x, z, 28)) {
       if (b[7]) continue; // a table, a hammock or a foam board carries nobody
       const g = this.ground(b[0], b[2]), h = b[1] + b[5] - g;
-      if (h < 0.5 || h > 1.12 || b[1] - b[5] > g + 0.45) continue;
+      if (h < 0.5 || h > 1.25 || b[1] - b[5] > g + 0.45) continue;
       const c = Math.cos(b[3]),
         s = Math.sin(b[3]),
         alongX = b[4] > b[6],
@@ -3878,11 +4028,12 @@ export class DriverScene {
       let a = clamp((x - b[0]) * ax + (z - b[2]) * az, -(half - 0.5), half - 0.5);
       const w1 = this.actors[1 - slot],
         his = w1?.on && !w1.st.done ? w1.heads : null,
-        room = (e, apart) => this.swing(b[0] + ax * (a + e), b[2] + az * (a + e), b[1] + b[5]) && !(his && Math.hypot(b[0] + ax * (a + e) - his.x, b[2] + az * (a + e) - his.z) < apart); // leg room, and not where the other driver is going
-      let legs = false; // a wall with a fence on top has none anywhere: he stays in front of it
-      seek: for (const apart of [1.5, 0]) for (const e of [0, 0.4, -0.4, 0.8, -0.8, 1.2, -1.2, 1.8, -1.8, 2.4, -2.4]) if ((!e || Math.abs(a + e) <= half - 0.5) && room(e, apart)) {
+        room = (e, apart, rad = 0.80) => this.swing(b[0] + ax * (a + e), b[2] + az * (a + e), b[1] + b[5], rad) && !(his && Math.hypot(b[0] + ax * (a + e) - his.x, b[2] + az * (a + e) - his.z) < apart); // leg room, and not where the other driver is going
+      let legs = false, tight = false; // a wall with a fence on top has none anywhere: he stays in front of it
+      seek: for (const rad of [0.80, 0.44]) for (const apart of [1.5, 0]) for (const e of [0, 0.4, -0.4, 0.8, -0.8, 1.2, -1.2, 1.8, -1.8, 2.4, -2.4, 3.2, -3.2, 4.2, -4.2]) if ((!e || Math.abs(a + e) <= half - 0.44) && room(e, apart, rad)) {
         a += e;
         legs = true;
+        tight = rad < 0.6;
         break seek;
       }
       const px = b[0] + ax * a, pz = b[2] + az * a, w = this.where(px, pz);
@@ -3891,10 +4042,10 @@ export class DriverScene {
       if (d >= 15 || d >= best + 9 || !sp.clear(fx, fz, 0.27, BODY_ID + slot)) continue;
       if (hot && Math.hypot(px - hot[0], pz - hot[2]) < HEAT) continue; // not beside the fire
       const bx = px - nx * (thin + 0.45), bz = pz - nz * (thin + 0.45), top = b[1] + b[5], far = top - this.ground(bx, bz);
-      const behind = legs && sp.clear(bx, bz, 0.25, BODY_ID + slot) && far > 0.42 && far < 1.12 && top - this.ground(fx, fz) < 1.12 && thin < 0.45, cost = d + (behind ? 0 : 9);
+      const behind = legs && sp.clear(bx, bz, 0.25, BODY_ID + slot) && far > 0.42 && far < 1.25 && top - this.ground(fx, fz) < 1.25 && thin < 0.45, cost = d + (behind ? (tight ? 1.5 : 0) : 9);
       if (cost >= best) continue;
       best = cost;
-      o = { x: px, z: pz, fx, fz, nx, nz, ax, az, a, half, top, depth: thin * 2, behind };
+      o = { x: px, z: pz, fx, fz, nx, nz, ax, az, a, half, top, depth: thin * 2, behind, tight };
     }
     return o;
   }

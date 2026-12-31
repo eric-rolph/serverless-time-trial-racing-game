@@ -11,7 +11,7 @@ import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
 
 const here = dirname(fileURLToPath(import.meta.url));
-const wasmPath = join(here, "..", "out", "sim.wasm");
+const wasmPath = process.env.SIM_WASM ?? join(here, "..", "out", "sim.wasm"); // SIM_WASM: another kernel to compare
 
 // ---------------------------------------------------------------------------
 // Flat oval TRK1 blob (mirrors tests/make_test_track.c)

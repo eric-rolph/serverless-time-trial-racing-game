@@ -59,6 +59,25 @@ const run = (m, p, seconds, each) => {
 };
 const halfAt = (m, c) => { let i = 0; while (i < m.geom.S - 1 && m.geom.cumS[i + 1] <= c.s) i++; return m.track.width[i] * 0.5; };
 
+describe("a rival that has come to a stop behind a broken-down car", () => {
+  // Seen in a race of 20 laps: 6.4 m behind the wreck, 2 m beside its middle, his speed limit was nothing at all, and
+  // without speed no wheel steers. He stood there until the flag.
+  it.each([[6.4, 2.0], [12, 0], [9, 1]])("%f m behind it and %f m beside its middle he creeps round and drives on", (behind, beside) => {
+    const m = startRace("gp", { cars: 4, laps: 4 }), [him, wreck] = m.cars, half = 0.5 * m.track.width[m.idxAt(1400)], st = player(m, { v: 0, s: 300 });
+    for (let k = 0; k < 400 * 5; k++) { st.step(DT); m.stepPhysics(DT, null, st, false, 0); }
+    expect(m._retire(wreck, 1, 1)).toBe(true);
+    for (let k = 0; k < 400 * 45; k++) {
+      // The wreck stays on the edge of the road, as it does where the verge is too narrow
+      Object.assign(wreck, { s: 1400, lat: -half + 0.2, v: 0, vLat: 0 });
+      if (k === 0) Object.assign(him, { s: 1400 - behind, lat: -half + 0.2 + beside, v: 0, vLat: 0, totalDist: 1400 - behind, spinTimer: 0 });
+      m.stepPhysics(DT, null, st, false, 0);
+      if (him.s > 1500) break;
+    }
+    expect(him.s).toBeGreaterThan(1500);
+    expect(him.retired).toBe(false);
+  });
+});
+
 describe("rivals that retire", () => {
   it.each(TRACKS)("coast off the road, stop clear of barriers and stay there (%s)", (name) => {
     for (const when of [9, 14, 21, 27, 33]) {

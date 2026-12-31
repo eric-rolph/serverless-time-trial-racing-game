@@ -1,4 +1,5 @@
 import { EngineAudio, MIX } from "./audio.js";
+import { shownRpm } from "./rev-display.js";
 import { uiAudio } from "./ui-audio.js";
 import { voiceClips } from "./voice-clips.js";
 
@@ -280,7 +281,7 @@ export function setupSound(sound, seat, syncOptions, { radio = null, radioMode =
       }
       demo.update(state, throttle, sim, (t - last) * 1000, false, false, brake, seat());
       last = t;
-      label.textContent = "G" + gear + "  ·  " + Math.round(revs) + " RPM";
+      label.textContent = "G" + gear + "  ·  " + shownRpm(revs) + " RPM";
       bar.style.clipPath = "inset(0 " + (100 - revs / 75) + "% 0 0)";
       frame = requestAnimationFrame(play);
     }

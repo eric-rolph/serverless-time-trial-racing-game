@@ -12,6 +12,7 @@ import { CAR_SHEET, CARS, carShell, onSheet } from "./trackside-cars.js";
 import { carSheet } from "./trackside-tex.js";
 import { COLLIDER_KIND } from "./world-colliders.js";
 import { roadH } from "./kerb-profile.js";
+import { splitByMaterial } from "./mesh-split.js";
 import { createParkedVehicle, vehicleGeometry } from "./rescue-models.js";
 import { nearStage } from "./people-near.js";
 import { approachWindow, pickupWindow, walkRows } from "./concession-windows.js";
@@ -7481,6 +7482,7 @@ export function* buildRaceDaySections(layout, windUniform, carPosUniform, crowdC
   };
   const batchStaticRaceDayGroup = (targetGrp, forceSkipProbe = false) => {
     if (!targetGrp) return;
+    splitByMaterial(targetGrp);
     targetGrp.updateMatrixWorld(true);
     const invRoot = new THREE.Matrix4().copy(targetGrp.matrixWorld).invert();
     const relMat = new THREE.Matrix4();

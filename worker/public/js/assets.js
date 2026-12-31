@@ -4,6 +4,7 @@ import { GLTFLoader } from "../vendor/GLTFLoader.js";
 import { loadLand, resetLand } from "./nature-hills.js";
 import { FOR_EXTRAS, LOW_PICTURES, get, picture, sized, sizedTexture, startFirst } from "./loader.js";
 import { fetchPacked } from "./packed.js";
+import { loadSuitFolds } from "./suit-folds.js";
 
 const loader = typeof window !== "undefined" ? new GLTFLoader() : null;
 const texLoader = typeof window !== "undefined" ? new THREE.TextureLoader() : null;
@@ -80,6 +81,7 @@ export function loadHeroAssets(land = "green") {
     loadGLB("/models/ar01_body.glb"),
     loadGLB("/models/f1_helmet.glb"),
     loadTrees(land),
+    loadSuitFolds(),
   ]).then(([ar01Body, f1Helmet, trees]) => ({
     ar01Body,
     f1Helmet,

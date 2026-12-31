@@ -1,6 +1,7 @@
 import { describe, it, expect, vi } from "vitest";
 import {FieldVoice} from "../public/js/field-sound.js";
 import { surface, materials, Detail } from "../public/js/sound-detail.js";
+import { MATERIAL_ID } from "../public/js/surface-map.js";
 
 const input = {speed:33, load:2500, slip:.15, side:-1, wetness:0};
 
@@ -521,4 +522,29 @@ it("retains airspeed above 200 km/h, follows wake direction and fades before cle
   expect(r.level._field).toBe(0);
   frame(2.56,52,{},false);
   expect(d.field.loops.size).toBe(0);
+});
+
+it("hears the ground the kernel names on a circuit with a surface map, and leaves the older answer alone elsewhere",()=>{
+  const old={kerb:[1,0,0,0],grit:[0,0,0,0],paving:[0,0,0,0],off:[0,1,0,0]};
+  const d=new Detail({ctx:{currentTime:0},surfaces:old,_kerbHit:[1,0,0,0]});
+  const code=(name,kind=0)=>MATERIAL_ID[name]|kind<<8;
+  const name=(features,value,tire=0)=>{
+    d.map(0,tire,{},null,{features:()=>features,tireMaterial:()=>value},true,1);
+    return d.wheels[0].explicit;
+  };
+  // Without a map the kernel says 0 for every wheel: kerb and grass must stay what they were.
+  expect(name(0,0)).toBe(null);
+  expect(old).toMatchObject({kerb:[1,0,0,0],off:[0,1,0,0]});
+  // Numbers 1 and 2 of the table once sounded as a rumble strip and as grass.
+  expect(name(2,code("asphalt-new"))).toBe("freshAsphalt");
+  expect(name(2,code("asphalt-coarse"))).toBe("coarseAsphalt");
+  expect(name(2,code("asphalt"))).toBe("oldAsphalt");
+  expect(name(2,code("gravel"))).toBe("gravel");
+  expect(old.grit[0]).toBe(1);
+  expect([0,1,2,3].map(kind=>name(2,code("kerb",kind)))).toEqual(["flatKerb","rampedKerb","rumbleKerb","sausageKerb"]);
+  // Every material of the table has a sound of its own name.
+  const warn=vi.spyOn(console,"warn");
+  for (const id of Object.values(MATERIAL_ID)) expect(materials).toContain(name(6,id));
+  expect(warn).not.toHaveBeenCalled();
+  warn.mockRestore();
 });

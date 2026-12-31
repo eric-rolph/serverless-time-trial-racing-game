@@ -20,7 +20,7 @@ import { applyWorldAtmosphere, WORLD_ATMO } from "./lighting.js";
 import { nameTurns } from "./corner-names.js";
 import { onlineGridSlot } from "./online-grid-layout.js";
 import { KERB_KAPPA, makeKerbSampler, roadH } from "./kerb-profile.js";
-import { inferCircuitBiome, parseTrackExt, terrainVertexCount } from "./world-colliders.js";
+import { inferCircuitBiome, parseTrackExt, terrainVertexCount, trackChunk } from "./world-colliders.js";
 
 export { inferCircuitBiome };
 
@@ -234,7 +234,7 @@ export function parseTrack(buf) {
   const dv = new DataView(buf);
   if (dv.getUint32(0, true) !== 0x4b525453) throw new Error("bad TRK1 magic");
   const version = dv.getUint16(4, true);
-  if (version !== 1 && version !== 2) throw new Error("bad TRK1 version");
+  if (version < 1 || version > 3) throw new Error("bad TRK1 version");
   const checkpointCount = dv.getUint16(6, true);
   const S = dv.getUint32(16, true);
   const V = dv.getUint32(20, true);
@@ -258,7 +258,7 @@ export function parseTrack(buf) {
   o += 12;
 
   const props = [];
-  if (version === 2) {
+  if (version >= 2) {
     const propCount = dv.getUint32(o, true);
     o += 4;
     if (propCount > 4096) throw new Error("bad TRK1 prop count");
@@ -273,8 +273,9 @@ export function parseTrack(buf) {
     }
   }
 
-  const ext = version === 2 ? parseTrackExt(bytes, o) : null;
-  return { bytes, center, up, tangent, width, checkpoints, verts, tris, spawnIndex, S, props, ext };
+  // Version 3: chunks behind the props (CONTRACTS §8). `chunks` is where they begin, for surface-map.js.
+  const ext = version === 2 ? parseTrackExt(bytes, o) : version === 3 ? parseTrackExt(bytes, trackChunk(bytes, o, 0x31585254)) : null;
+  return { bytes, center, up, tangent, width, checkpoints, verts, tris, spawnIndex, S, props, ext, version, chunks: version === 3 ? o : -1 };
 }
 
 export function fnv1a64(bytes) {
@@ -1304,6 +1305,7 @@ uniform mat4 uMirrorVP;
 uniform vec4 uMirrorPlane;
 uniform float uMirrorStrength;
 uniform vec3 uWetSky;
+uniform vec4 uLampGlint[6];
 uniform vec3 uCarWakePos;
 uniform vec3 uCarWakeFwd;
 uniform float uCarWakeSpeed;
@@ -1818,6 +1820,7 @@ if ( apexEffWet > 0.01 ) {
 // tangent plane. Reproject from world space between updates and fall back to
 // the sky probe beyond the flat patch. Render only when water is present.
 const WATER_REFLECTION = /* glsl */ `
+float apexWetFilm = 0.0;
 float apexViewNdv = clamp(abs(dot(normalize(vViewPosition), nonPerturbedNormal)), 0.0, 1.0);
 float apexWaterFresnel = 0.04 + 0.96 * pow(max(0.0, 1.0 - apexViewNdv), 3.8);
 if (apexEffWet > .01) {
@@ -1865,7 +1868,8 @@ if (apexEffWet > .01) {
       // nothing to reflect. Seen flat along the road only the tops of the film show, and those lie nearly level.
       if (apexPuddle < 0.98) {
         float horizon = ndv / sqrt(max(1.0 - ndv * ndv, 1e-3)) * zoom;
-        float reach = zoom * (0.0018 + 0.042 * min(ndv, 0.15)); // looked at from higher up, a car stays a car in it
+        // Under the lamps the night is made of a few bright things on black: boards, tail lights and lit roofs run far down the road
+        float reach = zoom * (0.0018 + 0.042 * min(ndv, 0.15)) * (1.0 + 1.5 * uLampGlint[0].w); // looked at from higher up, a car stays a car in it
         float smearLod = clamp(log2(reach * 230.0) + 14.0 * past, 0.6, 5.0);
         float jog = (apexFine.b - 0.5) * 0.8;
         // and a little to both sides, so that no edge in it stays a ruled line
@@ -1908,7 +1912,30 @@ if (apexEffWet > .01) {
   outgoingLight = mix(outgoingLight, baseDiff * 0.60 + reflectedLight.directSpecular * 0.5, planarCov * apexEffWet * 0.85);
   vec3 wetSoftOut = outgoingLight / (vec3(1.0) + max(outgoingLight - vec3(1.40), vec3(0.0)) * 0.35);
   outgoingLight = mix(outgoingLight, wetSoftOut, apexPuddle * apexEffWet * 0.65);
+  apexWetFilm = wetFilm;
   outgoingLight = mix(outgoingLight, envChoice, reflWeight) + wetLampPreserve;
+}
+// Each lamp near by lies on the road along the line to whoever looks. On water it is a streak: long where the look is
+// flat, narrow, broken by the stones and the rings of the rain (the mirror above is too coarse to hold a lamp). Dry, the
+// polished stones of the line give a wide soft sheen, which is what makes a lit road look lit.
+if (uLampGlint[0].w > 0.003) {
+  vec3 glN = normalize(inverseTransformDirection(mix(nonPerturbedNormal, normal, 0.5), viewMatrix) + vec3(apexRippleSlope.x, 0.0, apexRippleSlope.y) * 0.6);
+  vec3 glV = normalize(cameraPosition - vWorldPos);
+  float glLine = 1.0 - smoothstep(0.10, 0.60, apexTire); // where the tyres polish the stones
+  float glRough = mix(0.30 - 0.08 * glLine, mix(0.10, 0.036, apexPuddle), apexWetFilm);
+  float glSum = 0.0;
+  for (int k = 0; k < 6; k++) {
+    vec3 glTo = uLampGlint[k].xyz - vWorldPos;
+    float glFar = length(glTo);
+    vec3 glH = normalize(glTo / glFar + glV);
+    float glNh = dot(glN, glH), glA = glRough * glRough + 0.8 / (glFar * glFar); // the lamp has a size of its own
+    float glD = glA / (glNh * glNh * (glA - 1.0) + 1.0);
+    glSum += uLampGlint[k].w * glD * glD * (0.02 + 0.98 * pow(1.0 - max(dot(glV, glH), 0.0), 5.0));
+  }
+  // seen flat along a dry road the stones stand before each other and hide their polished tops
+  glSum *= mix(mix(0.25, 1.0, smoothstep(0.0, 0.22, apexViewNdv)), 1.0, apexWetFilm);
+  outgoingLight += vec3(1.0, 0.965, 0.90) * (glSum
+ * (0.45 + 0.55 * apexFine.a) * mix(0.6 * (0.5 + 0.5 * glLine), 9.0 * mix(0.5, 1.0, apexPuddle), apexWetFilm));
 }
 // Fast analytic red rear-rain-light broken puddle glint (wet) + subtle localized
 // dry-night crimson taillight grazing asphalt sheen directly 0.4..3.2 m behind diffuser (0 extra lights)
@@ -1994,7 +2021,7 @@ function roadReflection(track, group, ribbonMesh, mirror, vp, strength, mirrorPl
       if (!ch || ch === group || ch.isLight || ch.isSprite) continue;
       const ud = ch.userData;
       if (!ud || ud.updateSurface || ud.updateAmbience || ud.skipReflection) continue;
-      if (ud.bodyMeshes || ud.updateTelemetry || ud.setHeadlights || ud.setBrakeGlow || ud.flex || ud.isAICar) {
+      if (ud.bodyMeshes || ud.updateTelemetry || ud.setHeadlights || ud.setBrakeGlow || ud.flex || ud.isAICar || ud.carParts) {
         tagCarReflectSubtree(ch);
       }
     }
@@ -2166,11 +2193,13 @@ function roadReflection(track, group, ribbonMesh, mirror, vp, strength, mirrorPl
     const prevMirrorTex = mirror.value;
     const prevMirrorStr = strength.value;
     const prevFastShadow = WORLD_ATMO?.uFastShadow ? WORLD_ATMO.uFastShadow.value : 0.0;
+    const prevLampAim = WORLD_ATMO?.uLampAim ? WORLD_ATMO.uLampAim.value : 0.0;
     try {
       renderer.shadowMap.autoUpdate = renderer.shadowMap.needsUpdate = false;
       renderer.autoClear = true;
       if ("toneMapping" in renderer) renderer.toneMapping = THREE.NoToneMapping;
       if (WORLD_ATMO?.uFastShadow) WORLD_ATMO.uFastShadow.value = 1.0;
+      if (WORLD_ATMO?.uLampAim) WORLD_ATMO.uLampAim.value = 0.0; // the blurred mirror does not show where a lamp stands: the plain light is cheaper
       scene?.userData?.setFastSky?.(true);
       mirror.value = dummyMirror;
       strength.value = 0;
@@ -2181,6 +2210,7 @@ function roadReflection(track, group, ribbonMesh, mirror, vp, strength, mirrorPl
       renderer.render(scene, eye);
     } finally {
       if (WORLD_ATMO?.uFastShadow) WORLD_ATMO.uFastShadow.value = prevFastShadow;
+      if (WORLD_ATMO?.uLampAim) WORLD_ATMO.uLampAim.value = prevLampAim;
       mirror.value = prevMirrorTex || target.texture;
       strength.value = prevMirrorStr;
       if (ribbonMesh) ribbonMesh.visible = ribbonVis;
@@ -2774,6 +2804,7 @@ export function* buildTrackSections(track) {
     uCarWakeSpeed: { value: 0.0 },
     uHeadlightInt: WORLD_ATMO.uHeadlightInt,
     uWetSky: WORLD_ATMO.uSkyHorizonColor,
+    uLampGlint: WORLD_ATMO.uLampGlint,
   };
   const mirror = { value: null }, mirrorVP = { value: new THREE.Matrix4() };
   const mirrorPlane = { value: new THREE.Vector4(0, 1, 0, 0) }, strength = { value: 0 };
@@ -2936,6 +2967,7 @@ varying float vMarkFraction;`,
           float mNdv = clamp(abs(dot(normalize(vViewPosition), normalize(normal))), 0.0, 1.0);
           float mFres = 0.04 + 0.96 * pow(1.0 - mNdv, 3.8);
           float mReflW = clamp(mix(uWetness * (0.05 + 0.62 * mFres), 0.28 + 0.58 * mFres, mPuddle), 0.0, 0.84);
+          ${edge ? "mReflW *= 1.0 - 0.94 * eSoil; // soil drinks the water: only the paving mirrors" : ""}
           vec3 mSpec = reflectedLight.directSpecular + reflectedLight.indirectSpecular;
           vec3 mReflCol = mSpec / (vec3(1.0) + mSpec * 0.18);
           if (uMirrorStrength > 0.01 && mReflW > 0.005) {

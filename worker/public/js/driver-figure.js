@@ -936,7 +936,7 @@ class Prop { constructor() {
   } }
 
 /** Hand shapes: other fingers, index finger, thumb (0 straight, 1 closed), shoulder raised. */
-export const GRIP = Object.freeze({ open: [0.06, 0.04, 0.05, 0], soft: [0.30, 0.22, 0.30, 0], hold: [0.62, 0.58, 0.55, 0], fist: [0.97, 0.97, 0.85, 0], flat: [0.0, 0.0, 0.15, 0], brace: [0, 0, -0.26, 0], thumb: [1, 1, -0.55, 0], one: [0.95, 0.02, 0.8, 0], bar: [0.60, 0.60, 0.45, 0], tips: [0.42, 0.40, 0.5, 0] });
+export const GRIP = Object.freeze({ open: [0.06, 0.04, 0.05, 0], soft: [0.30, 0.22, 0.30, 0], hold: [0.62, 0.58, 0.55, 0], fist: [0.97, 0.97, 0.85, 0], flat: [0.0, 0.0, 0.15, 0], brace: [0, 0, -0.26, 0], thumb: [1, 1, -0.55, 0], one: [0.95, 0.02, 0.8, 0], bar: [0.60, 0.60, 0.45, 0], tips: [0.42, 0.40, 0.5, 0], press: [0.60, 0.60, 0.10, 0] });
 const STAND = 0.982, HIP_W = 0.098, TOE_OUT = 0.13;
 const HANG = [V(0.050, -0.592, 0.045), V(-0.050, -0.592, 0.045)];
 const PROPS = ["wheel", "headrest", "helmet", "cloth", "gloveL", "gloveR"], PROP_AT = [AT.WHEEL, AT.REST, AT.HELMET, AT.CLOTH, AT.GLOVE_L, AT.GLOVE_R], GLOVES = ["gloveL", "gloveR"];
@@ -996,7 +996,7 @@ export class Mover {
     this.x = this.y = this.z = this.yaw = this.yawV = this.vx = this.vz = this.speed = 0;
     this.weight = this.weightT = this.weightTo = 0;
     this.nextShift = 3;
-    this.swing = this.stride = this.swayV = this.fly = 0;
+    this.swing = this.stride = this.armSwing = this.armSwingV = this.bobPhase = this.swayV = this.fly = 0;
     this.hipY = NaN;
     this.steps = 0;
     this.stepPause = 0;
@@ -1346,13 +1346,18 @@ export class Mover {
         const o = this.gait[1 - i],
           late = go && o.u >= 1 ? 1 + clamp((-((o.x - this.x) * ux + (o.z - this.z) * uz) / behind - 0.85) * 2.2, 0, 1) : 1;
         g.u = Math.min(1, g.u + dt * late / (go ? Math.min(g.d, dur * 1.3) : g.d));
-        const k = g.u * g.u * (3 - 2 * g.u), y1 = this.ground(g.tx, g.tz);
-        g.x = mix(g.fx, g.tx, k);
-        g.z = mix(g.fz, g.tz, k);
-        g.y = mix(g.fy, y1, k) + ((go ? 0.055 + 0.035 * s : 0.055) + 0.10 * run) * Math.sin(Math.PI * Math.pow(g.u, 0.85)) * (1 - Math.pow(1 - Math.min(1, g.u / 0.32), 2));
+        const rawU = g.u;
+        // Asymmetric swing progression: brisk toe-off lift, steady mid-swing glide, controlled heel-strike deceleration.
+        const k = rawU < 0.35 ? (rawU / 0.35) ** 2 * 0.24 : rawU > 0.72 ? 1 - ((1 - rawU) / 0.28) ** 2 * 0.22 : mix(0.24, 0.78, (rawU - 0.35) / 0.37);
+        const sideArc = sd * 0.014 * Math.sin(Math.PI * rawU) ** 2 * brisk;
+        const y1 = this.ground(g.tx, g.tz);
+        g.x = mix(g.fx, g.tx, k) + hz * sideArc;
+        g.z = mix(g.fz, g.tz, k) - hx * sideArc;
+        g.y = mix(g.fy, y1, k) + ((go ? 0.062 + 0.038 * s : 0.056) + 0.105 * run) * Math.sin(Math.PI * Math.pow(rawU, 0.80)) * (1 - Math.pow(1 - Math.min(1, rawU / 0.28), 2));
         g.yaw = g.fyaw + wrap(g.tyaw - g.fyaw) * k;
-        const land = -0.26 * brisk * (1 - run * 0.8);
-        g.pitch = g.u < 0.35 ? mix(g.fp, 0.25 * brisk, g.u / 0.35) : mix(0.25 * brisk, land, (g.u - 0.35) / 0.65);
+        const land = -0.28 * brisk * (1 - run * 0.75);
+        const pushPeak = mix(0.42 * brisk, 0.56 * brisk, run);
+        g.pitch = rawU < 0.24 ? mix(g.fp, pushPeak, Math.sin((rawU / 0.24) * Math.PI * 0.5)) : mix(pushPeak, land, Math.pow((rawU - 0.24) / 0.76, 1.15));
         if (g.u >= 1) {
           g.y = y1;
           g.since = 0;
@@ -1364,9 +1369,11 @@ export class Mover {
           back = -(dx * ux + dz * uz),
           wide = (Math.abs(this.yawV) > 0.3 ? Math.max(0, wrap(this.yaw + sd * TOE_OUT - g.yaw) * Math.sign(this.yawV) * 1.4) : Math.abs(wrap(g.yaw - this.yaw - sd * TOE_OUT))) / 0.36;
         const off = Math.max(go ? back / lim : Math.hypot(dx, dz) / behind, go ? wide * 0.6 : wide);
-        // the heel comes down, then rises as the hips pass
-        const up = go ? 0.62 * Math.pow(clamp((back - 0.10) / 0.36, 0, 1), 1.3) : 0;
-        g.pitch += ((g.pitch < 0 ? 0.02 : up) - g.pitch) * Math.min(1, dt * (g.pitch < 0 ? 16 : go ? 22 : 7));
+        // Smooth heel-strike roll onto the flat sole, then progressive heel lift for push-off as the hips pass forward.
+        const flatSettle = go && g.since < 0.14 ? g.pitch * (1 - g.since / 0.14) * 0.65 : 0;
+        const up = go ? 0.68 * brisk * Math.pow(clamp((back - 0.08) / 0.36, 0, 1), 1.35) : 0;
+        const wantPitch = g.pitch < 0 && g.since < 0.14 ? flatSettle : up;
+        g.pitch += (wantPitch - g.pitch) * Math.min(1, dt * (wantPitch < g.pitch ? 18 : go ? 24 : 7));
         const other = this.gait[1 - i];
         if (off > 1 && off > most && (run > 0.5 ? other.u > 0.35 : other.u >= 1 && other.since > 0.10 * T)) {
           most = off;
@@ -1470,11 +1477,15 @@ export class Mover {
       } else this.weightTo *= 1 - Math.min(1, dt * 4);
       this.weight += (this.weightTo - this.weight) * Math.min(1, dt * 1.6);
       const st = g0.u < 1 ? -1 : g1.u < 1 ? 1 : 0, lame = this.limp ? (g0.u < 1) === (this.limp === 1) ? 0.6 : 1.5 : 1;
-      this.swayV += (st * 0.022 * lame * brisk - this.swayV) * Math.min(1, dt * 7);
+      this.swayV += (st * 0.026 * lame * brisk - this.swayV) * Math.min(1, dt * 8);
       const sway = 0.040 * this.weight * still + this.swayV + 0.006 * Math.sin(t * 0.9 + this.seed),
         hx = Math.sin(this.yaw),
         hz = Math.cos(this.yaw);
-      let h = STAND + 0.012 - 0.006 * brisk - 0.07 * run - this.crouch.v;
+      // Double-frequency vertical CoM vaulting: rises smoothly at mid-stance, cushions on heel-strike loading response.
+      const swingU = g0.u < 1 ? g0.u : g1.u < 1 ? g1.u : -1;
+      const targetBob = swingU >= 0 ? Math.sin(Math.PI * swingU) * 0.018 - Math.exp(-Math.pow((swingU - 0.08) / 0.09, 2)) * 0.012 : 0;
+      this.bobPhase += (targetBob * brisk - this.bobPhase) * Math.min(1, dt * 11);
+      let h = STAND + 0.014 - 0.008 * brisk + this.bobPhase * (1 - 0.5 * run) - 0.07 * run - this.crouch.v;
       this.fly += ((g0.u < 1 && g1.u < 1 ? 1 : 0) - this.fly) * Math.min(1, dt * 14);
       h += 0.055 * this.fly * run;
       const px = this.x + hz * sway, pz = this.z - hx * sway, R = (THIGH + SHIN) * (0.988 - 0.022 * run);
@@ -1500,7 +1511,8 @@ export class Mover {
       set(H.wp, px, this.hipY, pz);
       const step = (g0.u < 1 ? Math.sin(Math.PI * g0.u) : 0) - (g1.u < 1 ? Math.sin(Math.PI * g1.u) : 0);
       this.stride += (step - this.stride) * Math.min(1, dt * 10);
-      euler(H.wq, this.yaw - 0.10 * this.stride * brisk, 0.05 * clamp(s, 0, 2) + 0.14 * run + this.crouch.v * 0.9, 0.05 * this.weight * still);
+      const walkRoll = 0.058 * brisk * (1 - 0.45 * run) * (this.swayV / 0.026);
+      euler(H.wq, this.yaw - 0.115 * this.stride * brisk, 0.055 * clamp(s, 0, 2) + 0.14 * run + this.crouch.v * 0.9, 0.05 * this.weight * still + walkRoll);
       if (!H.done) {
         const k = reach(H.t / H.d);
         lerp(H.wp, H.p0, H.wp, k);
@@ -1511,7 +1523,13 @@ export class Mover {
       if (Math.abs(this.swayV) < 1e-7) this.swayV = 0;
       if (Math.abs(this.fly) < 1e-6) this.fly = 0;
       if (Math.abs(this.swing) < 1e-6) this.swing = 0;
-      this.swing += (-this.stride * clamp(s * 0.45, 0, 0.75) - this.swing) * Math.min(1, dt * 9);
+      const swingTarget = -this.stride * clamp(s * 0.50, 0, 0.85);
+      this.swing += (swingTarget - this.swing) * Math.min(1, dt * 9.5);
+      // Smooth damped pendulum lag for natural arm follow-through.
+      const hStep = Math.min(dt, 0.04);
+      this.armSwingV += (110 * (swingTarget - this.armSwing) - 16 * this.armSwingV) * hStep;
+      this.armSwing = clamp(this.armSwing + this.armSwingV * hStep, -1.0, 1.0);
+      if (Math.abs(this.armSwing) + Math.abs(this.armSwingV) < 1e-5) this.armSwing = this.armSwingV = 0;
     } else {
       if (this.flight) {
         const f = this.flight;
@@ -1544,7 +1562,9 @@ export class Mover {
     const Z = this.live, hangs = b.pos[B.neck][1] < b.pelvis[1], seated = this.anchor.v > 0.5;
     Z.fill(0);
     if (!hangs && !this.flight) sway(Z, this.lean.v > 0.45 ? "lean" : "wait", t, (this.seed * 0.618) % 1, this.alert.v * (seated ? 0.35 : 0.8) * (1 - 0.8 * brisk), 0);
-    euler(_q, this.twist.v + auto * (0.16 * this.stride * brisk + 0.18 * clamp(L.yaw, -1, 1)) + Z[CH.SY], this.lean.v + sl + Z[CH.SB] + 0.012 * Math.sin(t * 0.7) - 0.034 * br * air, this.side.v + ss + Z[CH.SR] - auto * 0.05 * this.weight);
+    const walkCounterRoll = auto * 0.048 * brisk * (1 - 0.45 * clamp((s - 2.1) / 0.6, 0, 1)) * (this.swayV / 0.026);
+    const walkSagittal = auto * 0.014 * brisk * Math.abs(this.stride);
+    euler(_q, this.twist.v + auto * (0.21 * this.stride * brisk + 0.18 * clamp(L.yaw, -1, 1)) + Z[CH.SY], this.lean.v + sl + Z[CH.SB] + 0.012 * Math.sin(t * 0.7) - 0.034 * br * air + walkSagittal, this.side.v + ss + Z[CH.SR] - auto * 0.05 * this.weight - walkCounterRoll);
     qmul(b.chestQ, b.pelvisQ, _q);
     // the head turns toward what it looks at, within what a neck allows, and starts and stops softly
     let wy = 0.10 * Math.sin(t * 0.43 + this.seed * 2) * this.alert.v, wp = 0.02 + 0.03 * Math.sin(t * 0.31 + this.seed);
@@ -1576,7 +1596,9 @@ export class Mover {
       const u = clamp(O.t / O.d, 0, 1), w = O.a * Math.sin(u * O.n * 6.283) * Math.pow(Math.sin(Math.PI * u), 0.6);
       if (O.kind === 1) oy += w; else op += w;
     }
-    euler(_q, L.yaw + oy + 0.5 * Z[CH.HY], L.pitch + op + 0.5 * Z[CH.HP], this.tilt.v + this.sRoll.step(dt) + 0.02 * Math.sin(t * 0.53));
+    const headStabR = this.hipsAuto && s > 0.15 ? 0.028 * brisk * (this.swayV / 0.026) : 0;
+    const headStabP = this.hipsAuto && s > 0.15 ? -0.012 * brisk * Math.abs(this.stride) : 0;
+    euler(_q, L.yaw + oy + 0.5 * Z[CH.HY], L.pitch + op + 0.5 * Z[CH.HP] + headStabP, this.tilt.v + this.sRoll.step(dt) + 0.02 * Math.sin(t * 0.53) - headStabR);
     qmul(b.headQ, b.chestQ, _q);
     b.solveTrunk();
     if (this.anchor.v > 0) {
@@ -1609,14 +1631,17 @@ export class Mover {
     this.pump += (clamp((this.speed - 2.0) / 0.8, 0, 1) - this.pump) * Math.min(1, dt * 6);
     if (this.pump < 1e-4) this.pump = 0; // running: the elbows bend
     for (let i = 0; i < 2; i++) {
-      const h = F[i ? AT.HANG_R : AT.HANG_L];
+      const h = F[i ? AT.HANG_R : AT.HANG_L], sgn = i ? 1 : -1;
       copy(h.p, b.limbs[i].shoulder);
       turn(_a, b.chestQ, FWD);
-      // measured on people who walk (human-gait.js): one arm swings farther than the other, and the elbow folds as the arm goes ahead
-      const go = (i ? 1 : -1) * this.swing * (1 + (i ? 1 : -1) * 0.22 * Math.sin(this.seed * 2.3)), ahead = Math.max(0, -go) * (1 - this.pump);
-      euler(h.q, Math.atan2(_a[0], _a[2]), go * (0.9 - 0.42 * this.pump) - 0.06 * brisk - 0.66 * this.pump - 0.25 * ahead, 0);
-      h.p[1] += 0.19 * this.pump + 0.11 * ahead;
-      addS(h.p, h.p, _a, -0.10 * this.pump);
+      // Natural pendulum arm swing with subtle asymmetry and progressive elbow bend on the forward swing.
+      const baseSwing = this.armSwing || this.swing;
+      const go = sgn * baseSwing * (1 + sgn * 0.18 * Math.sin(this.seed * 2.3));
+      const ahead = Math.max(0, -go) * (1 - this.pump);
+      const back = Math.max(0, go) * (1 - this.pump);
+      euler(h.q, Math.atan2(_a[0], _a[2]) - sgn * 0.08 * ahead, go * (0.98 - 0.44 * this.pump) - 0.07 * brisk - 0.66 * this.pump - 0.30 * ahead + 0.05 * back, 0);
+      h.p[1] += 0.19 * this.pump + 0.135 * ahead - 0.015 * back;
+      addS(h.p, h.p, _a, -0.10 * this.pump + 0.028 * ahead);
     }
     for (let i = 0; i < 2; i++) {
       const l = b.limbs[i], e = this.feet[i], g = this.gait[i];
@@ -2054,6 +2079,7 @@ export class FigureKit {
     this.names.dispose();
     this.faces?.then(image => image?.close?.());
     this.paper?.dispose();
+    if (this.heads) { for (const h of this.heads) h?.dispose?.(); this.heads = null; }
     this.disposed = true;
     this.championReady?.then(hero => {
       hero?.geometry.dispose();
@@ -2074,7 +2100,7 @@ export class DriverFigure {
     this.u.uPortraitMap = val(kit.mask);
     const mat = this.material = new THREE.MeshPhysicalMaterial({ color: 0xffffff, roughness: 1, metalness: 0, clearcoat: 1, clearcoatRoughness: 0.045 });
     mat.userData.hasAtmo = true;
-    mat.customProgramCacheKey = () => "apex_driver_figure_3";
+    mat.customProgramCacheKey = () => "apex_driver_figure_4";
     mat.onBeforeCompile = (s) => {
       Object.assign(s.uniforms, this.u);
       s.vertexShader = VERT_HEAD + s.vertexShader.replace("#include <beginnormal_vertex>", VERT_NORMAL).replace("#include <begin_vertex>", VERT);
@@ -2139,10 +2165,10 @@ export class DriverFigure {
     u.uDust.value = 0;
     if (this.portrait !== null) paintPortrait(this);
   }
-  /** The default (null) is the ordinary driver. Levels 0..4 are an
-   * artistic progression on the bare face only, even when carrying a helmet. */
+  /** The default (null) is the ordinary driver. Levels 0..5 are a
+   * six-tier progression on the bare head only, even when carrying a helmet. */
   setPortrait(level = null) {
-    this.portrait = Number.isInteger(level) && level >= 0 && level <= 4 ? level : null;
+    this.portrait = Number.isInteger(level) && level >= 0 && level <= 5 ? level : null;
     const pending = paintPortrait(this);
     showPortrait(this);
     return pending;

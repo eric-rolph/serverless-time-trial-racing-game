@@ -9,6 +9,7 @@
  */
 import * as THREE from "../vendor/three.module.js";
 import { thighSag } from "./driver-rig.js";
+import { FOLD_SIZE, FOLD_TILE, SUIT_FOLDS, SUIT_FOLD_GLSL, foldAt } from "./suit-folds.js";
 
 const clamp01 = (t) => (t < 0 ? 0 : t > 1 ? 1 : t);
 const smooth = (t) => { t = clamp01(t); return t * t * (3 - 2 * t); };
@@ -27,12 +28,12 @@ export function wallInnerX(z) {
   return 0.246;
 }
 /** Top edge of the inner skin, under the rolled sill. */
-const rimY = (z) => (z < 0 ? 0.418 + (-z / 0.38) * 0.056 : 0.418 - Math.max(0, z - 0.42) * 0.17);
+export const rimHeight = (z) => (z < 0 ? 0.418 + (-z / 0.38) * 0.056 : 0.418 - Math.max(0, z - 0.42) * 0.17);
 // How far the top of the wall leans out to the sill. Beside the dash the sill draws in over it: there the skin leans
 // further out, so that its edge ends inside the sill and does not cut through the cowl's trim as a row of teeth.
 const flare = (z) => 0.017 + 0.012 * smooth((z - 0.46) / 0.12);
 /** The wall at a height: in its top 70 mm it leans out to the sill. */
-export const wallAt = (z, y) => wallInnerX(z) + flare(z) * (1 - smooth((rimY(z) - y) / 0.07));
+export const wallAt = (z, y) => wallInnerX(z) + flare(z) * (1 - smooth((rimHeight(z) - y) / 0.07));
 /** Leg tunnel: half width, floor and roof. It draws in towards the pedals as the nose does. */
 export const TUNNEL = {
   half: (z) => lerp(0.196, 0.166, clamp01((z - Z_DASH) / (Z_PEDALS - Z_DASH))),
@@ -46,7 +47,7 @@ function inTub(x, y, z, floorY) {
   // The nose draws in around the tunnel: a piece of shell that lies in its skin, or 2 mm outside, would stand in it as a shard
   if (z > Z_DASH) return Math.abs(x) < TUNNEL.half(z) + 0.002 && y > TUNNEL.floor(z) - 0.002 && y < TUNNEL.roof(z) + 0.002;
   // On Low the skin has few flats around the fillet and lies up to 3 mm inside its true round: what is that close behind it goes too
-  return Math.abs(x) < wallInnerX(z) + 0.004 && y > floorY(z) - 0.004 && y < rimY(z) - 0.03;
+  return Math.abs(x) < wallInnerX(z) + 0.004 && y > floorY(z) - 0.004 && y < rimHeight(z) - 0.03;
 }
 /**
  * Take out of a body shell every triangle that reaches into the tub: the shell was drawn with a lid over the legs
@@ -145,12 +146,12 @@ function suitSheet() {
   };
   // A sewn seam: the cloth dips into it, and a row of stitches runs beside it
   const seam = (pts, side = 5) => {
-    line(pts, 2.2, dark(0.42));
-    line(pts.map(([x, y]) => [x + 1.4, y + 1.4]), 1, pale(0.10));
+    line(pts, 1.6, dark(0.26));
+    line(pts.map(([x, y]) => [x + 1.4, y + 1.4]), 1, pale(0.07));
     for (const d of side ? [-side, side] : []) line(pts.map(([x, y], i) => {
       const [bx, by] = pts[Math.min(pts.length - 1, i + 1)], [ax, ay] = pts[Math.max(0, i - 1)], l = Math.hypot(bx - ax, by - ay) || 1;
       return [x - (by - ay) / l * d, y + (bx - ax) / l * d];
-    }), 1.1, pale(0.34), [4, 3.2]);
+    }), 1.0, pale(0.16), [4, 3.2]);
   };
   ctx.fillStyle = "#e9e9e9";
   ctx.fillRect(0, 0, W, H);
@@ -163,9 +164,7 @@ function suitSheet() {
     ctx.fillStyle = g;
     ctx.fillRect(x - r, y - r, r * 2, r * 2);
   }
-  // Faint: at arm's length cloth shows a grain, not a check
-  for (let y = 0; y < H; y += 2) { ctx.fillStyle = dark(0.006 + 0.016 * rnd()); ctx.fillRect(0, y, W, 1); }
-  for (let x = 0; x < W; x += 2) { ctx.fillStyle = dark(0.008 + 0.020 * rnd()); ctx.fillRect(x, 0, 1, H); }
+  // No lines for the threads here: rows drawn round the leg showed as rings from the seat. The knit is the normal map's
   for (let i = 0; i < 1500; i++) {
     ctx.fillStyle = rnd() < 0.5 ? dark(0.03 + rnd() * 0.04) : pale(0.03 + rnd() * 0.05);
     ctx.fillRect(rnd() * W, rnd() * H, 1 + rnd() * 2, 3 + rnd() * 9);
@@ -184,27 +183,17 @@ function suitSheet() {
   const kx0 = X(26), kx1 = X(154), ky0 = Y(0.478), ky1 = Y(0.338);
   ctx.fillStyle = dark(0.07);
   ctx.fillRect(kx0, ky0, kx1 - kx0, ky1 - ky0);
-  for (let y = ky0 + 2; y < ky1; y += 4) line([[kx0 + 2, y], [kx1 - 2, y]], 1.2, dark(0.06));
   seam([[kx0, ky0], [kx1, ky0], [kx1, ky1], [kx0, ky1], [kx0, ky0]], 4);
-  // Inside leg seam from crotch to hem, a panel seam along the top of the thigh, one around the calf
+  // Inside leg seam from crotch to hem, a panel seam along the top of the thigh and down the shin
   seam([[X(180), Y(z0)], [X(180), Y(z1)]]);
   seam([[X(126), Y(0.0)], [X(132), Y(0.17)], [X(154), Y(0.338)]], 4);
   seam([[X(154), Y(0.478)], [X(150), Y(0.60)], [X(140), Y(0.722)]], 4);
-  seam([[0, Y(0.545)], [W, Y(0.545)]], 4);
   // The game's own mark on the thigh: a peak over a bar, the same from both sides, so that the mirrored leg wears it too
   ctx.fillStyle = "rgba(246,246,246,0.92)";
   ctx.beginPath();
   for (const [dx, dy] of [[-17, 12], [0, -18], [17, 12], [9, 12], [0, -3], [-9, 12]]) ctx.lineTo(X(90) + dx, Y(0.215) + dy);
   ctx.fill();
   ctx.fillRect(X(90) - 17, Y(0.215) + 16, 34, 5);
-  // Creases pressed into the cloth: short, sharp and never parallel, behind the knee, in the crook of the hip and above the boot
-  for (let i = 0; i < 46; i++) {
-    const where = i % 3, z = where === 0 ? 0.36 + rnd() * 0.10 : where === 1 ? 0.0 + rnd() * 0.13 : 0.62 + rnd() * 0.09;
-    const deg = where === 0 ? 200 + rnd() * 140 : where === 1 ? 60 + rnd() * 130 : rnd() * 360, len = 16 + rnd() * 34, tilt = (rnd() - 0.5) * 26;
-    const x = X(deg), y = Y(z), bend = (rnd() - 0.5) * 8;
-    line([[x - len, y - tilt], [x, y + bend], [x + len, y + tilt]], 1.6 + rnd() * 1.4, dark(0.10 + rnd() * 0.10));
-    line([[x - len, y - tilt + 2.6], [x, y + bend + 2.6], [x + len, y + tilt + 2.6]], 1.2, pale(0.07 + rnd() * 0.06));
-  }
   // Hem: an elastic rib, sewn on
   ctx.fillStyle = dark(0.14);
   ctx.fillRect(0, Y(z1), W, Y(0.722) - Y(z1));
@@ -245,6 +234,65 @@ function suitSheet() {
   const tex = new THREE.CanvasTexture(cv);
   tex.colorSpace = THREE.SRGBColorSpace; tex.wrapS = THREE.RepeatWrapping; tex.anisotropy = 8;
   return (_suitSheet = tex);
+}
+
+let _padSheet;
+/**
+ * The cover of a foam pad. Grey: the pad's colour multiplies it. Across goes round the pad, up goes along it.
+ * Sewn shut at both ends, creased where it is drawn round the corners, scuffed pale where a knee or an elbow rubs,
+ * with dust and fluff caught in the weave.
+ */
+function padSheet() {
+  if (_padSheet !== undefined) return _padSheet;
+  _padSheet = null;
+  if (typeof document === "undefined") return null;
+  const W = 256, H = 256, cv = document.createElement("canvas");
+  cv.width = W; cv.height = H;
+  const ctx = cv.getContext("2d");
+  if (!ctx) return null;
+  let seed = 29;
+  const rnd = () => ((seed = (seed * 16807) % 2147483647) - 1) / 2147483646;
+  const dark = (a) => `rgba(0,0,0,${a.toFixed(3)})`, pale = (a) => `rgba(255,255,255,${a.toFixed(3)})`;
+  ctx.fillStyle = "#dcdcdc";
+  ctx.fillRect(0, 0, W, H);
+  for (let i = 0; i < 150; i++) {
+    const x = rnd() * W, y = rnd() * H, r = 8 + rnd() * 34, g = ctx.createRadialGradient(x, y, 1, x, y, r), tone = rnd() < 0.5 ? dark : pale;
+    g.addColorStop(0, tone(0.05 + rnd() * 0.08)); g.addColorStop(1, tone(0));
+    ctx.fillStyle = g; ctx.fillRect(x - r, y - r, 2 * r, 2 * r);
+  }
+  ctx.lineCap = "round";
+  // Scuffs along the pad, most in its middle third
+  for (let i = 0; i < 46; i++) {
+    const x = rnd() * W, y = H * (0.2 + 0.6 * rnd()), len = 8 + rnd() * rnd() * 70;
+    ctx.strokeStyle = pale(0.05 + rnd() * 0.12); ctx.lineWidth = 0.6 + rnd() * 2.2;
+    ctx.beginPath(); ctx.moveTo(x, y); ctx.lineTo(x + (rnd() - 0.5) * 10, y + len); ctx.stroke();
+  }
+  // The seams that close the cover: across each end, and one along the pad's face (the sheet's left and right edge)
+  // A seam is a soft valley where the thread pulls the cover in, never quite straight; the thread is the cover's own
+  // colour (rows of pale stitches shimmered from the seat and read as drawn with a ruler)
+  const seam = (x0, y0, x1, y1) => {
+    const nx = (y1 - y0) / Math.hypot(x1 - x0, y1 - y0), ny = -(x1 - x0) / Math.hypot(x1 - x0, y1 - y0), phase = rnd() * 6;
+    for (const [width, a] of [[9, 0.10], [4.5, 0.16], [1.6, 0.34]]) {
+      ctx.strokeStyle = dark(a); ctx.lineWidth = width;
+      ctx.beginPath();
+      // Whole turns of the wobble, so that the seam meets itself where the sheet repeats
+      for (let k = 0; k <= 32; k++) { const t = k / 32, w = 1.6 * Math.sin(t * Math.PI * 4 + phase) + 0.9 * Math.sin(t * Math.PI * 10 + phase * 2); ctx.lineTo(x0 + (x1 - x0) * t + nx * w, y0 + (y1 - y0) * t + ny * w); }
+      ctx.stroke();
+    }
+  };
+  seam(0, H * 0.06, W, H * 0.06); seam(0, H * 0.94, W, H * 0.94); seam(1, 0, 1, H); seam(W - 1, 0, W - 1, H);
+  // Creases where the cover is pulled round the ends
+  for (let i = 0; i < 44; i++) {
+    const top = rnd() < 0.5, x = rnd() * W, y = top ? H * (0.07 + 0.10 * rnd()) : H * (0.93 - 0.10 * rnd()), len = 6 + rnd() * 20, lean = (rnd() - 0.5) * 12;
+    ctx.strokeStyle = dark(0.10 + rnd() * 0.14); ctx.lineWidth = 0.8 + rnd() * 1.2;
+    ctx.beginPath(); ctx.moveTo(x, y); ctx.lineTo(x + lean, y + (top ? len : -len)); ctx.stroke();
+    ctx.strokeStyle = pale(0.07); ctx.beginPath(); ctx.moveTo(x + 1.6, y); ctx.lineTo(x + lean + 1.6, y + (top ? len : -len)); ctx.stroke();
+  }
+  // Fluff and dust
+  for (let i = 0; i < 500; i++) { ctx.fillStyle = pale(0.06 + rnd() * 0.16); ctx.fillRect(rnd() * W, rnd() * H, 0.6 + rnd() * 1.4, 0.6 + rnd() * 1.4); }
+  const tex = new THREE.CanvasTexture(cv);
+  tex.colorSpace = THREE.SRGBColorSpace; tex.wrapS = tex.wrapT = THREE.RepeatWrapping; tex.anisotropy = 4;
+  return (_padSheet = tex);
 }
 
 // --- Small geometry kit: every part carries its colour and how much of the sky reaches it -------------------------
@@ -337,7 +385,7 @@ function across(table, z, key) {
 // --- Parts -------------------------------------------------------------------------------------------------------
 /** How much of the sky reaches a place inside the tub: less towards the floor, little in the tunnel. */
 function skyAt(y, z, floor) {
-  const depth = smooth((y - floor) / Math.max(0.05, rimY(Math.min(z, Z_DASH)) - floor));
+  const depth = smooth((y - floor) / Math.max(0.05, rimHeight(Math.min(z, Z_DASH)) - floor));
   // Light comes down the opening and back off pale suit and floor: the tunnel is dim, but its walls, the pedals and the boots still part
   const tunnel = 1 - 0.30 * smooth((z - 0.50) / 0.40);
   return (0.62 + 0.38 * depth) * tunnel;
@@ -353,7 +401,7 @@ function buildLiner({ floorY, q }) {
   const WEAVE = 3.1; // the car's carbon picture has 256 tows across: 1.3 mm a tow, a fine 1K cloth as bare tubs show
   // Open part: from the left rim down the wall, through the fillet, over the floor and up the right wall
   const section = (z, u, out) => {
-    const wx = wallInnerX(z), top = rimY(z), floor = floorY(z), s = u < 0.5 ? 1 : -1, t = s > 0 ? u * 2 : (1 - u) * 2; // t: 0 rim .. 1 centre of the floor
+    const wx = wallInnerX(z), top = rimHeight(z), floor = floorY(z), s = u < 0.5 ? 1 : -1, t = s > 0 ? u * 2 : (1 - u) * 2; // t: 0 rim .. 1 centre of the floor
     const wall = top - floor - FILLET, arc = FILLET * Math.PI / 2, flat = wx - FILLET, total = wall + arc + flat, d = t * total;
     let x, y;
     if (d < wall) { y = top - d; x = wx + flare(z) * (1 - smooth(d / 0.07)); }
@@ -365,6 +413,9 @@ function buildLiner({ floorY, q }) {
     // Scuffed pale by boots and belts where people climb in: the floor under the knees and the top of the wall
     const scuff = 0.10 * smooth((d - wall - arc) / 0.05) * bell(z, 0.30, 0.16) + 0.05 * (1 - smooth(d / 0.03));
     out[3] += scuff; out[4] += scuff; out[5] += scuff * 0.95;
+    // Dust and grit gather in the round between wall and floor and along the floor's edge
+    const dust = 0.085 * bell(d, wall + arc * 0.75, 0.035) * (0.6 + 0.4 * Math.sin(z * 53 + s) * Math.sin(z * 17));
+    out[3] += dust; out[4] += dust * 0.93; out[5] += dust * 0.82;
     out[6] = skyAt(y, z, floor) * (1 - 0.35 * bell(d, wall + arc * 0.5, 0.035));
     // One cloth from rim to rim: the twill keeps its direction across the middle of the floor
     out[7] = (s > 0 ? d : 2 * total - d) * WEAVE; out[8] = z * WEAVE;
@@ -394,65 +445,95 @@ function buildLiner({ floorY, q }) {
   // Dash bulkhead: from the tunnel's roof up to the cowl
   geos.push(sheet(around / 2, 3, (u, v, out) => {
     ring(Z_DASH, u * 0.5, out);
-    const wx = wallInnerX(Z_DASH) + flare(Z_DASH), top = rimY(Z_DASH) + 0.012;
+    const wx = wallInnerX(Z_DASH) + flare(Z_DASH), top = rimHeight(Z_DASH) + 0.012;
     out[0] = lerp(out[0], wx * Math.cos(u * Math.PI), v); out[1] = lerp(out[1], top, v);
     out[3] = out[4] = out[5] = 0.96; out[6] = 0.5 + 0.3 * v; out[7] = out[0] * WEAVE; out[8] = out[1] * WEAVE;
   }, { flip: true }));
   // Behind the seat
-  geos.push(sheet(span, 2, (u, v, out) => { section(Z_BACK, u, out); out[0] *= 1 - v; out[1] = lerp(out[1], rimY(Z_BACK), v); out[7] = out[0] * WEAVE; out[8] = out[1] * WEAVE; }));
+  geos.push(sheet(span, 2, (u, v, out) => { section(Z_BACK, u, out); out[0] *= 1 - v; out[1] = lerp(out[1], rimHeight(Z_BACK), v); out[7] = out[0] * WEAVE; out[8] = out[1] * WEAVE; }));
   return merge(geos);
 }
 
-/** A place on the left leg's cloth at z, at the angle a around it (0 = outside, a quarter turn = on top): writes x, y and the depth of the fold there. */
-function legPoint(z, a, out) {
+// How much deeper than measured a leg's folds are drawn: the cloth was simulated on a nearly straight leg with 4 %
+// to spare, and trousers are cut looser than that
+const LEG_DEEP = 2.0;
+const _fold = [0, 1];
+/**
+ * A place on a leg's cloth (drawn as the left leg; s = -1 takes the right leg's folds) at z, at the angle a around it
+ * (0 = outside, a quarter turn = on top): writes x, y, the height of the folds there (suit-folds.js: simulated cloth)
+ * and how open the place is. `smooth` leaves the folds out of x and y.
+ */
+function legPoint(z, a, out, s = 1, plain = false) {
   const ca = Math.cos(a), sa = Math.sin(a);
   const n = across(LEG, z, "n"), rx = across(LEG, z, "rx"), ry = sa > 0 ? across(LEG, z, "rt") : across(LEG, z, "rb");
-  let x = rx * Math.sign(ca) * Math.abs(ca) ** (2 / n), y = ry * Math.sign(sa) * Math.abs(sa) ** (2 / n);
-  const top = smooth(sa * 0.5 + 0.5), under = 1 - top;
-  let fold = 0;
-  // A crease is a narrow valley with flat cloth between, and no two run alike: `wander` bends each and lets it fade out
-  const wander = Math.sin(z * 37 + a * 2.1) * Math.sin(z * 13.7 - a * 1.3 + 1.7), fade = 0.55 + 0.45 * Math.sin(z * 23 - a * 2.6 + 0.6);
-  const crease = (phase) => -(Math.max(0, Math.cos(phase)) ** 4);
-  // Hip: creases that fan from the crotch outwards and forwards over the top of the thigh
-  fold += 0.0044 * bell(z, 0.06, 0.075) * top * fade * crease(z * 105 + ca * 3.2 + wander * 1.4);
-  // Knee: little on top where the cloth is stretched, bunched underneath in the crook
-  fold += (0.0012 * top + 0.0060 * under) * bell(z, 0.405, 0.060) * fade * crease(z * 215 + ca * 2.2 + wander * 1.2);
-  // Shin: long folds that wind around, and the cloth gathered above the boot
-  fold += 0.0026 * smooth((z - 0.45) / 0.06) * fade * crease(z * 58 + a * 3.0 + wander * 1.6);
-  fold += 0.0034 * bell(z, 0.715, 0.028) * crease(z * 360 + ca * 1.6 + wander);
-  // Everywhere: the cloth is never quite smooth
-  fold += 0.0012 * Math.sin(z * 95 + a * 5) * Math.sin(z * 41 - a * 3);
-  // The cuff is drawn together by its elastic
-  fold -= 0.002 * smooth((z - 0.725) / 0.02);
-  const r = Math.hypot(x, y) || 1;
-  out[0] = across(LEG, z, "cx") + x + (x / r) * fold;
-  out[1] = across(LEG, z, "cy") - thighSag(z) + y + (y / r) * fold;
-  out[2] = fold;
+  const x = rx * Math.sign(ca) * Math.abs(ca) ** (2 / n), y = ry * Math.sign(sa) * Math.abs(sa) ** (2 / n);
+  const z0 = LEG[0].z, z1 = LEG[LEG.length - 1].z, u = a / (Math.PI * 2), v = (z - z0) / (z1 - z0), tile = s > 0 ? FOLD_TILE.legLeft : FOLD_TILE.legRight;
+  // The mesh has a point every centimetre: it takes the folds' broad shape, the material draws the rest
+  let fold = 0, open = 0;
+  for (const [du, dv, w] of FOLD_TAPS) {
+    foldAt(tile, u + du, v + dv, _fold); borrowed(s, u + du, v + dv, _lent);
+    fold += (_fold[0] + _lent[0]) * w; open += _fold[1] * _lent[1] * w;
+  }
+  // Under the lap the cloth is held down; the cuff is drawn together by its elastic
+  fold = fold * smooth((z - z0) / 0.03) * (1 - smooth((z - 0.735) / 0.012)) - 0.002 * smooth((z - 0.725) / 0.02);
+  // The mesh moves as far as measured: it keeps the smooth leg's normals, and steeper facets fit those less (car.js, sleeves)
+  const r = Math.hypot(x, y) || 1, k = plain ? 0 : fold;
+  out[0] = across(LEG, z, "cx") + x + (x / r) * k;
+  out[1] = across(LEG, z, "cy") - thighSag(z) + y + (y / r) * k;
+  out[2] = fold; out[3] = open;
   return out;
 }
-const _leg = [0, 0, 0];
-/** One leg from the hip into the boot, with the folds a thin suit makes on a leg that is nearly straight. */
+const FOLD_TAPS = [[0, 0, 0.36], [0.012, 0, 0.16], [-0.012, 0, 0.16], [0, 0.006, 0.16], [0, -0.006, 0.16]];
+/**
+ * Where a leg wears gathers that were simulated for the bent sleeve, until there is a run of the legs with the knees
+ * raised (the simulated leg lay almost straight and came out nearly smooth). Along the leg (0 hip, 1 hem):
+ * [from, full from, full to, to, place along the sleeve at `at`, at, sleeve per leg along, turn round the leg].
+ * Thigh: the elbow's gathers at the crotch, running out towards the knee. Knee: the crook of the elbow behind the knee,
+ * in true size, the cloth stretched over the knee's top. Above the boot: what the cuff's elastic draws together.
+ * The last number turns the right leg's cloth further, so that the two legs do not match.
+ */
+const BORROW = [
+  [-2, -1, 0.33, 0.47, 0.52, 0, -1, 0, 0.37],
+  [0.47, 0.53, 0.64, 0.74, 0.582, 0.554, FOLD_SIZE.leg[1] / FOLD_SIZE.sleeve[1], 0.5, 0.05],
+  [0.76, 0.86, 2, 3, 1, 1, FOLD_SIZE.leg[1] / FOLD_SIZE.sleeve[1], 0.13, 0.31],
+];
+/** The gathers a leg borrows at (u round, v along): [height in m, how open]. Each leg takes another pose and turn of the sleeve. */
+function borrowed(s, u, v, out) {
+  const b = v < BORROW[0][3] ? BORROW[0] : v < BORROW[1][3] ? BORROW[1] : BORROW[2];
+  const w = smooth((v - b[0]) / (b[1] - b[0])) * (1 - smooth((v - b[2]) / (b[3] - b[2])));
+  foldAt(FOLD_TILE.sleeve + (s > 0 ? 0 : 2), u + b[7] + (s > 0 ? 0 : b[8]), b[4] + (v - b[5]) * b[6], out);
+  out[0] *= w; out[1] = 1 + (out[1] - 1) * w;
+  return out;
+}
+const _lent = [0, 1];
+const _leg = [0, 0, 0, 1];
+/** One leg from the hip into the boot. Its normals are those of the smooth leg: the material leans them by the folds' slope. */
 function buildLeg(s, q, floorY) {
-  const rings = Math.round(90 * q), sides = Math.round(36 * q), z0 = LEG[0].z, z1 = LEG[LEG.length - 1].z;
-  return sheet(sides, rings, (u, v, out) => {
+  const rings = Math.round(90 * q), sides = Math.round(36 * q), z0 = LEG[0].z, z1 = LEG[LEG.length - 1].z, moved = [];
+  const geo = sheet(sides, rings, (u, v, out) => {
     const z = lerp(z0, z1, v), a = u * Math.PI * 2, ca = Math.cos(a), sa = Math.sin(a);
-    const [x, y, fold] = legPoint(z, a, _leg), top = smooth(sa * 0.5 + 0.5), inner = smooth(-ca * 0.5 + 0.5);
+    legPoint(z, a, _leg, s);
+    moved.push(s * _leg[0], _leg[1]);
+    const [x, y] = legPoint(z, a, _leg, s, true), top = smooth(sa * 0.5 + 0.5), inner = smooth(-ca * 0.5 + 0.5);
     out[0] = s * x; out[1] = y; out[2] = z;
-    // Shade: deep folds, the seam down the inside of the leg and the underside are darker
+    // Shade: the seam down the inside of the leg and the underside are darker
     // The lap lies over the thigh: no edge there, a crease with shade in it
     const tuck = 0.45 + 0.55 * smooth((y - lapTop(x, z)) / 0.016);
-    const shade = (1 + 45 * Math.min(0, fold)) * (1 - 0.22 * bell(a, Math.PI - 0.1, 0.03)) * (0.7 + 0.3 * tuck);
+    const shade = (1 - 0.22 * bell(a, Math.PI - 0.1, 0.03)) * (0.7 + 0.3 * tuck);
     out[3] = out[4] = out[5] = clamp01(shade);
     const sky = skyAt(y, z, floorY(Math.min(z, 0.62)) - 0.02);
-    out[6] = clamp01(sky * (0.45 + 0.55 * top) * (1 - 0.45 * inner * (1 - top * 0.6)) * (1 + 90 * Math.min(0, fold)) * tuck);
+    out[6] = clamp01(sky * (0.45 + 0.55 * top) * (1 - 0.45 * inner * (1 - top * 0.6)) * tuck);
     out[7] = u; out[8] = v * SUIT.legV;
   }, { closed: true, flip: s > 0 });
+  const p = geo.attributes.position;
+  for (let i = 0; i < p.count; i++) p.setXY(i, moved[i * 2], moved[i * 2 + 1]);
+  return geo;
 }
 /** The hem of a trouser leg: turned in and drawn onto the boot's collar by its elastic, so that the leg is closed all round. */
 function buildHem(s, q) {
   const z1 = LEG[LEG.length - 1].z, cx = across(LEG, z1, "cx"), cy = across(LEG, z1, "cy") - thighSag(z1);
   return sheet(Math.round(36 * q), 3, (u, v, out) => {
-    const [x, y] = legPoint(z1, u * Math.PI * 2, _leg), r = Math.hypot(x - cx, y - cy), k = lerp(1, (COLLAR + 0.0008) / r, smooth(v));
+    const [x, y] = legPoint(z1, u * Math.PI * 2, _leg, s), r = Math.hypot(x - cx, y - cy), k = lerp(1, (COLLAR + 0.0008) / r, smooth(v));
     out[0] = s * (cx + (x - cx) * k); out[1] = cy + (y - cy) * k; out[2] = z1 + 0.0045 * Math.sin(v * Math.PI * 0.8);
     out[3] = out[4] = out[5] = 0.86 - 0.5 * v; out[6] = 0.5 - 0.3 * v;
     out[7] = u; out[8] = SUIT.legV;
@@ -487,14 +568,14 @@ function buildPiping(s, q, hex, floorY) {
   const u0 = 0.040, u1 = 0.064, us = [u0];
   for (let i = Math.ceil(u0 * sides); i / sides < u1; i++) if (i / sides > u0) us.push(i / sides);
   us.push(u1);
-  const A = [0, 0, 0], B = [0, 0, 0];
+  const A = [0, 0, 0, 1], B = [0, 0, 0, 1];
   return sheet(us.length - 1, rings - from, (u, v, out) => {
     const z = lerp(z0, z1, (from + Math.round(v * (rings - from))) / rings), at = us[Math.round(u * (us.length - 1))];
     const i = Math.min(sides - 1, Math.floor(at * sides + 1e-9)), t = at * sides - i;
-    legPoint(z, i / sides * Math.PI * 2, A); legPoint(z, (i + 1) / sides * Math.PI * 2, B);
-    const x = lerp(A[0], B[0], t), y = lerp(A[1], B[1], t), fold = lerp(A[2], B[2], t), a = at * Math.PI * 2;
+    legPoint(z, i / sides * Math.PI * 2, A, s); legPoint(z, (i + 1) / sides * Math.PI * 2, B, s);
+    const x = lerp(A[0], B[0], t), y = lerp(A[1], B[1], t), open = lerp(A[3], B[3], t), a = at * Math.PI * 2;
     out[0] = s * (x + 0.0004 * Math.cos(a)); out[1] = y + 0.0004 * Math.sin(a); out[2] = z;
-    const shade = 1 + 45 * Math.min(0, fold);
+    const shade = 1.04 * open ** LEG_DEEP;
     out[3] = r * shade; out[4] = g * shade; out[5] = b * shade;
     out[6] = clamp01(skyAt(y, z, floorY(Math.min(z, 0.62)) - 0.02) * 0.8);
     out[7] = u; out[8] = z * 9;
@@ -784,13 +865,13 @@ function buildFittings({ floorY, q, look }) {
       // Its cover is drawn tight over the corners and shines a little there; one seam runs along the middle of its face
       const corner = (Math.abs(ca * sa) * 2) ** 3, face = ca > 0.92 ? 1 - 0.3 * bell(sa, 0, 0.05) : 1, tone = rub * (1 + 0.55 * corner) * face;
       out[3] = _c.r * tone; out[4] = _c.g * tone; out[5] = _c.b * tone; out[6] = skyAt(y, z, floorY(z)) * 1.3;
-      out[7] = z * 30; out[8] = u * 6;
+      out[7] = u; out[8] = v;
     }, { closed: true, flip: s < 0 }));
     // Elbow pad: a thin sheet of dense foam bonded to the wall under the rim
     soft.push(sheet(4, 8, (u, v, out) => {
       const z = lerp(0.030, 0.235, v), edge = Math.min(1, Math.min(u, 1 - u, v, 1 - v) * 10);
       out[0] = wall(z, 0.002 + 0.007 * edge); out[1] = lerp(0.318, 0.398, u); out[2] = z;
-      out[3] = 0.035; out[4] = 0.036; out[5] = 0.04; out[6] = 0.8; out[7] = z * 30; out[8] = u * 3;
+      out[3] = 0.05; out[4] = 0.051; out[5] = 0.055; out[6] = 0.8; out[7] = 0.25 + 0.5 * u; out[8] = v;
     }, { flip: s < 0 }));
     // Bonded inserts: alloy discs with a thread, in a ring of grey adhesive. All below the lean of the wall's top, where a flat disc would stand off
     if (fine) for (const [z, y] of [[-0.22, 0.385], [-0.06, 0.262], [0.30, 0.30], [0.53, 0.325], [0.60, 0.31], [0.20, 0.265], [0.02, 0.27]]) {
@@ -906,26 +987,35 @@ function buildCrumbs(floorY, count) {
 }
 
 // --- Materials ---------------------------------------------------------------------------------------------------
-// How strongly the inside answers the dark: walls and legs stay just readable at night, never grey
-const NIGHT_GLOW = 1.5;
+// How strongly the inside answers the dark. The glow of the sky over a floodlit circuit is faint: by night the tub
+// is black, and what shows in it is lit by the lamps along the track, the display and the shift lights.
+const NIGHT_GLOW = 0.4;
 // The dark around the car is a light too, a faint cool one. Every surface in the cockpit gives back the same share of
 // it in its own colour (suit, belts, pads and seat darken alike from day to night), and a little comes back from black
 // carbon as well, or walls and floor would be a hole at night.
 const nightGlow = (open) => `vec3(0.50, 0.58, 0.72) * (uTubDark * ${NIGHT_GLOW.toFixed(2)}) * (diffuseColor.rgb * 0.34 + vec3(0.013)) * ${open}`;
-/** The fourth colour number of a part says how much sky reaches it: it dims the light from the surroundings, not the lamps. */
-function shaded(mat, dark) {
+/**
+ * The fourth colour number of a part says how much sky reaches it: it dims the light from the surroundings, not the lamps.
+ * `calm` (0..1) takes that share out of the contrast of the material's picture: carbon cloth seen from the seat is a
+ * dark sheen more than a pattern.
+ */
+function shaded(mat, dark, calm = 0, air = null) {
   mat.vertexColors = true;
   mat.userData.apexTubDark = true;
   mat.emissive = new THREE.Color(0xbcc8dc);
   mat.emissiveIntensity = 0;
-  mat.customProgramCacheKey = () => "apex_interior_sky_3";
+  mat.customProgramCacheKey = () => "apex_interior_sky_4" + (calm ? "_calm" : "") + (air ? "_air" : "");
   mat.onBeforeCompile = (shader) => {
     shader.uniforms.uTubDark = dark;
+    if (calm) shader.fragmentShader = shader.fragmentShader.replace("#include <map_fragment>",
+      `#ifdef USE_MAP\nvec4 sampledDiffuseColor = mix(texture2D(map, vMapUv), texture2D(map, vMapUv, 3.0), ${calm.toFixed(2)});\ndiffuseColor *= sampledDiffuseColor;\n#endif`);
     shader.fragmentShader = ("uniform float uTubDark;\n" + shader.fragmentShader).replace("#include <lights_fragment_end>",
       "#include <lights_fragment_end>\n#ifdef USE_COLOR_ALPHA\nreflectedLight.indirectDiffuse *= vColor.a; reflectedLight.indirectSpecular *= vColor.a * vColor.a;\n#endif")
       // The car's own night fill (the material's emissive) shows a part in its own colour as well
       .replace("#include <emissivemap_fragment>", "#include <emissivemap_fragment>\n#ifdef USE_COLOR_ALPHA\n"
         + `totalEmissiveRadiance = totalEmissiveRadiance * (diffuseColor.rgb * 0.55 + vec3(0.013)) * (0.45 + 0.55 * vColor.a) + ${nightGlow("(0.45 + 0.55 * vColor.a)")};\n#endif`);
+    // Cloud shadows and the lamps round a circuit by night, as on the sleeves and gloves beside these parts
+    air?.(shader);
   };
   return mat;
 }
@@ -944,15 +1034,65 @@ function answersDark(mat, dark) {
   };
   mat.needsUpdate = true;
 }
+/** The suit's legs: the folds of suit-folds.js lean the normal and shade the cloth. The lap (upper part of the sheet) has none. */
+function folded(mat, wet) {
+  const before = mat.onBeforeCompile, f = (v) => v.toFixed(4);
+  mat.customProgramCacheKey = () => "apex_interior_suit_folds_6";
+  mat.onBeforeCompile = (shader, renderer) => {
+    before(shader, renderer);
+    shader.uniforms.uSuitFolds = SUIT_FOLDS.uSuitFolds;
+    shader.uniforms.uSuitWet = wet;
+    // Which leg: the left one lies at +x
+    shader.vertexShader = ("varying float vSuitX;\n" + shader.vertexShader).replace("#include <begin_vertex>", "#include <begin_vertex>\nvSuitX = position.x;");
+    shader.fragmentShader = "varying float vSuitX;\nuniform float uSuitWet;\n" + SUIT_FOLD_GLSL + shader.fragmentShader
+      .replace("#include <map_fragment>", `#include <map_fragment>
+        vec2 lgSt = vec2(fract(vMapUv.x), vMapUv.y / ${f(SUIT.legV)}), lgDx = dFdx(vMapUv) * vec2(1.0, ${f(1 / SUIT.legV)}), lgDy = dFdy(vMapUv) * vec2(1.0, ${f(1 / SUIT.legV)});
+        float lgLeg = step(vSuitX, 0.0), lgOn = (1.0 - smoothstep(0.985, 1.0, lgSt.y)) * smoothstep(0.0, 0.04, lgSt.y);
+        vec4 lgFold = apexFold(${FOLD_TILE.legLeft}.0 + ${FOLD_TILE.legRight - FOLD_TILE.legLeft}.0 * lgLeg, lgSt, lgDx, lgDy), lgB;
+        float lgW;
+        {
+          // Gathers borrowed from the sleeve at crotch, knee and hem: BORROW above, the same rule as the mesh
+          ${BORROW.map((b, i) => `${i ? "else " : ""}${i < 2 ? `if (lgSt.y < ${f(b[3])}) ` : ""}lgB = vec4(${f(b[4])}, ${f(b[5])}, ${f(b[6])}, ${f(b[7])} + ${f(b[8])} * lgLeg), lgW = smoothstep(${f(b[0])}, ${f(b[1])}, lgSt.y) * (1.0 - smoothstep(${f(b[2])}, ${f(b[3])}, lgSt.y));`).join("\n          ")}
+          vec4 lgT = apexFold(${FOLD_TILE.sleeve}.0 + 2.0 * lgLeg, vec2(lgSt.x + lgB.w, lgB.x + (lgSt.y - lgB.y) * lgB.z), lgDx * vec2(1.0, lgB.z), lgDy * vec2(1.0, lgB.z));
+          lgFold.xy += lgT.xy * vec2(${f(FOLD_SIZE.sleeve[0] / FOLD_SIZE.leg[0])}, ${f(FOLD_SIZE.sleeve[1] / FOLD_SIZE.leg[1])} * lgB.z) * lgW;
+          lgFold.w *= mix(1.0, lgT.w, lgW);
+        }
+        diffuseColor.rgb *= mix(1.0, 1.04 * pow(lgFold.w, ${f(LEG_DEEP)}), lgOn);
+        // Rain reaches lap and thighs through the opening and soaks what looks up, in patches (as on the sleeves, car.js)
+        float lgPatch = apexSoak(vec2(vMapUv.x * 12.0, vMapUv.y * 34.0));
+        float lgWet = uSuitWet * smoothstep(-0.10, 0.50, dot(normalize(vNormal), viewMatrix[1].xyz)) * smoothstep(0.70, 0.25, lgPatch - 0.45 * uSuitWet)
+          * (1.0 - smoothstep(${f(SUIT.legV * 0.45)}, ${f(SUIT.legV * 0.62)}, vMapUv.y) * step(vMapUv.y, ${f(SUIT.legV)}));
+        diffuseColor.rgb *= 1.0 - 0.42 * lgWet;`)
+      .replace("#include <roughnessmap_fragment>", "#include <roughnessmap_fragment>\nroughnessFactor *= 1.0 - 0.06 * lgWet;")
+      .replace("#include <normal_fragment_maps>", `#include <normal_fragment_maps>
+        {
+          vec3 lgSx = dFdx(-vViewPosition), lgSy = dFdy(-vViewPosition);
+          vec3 lgR1 = cross(lgSy, normal), lgR2 = cross(normal, lgSx);
+          float lgDet = dot(lgSx, lgR1) * faceDirection;
+          vec2 lgRise = lgFold.xy * vec2(${f(FOLD_SIZE.leg[0])}, ${f(FOLD_SIZE.leg[1])}) * (lgOn * ${f(LEG_DEEP)});
+          vec3 lgG = sign(lgDet) * (dot(lgRise, lgDx) * lgR1 + dot(lgRise, lgDy) * lgR2);
+          // As on the sleeves (car.js): a moved mesh with the smooth leg's normals, so a flank counts as no steeper
+          // than 66 degrees, and no normal leans further than about 55
+          float lgFace = max(abs(lgDet), 0.4 * length(cross(lgSx, lgSy))), lgMost = 1.45 * lgFace;
+          lgG *= lgMost / sqrt(lgMost * lgMost + dot(lgG, lgG) + 1e-20);
+          normal = normalize(lgFace * normal - lgG);
+          // And none faces away from the eye
+          vec3 lgEye = normalize(vViewPosition);
+          normal = normalize(normal + lgEye * max(0.0, 0.12 - dot(normal, lgEye)));
+        }`);
+  };
+  return mat;
+}
 const QUALITY = { high: 1, medium: 0.62, low: 0.36 };
 
 /**
  * Build the interior. `ghost` is the one material of a translucent car: then only the seat's shell, the legs and the boots are made.
- * `beltMaterial` is the webbing of the car's harness, for the lap belts and the shoulder belts' ends.
+ * `beltMaterial` is the webbing of the car's harness, for the lap belts and the shoulder belts' ends. `air(shader)` adds
+ * the world's cloud shadows and circuit lamps to a material, as lighting.js does for the rest of the car.
  * Returns the fixed parts (`tub`), the seat's shell with what is threaded through it (`seat`), the driver's parts
  * (`legs`: hidden with the driver) and what moves them.
  */
-export function buildCockpitInterior({ team, level = "high", footwellDrop, carbonTex = {}, clothTex = {}, beltMaterial = null, ghost = null }) {
+export function buildCockpitInterior({ team, level = "high", footwellDrop, carbonTex = {}, clothTex = {}, beltMaterial = null, ghost = null, air = null }) {
   const floorY = (z) => 0.204 - footwellDrop(z);
   const tub = new THREE.Group(), legs = new THREE.Group(), seat = new THREE.Group();
   tub.name = "AR-01 / tub interior"; legs.name = "AR-01 / driver legs and boots"; seat.name = "AR-01 / seat shell and belts";
@@ -960,16 +1100,21 @@ export function buildCockpitInterior({ team, level = "high", footwellDrop, carbo
   // The knit lies about 6 by 9 times over a leg's sheet
   const suitKnit = ghost || !clothTex.normalMap ? null : clothTex.normalMap.clone();
   if (suitKnit) { suitKnit.repeat.set(clothTex.normalMap.repeat.x * 3, clothTex.normalMap.repeat.y * 9); suitKnit.needsUpdate = true; }
-  const dark = { value: 0 };
+  // On a pad the same knit: 5 mm to a tile round it and along it
+  const padKnit = ghost || !clothTex.normalMap ? null : clothTex.normalMap.clone();
+  if (padKnit) { padKnit.repeat.set(clothTex.normalMap.repeat.x * 6, clothTex.normalMap.repeat.y * 9.5); padKnit.needsUpdate = true; }
+  const dark = { value: 0 }, wet = { value: 0 };
   const mats = ghost ? null : {
     carbon: shaded(new THREE.MeshStandardMaterial({ color: 0x9a9ca0, map: carbonTex.map ?? null, normalMap: carbonTex.normalMap ?? null,
-      normalScale: new THREE.Vector2(0.5, 0.5), roughness: 0.38, metalness: 0.10, envMapIntensity: 1.0 }), dark),
-    // The legs wear the cloth of the sleeves: the same knit and the same cool sheen (car.js, sleeve material)
-    suit: shaded(new THREE.MeshPhysicalMaterial({ color: 0xffffff, map: suitSheet(), normalMap: suitKnit, normalScale: new THREE.Vector2(0.62, 0.62), roughness: 0.90, metalness: 0,
-      sheen: 0.42, sheenRoughness: 0.76, sheenColor: new THREE.Color(0x3e4656), envMapIntensity: 0.24 }), dark),
-    cloth: shaded(new THREE.MeshStandardMaterial({ color: 0xffffff, normalMap: clothTex.normalMap ?? null, normalScale: new THREE.Vector2(0.7, 0.7), roughness: 0.96, metalness: 0, envMapIntensity: 0.2 }), dark),
-    hard: shaded(new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.62, metalness: 0.0, envMapIntensity: 0.6 }), dark),
-    metal: shaded(new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.36, metalness: 0.85, envMapIntensity: 0.8 }), dark),
+      normalScale: new THREE.Vector2(0.17, 0.17), roughness: 0.44, metalness: 0.10, envMapIntensity: 1.0 }), dark, 0.68, air),
+    // The legs wear the cloth of the sleeves: the same knit and the same dull edge light (car.js, sleeve material)
+    suit: folded(shaded(new THREE.MeshPhysicalMaterial({ color: 0xffffff, map: suitSheet(), normalMap: suitKnit, normalScale: new THREE.Vector2(0.62, 0.62), roughness: 0.90, metalness: 0,
+      sheen: 0.14, sheenRoughness: 0.92, sheenColor: new THREE.Color(0x3e4656), envMapIntensity: 0.10 }), dark, 0, air), wet),
+    cloth: shaded(new THREE.MeshStandardMaterial({ color: 0xffffff, normalMap: clothTex.normalMap ?? null, normalScale: new THREE.Vector2(0.7, 0.7), roughness: 0.96, metalness: 0, envMapIntensity: 0.2 }), dark, 0, air),
+    // Foam pads in a sewn cover
+    pad: shaded(new THREE.MeshStandardMaterial({ color: 0xffffff, map: padSheet(), normalMap: padKnit, normalScale: new THREE.Vector2(0.32, 0.32), roughness: 0.94, metalness: 0, envMapIntensity: 0.25 }), dark, 0, air),
+    hard: shaded(new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.62, metalness: 0.0, envMapIntensity: 0.6 }), dark, 0, air),
+    metal: shaded(new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.36, metalness: 0.85, envMapIntensity: 0.8 }), dark, 0, air),
   };
   for (const tex of [carbonTex.map, carbonTex.normalMap, clothTex.normalMap]) if (tex) tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
   const mesh = (name, material, parent) => {
@@ -979,7 +1124,7 @@ export function buildCockpitInterior({ team, level = "high", footwellDrop, carbo
     return m;
   };
   const part = {};
-  if (!ghost) for (const [name, material] of [["tub skin", mats.carbon], ["tub fittings", mats.hard], ["tub metal", mats.metal], ["tub padding", mats.cloth], ["floor crumbs", mats.hard]]) part[name] = mesh(name, material, tub);
+  if (!ghost) for (const [name, material] of [["tub skin", mats.carbon], ["tub fittings", mats.hard], ["tub metal", mats.metal], ["tub padding", mats.pad], ["floor crumbs", mats.hard]]) part[name] = mesh(name, material, tub);
   part.legs = mesh("driver legs cloth", ghost ?? mats.suit, legs);
   if (!ghost) part.piping = mesh("suit piping", mats.cloth, legs);
   part.seat = mesh("carbon bucket seat", ghost ?? mats.carbon, seat);
@@ -1032,7 +1177,7 @@ export function buildCockpitInterior({ team, level = "high", footwellDrop, carbo
     // Dyed cloth is a little greyer than paint in the same colour. The cloth's sheet is a pale grey.
     _c.setHex(team?.primaryHex ?? 0xb0160a);
     const grey = (_c.r * 0.3 + _c.g * 0.5 + _c.b * 0.2) * 0.9 + 0.035;
-    _c.setRGB(lerp(_c.r, grey, 0.16), lerp(_c.g, grey, 0.16), lerp(_c.b, grey, 0.16)).multiplyScalar(mats.suit.map ? 0.95 : 0.78);
+    _c.setRGB(lerp(_c.r, grey, 0.26), lerp(_c.g, grey, 0.26), lerp(_c.b, grey, 0.26)).multiplyScalar(mats.suit.map ? 0.41 : 0.34);
     for (let i = 0; i < suitShade.length; i++) col.setXYZ(i, _c.r * suitShade[i], _c.g * suitShade[i], _c.b * suitShade[i]);
     col.needsUpdate = true;
   };
@@ -1076,10 +1221,11 @@ export function buildCockpitInterior({ team, level = "high", footwellDrop, carbo
     /** Belts, cushions and buckle are the car's own: let everything under `root` answer the dark as the tub does. */
     answerDark(root) { if (!ghost) root.traverse((o) => { if (o.isMesh) for (const mat of [].concat(o.material)) answersDark(mat, dark); }); },
     /** For the car's night fill: how strongly each material answers the glow of the display. */
-    nightMaterials: mats ? Object.values(mats).map((mat) => ({ mat, peak: 0.5 })) : [],
-    /** Feet and pedals follow the inputs, the column's joint the steering wheel (`steer`, rad); `wear` (0..1 over a race) lets crumbs gather on the floor; `glow` (0..1) is how dark it is around the car. */
-    update({ throttle = 0, brake = 0, wear = 0, latG = 0, lonG = 0, speed = 0, timeSec = 0, glow = 0, steer = 0 }) {
+    nightMaterials: mats ? Object.values(mats).map((mat) => ({ mat, peak: 0.07 })) : [],
+    /** Feet and pedals follow the inputs, the column's joint the steering wheel (`steer`, rad); `wear` (0..1 over a race) lets crumbs gather on the floor; `glow` (0..1) is how dark it is around the car; `wet` (0..1) how wet the circuit is. */
+    update({ throttle = 0, brake = 0, wear = 0, latG = 0, lonG = 0, speed = 0, timeSec = 0, glow = 0, steer = 0, wet: rain = 0 }) {
       dark.value = smooth(glow);
+      wet.value = clamp01(rain);
       pose(feet.throttle, clamp01(throttle));
       pose(feet.brake, clamp01(brake));
       if (joint) joint.rotation.z = steer;

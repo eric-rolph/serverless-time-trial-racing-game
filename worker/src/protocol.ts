@@ -1,11 +1,11 @@
-// Binding contracts from docs/CONTRACTS.md — LAPLOG v1/v2 (§3), quantization (§2).
+// Binding contracts from docs/CONTRACTS.md — LAPLOG v1 to v3 (§3), quantization (§2).
 import {
   CLAIM_NAME_DOMAIN_TAG,
   sanitizeDriverName,
   SUBMIT_V2_DOMAIN_TAG,
 } from "./integrity";
 
-import { readSetup, type CarSetup } from "../public/js/car-setup.js";
+import { CONTROL_MASK, flagsValid, readLogSetup, setupBytes, setupUsesControls, type CarSetup, type CarSetup3 } from "../public/js/car-setup.js";
 
 export const TICK_RATE = 400;
 export const MAX_TICKS = 72_000; // 3 minutes
@@ -16,10 +16,14 @@ export { SUBMIT_V2_DOMAIN_TAG, CLAIM_NAME_DOMAIN_TAG };
 export const MAX_LOG_BYTES = 1024 * 1024;
 /** Tick flags a lap may carry: handbrake, shift up, shift down, drag reduction, boost (CONTRACTS section 2). */
 export const TICK_FLAG_MASK = 0x001f;
+/** A version 3 lap may also carry one live control command per tick: bits 8 to 12. */
+export const TICK_FLAG_MASK_V3 = TICK_FLAG_MASK | CONTROL_MASK;
 
 export interface LapLog {
   version: number;
-  setup?: CarSetup;
+  setup?: CarSetup | CarSetup3;
+  /** Version 3 only: a control off stock in the setup, or a command in any tick. Needs a track with live controls. */
+  usesControls?: boolean;
   tickRate: number;
   trackHash: bigint;
   tickCount: number;
@@ -29,7 +33,7 @@ export interface LapLog {
   throttle: Uint16Array;
   /** u16 brake values, one per tick */
   brake: Uint16Array;
-  /** u16 bitfield flags, one per tick (TICK_FLAG_MASK) */
+  /** u16 bitfield flags, one per tick (TICK_FLAG_MASK, or TICK_FLAG_MASK_V3 in a version 3 log) */
   flags: Uint16Array;
   /** byte offset of the 8·N tick-record block inside the raw buffer */
   ticksByteOffset: number;
@@ -50,22 +54,24 @@ export function parseLapLog(data: ArrayBuffer | ArrayBufferView): LapLog {
   const dv = new DataView(buf);
   if (dv.getUint32(0, true) !== LAPLOG_MAGIC) throw new LogFormatError("bad magic");
   const version = dv.getUint16(4, true);
-  if (version !== 1 && version !== 2) throw new LogFormatError(`unsupported version ${version}`);
+  const setupSize = setupBytes(version);
+  if (setupSize < 0) throw new LogFormatError(`unsupported version ${version}`);
   const tickRate = dv.getUint16(6, true);
   if (tickRate !== TICK_RATE) throw new LogFormatError(`tick rate ${tickRate} != ${TICK_RATE}`);
   const trackHash = dv.getBigUint64(8, true);
   const tickCount = dv.getUint32(16, true);
   if (tickCount < 1 || tickCount > MAX_TICKS) throw new LogFormatError("tick count out of range");
-  const tail = 20 + 8 * tickCount + (version === 2 ? 4 : 0);
+  const tail = 20 + 8 * tickCount + setupSize;
   const expected = tail + 12;
   if (buf.byteLength !== expected)
     throw new LogFormatError(`length ${buf.byteLength} != expected ${expected}`);
 
-  let setup: CarSetup | undefined;
-  if (version === 2) {
-    try { setup = readSetup(dv, tail - 4); }
+  let setup: CarSetup | CarSetup3 | undefined;
+  if (version >= 2) {
+    try { setup = readLogSetup(dv, version, tail) ?? undefined; }
     catch { throw new LogFormatError("invalid car setup"); }
   }
+  let usesControls = setupUsesControls(setup);
   const steer = new Int16Array(tickCount);
   const throttle = new Uint16Array(tickCount);
   const brake = new Uint16Array(tickCount);
@@ -76,7 +82,8 @@ export function parseLapLog(data: ArrayBuffer | ArrayBufferView): LapLog {
     throttle[i] = dv.getUint16(o + 2, true);
     brake[i] = dv.getUint16(o + 4, true);
     const f = dv.getUint16(o + 6, true);
-    if ((f & ~TICK_FLAG_MASK) !== 0) throw new LogFormatError("reserved flag bits set");
+    if (!flagsValid(f, version)) throw new LogFormatError("reserved flag bits set");
+    if ((f & CONTROL_MASK) !== 0) usesControls = true;
     flags[i] = f;
   }
   return {
@@ -89,6 +96,7 @@ export function parseLapLog(data: ArrayBuffer | ArrayBufferView): LapLog {
     brake,
     flags,
     setup,
+    ...(version === 3 ? { usesControls } : {}),
     ticksByteOffset: 20,
     finalStateHash: dv.getBigUint64(tail, true),
     claimedLapTicks: dv.getUint32(tail + 8, true),

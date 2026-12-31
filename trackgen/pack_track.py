@@ -36,7 +36,12 @@ def pack(track: dict) -> bytes:
     checkpoints = track["checkpoints"]
     props = track.get("props")
     s, v, t, c = len(pos), len(verts), len(tris), len(checkpoints)
-    version = 2 if props is not None else 1
+    # Version 3 is version 2 with a list of chunks behind the props (CONTRACTS §8). A track asks for it with
+    # "surface": {"features": [...]}; the map itself is laid out here, from the track, by surface_map.py.
+    surface = track.get("surface")
+    if surface and props is None:
+        raise SystemExit("a surface map needs a v2 track with props")
+    version = 3 if surface else 2 if props is not None else 1
 
     out = bytearray()
     out += b"STRK"
@@ -51,7 +56,7 @@ def pack(track: dict) -> bytes:
     for tri in tris:
         out += struct.pack("<3I", *tri)
     out += struct.pack("<Iff", track["spawn"]["index"], track["spawn"]["yaw"], 0.0)
-    if version == 2:
+    if version >= 2:
         # TRK1 v2 props (CONTRACTS §8): 36-byte records, little-endian:
         # type u16, _pad u16, pos f32[3], yaw f32, half f32[3], reserved u32.
         if len(props) > 4096:
@@ -61,15 +66,25 @@ def pack(track: dict) -> bytes:
             out += struct.pack("<HH3ff3fI", p["type"], 0, *p["pos"], p["yaw"],
                                *p["half"], 0)
     ext = track.get("ext")
+    if surface and ext is None:
+        # A circuit without a TRX1 chunk takes its landscape from the hash of its file, and version 3 is another
+        # file: write down the landscape its version 2 bytes had, for the game and for the map.
+        import surface_map
+        v2 = bytes(out[:4]) + struct.pack("<H", 2) + bytes(out[6:])
+        ext = dict(v=1, biome=surface_map.landscape(v2, s))
+        track = {**track, "ext": ext}
     if ext is not None:
         # TRX1 chunk (CONTRACTS §8): magic u32, length u32, JSON padded with spaces to 4 bytes.
-        if version != 2:
+        if version < 2:
             raise SystemExit("a TRX1 chunk needs a v2 track")
         text = json.dumps(ext, separators=(",", ":"), allow_nan=False).encode("utf-8")
         text += b" " * (-len(text) % 4)
         if len(text) > TRX1_MAX:
             raise SystemExit(f"TRX1 chunk of {len(text)} bytes exceeds {TRX1_MAX}")
         out += struct.pack("<II", TRX1_MAGIC, len(text)) + text
+    if surface:
+        import surface_map
+        out += surface_map.chunk(track, surface_map.feature_bits(surface.get("features", ["surface"])))
     return bytes(out)
 
 
@@ -92,6 +107,9 @@ def main() -> None:
         "sample_count": track["sample_count"],
         "length_m": track["length_m"],
     }
+    if track.get("surface"):
+        meta["version"] = 3
+        meta["features"] = sorted(track["surface"].get("features", ["surface"]))
     if "ext" in track:
         meta.update({k: track["ext"][k] for k in ("name", "character", "biome")})
         meta.update({k: track["circuit"][k] for k in ("variant", "quality", "remarkable") if k in track.get("circuit", {})})

@@ -34,6 +34,31 @@ sim_alloc(len: u32) -> u32                // allocate buffer for host→wasm dat
 sim_load_track(ptr: u32, len: u32) -> i32 // parse TRK1 blob; 0 = ok, <0 = error
 sim_reset() -> void                       // car to spawn pose, tick = 0
 sim_set_setup(wing, bias, gearing) -> i32  // signed detents (§3), 1 on success at tick 0, else 0
+sim_set_setup3(ptr: u32) -> i32           // ABI 1.11: the 12 setup bytes of LAPLOG v3 (§3) at ptr;
+                                          // same moment and answer as sim_set_setup. A control off
+                                          // stock needs a track with live controls (§8)
+sim_features() -> u32                     // ABI 1.11: feature bits of the loaded track (§8), 0 for
+                                          // versions 1 and 2
+sim_control(which: u32) -> i32            // ABI 1.11: where live control 1..7 stands (§2), output-only
+sim_brake_front() -> f32                  // additive: N·m each front brake gives at full pressure in the
+                                          // last tick on a track with the car bit (§8), else 0;
+                                          // output-only, not hashed, for the client's pedal reference
+sim_tire_layer(wheel: u32, layer: u32) -> f32 // ABI 1.13: a temperature of one tyre (deg C) on a track with
+                                          // the tyre bit (§8), else 0: layer 0 inner, 1 middle, 2 outer zone
+                                          // of the tread, 3 tread bulk, 4 carcass, 5 gas and rim; output-only
+sim_tire_pressure(wheel: u32) -> f32      // ABI 1.13: inflation pressure now (bar, gauge), 0 without the
+                                          // tyre bit; output-only
+sim_tire_set_pressure(wheel: u32) -> f32  // ABI 1.14: the pressure the tyre was set to at 70 deg C (bar):
+                                          // the circuit's minimum plus the steps of the setup; output-only
+sim_compound_name(slot: u32) -> u32       // ABI 1.14: which of the five dry compounds C1 (hardest) to C5 the
+                                          // slot of sim_set_compound is on this circuit (1..5; §8, TYR1),
+                                          // 0 without the tyre bit; output-only
+sim_tire_leak(wheel: u32, rate: f32) -> i32 // ABI 1.14: a puncture: from now on the tyre loses `rate` of its
+                                          // air per second (0.005 is a slow one, at most 0.5; 0 stops it).
+                                          // The air left is state and hashed. A pit stop and a reset fit
+                                          // tight tyres. A session event like the wetness: not in a lap
+                                          // log, so a lap with one does not replay at the referee.
+                                          // 1 = taken, 0 without the tyre bit
 sim_step(steer: i32, throttle: u32, brake: u32, flags: u32) -> u32
                                           // one 400 Hz tick; quantized args (§2)
                                           // returns status bits (§1.3)
@@ -94,12 +119,32 @@ sim_drs_zone_count() / sim_drs_zone_ptr() -> u32
                                           // from the line; end < start crosses it
 sim_drs_open() -> f32                     // both wings, 0 shut .. 1 open
 sim_energy() -> f32                       // battery charge 0..1, full at reset
-sim_boost() -> f32                        // how hard the motor pushes, 0..1
-sim_set_compound(c: u32)                  // 0 soft, 1 medium, 2 hard
-sim_set_wear(rate: f32)                   // 0 none, 1 normal, 2 twice that
-sim_tire_wear(wheel: u32) -> f32          // 0 new .. 1 worn out
-sim_tire_flat(wheel: u32) -> f32          // flat spot, 0..1
-sim_tire_surface(wheel: u32) -> u32       // 0 road, 1 kerb, 2 grass
+sim_boost() -> f32                        // how hard the motor pushes, 0..1. On a track with feature
+                                          // bit 2 (§8) it also pushes without flag bit 4, by a map
+sim_set_compound(c: u32)                  // 0 soft, 1 medium, 2 hard: on a track with the tyre bit the three
+                                          // compounds the circuit names (sim_compound_name)
+sim_set_wear(rate: f32)                   // 0 none, 1 normal, 2 twice that. On a track with feature bit 6
+                                          // (§8) it is the one factor of tyre life: 1 real life, what a
+                                          // loaded track starts with and what ranked laps use; up to 6
+                                          // in a short race; 0 switches the life off. Hashed there
+sim_tire_wear(wheel: u32) -> f32          // 0 new .. 1 worn out (bit 6: the zone that is furthest gone)
+sim_tire_flat(wheel: u32) -> f32          // flat spot, 0..1 (bit 6: its depth against 4 mm)
+sim_tire_life(wheel: u32, which: u32) -> f32 // ABI 1.15: what a stint has done to a tyre on a track with
+                                          // feature bit 6, else 0. which 0..2: share of the tread worn off
+                                          // the inner, middle and outer zone; 3..5 graining and 6..8
+                                          // blistering of those zones (0..1); 9 graining and 10 blistering
+                                          // of the tyre (mean of the zones); 11 depth of the flat spot (mm);
+                                          // 12 damage to the carcass by heat, by running without air or by a
+                                          // tread worn through (1 = it has come apart); 13 share of
+                                          // the grip that graining and blistering hold back; 14 grip left by
+                                          // the tread that is left; 15 the life factor of the session;
+                                          // 16 tread worn off (mm). Output only, outside the state hash
+sim_tire_surface(wheel: u32) -> u32       // 0 road, 1 kerb, 2 grass (on a surface map: by material)
+sim_tire_material(wheel: u32) -> u32      // ABI 1.12: on a track with a surface map (§8), bits 0-7
+                                          // the material's number in physics/src/materials.inc,
+                                          // bits 8-15 the band's own byte (the kind of a kerb).
+                                          // 0 = bedded-in asphalt, also on every other track.
+                                          // Output only, outside the state hash
 sim_limits(which: u32) -> u32             // excursions this lap, longest one, the one
                                           // under way (both in ticks), all since reset
 sim_brake_temp(wheel: u32) -> f32         // rotor temperature (°C; 25 if unavailable)
@@ -114,7 +159,9 @@ The five brake, wheel and harvesting reads are additive and read-only; they do n
 `sim_set_compound` and `sim_set_wear` are session settings like the wetness. Set
 them after loading a track. Reset keeps them, loading a track restores medium
 tires without wear. The referee never calls either, so a ranked lap is always
-driven on medium tires that do not wear.
+driven on medium tires that do not wear. On a track with feature bit 6 (§8)
+loading restores the life factor 1 instead: there a ranked lap is driven on
+medium tires at real tyre life, and a race may set a factor up to 6.
 
 Set the practice condition after loading a track and before the first tick.
 Reset and replay preserve the setting. Loading any track restores dry
@@ -165,6 +212,15 @@ seconds of a contact with another car do not count.
 FNV-1a 64-bit over the raw bytes of: tick, chassis pos/quat/vel/angvel, all wheel
 state, checkpoint mask. Recomputed on demand. This is the determinism fingerprint:
 the client submits it, the validator recomputes it after replay; mismatch ⇒ reject.
+
+On a version 3 track each feature bit (§8) adds the state it owns behind those
+bytes. Live controls add eight signed bytes: a zero and the positions of
+controls 1 to 7 (§2). The tyre's life (bit 6) adds, behind the tyre's own
+block, twelve floats per wheel (wear, graining and blistering of three zones,
+flat spot, carcass, the sliding power since the wheel's last slow step), the
+phase of that slow step and the life factor of the session. A track without
+features hashes as above, and a track without bit 6 as it did before that bit
+existed.
 
 ### 1.5 World colliders, impact events and loose objects
 
@@ -227,28 +283,58 @@ of them, and a run after a reset is bit-identical to a run after a fresh load.
   down (docs/DRIVETRAIN.md §1: the kernel EDGE-DETECTS bits 1–2 — a rising
   edge vs the previous tick is one shift request, holding the bit does nothing
   further, so replays are bit-honest by construction); bit 3 = open both
-  wings; bit 4 = spend the battery; bits 5–15 reserved (must be 0). The kernel
+  wings; bit 4 = spend the battery; bits 8–12 = one live control command (below,
+  LAPLOG v3 only); bits 5–7 and 13–15 reserved (must be 0). The kernel
   decides whether bits 3 and 4 do anything: both wings open in a dry zone only,
   close on the brake or a closed throttle and stay shut until the bit is
   released. An empty battery ignores bit 4. A request that does nothing leaves
   the state hash as it is.
+
+**Live controls** (ABI 1.11). On a track whose feature bits include live controls
+(§8) the driver can change seven settings while driving, as on a real wheel.
+A change is an input like steering: it is in the tick's flags, in the lap log,
+and the referee replays it.
+
+| Bits 8–11 | Control | Range, steps from stock | Effect |
+|---|---|---|---|
+| 1 | Brake balance | −4…4 | one point of front share per step, the same value as the setup's |
+| 2 | Brake migration | −3…3 | with feature bit 2 (the car): 0.4 points of rear share per step as the pedal comes off, none at full pedal. Without it: none (stored, hashed, replayed) |
+| 3 | Differential, entry | −3…3 | coast-ramp locking 0.12…0.32, stock 0.22 |
+| 4 | Differential, middle | −3…3 | preload 14…62 Nm, stock 38 |
+| 5 | Differential, exit | −3…3 | power-ramp locking 0.25…0.55, stock 0.40 |
+| 6 | Recovery | −3…3 | with feature bit 2: the motor holds the car back off the throttle, 25 Nm at the crank and at most 20 kW per step above −3, stock 75 Nm and 60 kW. Without it: none |
+| 7 | Deployment mode | −2…2 | with feature bit 2: 50, 75, 100, 120, 140 % of the deployment map. Without it: none |
+
+Bit 12 is the direction: 0 one step up, 1 one step down. The kernel acts when
+bits 8–12 differ from the previous tick's: one step per change, holding does
+nothing further, so a client sends the command for one tick and zero in the
+next. The step counts in the tick of the command, for every control alike: the
+kernel reads the command before anything in that tick reads a setting, so the
+tyre forces of that tick are already those of the new position. A step beyond a limit,
+control 0 and controls 8–15 do nothing and leave the state hash as it is; the
+referee refuses controls 8–15 and a direction bit without a control. On a
+track without the feature (every version 1 and 2 track) the kernel ignores
+bits 8–12 altogether, and the referee refuses a log that uses them. `sim_reset`
+puts every control back to stock; `sim_rejoin` keeps them, and a command still
+held across the rejoin stays held and does not step a second time. On a track with
+live controls the state hash also covers the seven positions (§1.4).
 
 The client polls hardware at ~1 kHz; each 400 Hz tick consumes the **latest**
 sample, quantizes it, feeds the sim, and appends the quantized record to the log.
 The quantized values are the canonical truth — both executions consume exactly
 these integers, so no analog nuance is lost between client run and validator replay.
 
-## 3. Input log format: `LAPLOG` v1 and v2 (little-endian)
+## 3. Input log format: `LAPLOG` v1, v2 and v3 (little-endian)
 
 ```
 offset      size  field
 0           4     magic "STLG" (0x53544C47 as bytes S,T,L,G)
-4           2     version = 1 or 2
+4           2     version = 1, 2 or 3
 6           2     tick_rate = 400
 8           8     track_hash — FNV-1a-64 of the exact track.bin bytes
 16          4     tick_count N  (1 ≤ N ≤ 72000, i.e. ≤ 3 minutes)
 20          8·N   tick records: { i16 steer, u16 throttle, u16 brake, u16 flags }
-20+8N       S     setup, S = 0 for v1 or 4 for v2
+20+8N       S     setup, S = 0 for v1, 4 for v2, 12 for v3
 20+8N+S     8     final_state_hash (sim_state_hash after last tick)
 28+8N+S     4     claimed_lap_ticks (u32)
 ```
@@ -259,6 +345,21 @@ percentage points from 58%), i8 final drive (−3…3 steps of 2% from 100%)
 and one reserved u8 equal to zero. Reject invalid ranges, padding and lengths.
 The signature covers the setup along with all other bytes. Reset restores
 stock. Apply the recorded setup after reset or grid placement, before tick one.
+
+A v3 log occupies 44 + 8N bytes. Its setup is twelve bytes: the three of v2
+(i8 wing, i8 front brake offset, i8 final drive), i8 front and i8 rear tyre
+pressure (0..8 steps of 0.05 bar above the circuit's minimum starting pressure,
+1.72 bar front and 1.65 bar rear at 70 °C unless the track names its own (§8,
+`TYR1`); a step below the minimum is refused, as it is against the rules of the
+sport; must be 0 on a track without feature bit 3), then the starting
+positions of the live controls of §2 in their order from 2 to 7 (i8 brake
+migration, differential entry, middle and exit, recovery, deployment mode,
+each within its range), and one reserved u8 equal to zero. The brake balance
+of the wheel is the v2 byte. Only a v3 log may carry bits 8–12 in its flags.
+The referee hands the twelve bytes to `sim_set_setup3` as they were signed. A
+v3 log that sets no control off stock and sends no command is valid on any
+track and replays to the state of the v2 log with the same three bytes; one
+that does is valid only on a track with live controls.
 
 Max size ≈ 576 KiB — fits one WebSocket binary message (< 1 MiB Workers limit).
 
@@ -497,8 +598,141 @@ centreline's x and z. A reader that finds no chunk, or an unknown `v`, treats th
 file as an ordinary v2 track. Packing a track without this data gives the same
 bytes as before.
 
+### TRK1 v3 — chunks and feature bits (additive)
+
+Version 3 is version 2 with the version field set to **3** and, after the last
+prop record, a list of chunks to the end of the file:
+
+```
+magic  u32
+length u32   bytes that follow, a multiple of 4
+bytes  u8[length]
+```
+
+`TRX1` above already has this shape and stays as it is. The kernel walks the
+list before it allocates anything and skips every magic it does not know. At
+most 64 chunks. A chunk cut short, a length that is no multiple of 4 or that
+runs past the file, and a second `SRF1` give `SIM_ERR_BAD_CHUNK` (−7).
+
+`TYR1` (0x31525954) names the circuit's tyres (docs/DRIVING-NEXT.md §8, package
+3b; written by `trackgen/surface_map.py` behind `SRF1` on a track with feature
+bit 3, read by `physics/src/sim.c`):
+
+```
+format     u16   1
+hard       u8    which of the five dry compounds C1 (1, the hardest) to C5 (5) is the hard here,
+medium     u8    the medium,
+soft       u8    and the soft: each softer than the one before
+min_front  u8    minimum starting pressure of the front tyres at 70 °C, 0.01 bar (140..220)
+min_rear   u8    and of the rear tyres
+reserved   u8    0
+```
+
+Without the chunk the compounds are C2, C3 and C4 and the minimum is 1.72 bar
+front and 1.65 bar rear. Another format, a second `TYR1`, compounds out of order
+or out of range and a pressure outside 1.40 to 2.20 bar give `SIM_ERR_BAD_CHUNK`;
+a `TYR1` in a file without feature bit 3 gives `SIM_ERR_BAD_FEATURES`
+(`physics/tests/test_tyre2.c`). The JavaScript readers skip the chunk.
+
+`SRF1` (0x31465253) is the surface chunk:
+
+```
+format   u16   1: the header alone. 2: the surface map follows
+edition  u16   edition of the materials table the map was made for: 0 with format 1, 1 with format 2
+features u32   feature bits
+```
+
+Format 2 continues with the surface map (docs/DRIVING-NEXT.md §5; written by
+`trackgen/surface_map.py`, read by `physics/src/surface.c` and
+`worker/public/js/surface-map.js`). Lengths in centimetres from the centreline,
+positive to the left, unless said otherwise:
+
+```
+session   16 bytes
+  air      i16   air temperature, 0.1 °C
+  road     i16   road temperature, 0.1 °C
+  rubber   u8    session level of rubber, 0..255
+  dust     u8    session level of dust, 0..255
+  weather  u8    0 (a timeline is package 9's)
+  reserved u8    0
+  samples  u32   must equal the track's sample count
+  things   u32   single bumps and covers behind the cells; 0 unless bit 4 is set
+ground    16 bytes: the outer ground
+  x0, z0   f32   world position of the corner of cell (0, 0), m
+  nx, nz   u16   cells along x and z, nx · nz at most 4096²
+  cell     u16   side of a cell, cm (at least 50; the generator writes 200)
+  reserved u16   0
+per sample, 12 bytes and its bands:
+  bands    u8    1..16
+  reserved u8    0
+  left     i16   where the first band begins
+  limit_l  i16   track limit on the left, > 0, at most `left`
+  limit_r  i16   track limit on the right, > 0, as a distance
+  crown    i16   0.1 mm (stored; the relief of package 4 reads it)
+  reserved u16   0
+  bands × { right i16, material u8, parameter u8 }
+                 from left to right: each band runs from the right edge of the one
+                 before it (the first from `left`) to its own `right`, at least 1 cm.
+                 The last must reach -limit_r. `parameter` is the kind of a kerb:
+                 0 flat painted, 1 ramp with teeth, 2 sunk rumble strip, 3 sausage
+cells     nx · nz bytes, one material each, row by row along x; padded with zeros to 4
+things    things × 16 bytes (none read before package 4)
+```
+
+Under each tyre the kernel takes the bands of the nearer sample and blends the
+materials over the 23 cm of the tread. Beyond the bands, and off the corridor of
+the road, it reads the outer ground: four cells weighted by distance. The
+materials, their numbers and names are `physics/src/materials.inc`; the build
+writes the table to `trackgen/materials.json` and `worker/public/js/materials.js`
+and the test `materials` fails when a copy differs. A lap is off the track when
+all four wheels are beyond `limit_l` or `limit_r` (§1.3 for how long); the pit
+lane is exempt as before.
+
+| Bit | Feature | Kernel has it |
+|---|---|---|
+| 0 | live controls (§2) | yes |
+| 1 | surface map, materials, track limit from the file (needs format 2) | yes |
+| 2 | the car: heave element, energy rule, brake migration, the effect of brake migration, recovery and deployment mode (§2; docs/DRIVING-NEXT.md §11). Its own state is not hashed: like the store and the engine speed it follows from the inputs | yes |
+| 3 | the tyre: friction level and load law, inflation pressure, three tread zones and four layers, growth with speed, the compounds and minimum pressures the circuit names (`TYR1`), a puncture, brakes 1.18 times as strong (docs/DRIVING-NEXT.md §8). Its temperatures, the air left in each tyre and the two pressure settings are part of the state hash. With bit 2 the brake migration map is the one made for this tyre | yes |
+| 4 | kerb kinds, relief by material | no |
+| 5 | road state: rubber, loose, fine | no |
+| 6 | the tyre's life: wear by zone, graining, blistering, flat spots by sliding power, a carcass that fails, one factor of tyre life for the session (`sim_set_wear`; docs/DRIVING-NEXT.md §8). Needs bit 3: without it the file is refused. With the factor at 0 the track drives tick for tick as without the bit (`physics/tests/test_tyre2_life.c`) | yes |
+| 7 | water on the road, rain tyres | no |
+| 8 | weather timeline, wind | no |
+
+Kernel: a file that asks for a bit the kernel has not built, or names another
+materials edition, is refused with `SIM_ERR_BAD_FEATURES` (−8), so a bit never
+means two things; bit 1 with format 1 is refused the same way. Another `format`,
+bytes behind the header of format 1, and a map of format 2 that is cut short,
+names a material the table does not have, has bands that do not run from left
+to right or do not reach both limits, give `SIM_ERR_BAD_CHUNK`
+(`physics/tests/test_surface.c`). Without an `SRF1` chunk the track has no features.
+**A version 3 track with every feature bit off drives tick for tick, hash for
+hash, like the same bytes marked version 2** (`physics/tests/test_gen3_gate.c`).
+Versions 1 and 2 parse and drive exactly as before: bytes behind the props of
+a version 2 file stay unread, chunk or not. `sim_features()` returns the bits.
+
+`pack_track.py` writes version 3 for a track that asks for it
+(`"surface": {"features": [...]}`), with `TRX1` in front of `SRF1`, and
+`surface_map.py upgrade` turns a version 2 file into version 3 without touching
+its other bytes. The JavaScript readers (`track.js`, `world-colliders.js`), the
+track gate and the referee read version 3: they find `TRX1` by walking the
+chunks. A file without `TRX1` takes its landscape from the hash of its bytes,
+and version 3 is another file: the generator therefore writes a `TRX1` of
+`{"v":1,"biome":…}` into such a file, with the landscape its version 2 bytes
+had. The world beside the road is seeded by the file's hash as before, so a
+version 3 file has its own scenery, the same in the game and at the referee.
+No live circuit is version 3: the generator writes it only with
+`APEX_TRACK_VERSION=3`.
+
 ## 9. Versioning
 
 ABI 1 gains an additive setup export. LAPLOG v2 preserves the v1 input
-layout. The track format is unchanged. A change of kernel bytes changes the
+layout. ABI 1.11 adds TRK1 v3 with feature bits, LAPLOG v3 and the live
+controls, all additive: version 1 and 2 tracks and logs are read and driven
+as before (`tools/golden-laps.mjs`). A change of kernel bytes changes the
 event key (§7), keeping old and new standings separate even on the same road.
+ABI 1.14 adds the `TYR1` chunk of a version 3 track and three calls for the
+tyre of feature bit 3 (compound names, set pressure, a puncture), all additive.
+ABI 1.15 adds feature bit 6 (the tyre's life) and `sim_tire_life`, additive: a
+track without the bit drives and hashes as before.

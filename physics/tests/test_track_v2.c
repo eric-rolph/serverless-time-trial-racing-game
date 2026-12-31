@@ -238,9 +238,9 @@ static void test_format( void )
 	{
 		size_t len = 0;
 		uint8_t* blob = make_test_track( &len );
-		put_u16( blob + 4, 3 );
+		put_u16( blob + 4, 4 ); // 3 is taken since the gate of tests/test_gen3_gate.c
 		int32_t rc = sim_load_track( (sim_ptr_t)blob, (uint32_t)len );
-		CHECK( rc == SIM_ERR_BAD_VERSION, "version 3 → SIM_ERR_BAD_VERSION" );
+		CHECK( rc == SIM_ERR_BAD_VERSION, "version 4 → SIM_ERR_BAD_VERSION" );
 		free( blob );
 	}
 }

@@ -84,7 +84,11 @@ describe("the measured steering wheel", () => {
     wheel.update(quiet);
     const boost = 1, pit = 6, wing = 7, rest = depth(caps, boost);
     expect(glow.getX(boost)).toBe(0);
-    wheel.update({ ...quiet, boost: true, wing: true });
+    const both = { ...quiet, boost: true, wing: true };
+    wheel.update(both);
+    expect(depth(caps, boost)).toBeCloseTo(rest, 6); // the thumb needs a moment to get there
+    expect([wheel.thumbRow(1), wheel.thumbRow(-1)]).toEqual([1, 1]);
+    for (let k = 0; k < 11; k++) wheel.update(both);
     expect(depth(caps, boost) - rest).toBeCloseTo(.0015, 5); // held down, away from the driver
     expect(depth(caps, wing) - depth(caps, pit)).toBeCloseTo(.0015, 5);
     expect(glow.getX(boost)).toBeGreaterThan(1);
@@ -92,7 +96,9 @@ describe("the measured steering wheel", () => {
     expect(depth(caps, boost)).toBeCloseTo(rest, 6);
     // The limiter latches: its cap dips once and stays lit
     wheel.update({ ...quiet, pitLimiter: true });
-    wheel.update({ ...quiet, pitLimiter: true, dt: .08 });
+    wheel.update({ ...quiet, pitLimiter: true, dt: .1 });
+    expect(depth(caps, pit)).toBeCloseTo(rest, 6); // the thumb is still on its way
+    wheel.update({ ...quiet, pitLimiter: true, dt: .1 });
     expect(depth(caps, pit)).toBeGreaterThan(rest + .001);
     wheel.update({ ...quiet, pitLimiter: true, dt: .1 });
     expect(depth(caps, pit)).toBeCloseTo(rest, 6);
@@ -128,15 +134,15 @@ describe("the measured steering wheel", () => {
     expect(glow.getX(reverse)).toBeGreaterThan(1);
     expect(glow.getX(box)).toBeGreaterThan(1);
     expect(wheel.thumbRow(-1)).toBe(3);
-    wheel.update({ ...quiet, dt: .08, gear: 0, settings: { ...settings, stop: "hard" } });
+    for (const dt of [.1, .09]) wheel.update({ ...quiet, dt, gear: 0, settings: { ...settings, stop: "hard" } });
     expect(depth(caps, box)).toBeGreaterThan(rest + .001);
     wheel.tap("radio");
     expect(wheel.thumbRow(1)).toBe(0); // reverse is still down
-    wheel.update({ ...quiet, dt: .1, gear: 0, settings: { ...settings, stop: "hard" } });
+    for (const dt of [.1, .1]) wheel.update({ ...quiet, dt, gear: 0, settings: { ...settings, stop: "hard" } });
     expect(wheel.thumbRow(1)).toBe(2);
     expect(depth(caps, radio)).toBeGreaterThan(rest + .001);
     wheel.tap("nothing of the kind");
-    wheel.update({ ...quiet, gear: 0, boost: true, dt: .2, settings });
+    wheel.update({ ...quiet, gear: 0, boost: true, dt: .1, settings });
     expect(wheel.thumbRow(1)).toBe(1);
   });
 
@@ -174,5 +180,17 @@ describe("the measured steering wheel", () => {
     expect(box.max.x).toBeCloseTo(WHEEL_GRIP.x + WHEEL_GRIP.halfWidth, 2);
     expect(WHEEL_GRIP.y).toBeLessThan(.045);
     expect(WHEEL_GRIP.y).toBeGreaterThan(-.05);
+  });
+
+  it("has caps of dull moulded plastic, each still in a colour of its own", () => {
+    const { rim } = build(), caps = named(rim, "wheel buttons"), c = new Color(), hsl = { h: 0, s: 0, l: 0 }, seen = new Set();
+    expect(caps.material.roughness).toBeGreaterThan(.4);
+    for (let k = 0; k < 12; k++) {
+      caps.getColorAt(k, c);
+      c.getHSL(hsl);
+      expect(hsl.s).toBeLessThan(.72); // no cap as loud as a sweet
+      seen.add(c.getHexString());
+    }
+    expect(seen.size).toBeGreaterThanOrEqual(8); // green, white and pale blue come twice
   });
 });
