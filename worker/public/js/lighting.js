@@ -363,11 +363,12 @@ vec3 lampGlints(vec3 at, vec3 n, float rough) {
  */
 export const LAMP_WET_PARS = `#ifndef LAMP_WET
 #define LAMP_WET
+uniform float uLampSharp; // 1 on the high step, the only one that pays for this beside the road
 ${LAMP_ROW_GLSL}${LAMP_WET_GLSL}${LAMP_GLINT_GLSL}
 #endif
 `;
 export const lampsOnWetPaving = (wet, share = "0.5") => /* glsl */ `
-if (${wet} > 0.02 && uNightLampStrength > 0.01) {
+if (uLampSharp > 0.5 && ${wet} > 0.02 && uNightLampStrength > 0.01) {
   vec3 lwN = normalize(mix(vec3(0.0, 1.0, 0.0), inverseTransformDirection(normal, viewMatrix), 0.35));
   vec2 lwAt = vAtmoWorldPos.xz;
   float lwLean = (0.006 * sin(lwAt.x * 2.7 + 1.9 * sin(lwAt.y * 1.3)) + 0.004 * sin(lwAt.y * 5.1 + lwAt.x * 3.3)) * min(1.0, 2.5 * max(cameraPosition.y - vAtmoWorldPos.y, 0.0) / max(distance(cameraPosition.xz, lwAt), 0.5));
@@ -391,7 +392,7 @@ export const WORLD_ATMO = {
   uNightDarken: { value: 0.0 },
   uLampAim: { value: 0.0 }, // 0..1: the lamps light from where they stand (Medium and High), not from the moon's side
   // For the shadows cars draw themselves (presentation.js), not for shaders: the way the near shadows come from and how far
-  // they are the lamps' (w), the middle of the ground they cover and half its width (w), and 1 on the high step
+  // they are the lamps' (w), the middle of the ground they cover and half its width (w), and 1 on the high step (this one also for wet paving)
   uLampCast: { value: new THREE.Vector4(0, 1, 0, 0) },
   uLampCastAt: { value: new THREE.Vector4(0, 0, 0, 1) },
   uLampSharp: { value: 0 },
@@ -2676,11 +2677,12 @@ export class Lighting {
     const m = new THREE.Matrix4();
     faces.updateWorldMatrix(true, false);
     const mat = new THREE.ShaderMaterial({
-      uniforms: { strength: { value:0 }, moist: { value:0 }, mirrored: { value:0 }, every: { value: small?.userData.lampKit?.every ?? 30 }, panelNormal: { value:panelNormal } },
+      uniforms: { strength: { value:0 }, moist: { value:0 }, mirrored: { value:0 }, sharp: WORLD_ATMO.uLampSharp, every: { value: small?.userData.lampKit?.every ?? 30 }, panelNormal: { value:panelNormal } },
       vertexShader: /* glsl */ `
         uniform vec3 panelNormal;
         uniform float moist;
         uniform float mirrored; // 1 in the picture the wet road mirrors
+        uniform float sharp; // 1 on the high step
         uniform float every; // metres from one small lamp to the next
         varying vec2 vUV;
         varying vec3 vLamp;
@@ -2721,7 +2723,7 @@ export class Lighting {
           vBead *= mix(vRoom.y, 0., mirrored); // the road draws the columns of light below them itself, a coarse picture of them would only sparkle
           // where the row runs away from a long lens its lamps stand before each other
           vHaze = small * moist;
-          float spread = 1. + 1.6 * vHaze * smoothstep(8., 30., -p.z);
+          float spread = 1. + 1.6 * vHaze * sharp * smoothstep(8., 30., -p.z);
           vShine.z *= spread;
           p.xyz *= 1.0 - small * min(.6 / max(-p.z, 1.), .3);
           p.xy += position.xy * (size * wide * spread);
