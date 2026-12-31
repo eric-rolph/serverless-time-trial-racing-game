@@ -462,6 +462,7 @@ export class GamepadHaptics {
     idle = false,
     disabled = false,
     nowMs = performance.now(),
+    texture = 0,
   } = {}) {
     // Drain 400 Hz peak-hold subtick accumulator once per display frame
     const subBumpL = this._subPeakBumpL;
@@ -818,10 +819,12 @@ export class GamepadHaptics {
     } else if (!allowShiftCue || rpmVal < cueRpm - 230) {
       this._aboveShiftRpm = false;
     }
+    // The grain of a living road (sim.tireTexture): light, and only as strong as the ground is rough and the car quick.
+    const grainWeak = moving * clamp(finite(texture) / 2.5) * 0.16 * fade(speed, 6, 45);
     const weakRaw = clamp(Math.max(
       lockWeak,
       pulseWeak,
-      scrubWeak + gravelWeak + rearWeak + scrapeWeak + wheelDmgWeak + pitLimWeak + engWeak,
+      scrubWeak + gravelWeak + rearWeak + scrapeWeak + wheelDmgWeak + pitLimWeak + engWeak + grainWeak,
       redlineWeak,
       gridWeak,
     ), 0, 0.88);

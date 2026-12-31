@@ -165,3 +165,38 @@ export class ThingWatch {
     return out;
   }
 }
+
+/**
+ * The road under each wheel of a car, tick by tick: where it is along and across the road, and what it has just come
+ * onto. One per car that should be heard. `onThing(thing, wheel, left, speed)` is called once when a loaded wheel reaches
+ * a single thing; wheels are in the kernel's order (FR, FL, RR, RL).
+ */
+export class RoadWatch {
+  constructor(track, map, distance = stationDistances(track)) {
+    this.track = track; this.distance = distance;
+    this.watch = new ThingWatch(map, distance[track.S]);
+    this.list = [];
+  }
+  /** Metres along the centreline and to its left of a point of the world near station `i`: [s, lateral, half width]. */
+  locate(pos, i, out = [0, 0, 0]) {
+    const t = this.track, n = t.S;
+    i = ((i % n) + n) % n;
+    const c = t.center[i], tan = t.tangent[i], up = t.up[i];
+    const dx = pos[0] - c[0], dy = pos[1] - c[1], dz = pos[2] - c[2];
+    const sx = up[1] * tan[2] - up[2] * tan[1], sy = up[2] * tan[0] - up[0] * tan[2], sz = up[0] * tan[1] - up[1] * tan[0];
+    out[0] = this.distance[i] + dx * tan[0] + dy * tan[1] + dz * tan[2];
+    out[1] = (dx * sx + dy * sy + dz * sz) / (Math.hypot(sx, sy, sz) || 1);
+    out[2] = t.width[i] / 2;
+    return out;
+  }
+  tick(state, loads, onThing) {
+    if (!this.watch.things.length || !(state.speed > 1)) return;
+    const station = Math.floor((Number.isFinite(state.lapProgress) ? state.lapProgress : 0) * this.track.S), at = this._at ??= [0, 0, 0];
+    for (let w = 0; w < 4; w++) {
+      const pos = state.wheels?.[w]?.pos;
+      if (!pos || !(loads?.[w] > 150)) continue;
+      this.locate(pos, station, at);
+      for (const thing of this.watch.crossed(w, at[0], at[1], at[2], this.list)) onThing(thing, w, w % 2 === 1, state.speed);
+    }
+  }
+}

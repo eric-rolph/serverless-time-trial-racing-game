@@ -1,4 +1,5 @@
 import {Field} from "./sound-field.js";
+import { materialOf } from "./surface-map.js";
 
 // Loaded after audio unlock. Native nodes work with or without the road worklet.
 // Low band, grain band, strength, grain share, repeating ridge pitch (m), loose share.
@@ -170,8 +171,14 @@ export class Detail {
   map(c, i, wheel, extras, sim, contact, kerbGain) {
     const a = this.a, g = a.surfaces;
     const tyre = extras?.tyres?.[i];
-    const value = extras?.materials?.[i] ?? tyre?.material ?? wheel.surfaceMaterial ?? sim?.tireMaterial?.(i);
-    const id = this.wheels[c].explicit = value == null ? null : materialName(value,tyre?.kerb);
+    let value = extras?.materials?.[i] ?? tyre?.material ?? wheel.surfaceMaterial ?? sim?.tireMaterial?.(i), kerb = tyre?.kerb;
+    // On a circuit with a surface map the kernel answers with a number of the materials table and the kind of a kerb
+    // (surface-map.js, materialOf). Without a map it answers 0 for every wheel, and the old three-way names stand.
+    if (typeof value === "number" && ((sim?.features?.() ?? 0) & 2)) {
+      const row = materialOf(value);
+      value = row.name; kerb = row.kind;
+    }
+    const id = this.wheels[c].explicit = value == null ? null : materialName(value,kerb);
     if (!id || !contact) return;
     const edge = id === "rumbleKerb";
     g.kerb[c] = edge ? 1 : 0;
@@ -179,6 +186,16 @@ export class Detail {
     g.grit[c] = id === "gravel" ? 1 : 0;
     g.paving[c] = id === "pavedRunoff" || id === "abrasiveRunoff" ? 1 : 0;
     g.off[c] = g.grit[c] ? .76 : id === "grass" ? 1 : 0;
+  }
+  /** A loaded wheel has come onto a single thing of a living road (road-things.js, RoadWatch): its own short sound.
+   *  `strength` 0..1 by its height and the car's speed, `left` the side of the car. */
+  thing(kind, strength, left) {
+    const a = this.a, k = unit(strength), side = a.roadStereo?.[left ? 0 : 1];
+    if (!k || !side || !a.noiseBuf) return;
+    if (kind === "cover") { a.knock(410, .16*k, .06, side); a.burst(1900, .22*k, .05, 2.4, 0, side); } // iron in a frame
+    else if (kind === "joint" || kind === "slab-joint") { a.burst(300, .26*k, .045, 1.3, 0, side); a.knock(132, .08*k, .04, side); } // the tick of tar
+    else if (kind === "patch") a.burst(210, .17*k, .06, 1.1, 0, side); // the edge of another asphalt
+    else a.knock(kind === "trench" ? 84 : 96, .17*k, .11, side); // trench, hump, bump: the body's own thud
   }
   wheel(c, x, t, dt, rate, mix) {
     const w = this.wheels[c], a = this.a, b = surface(x, w.bed);
