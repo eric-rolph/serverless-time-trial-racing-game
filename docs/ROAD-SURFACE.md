@@ -290,7 +290,7 @@ has the sound of its material and its kind of kerb, as before. Pad, picture
 and wheel take the bumps from the kernel's own suspension and rack, tick by
 tick, as they did. [FFB](FFB.md#living-road) has the wheel's side.
 
-**Measured** (30 December 2026, kernel `5882f126`, the guide's lap with
+**Measured** (30 December 2026, kernel `f9877a36`, the guide's lap with
 smoothed hands on the six stored circuits; vertical acceleration of the body
 read 60 times a second, as the recordings are):
 

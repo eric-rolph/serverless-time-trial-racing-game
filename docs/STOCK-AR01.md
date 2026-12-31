@@ -32,6 +32,8 @@ Kernel `fcc17645` at `2bb69d8` (30 December 2026) repairs that life after its re
 
 Kernel `b2bbbdca` at `cdef072c` (30 December 2026) changes one row of the version 3 materials, grass ([DRIVING-NEXT](DRIVING-NEXT.md) question 20). Version 1 and 2 tracks do not read it, so version 5 keeps its numbers.
 
+Kernel `f9877a36` at `9ffa819` (30 December 2026) lays the living road of a version 3 file: unevenness of every length by the material and the age of each stretch, single things from the file, four kinds of kerb, and a force that takes the swing out of the car's body ([ROAD-SURFACE](ROAD-SURFACE.md) §8, [DRIVING-NEXT](DRIVING-NEXT.md) §7 and §14). All of it lies behind feature bit 4; on version 1 and 2 tracks, and on a version 3 track without the bit, the kernel takes the path it took, so version 5 keeps its number and its cases replay to the same states.
+
 ## Containment and scoring in v4
 
 [World version 6](CONTRACTS.md) includes the wire above the steel fence. Kernel `d26622ba` at `e7e04ac` limits closing speed as a rail folds and preserves the contact side as a wreck slides across a joint. The change starts a fresh leaderboard event.
