@@ -64,7 +64,7 @@ export class Body {
     this.yaw = 0; this.yawV = 0; this.yawTo = 0; this.lean = 0; this.leanV = 0; this.leanTo = 0; this.side = 0; this.sideTo = 0; this.twist = 0; this.twistTo = 0;
     this.quick = 4.2;                            // and how fast it can move at all, m/s
     this.haste = 9;                              // how quickly the body follows, 1/s
-    this.feet = [0, 1].map(() => ({ x: 0, z: 0, yaw: 0, heel: 0, y: 0, tx: 0, tz: 0, tyaw: 0, theel: 0, fx: 0, fz: 0, vx: 0, vz: 0, fyaw: 0, t: 1, dur: 0.3, high: 0.08 }));
+    this.feet = [0, 1].map(() => ({ x: 0, z: 0, yaw: 0, heel: 0, y: 0, tx: 0, tz: 0, tyaw: 0, theel: 0, fx: 0, fz: 0, vx: 0, vz: 0, fyaw: 0, t: 1, walking: false, dur: 0.3, high: 0.08 }));
     this.hands = [0, 1].map(() => ({ key: "", t: 1, dur: 0.2, now: new Float64Array(9), from: new Float64Array(9), to: new Float64Array(9), roll: 0, curl: new Float64Array(3), curlFrom: new Float64Array(3), curlTo: GRIP.LOOSE, miss: 0, free: true }));
     this.look = new Float64Array([0, 1.4, 4]); this.hy = 0; this.hp = 0;
     this.floor = 0; this.stride = 0.75; this.slid = 0; this.fresh = true; this.swing = 0;
@@ -131,13 +131,15 @@ export class Body {
       if (f.t >= 1) { f.y = this.floor; f.heel += clamp((f.theel - f.heel) * (1 - Math.exp(-14 * dt)), -9 * dt, 9 * dt); continue; }
       // Filter free swing velocity. A late route correction gets the next
       // step, instead of snapping this shoe sideways on touchdown.
-      const start = f.t;
+      // If a glove takes the gun during a stride, finish the walking
+      // step before moving the foot into the kneeling stance.
+      const start = f.t, tool = braced && !(f.walking && this.hands[1].key === "gun");
       f.t = Math.min(1, f.t + dt / f.dur);
       let tx = f.tx, tz = f.tz; const d = Math.hypot(tx - f.fx, tz - f.fz);
       if (d > far0) { tx = f.fx + (tx - f.fx) * far0 / d; tz = f.fz + (tz - f.fz) * far0 / d; }
       const s = smooth(f.t), x = f.fx + (tx - f.fx) * s, z = f.fz + (tz - f.fz) * s, far = 1 - Math.exp(-40 * dt * (1 + 4 * f.t));
-      let gx = (x - f.x) * (f.t >= 1 ? 1 : far), gz = (z - f.z) * (f.t >= 1 ? 1 : far); const g = Math.hypot(gx, gz), most = FOOT * dt * (braced ? 1 : smooth(Math.min(f.t, 1 - start) / 0.19)); if (g > most) { gx *= most / g; gz *= most / g; } // what is missing then is another step
-      if (!braced && dt > 0) {
+      let gx = (x - f.x) * (f.t >= 1 ? 1 : far), gz = (z - f.z) * (f.t >= 1 ? 1 : far); const g = Math.hypot(gx, gz), most = FOOT * dt * (tool ? 1 : smooth(Math.min(f.t, 1 - start) / 0.19)); if (g > most) { gx *= most / g; gz *= most / g; } // what is missing then is another step
+      if (!tool && dt > 0) {
         const dvx = gx / dt - f.vx, dvz = gz / dt - f.vz, delta = Math.hypot(dvx, dvz), amount = delta > 0 ? Math.min(1, 95 * dt / delta) : 1;
         f.vx += amount * dvx; f.vz += amount * dvz;
         const land = smooth((1 - start) / 0.19);
@@ -160,7 +162,7 @@ export class Body {
     // the second leg is forced to reach past its limit.
     if ((air === 0 || (air === 1 && run > 0.5 && other.t > 0.62 - 0.14 * run)) && (Math.max(na, nb) > travel || Math.min(na, nb) > 0.30)) {
       const f = na >= nb ? a : b, d = Math.min(far0, na >= nb ? na : nb);
-      f.vx = f.vz = 0; f.t = 0; f.fx = f.x; f.fz = f.z; f.fyaw = f.yaw; f.dur = clamp(0.17 + 0.22 * d, 0.18, 0.36) * (this.haste > 11 ? 0.85 : 1.1); f.high = 0.035 + 0.10 * d;
+      f.walking = !braced; f.vx = f.vz = 0; f.t = 0; f.fx = f.x; f.fz = f.z; f.fyaw = f.yaw; f.dur = clamp(0.17 + 0.22 * d, 0.18, 0.36) * (this.haste > 11 ? 0.85 : 1.1); f.high = 0.035 + 0.10 * d;
       if (run <= 0.5) f.dur = Math.min(f.dur, braced ? 0.15 : 0.30);
     }
   }

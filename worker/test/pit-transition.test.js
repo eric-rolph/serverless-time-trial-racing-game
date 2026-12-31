@@ -53,6 +53,26 @@ describe("wheel gun handoff", () => {
     });
   }
 
+  it("finishes the last walking step before bracing against the gun", () => {
+    const crew = new PitCrew(1, 1, true), car = start(), b = crew.people[6], foot = b.feet[0];
+    crew.room.open = true;
+    let sample = 0, peak = 0, last = 0;
+    for (let n = 0; n <= 511; n++) {
+      car.home = n < 60;
+      car.hurry = !car.home;
+      const x = foot.x, z = foot.z;
+      crew.update(1 / 120, car);
+      if (n >= 506 && b.hands[1].key === "gun") {
+        sample++;
+        last = Math.hypot(foot.x - x, foot.z - z) * 120;
+        peak = Math.max(peak, last);
+      }
+    }
+    expect(sample).toBe(6);
+    expect(peak).toBeLessThan(1.5);
+    expect(last).toBeLessThan(0.05);
+  });
+
   it("can reverse a pickup, freeze, then take the handle again", () => {
     const crew = new PitCrew(1, 1, true), car = start(), q = crew.corners[0], body = crew.people[0];
     crew.room.open = true;
