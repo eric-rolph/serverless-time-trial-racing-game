@@ -490,3 +490,236 @@ Run `python tools/sound-cut-meter.py <193679 preview> <previous cockpit folder> 
 | 4 → 5 | −4.30 | −2.04 | −7.17 | −6.16 |
 
 The rally passage has five apparent changes by ear. Its full-band dips range from 1.80 to 4.35 dB, and 55–510 Hz dips range from 2.19 to 6.25 dB. Second gear still loses more than this example and the upper range is often less interrupted. Different ratios, recording chains and levels of insulation limit the comparison. Preserve the observed gear intervals and pitch. Do not randomize a physical shift to avoid perceived repetition.
+
+### Continuous drive and browser checks
+
+R28 · `49c12de2` sends gearbox case vibration through the gear channel. This keeps its position near the driver during a throttle lift. Reduce the sustained upper rasp when the rate of climb slows, and let the lighter mount vibration come through the idle. A moving lift holds the same source, then lets it settle as road speed falls. The suspension test compares stillness with and without travel, separating the contribution of the spinning shafts from damper motion.
+
+The input files for the dry and wet runs match byte for byte between the PR 230 control, R20 and all eight iterations. In R28 the four whole-signal dips are 3.72, 4.61, 3.43 and 1.97 dB. The 55–510 Hz dips are 6.62, 7.10, 5.77 and 6.10 dB. The idle waveform correlation at the old double period is 0.046. In the unnormalized practice render the stationary, loaded and lift levels are −39.87, −18.46 and −19.24 dBFS. A good first cut does not guarantee good overrun or an accurate in-car spectrum.
+
+- 583/583 tests across 21 suites. Browser audition includes 19 scenes, six previous and six release comparisons, seven real-reference pairs, 40 grip samples and an independent switchable player with a gear overlay. Playback, switching, seeking, looping and mobile width checks passed.
+- The radio meter found all 40 warning clips, minimum correlation 0.592. All 32 loaded corners moved the stereo image to the intended side. All 16 matched front pairs had the brighter spectral tilt. Those measurements do not certify that a driver identifies the correct wheel.
+- At 44.1 and 48 kHz the harness exercised 17 score states and 16 recorded transitions per rate. Music played in the menu, at time-trial completion, after a race win, on return to the menu and after re-enabling the option. Countdown, restarts and music-off were silent on the score channel.
+- The hashed entry was 6,187,813 bytes raw and 2,401,807 gzip in both R27 and R28, 3,846 raw and 148 compressed bytes below the control. Four separately requested banks total 975,588 bytes, up 243,936 from R20. The largest is 282,621 bytes. Chrome decoded all four. Timing was not rerun. The last reported 0.110 ms median and 0.415 ms p99 exceed the 0.100 / 0.300 ms budget. The current revision has no new timing evidence.
+
+### Why the engine receded on lift
+
+- R29 · `34b0dcc6`. A played lift event and three additional synthetic attacks had overlapped. Strip out the additional attacks, reduce the coasting texture and delay the body resonance. The reviewer still heard the abrupt transition. The entry measured 6,187,752 bytes raw and 2,401,788 gzip. All 584 tests passed.
+- R30 · experimental render. Separate the motion of the valves from the flow noise. Carry the mechanical intake pulses through a closed pedal, with less high-speed air at the visor. Tests at 29.4, 44.1 and 48 kHz cover the change in intake output at 5,700, 10,000 and 11,800 rpm. The release comparisons improved on all five scenes but every direct comparison against R29 tied. The entry measured 6,187,803 bytes raw and 2,401,928 gzip. The browser passed. One of 587 tests caught the inlet only 6.02 dB below the pipe while freely rolling at 5,000 rpm. The limit was 10 dB. The experimental mix was rejected.
+
+The driver lifts at 10.60 s. Compare 10.40–10.60 s with 11.10–11.90 s in the same practice launch. In R29 the mid signal of the induction channel fell from −23.15 to −48.95 dB and the stereo road stayed within 1 dB of its previous level. The trial airbox brought the settled inlet to −30.88 dB, yet the total motor level fell slightly. Attenuating the asphalt recording made only a small difference to that wash, so the original asphalt levels remain.
+
+At identical arrival times the R30 exhaust and intake channels had a correlation of −0.505 in the settled window. Adding the two mono sums with the outlet 134 samples later at 48 kHz recovered 2.04 dB. The production change uses an estimated path difference of about 96 cm between the nearer airbox and the more distant exhaust. A real helmet microphone would be needed to calibrate this. The effect varies with rpm. The value is specific to this window and those two paths.
+
+The CSV named `Path study.csv` compares the mono signals at the same time and with that digital offset, before the master compressor. The stem30 capture predates the final high-rpm trim and wind change. The path31 capture uses the corrected free-rolling model before the final level and shift changes. The CSV named `Cockpit balance.csv` uses the full stereo renders from the named revisions, combining 50 ms power readings from the audition harness. The engine meter includes the gearbox. Its levels must not be added a second time.
+
+### R31 · `68b528ae` · driver location and gear engagement
+
+R31 scales the closed-pedal contribution by piston speed and engine braking. The original free-rolling limit stays in the test. The optional exhaust delay runs at 2.8 ms in the cockpit and helmet and returns to zero outside. The nearby intake follows its original path. A more prominent firing order and less lower block resonance separate engine braking from airflow. The real visor air remains tied to vehicle speed even as the engine unloads.
+
+The last two fully loaded changes had both reached the cap on retained pressure. Apply the correction to the missing fraction. At the four observed ratios with full pedal, the model now gives 0.00, 0.47, 0.84 and 1.00, previously 0.00, 0.47, 1.00 and 1.00. These are normalized model values. A test measures the recovery of the sharper upper sound 50 ms after each change relative to the same steady rpm. A separate test checks the outlet response on entering and leaving both seated views.
+
+| Shift | Engagement s | R20 dB | R31 dB | R31 55–510 Hz dB | R31 600–2,500 Hz dB |
+|---|---:|---:|---:|---:|---:|
+| 1 → 2 | 7.183 | −8.69 | −4.08 | −5.42 | −2.68 |
+| 2 → 3 | 7.967 | −6.00 | −4.64 | −5.74 | −2.33 |
+| 3 → 4 | 8.917 | −3.48 | −3.86 | −6.02 | −4.93 |
+| 4 → 5 | 10.267 | −4.30 | −3.43 | −4.39 | −3.69 |
+
+R31 reduces the level drop in three of the four changes. Third to fourth dips 0.38 dB more. Second to third still falls slightly outside the depth range of the five rally events. During 11.10–11.90 s the engine including the gears changed from 1.73 dB below the road in R29 to 0.85 dB above it in R31. The master measured −19.70 dBFS for both. In the 7.50–10.50 s window the balance rose from +3.53 to +6.07 dB. More motor definition can mask the road on the straight.
+
+Every dry launch used identical practice inputs from PR 230 through all eleven rounds. So did the separate wet impact runs. The practice trace contains four full-pedal shifts on one straight under the same conditions. This limits how much variation can be assessed. Retain the actual timing and gear sequence for every comparison.
+
+### Verification on the local branch
+
+- R31 passed 589 of 589 tests across 21 suites. The matched browser build decoded the four on-demand banks. Total size 975,588 bytes. The largest bank measured 282,621 bytes. The initial app entry was 6,187,895 bytes raw and 2,401,743 gzip, respectively 3,764 and 212 bytes below PR 230. Other assets, cold page load time and frame cost need separate verification. The last measured timing remained above budget. No new speed tests were requested.
+- Chrome verified all 19 audition scenes, six pairs with R20, six with PR 230 and seven recording comparisons. The two synchronized players switch mixes during playback, retain position, offer the real rally reference separately, and fit at mobile width. `Drive.html` also jumps to the launch, first change or last change and lift. Start with low volume. `Shifts.html` expands the four changes. The game recordings use the local sound graph with headphones as the intended listening perspective.
+- On the grip trials, all 40 warnings were present with a minimum correlation of 0.597. The side moved correctly on 32 of 32 loads. The front was brighter on all 16 axle comparisons. Human identification and perception of onset remain open.
+- At 44.1 and 48 kHz Chrome exercised 17 score scenes and 16 recorded transitions per rate. Menu, time-trial finish, race victory, menu return and re-enabling music played the score. Countdown, restarts and music-off were silent on the music bus. No live race or time trial was completed in this review.
+- No change to the simulation, input contracts or 003 radio initialization. No merge, deployment or claim of production readiness.
+
+### R32 · `6d6338fd` · what the total level missed
+
+R31 won five comparisons against PR 230 but tied all six against the R30 trial. The listener heard a nasal buzz above the road from 6.5 to 10.8 s and a hollow rush after 10.9 s. The full signal changed only 0.39 dB just after lift, yet the 2–6 kHz band fell 9.22 dB in that window. The low and high components were trading places too abruptly.
+
+As the shafts drive the engine, the revised mix opens the upper range of the case and exhaust texture. It reduces the bass boost under engine braking and lets more vibration from the road and suspension reach the driver. The original pressure and pitch trajectories remain in use. At a lower shaft speed that upper band closes again. Test coverage includes both ends of this transition.
+
+| Upper detail, 2–6 kHz | 10.40–10.60 s | 10.70–10.86 s | 11.10–11.90 s |
+|---|---:|---:|---:|
+| PR 230 | −29.98 | −38.12 | −38.61 |
+| R20 | −30.16 | −40.61 | −42.08 |
+| R31 | −29.93 | −39.15 | −40.82 |
+| R32 | −29.83 | −36.36 | −38.98 |
+
+Values are stereo dBFS. Average the channel powers in consecutive 20 ms Hann windows with energy normalization. The R32 fall to the first post-lift window was 6.53 dB, down 2.69 dB from R31. The settled power unit including gears sits 0.65 dB above the road, with the master at −19.58 dBFS. R32’s four dips were 3.97, 3.82, 3.76 and 3.41 dB. The dips now fall within the span of the five apparent rally shifts, but they cluster more tightly. In the 55–510 Hz band the second change still dips 6.82 dB, deeper than any of those five. A similar level change does not imply the same tone, engagement or sense of place.
+
+The R32 production entry measured 6,187,911 bytes raw and 2,401,744 gzip, respectively 3,748 and 211 below PR 230. The optional banks are unchanged from R31. All 590 checks passed across 21 suites.
+
+The final browser pass verified 19 scenes, both six-pair game comparisons, seven field pairs and both synchronized players. At both sample rates menu and results scoring and silence on restart and music-off passed again. Radio 40/40 with minimum correlation 0.595, direction 32/32, brighter front in 16/16 measured comparisons. The dry and wet input traces are byte-identical across R20–R32 and PR 230. The performance gap and live finish checks remain open.
+
+### Independent blind comparisons
+
+Each round used a fresh blind AI listener. The judge heard randomized A/B pairs through the audio interface, with no keys or history. The game comparisons use matched inputs and the PR 230 and preceding local versions. Field comparisons use different vehicles, microphones and paths. The same judge rates all pairs in a round, so repeated clips are not independent observations. A win counts both scores equally. Judge scales differ. Within-round comparisons are more useful than ranking revisions by raw average.
+
+The first five scenes were idle, launch, loaded shifts, lift and a scripted 12,000 rpm run. The full 12 s drive is reported separately to preserve those five-scene means. Values are realism / place out of ten. The revised mix is always shown first.
+
+#### Five scenes against the release audio
+
+| R | Revised | Other | Win | Tie | Loss |
+|---:|---:|---:|---:|---:|---:|
+| 21 | 5.50 / 5.10 | 5.20 / 4.50 | 3 | 0 | 2 |
+| 22 | 5.60 / 4.50 | 5.50 / 4.60 | 3 | 0 | 2 |
+| 23 | 7.10 / 6.30 | 6.10 / 5.10 | 5 | 0 | 0 |
+| 24 | 6.54 / 5.76 | 7.10 / 6.78 | 1 | 0 | 4 |
+| 25 | 7.40 / 6.76 | 7.06 / 6.10 | 5 | 0 | 0 |
+| 26 | 6.90 / 6.12 | 6.12 / 5.24 | 5 | 0 | 0 |
+| 27 | 7.50 / 6.50 | 6.10 / 5.10 | 5 | 0 | 0 |
+| 28 | 6.98 / 6.46 | 6.42 / 5.76 | 4 | 0 | 1 |
+| 29 | 7.00 / 6.78 | 5.80 / 4.98 | 5 | 0 | 0 |
+| 30 | 6.68 / 6.18 | 5.50 / 4.70 | 5 | 0 | 0 |
+| 31 | 6.48 / 5.58 | 4.92 / 4.02 | 5 | 0 | 0 |
+| 32 | 7.18 / 6.50 | 6.32 / 5.58 | 5 | 0 | 0 |
+
+#### Five scenes against the preceding local mix
+
+| R | Revised | Other | Win | Tie | Loss |
+|---:|---:|---:|---:|---:|---:|
+| 21 | 5.50 / 5.10 | 5.60 / 5.20 | 0 | 4 | 1 |
+| 22 | 5.60 / 4.50 | 6.00 / 5.00 | 0 | 3 | 2 |
+| 23 | 7.10 / 6.30 | 7.00 / 6.20 | 1 | 4 | 0 |
+| 24 | 6.54 / 5.76 | 6.56 / 5.78 | 0 | 4 | 1 |
+| 25 | 7.40 / 6.76 | 7.50 / 6.74 | 0 | 4 | 1 |
+| 26 | 6.90 / 6.12 | 6.90 / 6.12 | 0 | 5 | 0 |
+| 27 | 7.50 / 6.50 | 7.40 / 6.40 | 1 | 4 | 0 |
+| 28 | 6.98 / 6.46 | 6.98 / 6.46 | 0 | 5 | 0 |
+| 29 | 7.00 / 6.78 | 7.00 / 6.78 | 0 | 5 | 0 |
+| 30 | 6.68 / 6.18 | 6.68 / 6.18 | 0 | 5 | 0 |
+| 31 | 6.48 / 5.58 | 6.48 / 5.58 | 0 | 5 | 0 |
+| 32 | 7.18 / 6.50 | 6.94 / 6.30 | 1 | 4 | 0 |
+
+#### Real recordings
+
+R21 and R22 use six comparisons. R23 adds the efksound rally excerpt. A high preference in these trials does not establish that the game reproduces a real racing cockpit. In particular, several listeners disliked the limited bandwidth of genuine onboard recordings.
+
+| R | Revised | Other | Win | Tie | Loss |
+|---:|---:|---:|---:|---:|---:|
+| 21 | 5.08 / 4.50 | 6.42 / 5.25 | 0 | 1 | 5 |
+| 22 | 5.42 / 4.42 | 7.75 / 6.25 | 0 | 1 | 5 |
+| 23 | 6.93 / 6.00 | 4.86 / 3.21 | 7 | 0 | 0 |
+| 24 | 6.54 / 5.40 | 6.87 / 5.80 | 2 | 1 | 4 |
+| 25 | 7.23 / 6.31 | 6.79 / 5.37 | 5 | 0 | 2 |
+| 26 | 6.70 / 5.83 | 5.86 / 4.89 | 6 | 0 | 1 |
+| 27 | 7.29 / 6.21 | 5.07 / 4.00 | 7 | 0 | 0 |
+| 28 | 7.03 / 6.36 | 6.20 / 5.43 | 5 | 0 | 2 |
+| 29 | 6.94 / 6.60 | 5.34 / 4.11 | 7 | 0 | 0 |
+| 30 | 6.50 / 5.93 | 5.99 / 4.54 | 6 | 1 | 0 |
+| 31 | 6.36 / 5.44 | 5.60 / 4.26 | 5 | 0 | 2 |
+| 32 | 6.63 / 5.83 | 6.16 / 5.01 | 6 | 0 | 1 |
+
+#### Scene scores against PR 230, preceding mix and real references
+
+##### Release
+
+| Scene | R21 | R22 | R23 | R24 |
+|---|---:|---:|---:|---:|
+| Idle | 5.5/4.5 vs 4.5/3.5 | 6/4.5 vs 4.5/3.5 | 6.5/4.5 vs 6/4 | 7.4/5 vs 6.8/4.5 |
+| Launch | 5.5/5 vs 6/5 | 6.5/5.5 vs 6/5 | 7.5/6.5 vs 6.5/5.5 | 6.7/5.5 vs 7.6/7.3 |
+| Loaded shifts | 4.5/4 vs 5/4.5 | 5/4.5 vs 4/3.5 | 7/6.5 vs 5.5/5 | 6/5.3 vs 6.9/7.2 |
+| Lift | 5.5/5.5 vs 4.5/4 | 5/4 vs 6/5 | 7/7 vs 6/5.5 | 6.4/6.4 vs 6.7/7.2 |
+| 12,000 rpm | 6.5/6.5 vs 6/5.5 | 5.5/4 vs 7/6 | 7.5/7 vs 6.5/5.5 | 6.2/6.6 vs 7.5/7.7 |
+
+| Scene | R25 | R26 | R27 | R28 |
+|---|---:|---:|---:|---:|
+| Idle | 7.1/5.8 vs 7.2/5.3 | 6.8/6.3 vs 5.1/4.4 | 6.5/5 vs 4.5/3.5 | 6.7/5.8 vs 5.5/4.3 |
+| Launch | 8.1/7.2 vs 7.5/6.8 | 7.6/6.7 vs 7.4/6.1 | 8/7 vs 7/6 | 7.6/6.4 vs 6.7/5.8 |
+| Loaded shifts | 7.1/6.2 vs 6.6/5.8 | 6.6/5.4 vs 5.6/5 | 7.5/6.5 vs 6/5 | 7.3/6.6 vs 6.2/5.7 |
+| Lift | 7.3/7 vs 6.8/6.5 | 6.3/5.9 vs 5.7/5.1 | 7.5/7 vs 6.5/5.5 | 6.3/6.6 vs 5.8/5.5 |
+| 12,000 rpm | 7.4/7.6 vs 7.2/6.1 | 7.2/6.3 vs 6.8/5.6 | 8/7 vs 6.5/5.5 | 7/6.9 vs 7.9/7.5 |
+
+| Scene | R29 | R30 | R31 | R32 |
+|---|---:|---:|---:|---:|
+| Idle | 6.7/6 vs 5/3.8 | 6.4/5.9 vs 4.6/3.6 | 6/5.2 vs 5.1/3.7 | 6.7/5.6 vs 5.9/4.7 |
+| Launch | 7.5/6.9 vs 6.3/5.5 | 7.1/6.6 vs 5.9/5 | 6.8/5.8 vs 5.1/4.3 | 7.6/6.5 vs 6.9/5.5 |
+| Loaded shifts | 7/6.8 vs 5.1/4.3 | 6.5/5.8 vs 5.3/4.5 | 6.4/5.4 vs 4.6/3.9 | 6.4/5.6 vs 5.6/5.1 |
+| Lift | 6.8/6.9 vs 5.4/4.6 | 6.6/6.2 vs 5.5/4.8 | 6.6/5.8 vs 4.8/4 | 6.7/6.7 vs 5.3/5.3 |
+| 12,000 rpm | 7/7.3 vs 7.2/6.7 | 6.8/6.4 vs 6.2/5.6 | 6.6/5.7 vs 5/4.2 | 8.5/8.1 vs 7.9/7.3 |
+
+##### Previous local
+
+| Scene | R21 | R22 | R23 | R24 |
+|---|---:|---:|---:|---:|
+| Idle | 5.5/4.5 vs 5.5/4.5 | 6/4.5 vs 6/4.5 | 6.5/4.5 vs 6.5/4.5 | 7.4/5 vs 7.4/5 |
+| Launch | 5.5/5 vs 5.5/5 | 6.5/5.5 vs 6.5/5.5 | 7.5/6.5 vs 7/6 | 6.7/5.5 vs 6.8/5.6 |
+| Loaded shifts | 4.5/4 vs 5/4.5 | 5/4.5 vs 5/4.5 | 7/6.5 vs 7/6.5 | 6/5.3 vs 6/5.3 |
+| Lift | 5.5/5.5 vs 5.5/5.5 | 5/4 vs 6/5 | 7/7 vs 7/7 | 6.4/6.4 vs 6.4/6.4 |
+| 12,000 rpm | 6.5/6.5 vs 6.5/6.5 | 5.5/4 vs 6.5/5.5 | 7.5/7 vs 7.5/7 | 6.2/6.6 vs 6.2/6.6 |
+
+| Scene | R25 | R26 | R27 | R28 |
+|---|---:|---:|---:|---:|
+| Idle | 7.1/5.8 vs 7.6/5.7 | 6.8/6.3 vs 6.8/6.3 | 6.5/5 vs 6/4.5 | 6.7/5.8 vs 6.7/5.8 |
+| Launch | 8.1/7.2 vs 8.1/7.2 | 7.6/6.7 vs 7.6/6.7 | 8/7 vs 8/7 | 7.6/6.4 vs 7.6/6.4 |
+| Loaded shifts | 7.1/6.2 vs 7.1/6.2 | 6.6/5.4 vs 6.6/5.4 | 7.5/6.5 vs 7.5/6.5 | 7.3/6.6 vs 7.3/6.6 |
+| Lift | 7.3/7 vs 7.3/7 | 6.3/5.9 vs 6.3/5.9 | 7.5/7 vs 7.5/7 | 6.3/6.6 vs 6.3/6.6 |
+| 12,000 rpm | 7.4/7.6 vs 7.4/7.6 | 7.2/6.3 vs 7.2/6.3 | 8/7 vs 8/7 | 7/6.9 vs 7/6.9 |
+
+| Scene | R29 | R30 | R31 | R32 |
+|---|---:|---:|---:|---:|
+| Idle | 6.7/6 vs 6.7/6 | 6.4/5.9 vs 6.4/5.9 | 6/5.2 vs 6/5.2 | 6.7/5.6 vs 6.7/5.6 |
+| Launch | 7.5/6.9 vs 7.5/6.9 | 7.1/6.6 vs 7.1/6.6 | 6.8/5.8 vs 6.8/5.8 | 7.6/6.5 vs 7.6/6.5 |
+| Loaded shifts | 7/6.8 vs 7/6.8 | 6.5/5.8 vs 6.5/5.8 | 6.4/5.4 vs 6.4/5.4 | 6.4/5.6 vs 6.4/5.6 |
+| Lift | 6.8/6.9 vs 6.8/6.9 | 6.6/6.2 vs 6.6/6.2 | 6.6/5.8 vs 6.6/5.8 | 6.7/6.7 vs 6.7/6.7 |
+| 12,000 rpm | 7/7.3 vs 7/7.3 | 6.8/6.4 vs 6.8/6.4 | 6.6/5.7 vs 6.6/5.7 | 8.5/8.1 vs 7.3/7.1 |
+
+##### Real references
+
+| Scene | R21 | R22 | R23 | R24 |
+|---|---:|---:|---:|---:|
+| Idle · Clio | 5.5/4.5 vs 7/6.5 | 6/4.5 vs 7.5/7 | 6.5/4.5 vs 4/3 | 7.4/5 vs 6.3/5.5 |
+| Idle · Formula V6 | 5.5/4.5 vs 6/5.5 | 6/4.5 vs 8/7 | 6.5/4.5 vs 5/4 | 7.4/5 vs 6.6/5.8 |
+| Contact · Mini | 5/4.5 vs 6.5/3 | 5.5/4.5 vs 7.5/2.5 | 7.5/6.5 vs 6.5/3 | 6.6/5.5 vs 7.2/5 |
+| Onboard · Regera | 4.5/4 vs 6.5/5 | 5/4.5 vs 7.5/6 | 7/6.5 vs 7.5/5 | 6/5.3 vs 7.9/6.7 |
+| Lift · Clio | 5.5/5.5 vs 6.5/6 | 5/4 vs 8/7.5 | 7/7 vs 3.5/2.5 | 6.4/6.4 vs 7.6/7 |
+| Shift · Clio | 4.5/4 vs 6/5.5 | 5/4.5 vs 8/7.5 | 7/6.5 vs 3/2 | 6/5.3 vs 7.1/6.8 |
+| Loaded changes · rally | — | — | 7/6.5 vs 4.5/3 | 6/5.3 vs 5.4/3.8 |
+
+| Scene | R25 | R26 | R27 | R28 |
+|---|---:|---:|---:|---:|
+| Idle · Clio | 7.1/5.8 vs 6.2/5.3 | 6.8/6.3 vs 5.6/4.8 | 6.5/5 vs 5.5/4.5 | 6.7/5.8 vs 5.9/5.4 |
+| Idle · Formula V6 | 7.1/5.8 vs 6.6/5.9 | 6.8/6.3 vs 6.6/6.1 | 6.5/5 vs 5.5/4 | 6.7/5.8 vs 6.5/6.1 |
+| Contact · Mini | 7.8/7 vs 7.2/4.4 | 7.2/6.1 vs 5.7/3.5 | 8/7 vs 5.5/3.5 | 7.6/6.6 vs 8.2/6.1 |
+| Onboard · Regera | 7.1/6.2 vs 7.4/6.2 | 6.6/5.4 vs 7.3/6.8 | 7.5/6.5 vs 6/5 | 7.2/6.5 vs 6.4/5.6 |
+| Lift · Clio | 7.3/7 vs 6.4/5.2 | 6.3/5.9 vs 4.5/4 | 7.5/7 vs 4.5/4 | 6.3/6.6 vs 5.6/5.3 |
+| Shift · Clio | 7.1/6.2 vs 5.9/4.8 | 6.6/5.4 vs 4.6/4.1 | 7.5/6.5 vs 4/3.5 | 7.3/6.6 vs 5.7/5.3 |
+| Loaded changes · rally | 7.1/6.2 vs 7.8/5.8 | 6.6/5.4 vs 6.7/4.9 | 7.5/6.5 vs 4.5/3.5 | 7.4/6.6 vs 5.1/4.2 |
+
+| Scene | R29 | R30 | R31 | R32 |
+|---|---:|---:|---:|---:|
+| Idle · Clio | 6.7/6 vs 6/4.9 | 6.4/5.9 vs 6.5/5.7 | 6/5.2 vs 6.7/6 | 6.7/5.6 vs 5.8/5.8 |
+| Idle · Formula V6 | 6.7/6 vs 5.8/4.7 | 6.4/5.9 vs 6.2/5.5 | 6/5.2 vs 6.6/6.2 | 6.7/5.6 vs 5.6/5.8 |
+| Contact · Mini | 7.4/6.9 vs 6.2/3.6 | 6.6/6.1 vs 7.3/3.2 | 6.7/5.7 vs 6.9/2.9 | 7.4/6.4 vs 8.1/3.6 |
+| Onboard · Regera | 7/6.8 vs 5.9/4.8 | 6.5/5.8 vs 7/5.3 | 6.4/5.4 vs 6.9/4.4 | 6.4/5.6 vs 6.8/6.6 |
+| Lift · Clio | 6.8/6.9 vs 4.3/3.5 | 6.6/6.2 vs 4.8/4 | 6.6/5.8 vs 4.1/3.8 | 6.7/6.7 vs 5.1/4.4 |
+| Shift · Clio | 7/6.8 vs 4.1/3.4 | 6.5/5.8 vs 5.2/4.7 | 6.4/5.4 vs 3.6/3.3 | 6.1/5.3 vs 5.1/4.5 |
+| Loaded changes · rally | 7/6.8 vs 5.1/3.9 | 6.5/5.8 vs 4.9/3.4 | 6.4/5.4 vs 4.4/3.2 | 6.4/5.6 vs 6.6/4.4 |
+
+#### Twelve seconds from idle through lift
+
+| Round | Revised vs PR 230 | Revised vs previous |
+|---|---|---|
+| 28 | 7.3/6.9 vs 6.1/5.5 | 7.4/6.6 vs 5.1/4.2 |
+| 29 | 7.3/7 vs 5.7/4.8 | 7.3/7 vs 7.3/7 |
+| 30 | 6.9/6.3 vs 5.5/4.8 | 6.9/6.3 vs 6.9/6.3 |
+| 31 | 6.7/5.8 vs 4.8/4.1 | 6.7/5.8 vs 6.7/5.8 |
+| 32 | 7.4/6.8 vs 6.3/5.5 | 7.4/6.8 vs 7.4/6.8 |
+
+Five rounds also included a full run. R28's listener described a rise in the first three seconds of the previous mix even though the logged car was stationary and idling throughout that interval. Treat that high margin cautiously. R29 and R30 tied on every direct comparison with their immediate predecessors. Both listeners heard more continuous mechanical sound through the shifts than on the release. They also heard a bass-heavy rush beginning at about 10.7 s and several similar upper sweeps. This prompted the separate intake and road measurements.
+
+### R32 blind verdict and open questions
+
+Twelve fresh AI listeners reviewed 212 randomized pairs across R21–R32. The largest difference in integrated level within any prepared pair was below 0.001 LU. The five core scenes and the continuous drive reuse material. The evidence comes from twelve listeners.
+
+The R32 judge preferred it on all five scenes against PR 230, 7.18/6.50 against 6.32/5.58. The full drive scored 7.4/6.8 against 6.3/5.5. Against R31 the 12,000 rpm passage improved from 7.3/7.1 to 8.5/8.1. The judge heard the extra chatter and air at about 3.5–4.6 s. The remaining four scenes and full drive tied R31. The loaded shift excerpt scored 6.4/5.6, with the Regera comparison preferred at 6.8/6.6.
+
+The most exposed retriggered bark was on the release. The repeated rise and recovery still felt similar on the new full drive between 7 and 10.9 s. The reviewer found the remaining road rush believable but wanted a longer audible fall of the engine into it. The stronger intake and separated pressure paths can be measured. Their benefit on this specific drive was too small for multiple listeners to identify reliably. These judgments leave both 10/10 targets open.
+
+The next useful comparison needs a modern V6 hybrid recorded from the driver's position, with synchronized rpm, throttle, gear and speed, including partial lifts at different loads. None of the available onboard examples supply those conditions together. The four shifts in this run all start near 6,950 rpm at full pedal, on the same surface. Artificially changing the pitch or timing for this passage would compromise what it tells a driver. A driver listening test in the game and an instrumented comparison on varied laps remain outstanding.
