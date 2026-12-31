@@ -141,7 +141,7 @@ stadium (stop and go, repeated passing places), mountain (a climb, a blind top, 
 - **Banking that grows toward the outside** cannot be built: a track file has one plane across the
   road at each sample. The `banked` corner is wide and evenly banked.
 - **Lap length and the land.** Land far from the road is drawn in cells of 25 m, and heights are rounded to
-  4 mm. A lap of 5 km needs about 22 000 terrain vertices and 40 000 triangles, under the old limits of 27 000
+  4 mm. The most any of the 30 needed is 24 300 terrain vertices (about 44 000 triangles), under the old limits of 27 000
   and 51 000. Zipped, a circuit is 580 to 740 KB (the two live ones: 543 and 694 KB).
 - **The venue rules** (`worker/test/race-day-and-pits.test.ts`) reject 8 of 30 finished circuits, every time because
   the game puts two things of its own into each other (a marshal post and a board, a board and a rail, a

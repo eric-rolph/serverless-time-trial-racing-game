@@ -27,7 +27,7 @@ TYRE, RAIL, WALL = (1.1, .55, 1.1), (2.0, .38, .15), (2.5, .60, .22)
 PROP_CLEAR = 1.25; FENCE = 8.85                       # metres from the road edge to the game's own perimeter fence
 START_DEEP = 34.0
 PAD_LEN, PAD_DEEP = 40.0, 18.0
-GRID_MAX, GRID_TRIS = 27000, 51000                    # a lap of 5 km needs about 21 500 and 39 000
+GRID_MAX, GRID_TRIS = 27000, 51000                    # the most among 30 circuits: 24 300 and about 44 000
 
 
 # ---------------------------------------------------------------- places for people
