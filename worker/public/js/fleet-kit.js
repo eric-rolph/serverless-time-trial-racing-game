@@ -79,9 +79,9 @@ export class Kit {
   /** far: the cheap shape seen from a distance. Small things leave themselves out. */
   constructor({ far = false } = {}) {
     this.far = far;
-    this.p = []; this.t = []; this.k = []; this.b = []; this.g = []; this.l = []; this.d = [];
+    this.p = []; this.t = []; this.k = []; this.b = []; this.g = []; this.l = []; this.d = []; this.s = [];
     this.bone = 0; this.group = 0; this._groups = 0; this.layer = 0; this._depth = 0;
-    this.clean = 1; this.zones = null; this.back = null; this.plane = null; this._bins = null; this.moved = null; this.mirrored = false; this.loose = 0;
+    this.clean = 1; this.zones = null; this.back = null; this.plane = null; this._bins = null; this.moved = null; this.mirrored = false; this.loose = 0; this.small = 0;
   }
   get tris() { return this.k.length; }
   smooth() { this.group = (this._groups++ % 190) + 1; return this; }
@@ -95,12 +95,19 @@ export class Kit {
     const m = this.moved; if (m) { a = m(a); b = m(b); c = m(c); if (this.mirrored) { [b, c] = [c, b]; [ub, uc] = [uc, ub]; } }
     this.p.push(a[0], a[1], a[2], b[0], b[1], b[2], c[0], c[1], c[2]);
     if (ua) this.t.push(ua[0], ua[1], ub[0], ub[1], uc[0], uc[1]); else this.t.push(0, 0, 0, 0, 0, 0);
-    this.k.push(pt); this.b.push(this.bone); this.g.push(this.group); this.l.push(pt.code === CODE.GLASS && this.layer < 2 ? 2 : this.layer); this.d.push(this.layer & 1 ? this._depth || 1 : 0);
+    this.k.push(pt); this.b.push(this.bone); this.g.push(this.group); this.l.push(pt.code === CODE.GLASS && this.layer < 2 ? 2 : this.layer); this.d.push(this.layer & 1 ? this._depth || 1 : 0); this.s.push(this.small);
   }
   quad(a, b, c, d, pt, ua, ub, uc, ud) {
     const same = (u, v) => Math.abs(u[0] - v[0]) + Math.abs(u[1] - v[1]) + Math.abs(u[2] - v[2]) < 1e-6;
     if (!same(a, b) && !same(b, c) && !same(a, c)) this.tri(a, b, c, pt, ua, ub, uc);
     if (!same(a, c) && !same(c, d) && !same(a, d)) this.tri(a, c, d, pt, ua, uc, ud);
+  }
+  /** What nobody misses from 40 m away: it is left out of the index a vehicle is drawn with from there. */
+  fine(fn) { const s = this.small; this.small = 1; fn(); this.small = s; return this; }
+  /** Everything since triangle `from`, if all of it together is no bigger than a fist. */
+  _tiny(from) {
+    const lo = [1e9, 1e9, 1e9], hi = [-1e9, -1e9, -1e9]; for (let i = from * 9; i < this.p.length; i++) { const v = this.p[i], k = i % 3; if (v < lo[k]) lo[k] = v; if (v > hi[k]) hi[k] = v; }
+    if (Math.hypot(hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]) < 0.14) this.s.fill(1, from); return this;
   }
   /** Something laid on what is already there. n: how far up in the pile. */
   decals(n, fn) { const l = this.layer, d = this._depth; this.layer = n > 4 ? 3 : 1; this._depth = n; fn(); this.layer = l; this._depth = d; return this; }
@@ -127,7 +134,7 @@ export class Kit {
       if (ry) { const a = qx * cy + qz * wy; qz = -qx * wy + qz * cy; qx = a; }
       return [x + qx, y + qy, z + qz];
     };
-    const c = this.far ? 0 : Math.min(ch, hx * 0.9, hy * 0.9, hz * 0.9), mid = put(0, 0, 0);
+    const c = this.far ? 0 : Math.min(ch, hx * 0.9, hy * 0.9, hz * 0.9), mid = put(0, 0, 0), from = this.tris;
     const face = (...q) => {
       const n = cross([q[1][0] - q[0][0], q[1][1] - q[0][1], q[1][2] - q[0][2]], [q[2][0] - q[0][0], q[2][1] - q[0][1], q[2][2] - q[0][2]]);
       if (n[0] * (q[0][0] - mid[0]) + n[1] * (q[0][1] - mid[1]) + n[2] * (q[0][2] - mid[2]) < 0) q.reverse();
@@ -150,12 +157,12 @@ export class Kit {
       }
       if (c > 0.008) for (const a of [1, -1]) for (const b of [1, -1]) for (const e of [1, -1]) { const s = [a, b, e]; face(corner(s, 0), corner(s, 1), corner(s, 2)); }
     }
-    return this;
+    return this._tiny(from);
   }
 
   /** Solid of revolution about an axis through (x, y, z). prof = [radius, offset along the axis] pairs, low to high offset. */
   lathe(x, y, z, axis, prof, n, paintAt, { from = 0, to = TAU, uvAt = null } = {}) {
-    if (this.far) { if (Math.max(...prof.map((q) => q[0])) < 0.07) return this; n = Math.min(n, 6); }
+    if (this.far) { if (Math.max(...prof.map((q) => q[0])) < 0.07) return this; n = Math.min(n, 6); } const start = this.tris;
     const rows = prof.map(([r, o]) => {
       const row = [];
       for (let k = 0; k <= n; k++) {
@@ -165,7 +172,7 @@ export class Kit {
       return row;
     });
     this.loft(rows, paintAt, { uvAt: uvAt && ((i, k) => uvAt(i, k / n)) });
-    return this;
+    return this._tiny(start);
   }
   cyl(x, y, z, r, len, axis, pt, n = 12, { r2 = r, cap = pt, ch = 0, open = false } = {}) {
     const h = len / 2, P = ch ? [[0, -h], [r - ch, -h], [r, -h + ch], [r2, h - ch], [r2 - ch, h], [0, h]] : [[0, -h], [r, -h], [r2, h], [0, h]], q = open ? P.slice(1, -1) : P;
@@ -304,10 +311,10 @@ export class Kit {
     for (let i = 0; i < n - (closed ? 0 : 1); i++) { const j = (i + 1) % n, u0 = 0.05 + D[i] / (U || 1), u1 = 0.05 + (j ? D[j] : len + Math.hypot(Q[0][0] - Q[i][0], Q[0][1] - Q[i][1])) / (U || 1); this.patch(face, [R[i], R[j], L[j], L[i]], pt, { lift, miss, skip: face === "L" || face === "R" ? 0.1 : 0, uv: K && [[u0, V[1]], [u1, V[1]], [u1, V[0]], [u0, V[0]]] }); }
     return this;
   }
-  /** Block capitals, centred on u, standing on v, h high. */
-  text(face, str, u, v, h, pt, { gap = 0, lift = 0.0018, miss = 1, wide = 1, slant = 0, cut = 1, cutV = 1 } = {}) {
-    if (this.far) return this;
-    const s = h / CAP, p = { ...pt, code: CODE.LETTER }, wOf = (ch) => (ch === " " ? 11 : ADV[GLYPHS.indexOf(ch)]) * wide + gap; let w = 0; for (const ch of str) w += wOf(ch);
+  /** Block capitals, centred on u, standing on v, h high. fit: no wider than this, smaller if need be. */
+  text(face, str, u, v, h, pt, { gap = 0, lift = 0.0018, miss = 1, wide = 1, slant = 0, cut = 1, cutV = 1, fit = 0 } = {}) {
+    if (this.far || !str) return this;
+    let s = h / CAP; const p = { ...pt, code: CODE.LETTER }, wOf = (ch) => (ch === " " ? 11 : ADV[GLYPHS.indexOf(ch)]) * wide + gap; let w = 0; for (const ch of str) w += wOf(ch); if (fit && w * s > fit) { v += (CAP * (s - fit / w)) / 2; s = fit / w; }
     let x = u - (w * s) / 2; const y0 = v - (50 - BASE) * s, y1 = v + BASE * s;
     for (const ch of str) {
       const i = GLYPHS.indexOf(ch), a = wOf(ch);
@@ -317,9 +324,9 @@ export class Kit {
     return this;
   }
   /** The same letters on a free plane. */
-  words(o, right, up, str, h, pt) {
-    if (this.far) return this;
-    const s = h / CAP, p = { ...pt, code: CODE.LETTER }, r = norm3(right), q = norm3(up); let w = 0; for (const ch of str) w += ch === " " ? 11 : ADV[GLYPHS.indexOf(ch)];
+  words(o, right, up, str, h, pt, fit = 0) {
+    if (this.far || !str) return this;
+    let s = h / CAP; const p = { ...pt, code: CODE.LETTER }, r = norm3(right), q = norm3(up); let w = 0; for (const ch of str) w += ch === " " ? 11 : ADV[GLYPHS.indexOf(ch)]; if (fit && w * s > fit) s = fit / w;
     let x = (-w * s) / 2; for (const ch of str) { const i = GLYPHS.indexOf(ch), a = ch === " " ? 11 : ADV[i]; if (i >= 0) { const m = x + (a * s) / 2, y = (BASE - 25) * s; this.sheet([0, 1, 2].map((k) => o[k] + r[k] * m + q[k] * y), r, q, 38 * s, 50 * s, p, [2 + (i % 26) * 39, 438 + Math.floor(i / 26) * 52, 38, 50]); } x += a * s; }
     return this;
   }
@@ -378,7 +385,12 @@ export class Kit {
     const geo = new THREE.BufferGeometry(), put = (n, a, s, z) => geo.setAttribute(n, new THREE.BufferAttribute(a.slice(0, nv * s), s, z));
     put("position", pos, 3, false); put("normal", nrm, 3, true); put("color", col, 3, true); put("aSurf", surf, 4, true); if (!plain) { put("uv", uv, 2, false); put("aFleet", kind, 4, false); }
     if (skinned) { put("skinIndex", bones, 4, false); const ws = new Uint8Array(nv * 4); for (let i = 0; i < nv; i++) ws[i * 4] = 255; geo.setAttribute("skinWeight", new THREE.BufferAttribute(ws, 4, true)); }
-    geo.setIndex(new THREE.BufferAttribute(nv < 65536 ? Uint16Array.from(ix) : ix, 1)); geo.computeBoundingBox(); geo.computeBoundingSphere();
+    const index = (list) => new THREE.BufferAttribute(nv < 65536 ? Uint16Array.from(list) : Uint32Array.from(list), 1);
+    geo.setIndex(index(ix)); geo.computeBoundingBox(); geo.computeBoundingSphere();
+    if (skinned) { // the same corners with fewer triangles, for the distance
+      const less = new THREE.BufferGeometry(), few = []; for (const k in geo.attributes) less.setAttribute(k, geo.attributes[k]);
+      keep.forEach((t, i) => { if (!this.s[t]) few.push(ix[i * 3], ix[i * 3 + 1], ix[i * 3 + 2]); }); less.setIndex(index(few)); less.boundingBox = geo.boundingBox; less.boundingSphere = geo.boundingSphere; geo.userData.less = less;
+    }
     return geo;
   }
 }

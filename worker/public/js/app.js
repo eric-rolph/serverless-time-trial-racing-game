@@ -8,7 +8,7 @@ import { REJECTION_DETAIL_MAP, FLAG_LABELS, claimProblem, formatRejection } from
 import { prepareRecording } from "./replay-job.js";
 import { opportunities, reviewControls, orbitDrag, photoControls } from "./review-controls.js";
 import { DistanceTrace, lapGraph } from "./trace.js";
-import { describeTrack, practiceOption, sessionPreferences, debrief, turnSelector, cornerDebrief, distanceLabel, loadingCircuit, screens, hud, brakingZones, untilText, place as venueNow } from "./session.js";
+import { describeTrack, practiceOption, sessionPreferences, debrief, turnSelector, cornerDebrief, distanceLabel, loadingCircuit, screens, hud, brakingZones, untilText, place as venueNow, venue as venueOf } from "./session.js";
 import { gridState, gridCamera, contactPatch, createContactPatch, photoCamera, broadcastPlan, filmPass, tvLens, tvVisible, tvMicDirection, resetBroadcastDirector, selectBroadcastFocusCar, selectBroadcastInsert, applyBroadcastOnboardCamera, SHELL_Y } from "./presentation.js";
 import { PaceBook, PRACTICE_TICKS, deltaSeconds, referenceAt } from "./pace.js";
 import { Sim, STATUS, FLAG, DT_MS, TICK_RATE, LapWatch } from "./sim.js";
@@ -120,6 +120,7 @@ import { injuriesShown, seedOf } from "./injury.js";
 import { VehicleContacts } from "./vehicle-contact.js";
 import { isPanelRub } from "./contact-motion.js";
 import { RescueDirector } from "./rescue.js";
+import { setFleetLook } from "./rescue-models.js";
 import { groundOutline } from "./crew-space.js";
 import { CampLife } from "./camp-life.js";
 import { RackTrace, TelemetryHUD, driverWheelIndices } from "./telemetry.js";
@@ -228,6 +229,7 @@ const trackHashHex = trackHash.toString(16).padStart(16, "0");
 const gisSite = inferCircuitBiome(track, trackHash);
 const gisPromise = loadGisMountain(gisSite, trackHash);
 tellLand(gisSite === "moab" ? "dry" : "green");
+setFleetLook(gisSite, venueOf(track, trackHash).join(" ")); // whose vehicles come to the rescue here
 
 let claimInFlight = false;
 let handleHeaderNameClaim = null;

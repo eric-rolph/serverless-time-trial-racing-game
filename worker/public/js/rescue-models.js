@@ -15,7 +15,8 @@ import * as THREE from "../vendor/three.module.js";
 import { AMBER, C, CODE, Kit, SHUTTER_TOP, beacon } from "./fleet-kit.js";
 import { courseCar, firePickup, medicalCar } from "./fleet-build.js";
 import { ambulance, craneFlatbed, rescueTruck, telehandler } from "./fleet-trucks.js";
-import { BEACON_CYCLE, LAMP_TIME, createVehicleMaterial } from "./fleet-surface.js";
+import { chooseLook } from "./fleet-look.js";
+import { BEACON_CYCLE, LAMP_TIME, createVehicleMaterial, setFleetDust } from "./fleet-surface.js";
 
 const BONE_NAMES = ["body", "wheelFL", "wheelFR", "wheelRL", "wheelRR", "doorFL", "doorFR", "doorRL", "doorRR"];
 
@@ -74,6 +75,8 @@ function kitOf(kind, far) {
   if (!m) { m = new Kit({ far }); SPECS[kind].build(m, SPECS[kind]); _kits.set(key, m); }
   return m;
 }
+/** Whose vehicles they are, before the first one is built. place: "eifel", "alpine" or "moab"; name: the circuit's. */
+export function setFleetLook(place, name) { setFleetDust(chooseLook(place, name).dust); _kits.clear(); _parked.geo.clear(); }
 /** Drop the build buffers once every geometry has been made. */
 export function releaseVehicleBuilders() { _kits.clear(); }
 

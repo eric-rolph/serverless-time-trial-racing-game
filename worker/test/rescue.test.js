@@ -109,8 +109,12 @@ function expectQuiet(r) {
 }
 
 // ================================================================
-/** Most triangles of a whole vehicle: 1.6 times what the plain ones of the first release had. */
-const TRIANGLES = { firePickup: 15334, medicalCar: 12409, ambulance: 14688, rescueTruck: 17468, craneFlatbed: 15950, telehandler: 8755, courseCar: 10921 }; // the crane truck has got two rows of levers with their panel, a latch, lids and steps
+/**
+ * Most triangles of a whole vehicle seen from close by: a sixth more than before they got their kit, light bars with single diodes and names (the brief of
+ * 31 December allows up to twice as many near by). From afar the small things are left out, and then nobody may cost more than he did before.
+ */
+const TRIANGLES = { firePickup: 17800, medicalCar: 14400, ambulance: 16200, rescueTruck: 18600, craneFlatbed: 19800, telehandler: 8755, courseCar: 12600 };
+const AFAR = { firePickup: 15334, medicalCar: 12409, ambulance: 14688, rescueTruck: 17468, craneFlatbed: 15950, telehandler: 8755, courseCar: 10921 };
 describe("vehicles", () => {
   it("leaves the ambulance doorway clear when the rear doors swing open", () => {
     const g = vehicleGeometry("ambulance", { skinned: true });
@@ -149,6 +153,11 @@ describe("vehicles", () => {
       for (const k in g.attributes) expect(g.attributes[k].count).toBe(n);
       expect(ix.length / 3).toBeLessThan(o.far ? 2600 : TRIANGLES[kind]);
     }
+  });
+
+  it.each(VEHICLE_KINDS)("%s: from afar it is the same vehicle without its small things", (kind) => {
+    const g = vehicleGeometry(kind, { skinned: true }), l = g.userData.less, n = l.index.count / 3;
+    expect(n).toBeLessThan(g.index.count / 3); expect(n).toBeLessThan(AFAR[kind]); for (const k in g.attributes) expect(l.attributes[k]).toBe(g.attributes[k]); // no second copy on the graphics card
   });
 
   it("who passes somebody close by takes the shoulder and the arm on that side out of the way", () => {
