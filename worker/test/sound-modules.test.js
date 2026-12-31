@@ -338,11 +338,11 @@ describe("one car, one gearbox", () => {
     }
   });
 
-  it("neither pulses with its loop nor jumps in level, passing by or joining the distant field", () => {
-    const job = renderRivalLoops(EngineVoice);
+  it.each([44100, 48000])("neither pulses with its loop nor jumps in level, passing by or joining the distant field at %i Hz", rate => {
+    const job = renderRivalLoops(EngineVoice, rate);
     let step = job.next();
     while (!step.done) step = job.next();
-    const bank = step.value, rate = 48000, w = rate / 20;
+    const bank = step.value, w = rate / 20;
     expect(LOOP_RPM).toEqual([900, 1900, 2900, 3900, 4700, 5400, 6000, 6600, 7000, 7400].map(soundRpm));
     for (const [j, rpm] of LOOP_RPM.entries()) {
       expect(bank.rpm[j]).toBe(rpm);

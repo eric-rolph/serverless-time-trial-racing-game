@@ -139,7 +139,21 @@ export function* renderRivalLoops(Engine, rate = LOOP_RATE) {
       let e = 0;
       for (let m = 0; m < size; m++) e += out[m] * out[m];
       const k = 0.25 / Math.max(1e-4, Math.sqrt(e / size));
-      for (let m = 0; m < size; m++) out[m] *= k;
+      // A bank with a different firing rate can beat against the case.
+      // Gently level the full-load loop over one complete crank cycle.
+      // Wrap the window so it cannot leave a gain step at the join.
+      if (pedal) {
+        const w = Math.round(size / cycles);
+        let q = 0;
+        for (let m = 0; m < size + w; m++) {
+          q += out[m % size]**2;
+          if (m >= w) {
+            q -= out[m-w]**2;
+            raw[(m-(w>>1))%size] = .5 + .5*Math.sqrt(e*w/size/(q+1e-8));
+          }
+        }
+      }
+      for (let m = 0; m < size; m++) out[m] *= pedal ? k*raw[m] : k;
       if (pedal) bank.cycles.push(cycles);
       (pedal ? bank.power : bank.coast).push(out);
       yield;
