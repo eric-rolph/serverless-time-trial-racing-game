@@ -133,6 +133,17 @@ enum
 #define SURFACE_EDITION 1u
 #define SURFACE_MAX_BANDS 16u
 
+// The road that changes (roadstate.c): one cell of its grid, and what lies
+// under a tyre between four of them. All 0..1: see roadstate.c for what they
+// are worth.
+#define ROADSTATE_COLUMNS 40u // from 3 m beyond the right edge to 3 m beyond the left, a row per sample
+typedef struct RoadCell
+{
+	float rubber;
+	float loose;
+	float fine;
+} RoadCell;
+
 // What the map says about the ground under one tyre. The numbers are blended
 // over the width of the tread where it stands on two bands.
 typedef struct SurfaceContact
@@ -159,6 +170,8 @@ typedef struct SurfaceContact
 	float mu;	 // the grip rule's answer: multiplier on the tyre's friction
 	float state; // its state part alone: rubber and contamination
 	float limit; // how far the hub is beyond the track limit of the file (m, < 0 inside)
+	uint32_t sample; // the centreline sample whose bands these are
+	RoadCell cell;	 // the road state there, 0 on a track without SIM_FEATURE_ROADSTATE
 } SurfaceContact;
 
 // Bytes of the SRF1 chunk after its 8-byte header. 0 = ok, else a SIM_ERR_*.
@@ -311,7 +324,8 @@ void tyre2_life_carcass( const Vehicle* v, int wheel, float* grip, float* rollin
 float tyre2_life_out( const Vehicle* v, int wheel, uint32_t which );
 
 // ---------------------------------------------------------------------------
-// roadstate.c — rubber, loose, fine (package 6), water (package 8)
+// roadstate.c — rubber, loose, fine (package 6), behind SIM_FEATURE_ROADSTATE;
+// water (package 8)
 // ---------------------------------------------------------------------------
 
 int32_t roadstate_load( Road* r );
@@ -319,8 +333,23 @@ void roadstate_free( Road* r );
 void roadstate_reset( Road* r );
 // The slow sweep, once per tick.
 void roadstate_step( Road* r, uint32_t tick );
-// One tyre passing over its cell, once per tick.
-void roadstate_pass( const Road* r, const RoadQuery* q, Vehicle* v, int wheel, float load, float slide_w );
+// The state under a place on the road; `i`, `next` the samples around it.
+void roadstate_under( const Road* r, const RoadQuery* q, uint32_t i, uint32_t next, float u, RoadCell* out );
+// Share of a tyre covered with marbles and stones (`fine` 0) or dirt (1).
+float roadstate_tyre( const Road* r, int wheel, int fine );
+void roadstate_clean_tyres( Road* r ); // a new set
+// One tyre passing over its cell, once per tick and wheel on the ground:
+// `speed` of the patch (m/s), `slide_w` its mean sliding power (W), `tread_c`
+// the temperature of its surface (deg C).
+void roadstate_pass( const Road* r, const RoadQuery* q, const SurfaceContact* ground, int wheel, float speed, float slide_w,
+					 float tread_c );
+// Another car over `rows` rows from `row` on, its middle going from `from` to
+// `to` across the road (m, + = left), its two tyres on each side sliding
+// `work` joules per metre together. 1 = taken.
+int32_t roadstate_rival( Road* r, uint32_t row, uint32_t rows, float from, float to, float work );
+// Broken bits around the point of a heavy contact, near this row.
+void roadstate_debris( Road* r, uint32_t row, b3Vec3 at, float amount );
+const RoadCell* roadstate_cells( const Road* r, uint32_t* rows );
 uint64_t roadstate_hash( uint64_t h, const Road* r );
 
 // ---------------------------------------------------------------------------
@@ -349,6 +378,8 @@ typedef struct GripTerms
 
 #define GRIP_CONTAMINATION_MAX 0.10f
 #define GRIP_THERMAL_MAX 0.28f
+#define GRIP_LOOSE_FULL 0.035f // a cell or a tyre full of marbles [lab]
+#define GRIP_FINE_FULL 0.10f   // and of dust or mud [E]
 #define GRIP_RUBBER_MIN 0.955f
 #define GRIP_RUBBER_MAX 1.045f
 // On a wet cell the rubber term is 1 - 0.36 (gain - 1): 1.016 on a green road

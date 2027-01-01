@@ -66,7 +66,8 @@ export class RaceReport {
   finish(race, rows, event, red, season) {
     this.closed = true;
     return {
-      format: "apex-ai-race-v1", event, wet: race.wet, redFlag: Boolean(red), scheduledLaps: race.totalLaps,
+      format: "apex-ai-race-v1", event, wet: race.wet, redFlag: Boolean(red), scheduledLaps: race.scheduledLaps ?? race.totalLaps,
+      pitRules: race.rule ? { kind: race.rule.kind, stops: race.rule.stops, named: race.rule.named } : null,
       stoppedAtMs: this.stoppedAtMs ?? null,
       start: this.start?.report() ?? null,
       laps: this.laps ?? [], services: this.services ?? [], interruptedService: this.pending ?? null,
@@ -78,6 +79,7 @@ export class RaceReport {
         classifiedTimeMs: !red && !r.retired && r.finishTimeMs > 0
           ? duration(r.finishTimeMs + 1000 * (r.penaltySec ?? 0)) : null,
         retired: Boolean(r.retired), stops: r.pitStops, penaltySec: r.penaltySec ?? 0, compound: tyre(r.compound),
+        disqualified: Boolean(r.disqualified), ruling: r.ruling || null, tyres: (r.sets ?? []).map(({ kind, lap }) => ({ compound: kind, fromLap: lap })),
       })),
       decisions: this.frozenDecisions ?? decisions(race),
       season: season ? { number: season.view.season, round: season.round, counted: season.counted,

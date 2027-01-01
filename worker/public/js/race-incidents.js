@@ -1,5 +1,6 @@
 import { RaceReplayRecorder } from "./replay.js";
 import { LocalRaceFrames } from "./local-race-motion.js";
+import { RoadPasses } from "./road-state.js";
 
 // Contact rulings can take six seconds. Keep the approach as well as the
 // decision, then a few seconds for the consequence. 364 frames includes the
@@ -24,9 +25,11 @@ function decisionInfo(d, cars) {
 export class LocalRaceRecorder extends LocalRaceFrames {
   _slots = [];
   _due = Infinity;
+  road = new RoadPasses(); // where the rivals drove, as the kernel was told
 
   reset() {
     super.reset();
+    this.road.reset();
     this._due = Infinity;
     this._reserve();
     for (const slot of this._slots) {

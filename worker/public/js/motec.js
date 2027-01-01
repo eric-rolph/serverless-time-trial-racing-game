@@ -2,6 +2,7 @@
 // and the movement of a damper needs far more. Layout of the file: fixed header, event, venue and vehicle, then a chain of
 // channel headers, then the samples of each channel as 32-bit floats.
 import { TICK_RATE } from "./sim.js";
+import { REV_SCALE } from "./rev-display.js";
 
 const GRAVITY = 9.80665, DEG = 180 / Math.PI;
 export const FAST = 200, SLOW = 20; // samples per second
@@ -51,7 +52,7 @@ export class LapChannels {
     fast("Brake Pos", "Brk", "%", ({ brake }) => brake * 100);
     fast("Steering Input", "Steer", "%", ({ steer }) => steer * 100);
     fast("Steering Torque", "FFB", "Nm", ({ sim }) => sim.ffbTorque());
-    fast("Engine RPM", "RPM", "rpm", ({ sim }) => sim.rpm());
+    fast("Engine RPM", "RPM", "rpm", ({ sim }) => sim.rpm() * REV_SCALE); // as the display shows it
     fast("Gear", "Gear", "", ({ sim }) => sim.gear());
     fast("G Force Lat", "G Lat", "G", ({ g }) => g[0]);
     fast("G Force Long", "G Long", "G", ({ g }) => g[2]);

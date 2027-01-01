@@ -1,10 +1,10 @@
 {
   "id": "stock-ar01-v5",
   "date": "2026-12-30",
-  "runtime": "21cda0f55689d4624a5b04ca004aa25e7488fd13",
+  "runtime": "c882e756f5481fdf31d7a3d4553f7d0864163ef8",
   "tickHz": 400,
   "worldVersion": 6,
-  "kernelSha256": "b250cda511322bbcfd5eaad8ff34b118fbce02f3811380e90e2b4e5ba9117f68",
+  "kernelSha256": "4976e4f37f17280c2013aca986df0b184a4580040cb2975e7a41291762548e35",
   "setup": {
     "wing": 0,
     "bias": 0,

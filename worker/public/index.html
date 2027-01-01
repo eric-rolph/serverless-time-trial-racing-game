@@ -180,6 +180,11 @@
         <span class="rcBadge">AI Grid</span>
         <span id="rcBudgetHint" class="rcMeta"></span>
       </div>
+      <div class="rcKept" id="rcKept" hidden>
+        <span id="rcKeptText"></span>
+        <button type="button" id="rcKeptGo" class="go">Drive on</button>
+        <button type="button" id="rcKeptDrop">Delete</button>
+      </div>
       <div class="rcRow">
         <span class="rcLbl">Rivals</span>
         <div class="rcPills" id="rcSkill" role="group" aria-label="AI skill">
@@ -199,12 +204,13 @@
             <button type="button" data-val="8">8</button>
           </div>
         </div>
-        <div class="rcInline">
-          <span class="rcLbl">Laps</span>
-          <div class="rcPills" id="rcLaps" role="group" aria-label="Race laps">
-            <button type="button" data-val="3" aria-pressed="true">3</button>
-            <button type="button" data-val="5">5</button>
-            <button type="button" data-val="10">10</button>
+
+        <div class="rcInline" id="rcTyreRow" hidden>
+          <span class="rcLbl">Start on</span>
+          <div class="rcPills" id="rcTyre" role="group" aria-label="Tyres at the start">
+            <button type="button" data-val="S" aria-pressed="true">Soft</button>
+            <button type="button" data-val="M">Medium</button>
+            <button type="button" data-val="H">Hard</button>
           </div>
         </div>
         <div class="rcPills" id="rcGearQuick" role="group" aria-label="Transmission mode" hidden>
@@ -212,6 +218,31 @@
           <button type="button" data-val="manual">Manual</button>
         </div>
       </div>
+      <div class="rcRow">
+        <span class="rcLbl">Laps</span>
+        <div class="rcPills" id="rcLaps" role="group" aria-label="Race length">
+          <button type="button" data-val="3" aria-pressed="true" aria-label="3 laps">3</button>
+          <button type="button" data-val="5" aria-label="5 laps">5</button>
+          <button type="button" data-val="10" aria-label="10 laps">10</button>
+          <button type="button" data-val="sprint" title="Just over 100 km">Sprint</button>
+          <button type="button" data-val="quarter" aria-label="Quarter Grand Prix" title="A quarter of a Grand Prix">Quarter</button>
+          <button type="button" data-val="half" aria-label="Half Grand Prix" title="Half a Grand Prix">Half</button>
+          <button type="button" data-val="full" aria-label="Full Grand Prix" title="A full Grand Prix, just over 305 km">Full</button>
+        </div>
+      </div>
+      <p id="rcLapsNote" class="rcNote" role="status" hidden></p>
+      <div class="rcRow" id="rcPitRow" hidden>
+        <span class="rcLbl">Pits</span>
+        <div class="rcPills" id="rcPitRules" role="group" aria-label="Pit rules" aria-describedby="rcPitNote">
+          <button type="button" data-val="free" aria-pressed="true">Free</button>
+          <button type="button" data-val="gp">GP rules</button>
+          <button type="button" data-val="1">1 stop</button>
+          <button type="button" data-val="2">2 stops</button>
+          <button type="button" data-val="3">3 stops</button>
+        </div>
+      </div>
+      <p id="rcPitNote" class="rcNote" role="status" hidden></p>
+
       <div class="rcRow">
         <span class="rcLbl">Format</span>
         <div class="rcPills" id="rcFormat" role="group" aria-label="Race format">
@@ -480,6 +511,7 @@
           <button type="button" data-lim="manual" aria-pressed="false">By hand</button>
         </div>
       </div>
+      <div id="pmDuty" class="pmDuty" hidden></div>
       <div id="pmRejoin" class="pmRejoin"><span id="pmWindow" hidden></span><span id="pmRejoinLoss">Practice</span><span id="pmRejoinPos">Your box is open</span></div>
       <div class="pmRadioRow" id="pmRadioPills" role="group" aria-label="Ask the engineer">
         <button type="button" data-topic="gap" title="Ask for the gaps (F3)">Gaps</button>
