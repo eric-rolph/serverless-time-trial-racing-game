@@ -27,6 +27,27 @@ async function cacheStore() {
   catch { return null; }
 }
 
+const shared = new Map<string, Promise<unknown>>();
+/** Something everybody may see, worked out once in `seconds` at each location. Throws what `load` throws. */
+export async function sharedJson<T>(key: string, seconds: number, load: () => Promise<T>): Promise<T> {
+  const running = shared.get(key);
+  if (running) return running as Promise<T>;
+  const job = (async () => {
+    const cache = await cacheStore();
+    try {
+      const body = await (await cache?.match(key))?.json<{ at: number; value: T }>();
+      if (body && Math.abs(Date.now() - body.at) < seconds * 1000) return body.value;
+    } catch { /* work it out again */ }
+    const value = await load();
+    try {
+      await cache?.put(key, Response.json({ at: Date.now(), value }, { headers: { "cache-control": `public, max-age=${seconds}` } }));
+    } catch { /* it can still be served */ }
+    return value;
+  })().finally(() => { shared.delete(key); });
+  shared.set(key, job);
+  return job;
+}
+
 export class BoardSnapshots {
   // Share plain data only, never a stream tied to a different request.
   private readonly pending = new Map<string, Promise<Snapshot | null>>();

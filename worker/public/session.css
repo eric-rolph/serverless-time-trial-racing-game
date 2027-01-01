@@ -2906,6 +2906,8 @@ body:has(#board:not([hidden])) #drive { font-size:clamp(19px,1.72vw,30px); white
 .keyBox { display:flex; flex-wrap:wrap; align-items:center; gap:10px; font-size:15px } .keyBox p { flex:1 1 260px; margin:0; color:var(--muted); line-height:1.4 } .keyBox button { min-height:40px }
 .empty { font-size:16px; line-height:1.45; color:var(--muted); margin:0 }
 .season { width:100%; border-collapse:collapse; font-size:15px } .season td, .season th { padding:6px 8px; border-bottom:1px solid #ffffff1c; text-align:left } .season :is(td,th):last-child { text-align:right; font-family:var(--mono) } .season .you { color:var(--accent) }
+.rounds :is(b,small) { overflow-wrap:anywhere } .cup :is(td,th):nth-child(n+3) { text-align:right } .cup td:nth-child(2) { overflow-wrap:anywhere } .cupRule { color:#a9b8cb; font-size:14px }
+.ratingNow { display:flex; align-items:baseline; gap:12px; margin:0 } .ratingNow b { font:700 34px var(--mono); color:#fff } .ratingNow span { font-size:18px; font-weight:700; color:var(--accent) } .rating .bar { max-width:320px }
 .seasonNotice { padding:8px 12px; border-left:3px solid #ffd038; background:#ffd0380d }
 .pastSeasons { margin-top:12px; font-size:15px }
 .pastSeasons summary { cursor:pointer; padding:10px 0; font-weight:700 }

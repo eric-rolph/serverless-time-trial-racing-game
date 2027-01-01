@@ -13,10 +13,14 @@
 //
 // Zero external imports — compatible with Cloudflare Workers runtime AND Node/Vitest.
 
-import { nextAuditChainHash, toB64Url, type SealableLeaderboardEntry } from "./integrity";
+import { nextAuditChainHash, ROTATION_PERIOD_MS, toB64Url, type SealableLeaderboardEntry } from "./integrity";
 
 const GENESIS_CHAIN_HASH = "0".repeat(64);
 const MAX_RATE_WINDOW_ROWS = 4096;
+/** Who scores in the cup on a circuit: as many as in a race of the season. */
+const CUP_PLACES = 8;
+/** How many events back a rating looks for laps: two months when every circuit is one event. */
+const RATED_EVENTS = 24;
 /** A check that has given no answer after this long has died with its connection or its isolate. */
 export const CHECK_ABANDONED_MS = 30_000;
 /** A lap that ends the referee every time must not be tried for ever. */
@@ -55,13 +59,18 @@ export type SessionClaim =
 /** A time among the published times of one event: its place, how many drivers there are, and how many are slower. */
 export interface Standing { rank: number; total: number; slower: number }
 
+/** The house lap of an event: what a rating measures by. */
+export interface Reference { eventKey: string; ms: number }
+export interface CupEvent { eventKey: string; period: number; top: SealableLeaderboardEntry[] }
+export interface DriverResult { eventKey: string; period: number; ms: number; reference: number | null }
+
 export interface LedgerClient {
   getOrCreateSecret(): Promise<string>;
   rateLimit(bucket: string, limit: number, windowMs: number, nowMs?: number): Promise<{ allowed: boolean; remaining: number; retryAfterMs: number }>;
   consumeSession(sid: string, pubkey: string, ttlMs: number, nowMs?: number): Promise<boolean>;
   consumeNonce(nonce: string, kind: string, ttlMs: number, nowMs?: number): Promise<boolean>;
   checkLogHash(eventKey: string, logSha256: string, pubkey: string): Promise<{ duplicateOfOther: boolean; ownerPubkey?: string }>;
-  recordLap(eventKey: string, entry: SealableLeaderboardEntry & { mac: string }, nowMs?: number): Promise<{ improved: boolean; chainHead: string } & Standing>;
+  recordLap(eventKey: string, entry: SealableLeaderboardEntry & { mac: string }, nowMs?: number, referenceMs?: number | null): Promise<{ improved: boolean; chainHead: string } & Standing>;
   stageUnclaimed(record: StagedUnclaimedRecord, nowMs?: number): Promise<{ staged: boolean; projectedRank: number; qualifies: boolean; active: StagedUnclaimedRecord }>;
   getUnclaimed(eventKey: string, pubkey: string, nowMs?: number): Promise<StagedUnclaimedRecord | null>;
   consumeUnclaimedAndPromote(args: {
@@ -70,10 +79,15 @@ export interface LedgerClient {
     claimId: string;
     sealedEntry: SealableLeaderboardEntry & { mac: string };
     nowMs?: number;
+    referenceMs?: number | null;
   }): Promise<{ ok: boolean; reason?: string; improved?: boolean; chainHead?: string } & Partial<Standing>>;
   topEntries(eventKey: string, limit?: number, offset?: number): Promise<{ entries: SealableLeaderboardEntry[]; total: number; chainHead: string }>;
   /** Where a driver stands, by the first 16 digits of the public key. `place` is null without a published lap. */
   placeOf(eventKey: string, player: string): Promise<{ total: number; place: (Standing & { ms: number }) | null }>;
+  /** The fastest verified laps of every event from period `from` to period `to`. */
+  cupEvents(from: number, to: number): Promise<{ events: CupEvent[] }>;
+  /** Verified laps of up to 96 drivers, by the first 16 digits of their keys, on the newest circuits. */
+  driverResults(players: string[], current?: Reference | null): Promise<{ results: Record<string, DriverResult[]> }>;
   auditChain(eventKey: string, limit?: number): Promise<{ count: number; head: string; verified: boolean }>;
   reserveAiBudget(day: string, costNeurons: number, softCap: number): Promise<{ allowed: boolean; usedNeurons: number; calls: number }>;
   getAiBudget(day: string): Promise<{ usedNeurons: number; calls: number }>;
@@ -213,6 +227,19 @@ export class RefereeLedger {
         ts INTEGER NOT NULL
       );
       CREATE INDEX IF NOT EXISTS idx_audit_event_seq ON audit_chain(event_key, seq DESC);
+      CREATE TABLE IF NOT EXISTS events (
+        event_key TEXT PRIMARY KEY,
+        period INTEGER NOT NULL,
+        reference_ms INTEGER
+      );
+      CREATE INDEX IF NOT EXISTS idx_events_period ON events(period);
+    `);
+    // Once, when this table is new: the events that already have laps. Their period is that of the first lap.
+    this.sql.exec(`
+      INSERT OR IGNORE INTO events (event_key, period)
+      SELECT event_key, CAST(strftime('%s', MIN(submitted_at)) AS INTEGER) / ${ROTATION_PERIOD_MS / 1000}
+      FROM leaderboard_entries WHERE NOT EXISTS (SELECT 1 FROM events)
+      GROUP BY event_key HAVING strftime('%s', MIN(submitted_at)) IS NOT NULL
     `);
     this.initialized = true;
   }
@@ -259,6 +286,22 @@ export class RefereeLedger {
       )
       .toArray()[0];
     return { rank: Number(r?.faster ?? 0) + 1, total: Number(r?.total ?? 0), slower: Number(r?.slower ?? 0) };
+  }
+
+  /** An event with a published lap has a row here. What the house lap took may become known later. */
+  private noteEvent(eventKey: string, nowMs: number, referenceMs: unknown): void {
+    this.sql.exec(
+      "INSERT OR IGNORE INTO events (event_key, period) VALUES (?, ?)",
+      eventKey,
+      Math.floor(nowMs / ROTATION_PERIOD_MS),
+    );
+    this.noteReference(eventKey, referenceMs);
+  }
+
+  private noteReference(eventKey: string, referenceMs: unknown): void {
+    const ms = Math.round(Number(referenceMs));
+    if (!(ms > 0)) return;
+    this.sql.exec("UPDATE events SET reference_ms = ? WHERE event_key = ? AND reference_ms IS NULL", ms, eventKey);
   }
 
   private keepLabels(eventKey: string, lap: { logSha256?: string; input?: string; assist?: string }): void {
@@ -566,6 +609,7 @@ export class RefereeLedger {
             );
           }
           this.keepLabels(eventKey, entry);
+          this.noteEvent(eventKey, nowMs, body.referenceMs);
           this.sql.exec(
             `INSERT INTO audit_chain (event_key, action, pubkey, ticks, entry_mac, prev_hash, chain_hash, ts)
              VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
@@ -764,6 +808,7 @@ export class RefereeLedger {
             sealedEntry.submittedAt,
             sealedEntry.mac,
           );
+          this.noteEvent(eventKey, nowMs, body.referenceMs);
           this.sql.exec(
             `INSERT INTO audit_chain (event_key, action, pubkey, ticks, entry_mac, prev_hash, chain_hash, ts)
              VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
@@ -816,6 +861,59 @@ export class RefereeLedger {
           .toArray()[0];
         const { total, ...at } = this.standing(eventKey, own ? Number(own.ticks) : 0);
         return jsonResp({ total, place: own ? { ...at, total, ms: Number(own.ms) } : null });
+      }
+
+      case "/cup-events": {
+        const from = Math.floor(Number(body.from)), to = Math.floor(Number(body.to));
+        if (!(to >= from) || to - from > 11) return jsonResp({ error: "invalid periods" }, 400);
+        const events = this.sql
+          .exec<{ event_key: string; period: number }>(
+            "SELECT event_key, period FROM events WHERE period BETWEEN ? AND ? ORDER BY period DESC LIMIT 48",
+            from,
+            to,
+          )
+          .toArray()
+          .map((e) => ({
+            eventKey: e.event_key,
+            period: Number(e.period),
+            top: this.sql
+              .exec<Record<string, SqlStorageValue>>(
+                "SELECT * FROM leaderboard_entries WHERE event_key = ? AND trust = 'verified' ORDER BY ticks ASC, rowid ASC LIMIT ?",
+                e.event_key,
+                CUP_PLACES,
+              )
+              .toArray()
+              .map((r) => this.withLabels(e.event_key, this.rowToEntry(r))),
+          }));
+        return jsonResp({ events });
+      }
+
+      case "/driver-results": {
+        const players = Array.isArray(body.players) ? body.players.slice(0, 96).map(String) : [];
+        if (!players.every((p) => /^[0-9a-f]{16}$/.test(p))) return jsonResp({ error: "invalid player" }, 400);
+        const current = body.current as Reference | null;
+        if (current?.eventKey) this.noteReference(String(current.eventKey), current.ms);
+        const events = this.sql
+          .exec<{ event_key: string; period: number; reference_ms: number | null }>(
+            "SELECT event_key, period, reference_ms FROM events ORDER BY period DESC LIMIT ?",
+            RATED_EVENTS,
+          )
+          .toArray();
+        const results: Record<string, DriverResult[]> = {};
+        for (const player of players) {
+          results[player] = events.flatMap((e) =>
+            this.sql
+              .exec<{ ms: number }>(
+                "SELECT ms FROM leaderboard_entries WHERE event_key = ? AND pubkey >= ? AND pubkey < ? AND trust = 'verified' LIMIT 1",
+                e.event_key,
+                player,
+                `${player}g`,
+              )
+              .toArray()
+              .map((r) => ({ eventKey: e.event_key, period: Number(e.period), ms: Number(r.ms), reference: e.reference_ms })),
+          );
+        }
+        return jsonResp({ results });
       }
 
       case "/audit": {
@@ -945,8 +1043,8 @@ export function createLedgerClient(ns?: DurableObjectNamespace): VerdictLedger |
     checkLogHash(eventKey, logSha256, pubkey) {
       return call("/check-log-hash", { eventKey, logSha256, pubkey });
     },
-    recordLap(eventKey, entry, nowMs = Date.now()) {
-      return call("/record-lap", { eventKey, entry, nowMs });
+    recordLap(eventKey, entry, nowMs = Date.now(), referenceMs = null) {
+      return call("/record-lap", { eventKey, entry, nowMs, referenceMs });
     },
     stageUnclaimed(record, nowMs = Date.now()) {
       return call("/stage-unclaimed", { record, nowMs });
@@ -963,6 +1061,12 @@ export function createLedgerClient(ns?: DurableObjectNamespace): VerdictLedger |
     },
     placeOf(eventKey, player) {
       return call("/place", { eventKey, player });
+    },
+    cupEvents(from, to) {
+      return call("/cup-events", { from, to });
+    },
+    driverResults(players, current = null) {
+      return call("/driver-results", { players, current });
     },
     auditChain(eventKey, limit = 200) {
       return call("/audit", { eventKey, limit });

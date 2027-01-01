@@ -508,6 +508,13 @@ export async function fetchPlace(player16) {
   return r.json();
 }
 
+/** "cup": the cup of the real drivers. "driver": the laps one driver's rating is made of. */
+export async function fetchRanked(what, player16 = "") {
+  const r = await fetch(`/api/${what}${player16 && `?player=${player16}`}`, { signal: AbortSignal.timeout(6000) });
+  if (!r.ok) throw new Error(`${what}: ${r.status}`);
+  return r.json();
+}
+
 export async function fetchLeaderboard(options = {}) {
   return (await fetchLeaderboardPayload(options)).entries;
 }

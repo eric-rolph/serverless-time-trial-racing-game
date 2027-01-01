@@ -8516,7 +8516,17 @@ if (ranked) {
   goalsReady = true;
   syncGoals();
 }
-driverPage.provide({ season, driverKey: { export: async () => (await driverKey.export()).file, import: (text) => driverKey.import(text) } });
+/** What real drivers did with ranked laps, for the driver page: asked for when it opens. */
+const rankedFacts = practice ? null : {
+  results: async () => (await lapApi.fetchRanked("driver", (await myPubkeyHex()).slice(0, 16))).results,
+  cup: async () => {
+    const [data, key, past] = await Promise.all([lapApi.fetchRanked("cup"), myPubkeyHex(), archive.index()]);
+    const names = new Map(past.map((c) => [c.id, c.name]));
+    if (!pastCircuit) names.set(trackHashHex, track.ext?.name ?? "");
+    return { data, player: key.slice(0, 16), nameOf: (id) => names.get(id) ?? "" };
+  },
+};
+driverPage.provide({ ranked: rankedFacts, season, driverKey: { export: async () => (await driverKey.export()).file, import: (text) => driverKey.import(text) } });
 /** Angle between where the car points and where it goes, in radians. */
 function slipAngle() {
   const [x, y, z, w] = curr.quat, v = curr.linVel, fx = 2 * (x * z + y * w), fz = 1 - 2 * (x * x + y * y);

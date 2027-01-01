@@ -73,6 +73,8 @@ function createBudgetLedger(initialUsed = 0): LedgerClient {
     consumeUnclaimedAndPromote: async () => ({ ok: true }),
     topEntries: async () => ({ entries: [], total: 0, chainHead: "0".repeat(64) }),
     placeOf: async () => ({ total: 0, place: null }),
+    cupEvents: async () => ({ events: [] }),
+    driverResults: async () => ({ results: {} }),
     auditChain: async () => ({ count: 0, head: "0".repeat(64), verified: true }),
     reserveAiBudget: async (_day, cost, softCap) => {
       if (used + cost > softCap) return { allowed: false, usedNeurons: used, calls };

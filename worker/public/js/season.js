@@ -23,6 +23,16 @@ export function fastestFinisher(rows) {
   return fast;
 }
 
+/** More points first. Level on points: more wins, then more second places, and so on. */
+export function byPoints(a, b) {
+  if (a.points !== b.points) return b.points - a.points;
+  for (let p = 1; p <= 8; p++) {
+    const more = b.places.filter((q) => q === p).length - a.places.filter((q) => q === p).length;
+    if (more) return more;
+  }
+  return 0;
+}
+
 const ME = "player";
 const HISTORY = 12; // old seasons that are remembered
 
@@ -351,15 +361,7 @@ export class Season {
         places: places.sort((a, b) => a - b), aheadOf: duel[0], behind: duel[1],
       };
     });
-    // Equal points: more wins, then more second places, and so on
-    rows.sort((a, b) => {
-      if (a.points !== b.points) return b.points - a.points;
-      for (let p = 1; p <= 8; p++) {
-        const d2 = b.places.filter((q) => q === p).length - a.places.filter((q) => q === p).length;
-        if (d2) return d2;
-      }
-      return a.i - b.i;
-    });
+    rows.sort((a, b) => byPoints(a, b) || a.i - b.i);
     return rows.map(({ i: _i, places, ...r }, k) => ({ pos: k + 1, best: places[0] ?? 0, ...r }));
   }
 
