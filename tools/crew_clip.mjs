@@ -9,7 +9,7 @@
 import { readFileSync, readdirSync, writeFileSync, existsSync } from "node:fs";
 import { pathToFileURL, fileURLToPath } from "node:url";
 import path from "node:path";
-import { capsulesInVehicle, depthInVehicle } from "./crew_solid.mjs";
+import { capsulesInVehicle, depthInVehicle, Solid } from "./crew_solid.mjs";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 export const FAULT_DEPTH = 0.03, HAND_DEPTH = 0.02, FAULT_TIME = 0.1, BOARD_DEPTH = 0.055; // the last one against drawn triangles in cells of 3 cm
@@ -119,15 +119,32 @@ function kindOfProp(cl, k, p) {
 // ================================================================ vehicles as they are drawn
 const GRID = 0.15;
 const shapes = new Map();
+// The mirror and the handle move with the door. Their common box
+// fills the air between them. Test the same sphere against the drawn
+// leaf inside that box, with enough resolution to keep the mirror.
+export function doorOverlap(models, kind, k, x, y, z, r) {
+  const leaf = vehicleShape(models, kind).doors.get(k);
+  if (!leaf.solid) {
+    leaf.solid = new Solid(leaf.triangles, .012, true);
+    leaf.triangles = null;
+  }
+  return leaf.solid.overlap(x, y, z, r);
+}
+
 /** Half width of the body in every 15 cm of its length and height, and a box for each door and crane part. */
 function vehicleShape(models, kind) {
   let S = shapes.get(kind);
   if (S) return S;
   const g = models.vehicleGeometry(kind, { skinned: true }), p = g.attributes.position.array, bone = g.attributes.skinIndex, ix = g.index?.array, n = ix ? ix.length : p.length / 3;
-  const nz = 72, ny = 24; S = { z0: -nz * GRID / 2, nz, ny, w: new Float32Array(nz * ny), lo: new Float32Array(nz * ny).fill(9), hi: new Float32Array(nz * ny).fill(-9), box: new Map() };
+  const nz = 72, ny = 24; S = { z0: -nz * GRID / 2, nz, ny, w: new Float32Array(nz * ny), lo: new Float32Array(nz * ny).fill(9), hi: new Float32Array(nz * ny).fill(-9), box: new Map(), doors: new Map() };
   for (let t = 0; t < n; t += 3) {
     const a = ix ? ix[t] : t, b = ix ? ix[t + 1] : t + 1, c = ix ? ix[t + 2] : t + 2, k = bone.getX(a);
     if (k >= 5) { // a moving part
+      if (k < 9) {
+        if (!S.doors.has(k)) S.doors.set(k, { triangles: [] });
+        const leaf = S.doors.get(k);
+        for (const v of [a, b, c]) leaf.triangles.push(p[3*v], p[3*v+1], p[3*v+2]);
+      }
       let q = S.box.get(k); if (!q) S.box.set(k, (q = [9, 9, 9, -9, -9, -9]));
       for (const v of [a, b, c]) for (let m = 0; m < 3; m++) { q[m] = Math.min(q[m], p[v * 3 + m]); q[m + 3] = Math.max(q[m + 3], p[v * 3 + m]); }
       continue;
@@ -302,12 +319,16 @@ export function overlaps(R, wrecks, solids, report, pool = R._pool || (R._pool =
           if (v.spec.crane?.locker && /FETCH|PUTS/.test(A.cr?.act) && (hand || part === 5 || part === 8) && inLocker(v, x, y, z)) continue; // through the open lid of the strap's locker
           if (!(A.boarding && A.veh === v)) { const d = r - bodyDist(S, e[0] * dx + e[1] * dy + e[2] * dz, e[4] * dx + e[5] * dy + e[6] * dz, e[8] * dx + e[9] * dy + e[10] * dz); if (d > body) body = d; }
           for (const [k, b] of S.box) {
-            if (k < 9 && v.doors[k - 5] < 0.05) continue; // a shut door is part of the body
             if (A.veh === v && (A.inside || (A.cr || A.driver) && A.boarding)) continue; // measured against the drawn leaf below
             const M = v.bones[k].matrixWorld.elements, sx = Math.hypot(M[0], M[1], M[2]) || 1, sy = Math.hypot(M[4], M[5], M[6]) || 1, sz = Math.hypot(M[8], M[9], M[10]) || 1, ax = x - M[12], ay = y - M[13], az = z - M[14];
             const u = (M[0] * ax + M[1] * ay + M[2] * az) / sx, w = (M[4] * ax + M[5] * ay + M[6] * az) / sy, q2 = (M[8] * ax + M[9] * ay + M[10] * az) / sz;
             const d = r - boxDist(u - (b[0] + b[3]) / 2 * sx, w - (b[1] + b[4]) / 2 * sy, q2 - (b[2] + b[5]) / 2 * sz, (b[3] - b[0]) / 2 * sx, (b[4] - b[1]) / 2 * sy, (b[5] - b[2]) / 2 * sz);
-            if (k < 9) door = Math.max(door, d); else if (k < 16) crane = Math.max(crane, d);
+            if (k < 9) {
+              if (d > door) {
+                const depth = doorOverlap(m.models, v.kind, k, u / sx, w / sy, q2 / sz, r);
+                door = Math.max(door, depth);
+              }
+            } else if (k < 16) crane = Math.max(crane, d);
           }
         }
         for (const s of nearS) {

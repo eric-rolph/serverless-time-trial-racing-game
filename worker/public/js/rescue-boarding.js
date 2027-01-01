@@ -409,3 +409,40 @@ export function pullDoor(body, panel, door, open, t, scale, P, root) {
     between(HAND[2], G[2], reach), .28, true, root[4] * reach);
   if (door) handFromHook(body, panel, t, scale, P, root);
 }
+
+// Reach for the front outside grip with the unladen hand. Once the
+// door starts swinging, pull the glove around its trailing edge before
+// the elbow folds. Keep the bag on the other side of the leg.
+export const CAB_REACH = .68;
+export function openDoor(panel, door, open, ahead, swing, near, scale, P, root, carYaw) {
+  const lift = ease((CAB_REACH - near) / (CAB_REACH - .055));
+  if (!lift) return;
+  const reach = lift * (1 - ease((open + .065) / .965));
+  const settle = lift * (1 - lift);
+  const facing = (door ? .79 : -1.61) - (root[3] - carYaw);
+  const twist = Math.atan2(Math.sin(facing), Math.cos(facing));
+  P[RP] = (door ? .123 : .179) * reach;
+  P[SB] = between(P[SB], door ? .569 : .743, reach);
+  P[RA] = between(P[RA], door ? .359 : .437, reach);
+  P[RR] += .32 * settle - (door ? .055 : .078) * ease(ahead / .32) * reach;
+  P[SY] = between(P[SY], Math.max(-.765, Math.min(.6, twist)), reach);
+  P[SR] = between(P[SR], -.09, reach);
+  P[HP] = between(P[HP], door ? -.13 : -.22, reach);
+
+  // Follow the handle for the first quarter of the swing. Then let
+  // the panel run ahead, drawing the hand outward and back past it.
+  const chase = ahead <= .24 ? ahead : .24 + .112 * Math.tanh((ahead - .24) / .112);
+  const angle = swing * (ease(chase) - ease(open)), sin = Math.sin(angle), cos = Math.cos(angle);
+  const out = (door ? .113 : .132) + (door ? .093 : .059) * ease((ahead - .176) / .27);
+  const back = (door ? .958 : .909) + (door ? .186 : .192) * ease((ahead - .176) / .289);
+  place(panel.elements, null, (door ? -1 : 1) * (.95 + cos * out + sin * back),
+    door ? 1.008 : 1.023, 1.04 + sin * out - cos * back, 0);
+  const turn = P[LR], roll = P[LA], bend = P[LE], twistArm = P[LT];
+  armTo(P, 1, root[0], root[1], root[2], root[3], scale, G[0], G[1], G[2], .33, true);
+  const curl = ease((ahead - .223) / .425);
+  const draw = lift * (1 - ease((ahead - .46) / .457));
+  P[LR] = between(turn, between(P[LR], door ? .485 : .003, curl), draw);
+  P[LA] = between(roll, between(P[LA], door ? .159 : .188, curl), draw);
+  P[LE] = between(bend, between(P[LE], door ? 1.05 : 1.29, curl), draw);
+  P[LT] = between(twistArm, between(P[LT], .4, curl), draw);
+}
