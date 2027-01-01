@@ -131,6 +131,10 @@ export class Gait {
     this.back += (away - this.back) * ease(9, dt);
     const l = this.v > 0.05 ? Math.abs(Math.cos(yaw) * this.vx - Math.sin(yaw) * this.vz) / this.v : 0; this.across += (smooth(0.45, 1, l) - this.across) * ease(9, dt);
     this.run += (smooth(1.95, 2.6, v + (this.pace - 1) * 2) * (1 - away) - this.run) * (this.n < 3 ? 1 : ease(7, dt));
+    // Test the previous frame. At 60 Hz a single update from rest
+    // already brings the blend above .1. A quiet arm must follow the
+    // first stepping leg immediately, without inheriting an idle phase.
+    const stillWalking = this.walk > .1;
     this.walk += ((this.going ? 1 : 0) - this.walk) * ease(this.going ? 8 : 6, dt);
     if (this.n < 3 && this.going) this.walk = 1;
     // steps a second
@@ -153,7 +157,7 @@ export class Gait {
         // At a hairpin the route can stop for a few frames and restart
         // with the other foot leading. Give the feet their new beat now
         // and spread the change over the rest of the visible stride.
-        if (this.walkRoute && this.walk > .1) {
+        if (this.walkRoute && stillWalking) {
           const diff = this.ph - last;
           this.advance = diff - Math.round(diff);
           this.ph -= this.advance;
