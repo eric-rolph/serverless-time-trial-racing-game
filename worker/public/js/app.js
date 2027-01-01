@@ -377,6 +377,7 @@ function flyChaser(dt, inPits) {
   chaser.update(dt, _chaseRows, _chaseRace);
 }
 track.resetTrackEvolution?.();
+track.readRoadState?.(sim.roadState(), true); // the marbles of a road that changes, before anybody drives
 const raceDayWorldGroup = ambience.children.find(
   (c) => c?.userData?.getPitCornerWorldPos || c?.userData?.updatePitCrewState,
 ) || null;
@@ -5001,6 +5002,7 @@ async function resetRun({ countdownMs: startCountdownMs = 400, grid = false, exe
   }
   if (!drill) {
     sim.reset();
+    track.readRoadState?.(sim.roadState(), true);
     if (online?.race) {
       runCar = STOCK;
       input.setCarSetup(runCar);

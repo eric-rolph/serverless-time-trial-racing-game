@@ -143,6 +143,26 @@ async function main() {
     }
   }
 
+  if (names.includes("off")) {
+    // The paired check: two wheels on the grass, back on the line, all four locked 90 m later, with and without the bit.
+    // The other two pick a little up where they cross the strip. A wholly clean tyre loses nothing: physics/tests/test_roadstate.c.
+    const slide = async on => {
+      const half = base.width[from] / 2, sum = [0, 0, 0, 0], dirt = [0, 0, 0, 0];
+      let back = null, n = 0;
+      await onStraight(half, 0, ({ sim, s, out, kmh }) => {
+        if (out.metres > 150 && back == null) back = out.metres;
+        const locked = back != null && out.metres > back + 90;
+        if (locked && ++n > 60) for (let w = 0; w < 4; w++) { sum[w] += Math.hypot(sim.tireFx(w), sim.tireFy(w)) / Math.max(1, sim.tireLoad(w)); dirt[w] = sim.tireDirt(w, 1); }
+        return n > 140 ? null : { to: back == null ? half : 0, throttle: locked ? 0 : kmh < 90 ? 0.35 : 0.12, brake: locked ? 1 : 0 };
+      }, { seconds: 60, bytes: roadTwin(file, { on, dust: 0, plain: true }) });
+      return { grip: sum.map(x => x / 80), dirt };
+    };
+    const clean = await slide(false), dirty = await slide(true);
+    const change = dirty.grip.map((g, w) => 100 * (g / clean.grip[w] - 1)), say = l => l.map(x => x.toFixed(2)).join(" ");
+    console.log(`off: locked wheels (FR FL RR RL) 90 m after the grass, dirt ${say(dirty.dirt)}: force over load ${say(change)} % against the road without the bit`);
+    check(Math.max(change[1], change[3]) < Math.min(change[0], change[2]) - 0.5 && change.every((c, w) => Math.abs(c + 10 * dirty.dirt[w]) < 1.5), "each tyre pulls less by the dirt it carries: a tenth of a full load of it, within 1.5 points");
+  }
+
   if (names.includes("brake")) {
     // The guide brings the car to the straight on warm tyres; then the check drives: over to one side, and then,
     // with the line still in the middle, the brake at the edge of the tyres, with the wheel held straight or corrected.

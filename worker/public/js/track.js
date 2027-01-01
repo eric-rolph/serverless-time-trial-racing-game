@@ -2823,16 +2823,17 @@ export function* buildTrackSections(track) {
   };
 
   // The kernel's road (road-state.js). The worn line is drawn from the circuit's shape as ever; R adds the rubber laid
-  // since the start, B holds the marbles as they lie. An eighth of the picture a call, 40 calls a second: 0.2 s behind.
+  // since the start, B holds the marbles as they lie. An eighth of the picture a call, 40 calls a second: 0.2 s
+  // behind. `anew`: the road has been laid again.
   let roadFresh = null, roadPart = 0;
   const ROAD_PARTS = 8;
-  const readRoadState = !changingRoad ? null : (grid) => {
+  const readRoadState = !changingRoad ? null : (grid, anew = false) => {
     if (!grid || grid.length !== n * 120) return;
-    const first = !roadFresh, from = first ? 0 : roadPart, step = first ? 1 : ROAD_PARTS;
+    const first = anew || !roadFresh, from = first ? 0 : roadPart, step = first ? 1 : ROAD_PARTS;
     if (first) roadFresh = new Float32Array(EVO_W * EVO_H).fill(-1);
     roadPart = (roadPart + 1) % ROAD_PARTS;
     paintRoad(grid, n, evoHalfW, roadFresh, trackEvoData, EVO_W, EVO_H, from, step);
-    evoDirty = true;
+    if (anew) flushTrackEvolution(); else evoDirty = true;
   };
 
   // Expose LiveTrack evolution hooks cleanly on track, trackGroup.userData, and trackGroup
