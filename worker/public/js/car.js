@@ -12078,7 +12078,7 @@ export function buildCar(colorOrLivery = SCARLET, opacity = 1, withWheels = fals
     if (scene?.userData) scene.userData.apexCockpit = cockpit;
     // Apply cockpit Halo mode ("hidden" default preserves onboard sightline; "ghosted" / "solid" opt-in)
     syncHaloCockpitState();
-    wheelRig.visible = !isRival && (!cockpit || virtualWheel);
+    wheelRig.visible = !isRival && (!cockpit || virtualWheel) && !group.userData.wheelTaken; // a marshal has carried it off (driver-scene.js)
     // Positive left lock rotates counterclockwise from the driver's seat.
     // Drive the rim from the logged command plus subtle physics rack micro-kick
     // in cockpit view so kerb strikes & road texture read visually on the rim.

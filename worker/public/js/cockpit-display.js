@@ -60,6 +60,7 @@ const SETTINGS = Object.freeze({
   aero: ["AERO", signed], ratio: ["RATIO", signed], tc: ["TRACTION", onOff], abs: ["ABS", onOff], mirror: ["MIRROR", onOff],
   gears: ["GEARS", v => [v ? "AUTO" : "OWN", "info"]], screen: ["SCREEN", v => [["FULL", "WHEEL", "TV"][v] ?? "", "info"]],
   seatMm: ["SEAT", v => [`${v > 0 ? "+" : ""}${v}`, "info"]], stop: ["BOX", v => v ? [TYRE_NAMES[v], v] : ["NO", "off"]],
+  penalty: ["PENALTY", v => v ? [v, "warn"] : ["DONE", "on"]],
 });
 
 /** `canvas`: a picture to draw on, { cv, ctx }, or null where the page has none. */
@@ -207,6 +208,7 @@ export function createCockpitDisplay(canvas) {
         : launch ? [launchOk ? "REVS OK" : "LAUNCH", launchOk ? "#1cf07c" : "#ffb624", BLACK]
         : extra?.yellow ? ["YELLOW", "#ffe100", BLACK] : extra?.fullLock ? ["LOCKED", HOT, WHITE] : extra?.absActive ? ["ABS", "#ffb624", BLACK]
         : lock ? ["EASE", HOT, WHITE] : preLock ? ["SLIP", "#ffb624", BLACK] : wing ? ["WINGS", "#1cf07c", BLACK]
+        : extra?.settings?.penalty ? [extra.settings.penalty, "#ffb624", BLACK]
         : extra?.otsActive ? ["BOOST", "#a442ff", WHITE] : extra?.tcActive ? ["SPIN", "#ffb624", BLACK] : tow ? ["TOW", "#18d4ff", BLACK]
         : hottest >= 900 ? ["BRAKES", HOT, WHITE] : isWet ? ["WET", "#1560c4", WHITE] : [`BB ${bias.toFixed(1)}`, FIELD, "#b9cad8"];
       field(ground, soc === null ? 6 : 260, 180, soc === null ? 500 : 246, 70, text, 46, ink);

@@ -34,6 +34,7 @@ function pair(M, a, b, c, d, pt) { M.quad(a, b, c, d, pt); M.quad(flipX(a), flip
 // ---------------------------------------------------------------- lower body
 /**
  * o: hw(y, z) half width; z: stations along the side; rows(z): heights from the sill to where the shoulder begins to roll in; rx, ry: size of that roll;
+ * rollF: how much of the quarter circle the roll goes at the nose, so that the bonnet rises out of it without a step;
  * nose, tail: { c: z where the corner begins, z: the end of the car, flat: share of the width that is flat, bow, prof(y): how far each height stands out,
  *   ts: stations, 0..1 round the corner and 1..2 on to the middle, rows: for each row its height half way round the corner, at its end and in the middle };
  * arches [{ z, y, r }]; doors [{ front, rear, row, left, right }]; paint(i, j, q) of one cell, null for a hole, q = { u, z, y }.
@@ -57,7 +58,7 @@ export function shell(M, o) {
     const Y = heights(u), ys = Y[base - 1], e = 1e-3, a = pos(u - e, ys), b = pos(u + e, ys), l = Math.hypot(b[0] - a[0], b[1] - a[1]) || 1; let n = [-(b[1] - a[1]) / l, (b[0] - a[0]) / l];
     if (F && u > zf + 1.999) n = [0, -1]; if (T && u < zr - 1.999) n = [0, 1]; nrm.push(n);
     const out = Y.map((y) => { const p = pos(u, y); return [p[0], y, p[1]]; }), rx = typeof o.rx === "function" ? o.rx(u) : o.rx, ry = typeof o.ry === "function" ? o.ry(u) : o.ry, q = out[base - 1];
-    for (const k of K.slice(1)) out.push([Math.max(0, q[0] + n[0] * rx * (1 - Math.cos(k * DEG))), q[1] + ry * Math.sin(k * DEG), q[2] + n[1] * rx * (1 - Math.cos(k * DEG))]);
+    const end1 = F && o.rollF && u > zf ? mix(1, o.rollF, clamp(u - zf, 0, 1)) : 1; for (const k1 of K.slice(1)) { const k = k1 * end1; out.push([Math.max(0, q[0] + n[0] * rx * (1 - Math.cos(k * DEG))), q[1] + ry * Math.sin(k * DEG), q[2] + n[1] * rx * (1 - Math.cos(k * DEG))]); }
     return out;
   });
   const sh = { U, cols, nrm, J: base, N: cols[0].length, xAt, pos, zf, zr, arcs: [], holes: [] };
@@ -201,7 +202,7 @@ export function upper(M, o) {
   for (const f of [0.72, 0.36, 0]) { const y = e.y + cr * (1 - f * f), k = 1 - f; rows.push(rows[L.length - 1].map((v) => [v[0] * f, y, mix(v[2], clamp(v[2], e.zR + 0.35, e.zF - 0.35), k)])); }
   const jp = 2 + na, np = o.posts.length, last = rows[0].length - 2, [g0, g1] = o.glass, gs = o.screenTop ?? g1, isG = (i) => i >= g0 && i < g1, gap = (j) => (j >= jp && j <= jp + np * 2 && (j - jp) % 2 === 0 ? (j - jp) / 2 : -1);
   const doorOf = (i, j) => { const p = gap(j); return p < 0 || i >= g1 ? null : (o.doors || []).find((d) => d.pane === p) || null; };
-  const cell = (i, j) => { const p = gap(j); if (j < 2 && i >= g0 && i < gs && o.screen !== false) return M.far ? C.shade : C.glass; if (isG(i)) { if (j === last && o.back !== false) return M.far ? C.shade : C.glass; if (p >= 0) { const q = o.panes[p]; return q === "glass" ? (M.far ? C.shade : C.glass) : q === "door" ? C.shade : q ?? o.frame; } if (o.pillar && (j - jp) % 2 && j > jp && j < jp + np * 2) return o.pillar; } return o.paint(i, j, { y: (rows[i][j][1] + rows[i + 1][j][1]) / 2, z: (rows[i][j][2] + rows[i][j + 1][2]) / 2, roof: i >= o.levels.length - 1, tail: j === last && i < L.length - 1 }); };
+  const cell = (i, j) => { const p = gap(j); if (j < 2 && i >= g0 && i < gs && o.screen !== false) return M.far ? C.shade : C.glass; if (isG(i)) { if (j === last && o.back !== false) return M.far ? C.shade : o.rearGlass ?? C.glass; if (p >= 0) { const q = o.panes[p]; return q === "glass" ? (M.far ? C.shade : o.rearGlass ?? C.glass) : q === "door" ? C.shade : q ?? o.frame; } if (o.pillar && (j - jp) % 2 && j > jp && j < jp + np * 2) return o.pillar; } return o.paint(i, j, { y: (rows[i][j][1] + rows[i + 1][j][1]) / 2, z: (rows[i][j][2] + rows[i][j + 1][2]) / 2, roof: i >= o.levels.length - 1, tail: j === last && i < L.length - 1 }); };
   M.smooth(); const g = M.group; M.loft(rows, (i, j) => (doorOf(i, j) && !M.far ? null : cell(i, j)), { mirror: true }); const up2 = { rows, L, group: g, pane: {}, last };
   // door windows: a closed frame on the leaf, the glass set back in it, the hole in the body with its rubber
   const wAt = (y) => { let i = 0; while (i + 2 < L.length && y > L[i + 1].y) i++; return mix(L[i].w, L[i + 1].w, clamp((y - L[i].y) / (L[i + 1].y - L[i].y), 0, 1)); };

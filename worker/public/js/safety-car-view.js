@@ -10,7 +10,7 @@ const _turn = new THREE.Matrix4(), _road = new THREE.Matrix4(), _e = new THREE.E
 export class SafetyCarView {
   constructor(parent, { applyWorldAtmosphere = null } = {}) {
     const S = this.spec = vehicleSpec(KIND);
-    this.mat = createVehicleMaterial(applyWorldAtmosphere);
+    this.mat = createVehicleMaterial(applyWorldAtmosphere, { axles: S });
     this.pivots = vehicleBones(KIND);
     this.bones = Array.from({ length: S.bones }, () => { const b = new THREE.Bone(); b.matrixAutoUpdate = b.matrixWorldAutoUpdate = false; return b; });
     const mesh = this.mesh = new THREE.SkinnedMesh(vehicleGeometry(KIND, { skinned: true }), this.mat);

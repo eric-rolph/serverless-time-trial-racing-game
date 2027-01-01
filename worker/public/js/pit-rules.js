@@ -6,8 +6,8 @@
 //   stops   the game's own option, no rule of Formula 1: so many tyre changes, 30 seconds for each that is missing.
 //           Not asked when the race is stopped.
 //
-// A red flag ends a race here, it is never started again. A tyre fitted while it is stopped would count as a kind
-// (fitTyre), as in the real rules, but never as a stop.
+// A tyre fitted while the race is stopped by a red flag counts as a kind, as in the real rules, but never as a stop.
+// Short races are not started again after one (race-restart.js).
 import { isLong } from "./race-length.js";
 
 export const KIND = Object.freeze({ S: 1, M: 2, H: 4, W: 8 });

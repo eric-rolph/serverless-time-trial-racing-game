@@ -12,6 +12,7 @@ import { cutter } from "./medical-cutter.js";
 import { pressDoor } from "./medical-door.js";
 import { easeCarry, guideHoop, seatShoulder, braceLip, settleGrip, shoulderHold, supportPalm } from "./medical-gloves.js";
 import { receive } from "./medical-transfer.js";
+import { intoTheCar, onTheWay } from "./medical-ride.js";
 import { POSES, clamp, ease, mix } from "./medical-people.js";
 
 export const VAN = Object.freeze({ PICKUP: 0, MEDICAL: 1, TRUCK: 2, AMBULANCE: 3 });
@@ -1442,16 +1443,6 @@ function breath(S, k) {
     { from: [...P(0.6, 7.2)].toSpliced(1, 0, 1.75), to: [...P(0.6, 6.7)].toSpliced(1, 0, 1.7), at: [x + s * 0.3, 1.0, z + c * 0.3], fov: 21 },
     { from: [...P(0.6, -7.2)].toSpliced(1, 0, 1.75), to: [...P(0.6, -6.7)].toSpliced(1, 0, 1.7), at: [x + s * 0.3, 1.0, z + c * 0.3], fov: 21 } ] };
 }
-/** The medical car takes him away. */
-function drivenOff(S) {
-  const v = S.arrive(VAN.MEDICAL); S.hidden = true; if (!v) return { d: 0 };
-  S.clearRoad(v); S.atVehicle(v); const back = -v.spec.L / 2, a = S.who("m1"), b = S.who("m2"), e = S.who("m3"), after = () => { const o = [0, 0, 0]; return S.local([v.x, v.y + 1.0, v.z], o); };
-  a.at(1.35, -0.55, -PI / 2).pose("STAND", 0).hand(R, S.put(1.02, 1.05, -0.62), 0, "FLAT").look(S.put(0.4, 1.1, -0.6)); S.do(0.6, () => a.letGo(0.6).walk(0.8, [[1.9, -0.7]], -1.2, true)); S.do(1.2, () => { S.depart(v); a.look(after); });
-  b.at(-1.9, back - 0.5, 0.3).pose("HIPS", 0).look(after); e.at(1.7, back - 1.3, -0.2).pose("EASY", 0).look(after); S.do(2.6, () => a.pose("CALL", 0.7, { RR: 2.2, RE: 0.9 })); S.do(4.2, () => a.pose("STAND", 0.8));
-  const at = () => { const p = after(), u = clamp((S.t - 1.6) / 1.6, 0, 1), q = 0.35 + 0.62 * u; return [mix(0.4, p[0], q), mix(1.02, p[1], u), mix(-1.4, p[2], q)]; };
-  return { d: 5.6, follow: 6, see: [S.put(1.4, 1.2, -0.6), S.put(1.3, 1.3, back - 0.2)], cams: [{ from: [4.8, 1.9, back - 6.4], at, fov: 30 }, { from: [-4.8, 1.9, back - 6.4], at, fov: 30 }, { from: [7.4, 1.95, back - 3.2], at, fov: 29 }, { from: [-7.4, 1.95, back - 3.2], at, fov: 29 }, { from: [8.4, 1.95, -0.5], at, fov: 29 }] };
-}
-
 // ================================================================ the car lies on its side or on its back
 /** Nobody touches him yet: one holds the car still, one goes down to the ground and talks to him. */
 function tipped(S, k) {
@@ -1705,9 +1696,11 @@ function lastWay(S, k) {
 
 const first = (S, k, name) => (S.sc.upside ? [shot("on its side", tipped, k), shot("they turn it over", turnOver, k)] : [shot(name, arrive, k)]);
 const shot = (name, fn, k) => ({ name, play: (S) => fn(S, k) });
+/** Whoever can walk leaves in the doctor's car, and the camera with him. */
+const taken = (k) => [shot("into the medical car", intoTheCar, k), shot("driven off", onTheWay, k), shot("to the medical centre", (S, q) => onTheWay(S, q, true), k)];
 export const SCENES = {
-  shaken: (S, k) => { S.wanted = [VAN.MEDICAL, VAN.PICKUP]; return [...first(S, k, "he is all right"), shot("out by himself", helpedOut, k), shot("over the side", overTheSide, k), shot("his breath", breath, k), shot("to the medical car", away, k), shot("driven off", drivenOff, k)]; },
-  helped: (S, k) => { S.wanted = [VAN.MEDICAL, VAN.PICKUP]; return [...first(S, k, "he tries"), shot("the doctor", talk, k), shot("under the arms", helpedOut, k), shot("over the side", overTheSide, k), shot("away", away, k), shot("driven off", drivenOff, k)]; },
+  shaken: (S, k) => { S.wanted = [VAN.MEDICAL, VAN.PICKUP]; return [...first(S, k, "he is all right"), shot("out by himself", helpedOut, k), shot("over the side", overTheSide, k), shot("his breath", breath, k), shot("to the medical car", away, k), ...taken(k)]; },
+  helped: (S, k) => { S.wanted = [VAN.MEDICAL, VAN.PICKUP]; return [...first(S, k, "he tries"), shot("the doctor", talk, k), shot("under the arms", helpedOut, k), shot("over the side", overTheSide, k), shot("away", away, k), ...taken(k)]; },
   carried: (S, k) => { S.wanted = [VAN.MEDICAL, VAN.AMBULANCE, k.trapped ? VAN.TRUCK : VAN.PICKUP]; return [...first(S, k, "they come"), ...(k.trapped ? [shot("his legs are stuck", noAnswer, k), shot("cut free", cutFree, k)] : [shot("do not move", talk, k)]), shot("the lift", lift, k), ...(k.quick ? [] : [shot("onto the stretcher", receive, k)]), shot("strapped", strapped, k), shot("carried", carry, k), shot("loaded", load, k), shot("to hospital", leaves, k)]; },
   unconscious: (S, k) => { S.wanted = [VAN.MEDICAL, VAN.AMBULANCE, k.trapped ? VAN.TRUCK : VAN.PICKUP]; return [...first(S, k, "no answer"), shot("the pulse", noAnswer, k), ...(k.trapped ? [shot("cut free", cutFree, k)] : []), shot("the lift", lift, k), shot("behind the screens", (s, q) => screened(s, q, false), k), shot("carried", carry, k), shot("loaded", load, k), shot("to hospital", leaves, k)]; },
   lost: (S, k) => { S.wanted = [VAN.MEDICAL, VAN.AMBULANCE, k.trapped ? VAN.TRUCK : VAN.PICKUP]; return [...first(S, k, "no answer"), shot("the pulse", noAnswer, k), ...(k.trapped ? [shot("cut free", cutFree, k)] : []), shot("the lift", lift, k), shot("behind the screens", (s, q) => screened(s, q, false), k), shot("they stop", (s, q) => screened(s, q, true), k), shot("the last way", lastWay, k)]; },

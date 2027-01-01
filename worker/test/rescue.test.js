@@ -109,8 +109,12 @@ function expectQuiet(r) {
 }
 
 // ================================================================
-/** Most triangles of a whole vehicle: 1.6 times what the plain ones of the first release had. */
-const TRIANGLES = { firePickup: 15334, medicalCar: 12409, ambulance: 14688, rescueTruck: 17468, craneFlatbed: 15068, telehandler: 8755, courseCar: 10921 };
+/**
+ * Most triangles of a whole vehicle seen from close by: a sixth more than before they got their kit, light bars with single diodes and names (the brief of
+ * 31 December allows up to twice as many near by). From afar the small things are left out, and then nobody may cost more than he did before.
+ */
+const TRIANGLES = { firePickup: 17800, medicalCar: 14400, ambulance: 16200, rescueTruck: 18600, craneFlatbed: 19800, telehandler: 8755, courseCar: 12600, marshalBuggy: 9000 };
+const AFAR = { firePickup: 15334, medicalCar: 12409, ambulance: 14688, rescueTruck: 17468, craneFlatbed: 15950, telehandler: 8755, courseCar: 10921, marshalBuggy: 8000 };
 describe("vehicles", () => {
   it("leaves the ambulance doorway clear when the rear doors swing open", () => {
     const g = vehicleGeometry("ambulance", { skinned: true });
@@ -149,6 +153,11 @@ describe("vehicles", () => {
       for (const k in g.attributes) expect(g.attributes[k].count).toBe(n);
       expect(ix.length / 3).toBeLessThan(o.far ? 2600 : TRIANGLES[kind]);
     }
+  });
+
+  it.each(VEHICLE_KINDS)("%s: from afar it is the same vehicle without its small things", (kind) => {
+    const g = vehicleGeometry(kind, { skinned: true }), l = g.userData.less, n = l.index.count / 3;
+    expect(n).toBeLessThan(g.index.count / 3); expect(n).toBeLessThan(AFAR[kind]); for (const k in g.attributes) expect(l.attributes[k]).toBe(g.attributes[k]); // no second copy on the graphics card
   });
 
   it("who passes somebody close by takes the shoulder and the arm on that side out of the way", () => {
@@ -400,17 +409,15 @@ describe("a whole incident with people", () => {
     expect(closest).toBeGreaterThan(3.2);
   });
 
-  it("the wreck hangs from the crane by four ropes that end at the car, and swings like a load", () => {
-    const r = rig("gp", { people: true }), { rd } = r, sc = rd.scenes[0], M = rd.sling, m = new THREE.Matrix4(), e = new THREE.Vector3(), at = new THREE.Vector3(), last = new THREE.Vector3();
+  it("the wreck hangs from the crane by one strap through the roll hoop, and swings like a load", () => {
+    const r = rig("gp", { people: true }), { rd } = r, sc = rd.scenes[0], M = rd.gear.mesh, G = sc.rig, slot = new THREE.Vector3(), hook = [0, 0, 0], last = new THREE.Vector3();
     crash(r, 300, 1);
     let seen = 0, worst = 0, wide = 0, jump = 0, loose = 0, was = 0;
     r.run(260, () => {
       if (sc.on && sc.loaded === 1) {
-        seen++; wide = Math.max(wide, Math.hypot(sc.P.x - sc.vehicles[4].crane.tipX, sc.P.z - sc.vehicles[4].crane.tipZ));
-        if (sc.lift >= 4 && sc.lift <= 7) for (let k = 0; k < 4; k++) {
-          M.getMatrixAt(k * 8 + 7, m); e.set(0, -0.5, 0).applyMatrix4(m);
-          at.set(...[[0.15, 0.62, -0.50], [-0.15, 0.62, -0.50], [0.24, 0.27, 0.95], [-0.24, 0.27, 0.95]][k]).applyQuaternion(sc.Q).add(sc.P);
-          worst = Math.max(worst, e.distanceTo(at));
+        seen++; const v = sc.vehicles[4]; wide = Math.max(wide, Math.hypot(sc.P.x - v.crane.tipX, sc.P.z - v.crane.tipZ)); G.hook(v, hook); // the hoop lies half a metre behind the middle
+        for (const [q, s] of [[G.a, 1], [G.b, -1]]) { // both halves: from the hook to the slot
+          slot.set(s * G.side * 0.135, 0.69, -0.46).applyQuaternion(sc.Q).add(sc.P); slot.y += 0.30; const e = q.p.length - 3, k = q === G.a ? e : 0, h = e - k; worst = Math.max(worst, Math.hypot(q.p[k] - slot.x, q.p[k + 1] - slot.y, q.p[k + 2] - slot.z), Math.hypot(q.p[h] - hook[0], q.p[h + 1] - hook[1], q.p[h + 2] - hook[2]));
         }
       }
       if (sc.loaded && was && sc.lift < 9) jump = Math.max(jump, last.distanceTo(sc.P));
@@ -419,18 +426,18 @@ describe("a whole incident with people", () => {
     });
     expect(seen).toBeGreaterThan(200);
     expect(worst).toBeLessThan(0.05);
-    expect(wide).toBeGreaterThan(0.03); expect(wide).toBeLessThan(0.75);
+    expect(wide).toBeGreaterThan(0.4); expect(wide).toBeLessThan(1.1);
     expect(jump).toBeLessThan(0.12);
     expect(loose).toBe(0);
   });
 
   it("a restart while the crane is lifting leaves no ropes in the air", () => {
-    const r = rig("gp", { people: true }), { rd } = r;
+    const r = rig("gp", { people: true }), { rd } = r, M = rd.gear.mesh;
     crash(r, 300, 1);
-    for (let t = 0; t < 260 && !rd.sling.visible; t++) r.run(1);
-    expect(rd.sling.visible).toBe(true); expect(rd.sling.count).toBeGreaterThan(0);
+    for (let t = 0; t < 260 && !M.visible; t++) r.run(1);
+    expect(M.visible).toBe(true); expect(M.geometry.drawRange.count).toBeGreaterThan(0);
     rd.reset();
-    expect(rd.sling.visible).toBe(false); expect(rd.sling.count).toBe(0);
+    expect(M.visible).toBe(false); expect(rd.scenes[0].rig.state).toBe(0);
   });
 
   it("people keep out of the vehicles' way and out of each other's boxes", () => {
@@ -538,8 +545,8 @@ describe("a whole incident with people", () => {
     r.run(45);
     expect(rd.vehicles.some((v) => v.kind === "craneFlatbed" && v.state !== V_IDLE)).toBe(false);
     ctx.runOver = true;
-    const t = r.run(150, () => rd.scenes[0].lift !== _test.L_DONE);
-    expect(t).toBeLessThan(120);
+    const t = r.run(200, () => rd.scenes[0].lift !== _test.L_DONE); // strap, ropes, wedges and four straps on the deck take their time
+    expect(t).toBeLessThan(175);
     const car = new THREE.Object3D(); car.position.copy(pos); car.quaternion.copy(ctx.carQuat);
     expect(rd.applyWreckPose(car)).toBe(true);
     expect(car.position.y - pos.y).toBeGreaterThan(0.7); // on the deck
@@ -637,8 +644,8 @@ describe("nobody passes through anybody or anything", () => {
     const r = rig("gp", { people: true, drivers: null }), { rd } = r;
     expect(rd.drivers).toBe(null);
     crash(r, rd.plan.len * 0.62, -1, { level: 3 });
-    const end = r.run(260, () => rd.active);
-    expect(end).toBeLessThan(260); expect(r.heard).toContain("scene_clear");
+    const end = r.run(310, () => rd.active); // the lift with strap, ropes and lashing takes 40 s longer than the one with four pins
+    expect(end).toBeLessThan(300); expect(r.heard).toContain("scene_clear");
     expectQuiet(r);
   });
 
@@ -675,7 +682,7 @@ describe("nobody passes through anybody or anything", () => {
 
   it("whoever points has room for the arm, all the time", () => {
     let points = 0, bad = 0;
-    for (const f of [0.12, 0.62, 0.8]) {
+    for (const f of [0.12, 0.3, 0.45, 0.62, 0.7, 0.8]) { // fewer of them stand about and point now that the lift needs their hands
       const r = rig("gp", { people: true, seed: 3 + f * 10 }), { rd } = r;
       crash(r, rd.plan.len * f, 1, { level: 3 });
       r.run(150, () => { for (const c of rd.crew) if (c.act === "POINT") { points++; if (!rd.space.free(c.id, c.px, c.pz, c.yaw, "point")) bad++; } return rd.active; });
@@ -957,7 +964,7 @@ describe("traffic, queues and housekeeping", () => {
     const { pos } = crash(r, 500, 1, { byPlayer: true, carIndex: -1, quat: ctx.carQuat });
     ctx.carPos.copy(pos);
     r.run(3);
-    P.at(512, 6); ctx.carPos.set(P.x, rd.ground(P.x, P.z), P.z); // pushed on, still rolling
+    P.at(552, 6); ctx.carPos.set(P.x, rd.ground(P.x, P.z), P.z); // pushed on, still rolling, too far for its first crew (rescue-rolling.test.js has the shorter ways)
     ctx.carVel.set(3, 0, 0);
     r.run(1);
     expect(rd.scenes.some((s) => s.on && s.hasCar)).toBe(false);
@@ -975,7 +982,7 @@ describe("traffic, queues and housekeeping", () => {
     for (const shut of [false, true]) {
       const r = rig("gp"), { rd, ctx, P } = r;
       crash(r, 600, 1);
-      if (shut) rd._goRound = () => false;
+      if (shut) { rd._goRound = () => false; rd._stopped = () => {}; } // neither a way round when it sees the car nor one laid past it from the start
       P.at(570, P.read(P.lanes[1][0], 570));
       ctx.carPos.set(P.x, rd.ground(P.x, P.z), P.z);
       const yaw = Math.atan2(P.fx, P.fz);

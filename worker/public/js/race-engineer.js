@@ -1302,6 +1302,9 @@ export class RaceEngineerDirector {
     if (this._speaking && this._speakingPriority < ENGINEER_PRIORITY.PIT) this.cancelSpeech();
   }
 
+  /** The race goes on after a red flag. */
+  goOn() { this._afterFlag = false; this._flagPlace = 0; }
+
   _finishCall(t, tel) {
     // Leave the first swell to the stand. A late transmission is worse
     // than none, particularly when a flag or safety call took its place.

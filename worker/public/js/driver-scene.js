@@ -440,7 +440,7 @@ class Actor {
     this.fig.mesh.visible = false;
     const W = this.ownWheel;
     if (W) {
-      W.w.visible = true;
+      W.w.visible = true; this.model.userData.wheelTaken = false;
       W.w.position.copy(W.p);
       W.w.quaternion.copy(W.q);
     }
@@ -463,7 +463,7 @@ class Actor {
       this.ownWheel = w && w.visible ? { w, p: w.position.clone(), q: w.quaternion.clone() } : null;
     }
     else if (this.ownWheel) {
-      this.ownWheel.w.visible = true;
+      this.ownWheel.w.visible = true; M.userData.wheelTaken = false;
       this.ownWheel.w.position.copy(this.ownWheel.p);
       this.ownWheel.w.quaternion.copy(this.ownWheel.q);
       this.ownWheel = null;
@@ -839,7 +839,7 @@ class Actor {
     const W = this.ownWheel, w = this.m.props.wheel;
     // This mesh replaces the figure's wheel. It also leaves the shot
     // when a marshal walks it away from the car.
-    if (W) W.w.visible = w.on;
+    if (W) { W.w.visible = w.on; if (this.model) this.model.userData.wheelTaken = !w.on; } // the car itself shows its wheel in every frame
     if (W && w.on) {
       const F = this.m.frames[AT.CAR];
       F.into(_v, w.wp);
@@ -3930,7 +3930,7 @@ export class DriverScene {
     U?.setEmptySeatShowcase?.(false);
     for (const a of U?.driverRig?.arms ?? []) if (a.handPivot) a.handPivot.visible = true;
     if (W) {
-      W.w.visible = true;
+      W.w.visible = true; U.wheelTaken = false;
       W.w.position.copy(W.p);
       W.w.quaternion.copy(W.q);
     }

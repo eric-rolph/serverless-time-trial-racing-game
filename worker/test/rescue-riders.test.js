@@ -45,6 +45,11 @@ describe("the crew on the front seats", () => {
     }
   });
 
+  it.each(KINDS)("%s: they sit the same way in the hills as at the sea, also once it has stopped", (kind) => {
+    const sit = (y) => { const C = crowd(), R = new RescueRiders(C, 1), v = vehicle(kind), got = []; C.figures.pose = (i, f, a, b, P) => got.push(...P); v.v = 0; v.y = y; v.body.makeTranslation(0, y, 0); for (let k = 0; k < 40; k++) { got.length = 0; R.update(v, true, true, "MEDIC", 0.3, new THREE.Vector3(5, y, 5), 1, 1 / 30); } return got; };
+    const low = sit(0), high = sit(37); expect(low.length).toBe(40); high.forEach((q, k) => expect(q).toBeCloseTo(low[k], 5));
+  });
+
   it("comes with the camera, goes with it, and gives its places to nobody when all bodies are taken", () => {
     const cast = crowd(3), R = new RescueRiders(cast, 2), cam = new THREE.Vector3(0, 2, 12), v = vehicle("firePickup"), w = vehicle("ambulance", 1);
     expect(R.update(v, true, false, "FIRE", 0.3, cam, 1, 1 / 60)).toBe(true);
@@ -95,7 +100,7 @@ describe("light of the vehicles", () => {
     const p = L.pools.geometry.attributes.position, at = L.pools.geometry.attributes.aAt; let n = 0, off = 0;
     for (let i = 0; i < p.count; i++) if (Math.floor(at.getZ(i) / 2) === v.index) { n++; off = Math.max(off, Math.abs(p.getY(i) - 0.02 - hill(p.getX(i), p.getZ(i)))); }
     expect(n).toBe(176); expect(off).toBeLessThan(0.02);
-    expect(L.pools.material.fragmentShader).toContain("smoothstep( 1.4, 3.4, abs( vAt.x ) )"); // dark at the rim of the net, so no edge can be seen
+    expect(L.pools.material.fragmentShader).toContain("smoothstep( 2.6, 4.7, abs( vAt.x ) )"); // dark at the rim of the net, so no edge can be seen
     L.dispose();
   });
 });

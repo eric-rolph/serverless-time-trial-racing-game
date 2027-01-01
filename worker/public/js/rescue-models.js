@@ -1,5 +1,5 @@
 /**
- * rescue-models.js — the trackside service fleet: seven vehicles of our own design, the hand tools their
+ * rescue-models.js — the trackside service fleet: eight vehicles of our own design, the hand tools their
  * crews use, and the one shader they share.
  *
  * Every vehicle is one mesh and one draw call. Paint, glass, rubber and lamps live in vertex attributes;
@@ -8,19 +8,23 @@
  *
  * For parked scenery (race-day-world.js):
  *   createParkedVehicle("fire_pickup" | "medical_car" | "ambulance" | "course_car" | "rescue_truck"
- *     | "crane_flatbed" | "telehandler", { applyWorldAtmosphere, lights: 0..1 }) -> THREE.Mesh
+ *     | "crane_flatbed" | "telehandler" | "marshal_buggy", { applyWorldAtmosphere, lights: 0..1 }) -> THREE.Mesh
  *   vehicleSpec(kind) -> { L, W, H, wheelbase, mass, ... }
  */
 import * as THREE from "../vendor/three.module.js";
 import { AMBER, C, CODE, Kit, SHUTTER_TOP, beacon } from "./fleet-kit.js";
 import { courseCar, firePickup, medicalCar } from "./fleet-build.js";
+import { marshalBuggy } from "./fleet-buggy.js";
 import { ambulance, craneFlatbed, rescueTruck, telehandler } from "./fleet-trucks.js";
-import { BEACON_CYCLE, LAMP_TIME, createVehicleMaterial } from "./fleet-surface.js";
+import { chooseLook } from "./fleet-look.js";
+import { BEACON_CYCLE, LAMP_TIME, createVehicleMaterial, setFleetDust } from "./fleet-surface.js";
 
 const BONE_NAMES = ["body", "wheelFL", "wheelFR", "wheelRL", "wheelRR", "doorFL", "doorFR", "doorRL", "doorRR"];
 
 // ---------------------------------------------------------------- the fleet
-const CRANE = { shoulder: [0, 2.44, 1.98], main: 2.30, jib: 2.30, elbow: [0, 2.44, -0.32], tip: [0, 2.44, -2.76], ext: 2.0, sling: 1.05 };
+const CRANE = { shoulder: [0, 2.44, 1.98], main: 2.30, jib: 2.30, elbow: [0, 2.44, -0.32], tip: [0, 2.44, -2.76], ext: 2.0,
+  // the levers: panel and row (x out, y up, z ahead, metres between two), the knobs; the lid of the strap's locker by its upper edge; the steps up to the deck
+  stand: { x: 1.185, y: 1.16, z: 2.30, pitch: 0.098, knob: [1.245, 1.335] }, locker: { x: 1.150, y: 0.89, z: 0.345 }, climb: { z: -0.78 } };
 const BOOM = { pivot: [0, 1.30, -1.62], outer: 3.0, head: [0, 1.30, 1.84], ext: 1.7 };
 /** Sizes in metres, mass in kg. axF and axR are axle positions along +Z. seats: where people sit, by door bone. */
 const SPECS = {
@@ -28,9 +32,10 @@ const SPECS = {
   medicalCar: { L: 4.86, W: 1.94, H: 1.89, wheelbase: 2.915, track: 1.65, wheelR: 0.38, axF: 1.55, axR: -1.365, mass: 2250, vmax: 34, accel: 4.4, brake: 6.5, ayMax: 6.5, spring: 1.7, build: medicalCar, bones: 9, roll: 0.9 },
   ambulance: { L: 6.02, W: 2.02, H: 2.75, wheelbase: 3.665, track: 1.72, wheelR: 0.355, axF: 1.95, axR: -1.715, mass: 3400, vmax: 24, accel: 2.2, brake: 5, ayMax: 4, spring: 1.25, build: ambulance, bones: 9, roll: 1.3 },
   rescueTruck: { L: 6.80, W: 2.22, H: 3.03, wheelbase: 3.90, track: 1.75, wheelR: 0.375, axF: 2.15, axR: -1.75, mass: 6200, vmax: 22, accel: 1.8, brake: 4.4, ayMax: 3.6, spring: 1.15, build: rescueTruck, bones: 9, roll: 1.25 },
-  craneFlatbed: { L: 8.60, W: 2.40, H: 2.95, wheelbase: 4.60, track: 1.95, wheelR: 0.40, axF: 3.05, axR: -1.55, mass: 9000, vmax: 20, accel: 1.5, brake: 4, ayMax: 3.2, spring: 1.05, build: craneFlatbed, bones: 18, roll: 1.1, crane: CRANE, tools: [17] },
+  craneFlatbed: { L: 8.60, W: 2.40, H: 2.95, wheelbase: 4.60, track: 1.95, wheelR: 0.40, axF: 3.05, axR: -1.55, mass: 9000, vmax: 20, accel: 1.5, brake: 4, ayMax: 3.2, spring: 1.05, build: craneFlatbed, bones: 24, roll: 1.1, crane: CRANE },
   telehandler: { L: 4.90, W: 1.86, H: 2.02, wheelbase: 2.39, track: 1.53, wheelR: 0.485, axF: 1.22, axR: -1.17, mass: 5400, vmax: 8, accel: 1.4, brake: 3, ayMax: 2.5, spring: 1.6, build: telehandler, bones: 13, roll: 0.5, boom: BOOM, tools: [12] },
-  courseCar: { L: 4.88, W: 1.90, H: 1.58, wheelbase: 2.85, track: 1.61, wheelR: 0.345, axF: 1.46, axR: -1.39, mass: 1850, vmax: 45, accel: 6, brake: 9, ayMax: 9, spring: 2.0, build: courseCar, bones: 9, roll: 0.55 },
+  courseCar: { L: 4.88, W: 1.90, H: 1.58, wheelbase: 2.85, track: 1.66, wheelR: 0.345, axF: 1.46, axR: -1.39, mass: 1850, vmax: 45, accel: 6, brake: 9, ayMax: 9, spring: 2.0, build: courseCar, bones: 9, roll: 0.55 },
+  marshalBuggy: { L: 3.02, W: 1.50, H: 2.00, wheelbase: 2.02, track: 1.24, wheelR: 0.32, axF: 0.98, axR: -1.04, mass: 720, vmax: 14, accel: 2.5, brake: 5, ayMax: 4, spring: 1.8, build: marshalBuggy, bones: 9, roll: 0.8 },
 };
 /**
  * How people sit and get in: the left side of every vehicle, the right side is the mirror image. The cabs are built round these numbers and
@@ -56,7 +61,7 @@ const ENTRY = {
 for (const k of Object.keys(ENTRY)) SPECS[k].entry = ENTRY[k];
 const TAGS = {
   fire_pickup: "firePickup", medical_car: "medicalCar", ambulance: "ambulance", rescue_truck: "rescueTruck",
-  crane_flatbed: "craneFlatbed", telehandler: "telehandler", course_car: "courseCar",
+  crane_flatbed: "craneFlatbed", telehandler: "telehandler", course_car: "courseCar", marshal_buggy: "marshalBuggy",
 };
 export const VEHICLE_KINDS = Object.freeze(Object.keys(SPECS));
 export const VEHICLE_TAGS = Object.freeze({ ...TAGS });
@@ -72,6 +77,8 @@ function kitOf(kind, far) {
   if (!m) { m = new Kit({ far }); SPECS[kind].build(m, SPECS[kind]); _kits.set(key, m); }
   return m;
 }
+/** Whose vehicles they are, before the first one is built. place: "eifel", "alpine" or "moab"; name: the circuit's. */
+export function setFleetLook(place, name) { setFleetDust(chooseLook(place, name).dust); _kits.clear(); _parked.geo.clear(); }
 /** Drop the build buffers once every geometry has been made. */
 export function releaseVehicleBuilders() { _kits.clear(); }
 
@@ -116,7 +123,8 @@ export function vehicleBones(kind) {
   const hinge = DOOR_HINGES[kindOf(kind)];
   if (hinge) for (const h of hinge) out.push([h[0], h[1], h[2]], [-h[0], h[1], h[2]]);
   while (out.length < 9) out.push([0, 1, 0]);
-  if (S.crane) out.push([0, 0.8, 1.98], [0, 0.8, 1.98], [0, 1.52, 1.98], S.crane.shoulder, S.crane.elbow, S.crane.elbow, S.crane.elbow, S.crane.tip, [0, S.crane.tip[1] - 0.36, S.crane.tip[2]]);
+  if (S.crane) out.push([0, 0.8, 1.98], [0, 0.8, 1.98], [0, 1.52, 1.98], S.crane.shoulder, S.crane.elbow, S.crane.elbow, S.crane.elbow, S.crane.tip, [0.047, S.crane.tip[1] - 0.318, S.crane.tip[2]]);
+  if (S.crane) { const q = S.crane.stand, k = S.crane.locker; for (let i = 0; i < 4; i++) out.push([0, q.y, q.z + (1.5 - i) * q.pitch]); out.push([k.x, k.y, k.z], [-k.x, k.y, k.z]); }
   if (S.boom) out.push(S.boom.pivot, S.boom.pivot, S.boom.head, [0, S.boom.pivot[1] - 0.6, S.boom.head[2] + 0.7]);
   return out;
 }
@@ -140,8 +148,8 @@ export function createParkedVehicle(kind, { applyWorldAtmosphere = null, lights 
   if (!k) return null;
   let geo = _parked.geo.get(k);
   if (!geo) _parked.geo.set(k, (geo = vehicleGeometry(k)));
-  let mat = own ? createVehicleMaterial(applyWorldAtmosphere, { lights }) : _parked.mat.get(lights);
-  if (!mat) _parked.mat.set(lights, (mat = createVehicleMaterial(applyWorldAtmosphere, { lights })));
+  let mat = own ? createVehicleMaterial(applyWorldAtmosphere, { lights, axles: SPECS[k] }) : _parked.mat.get(k + lights);
+  if (!mat) _parked.mat.set(k + lights, (mat = createVehicleMaterial(applyWorldAtmosphere, { lights, axles: SPECS[k] })));
   const mesh = new THREE.Mesh(geo, mat);
   mesh.name = "Parked " + k;
   mesh.renderOrder = -1;
