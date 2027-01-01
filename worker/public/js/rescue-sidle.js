@@ -27,7 +27,7 @@ export class Sidle {
       let n = S.path(c.px, c.pz, c.x, c.z, SLIM, c.id, c.way);
       if (!n) { const a = Math.atan2(c.px - sc.pos.x, c.pz - sc.pos.z); for (let k = 0; k < 8 && !n; k++) { const b = a + (k & 1 ? 1 : -1) * ((k + 1) >> 1) * 0.55; n = S.path(c.px, c.pz, sc.pos.x + Math.sin(b) * 4.5, sc.pos.z + Math.cos(b) * 4.5, SLIM, c.id, c.way); } } // not there, but out of here
       if (!n) return false; c.slimT = 0;
-      c.wayN = n; c.wayI = 0; c.sidle = 1e-3; if (c.prop === "BAG" || c.prop === "EXTINGUISHER") { rd._prop(c, ""); c.carry = ""; }
+      c.wayN = n; c.wayI = 0; c.sidle = 1e-3;
       c.side = 0;
     }
     c.sidle += dt;
@@ -35,6 +35,12 @@ export class Sidle {
     const dx = W[c.wayI * 2] - c.px, dz = W[c.wayI * 2 + 1] - c.pz, d = Math.hypot(dx, dz);
     const open = c.sidle > 0.8 && (c.sidleT -= dt) <= 0 && S.thing(c.px, c.pz, 0.4) > 0.27 && /* room for a leg when he turns */ rd._ways > 0 && (rd._ways--, c.sidleT = 0.7, S.path(c.px, c.pz, c.x, c.z, 0.33, c.id, rd._try) > 0); // from here on he can walk
     if (open || c.sidle > GIVE_UP || d < 0.12 || c.sidle > 0.8 && S.thing(c.px, c.pz, 0.4) > WIDE && S.room(c.px, c.pz, c.id) > 0.5) { c.sidle = 0; c.sidleT = 0.5; c.wayN = 0; c.plan = 0; c.jamT = 0; c.stall = 0; return false; }
+    // A path ending at our feet is not a squeeze. Do not put the
+    // case down only to lift it again without having moved.
+    if (!c.side && (c.prop === "BAG" || c.prop === "EXTINGUISHER")) {
+      rd._prop(c, "");
+      c.carry = "";
+    }
     const go = Math.atan2(dx, dz); if (!c.side) { const S0 = sc.pos; c.side = Math.cos(go + Math.PI / 2 - Math.atan2(S0.x - c.px, S0.z - c.pz)) > 0 ? 1 : -1; } // the chest to the car: that is what he looks at
     const face = wrapPi(go + c.side * Math.PI / 2), turn = Math.abs(wrapPi(face - c.yaw)); let vx = 0, vz = 0;
     if (turn < 0.5) for (const q of [0, 0.35, -0.35, 0.8, -0.8]) { const x = Math.sin(go + q), z = Math.cos(go + q); if (rd._toLoad(c, x * V, z * V) || !this._fits(c, c.px + x * 0.10, c.pz + z * 0.10)) continue; vx = x * V; vz = z * V; break; }

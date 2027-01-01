@@ -1,86 +1,142 @@
 /**
- * What the crews put down: extinguishers and bags stand on the ground where somebody has left them, are walked round, and are
- * taken up again by whoever put them there. Nothing leaves a hand that is in the picture without going somewhere.
- * Used by rescue.js; the crowd draws the things (castPut, castTake, castClear in crowd-life.js).
+ * A medic has to step sideways between the wreck and other responders.
+ * Leave the case on the road, keep the same obstacle and instance, and
+ * pick it up when there is room. Stowing on the door is a separate move.
  */
-const MAX = 12, BOX_ID = 460, TIME = 1.1, AT = 0.52; // seconds bent down, and what is left of them when the hand lets go or takes hold
-const DOWN = 1, UP = 2, STOW = 3;
-const heavy = (name) => name === "BAG" || name === "EXTINGUISHER";
+const MAX = 12, BOX_ID = 460;
+const TIME = 1.4, AT = .68; // seconds to bend & rise, seconds left at handoff
+const DOWN = 1, UP = 2;
+const smooth = x => { x = Math.max(0, Math.min(1, x)); return x * x * (3 - 2 * x); };
+const owns = (o, c) => o?.on && o.scene === c.scene && o.h === c.h && o.who === c.id;
 
 export class CrewThings {
   /** @param rd the rescue director */
   constructor(rd) {
     this.rd = rd; this.v = new Float64Array(12);
-    this.list = Array.from({ length: MAX }, () => ({ on: false, gi: -1, name: "", x: 0, z: 0, scene: null, t: 0, who: -1 }));
+    this.list = Array.from({ length: MAX }, (_, index) => ({ index, on: false, gi: -1, name: "", x: 0, z: 0, scene: null, t: 0, who: -1 }));
   }
   reset() { for (let k = 0; k < MAX; k++) if (this.list[k].on) this._clear(k); }
-  _clear(k) { const o = this.list[k]; o.on = false; this.rd.space.unbox(BOX_ID + k); this.rd.cast?.castClear?.(o.gi); }
+  _clear(k) { const o = this.list[k]; o.on = false; this.rd.space.unbox(BOX_ID + k); this.rd.cast?.castClear?.(o.gi, o.h); }
   /** They stay as long as there is work, and after that until nobody looks. */
   update(dt) {
     for (let k = 0; k < MAX; k++) {
       const o = this.list[k]; if (!o.on) continue;
-      if (!o.scene.on || o.scene.pack) { o.t += dt; if (o.t > 1 && this.rd.unseen(o.x, o.z, 0.6)) this._clear(k); }
+      if (!o.scene.on || o.scene.pack && !o.returning) { o.t += dt; if (o.t > 1 && this.rd.unseen(o.x, o.z, 0.6)) this._clear(k); }
     }
   }
   /** Somebody is to hold `name` ("" for nothing) from now on. False: that happens at once, as they have nothing to put down. */
   change(c, name) {
     if (c.stoop > 0) return true;
-    const rd = this.rd, K = rd.cast;
-    if (!K?.castPut || rd.unseen(c.px, c.pz, 1, 0.9)) return false;
-    if (heavy(c.prop)) {
-      if (c.now > 1.9) return true; // not at a run
+    const o = c.leftKit, rd = this.rd;
+    if (name === "BAG" && owns(o, c)) return true;
+    if (!c.sidle || c.prop !== "BAG" || !rd.cast?.castPut) return false;
+    if (rd.unseen(c.px, c.pz, 1, 0.9)) return false;
+    if (c.now < 1.9) {
+      // Beside a tyre there may be room alongside the boot but not ahead.
       if (this._room(c)) this._bend(c, DOWN, name);
-      return true; // no room for it here: they keep it for now
+      else if (this._room(c, .14)) this._bend(c, DOWN, name, .14);
     }
-    if (heavy(name)) for (const o of this.list) if (o.on && o.name === name && o.who === c.id && (o.x - c.px) ** 2 + (o.z - c.pz) ** 2 < 0.8) { this._bend(c, UP, name); c.stoopYaw = Math.atan2(o.x - c.px, o.z - c.pz) + 0.75; return true; }
-    return false;
+    return true; // no room yet: keep hold
   }
-  /** Before they get in: what they carry goes into the cab first. True as long as they are at it. */
-  stow(c) {
-    if (c.stoop > 0) return true;
-    if (!heavy(c.prop) || !this.rd.cast?.castPut || this.rd.unseen(c.px, c.pz, 1, 0.9)) return false;
-    this._bend(c, STOW, ""); return true;
+  /** Before boarding, return to the same piece of kit. Choose a clear
+   * stance on the side where the responder arrives. */
+  collect(c, dt) {
+    const o = c.leftKit, rd = this.rd;
+    if (!owns(o, c) || c.prop) return false;
+    if (o.wait > 5) { o.returning = false; return false; }
+    o.wait += dt;
+    const dx = o.x - c.px, dz = o.z - c.pz, dist = Math.hypot(dx, dz);
+    const a = Math.atan2(dx, dz), yaw = a + 0.95;
+    if (dist < 0.53) {
+      rd._step(c, 0, 0, yaw, dt, false);
+      if (c.now < 0.08 && Math.cos(c.yaw - yaw) > 0.997) {
+        this._bend(c, UP, o.name);
+        c.stoopYaw = yaw;
+      }
+      return true;
+    }
+    if (!o.returning || c.stall > 1.2 || c.there) {
+      for (const offset of [0, 0.49, -0.49, 1, -1, 1.57, -1.57, 2.4, -2.4, Math.PI]) {
+        const x = o.x - Math.sin(a + offset) * 0.55, z = o.z - Math.cos(a + offset) * 0.55;
+        if (!rd.space.clear(x, z, 0.30, c.id)) continue;
+        rd._go(c, x, z, yaw + offset, 1.45);
+        o.returning = true;
+        break;
+      }
+    }
+    if (o.returning) rd._drive(c, dt);
+    else rd._step(c, 0, 0, yaw, dt, false);
+    return true;
   }
-  _bend(c, how, name) { c.stoop = TIME; c.stoopHow = how; c.stoopFor = name; c.stoopYaw = c.yaw; }
+  _bend(c, how, name, front = .25) {
+    c.stoop = TIME; c.stoopHow = how; c.stoopFor = name; c.stoopYaw = c.yaw;
+    const o = how === UP ? c.leftKit : null;
+    const u = Math.cos(c.yaw), v = Math.sin(c.yaw);
+    const x = o ? o.x : c.px - u * .34 + v * front;
+    const z = o ? o.z : c.pz + v * .34 + u * front;
+    const yaw = (o ? o.yaw : c.yaw) - Math.PI / 2;
+    const ground = this.rd.ground(x, z);
+    c.kitGrip = { x, y: (Number.isFinite(ground) ? ground : c.py) + .435, z, yaw, weight: 0, lift: 0 };
+  }
   /** Is there room on the ground at the right hand? */
-  _room(c) {
-    const S = this.rd.space, s = Math.sin(c.yaw), k = Math.cos(c.yaw), x = c.px - k * 0.30 + s * 0.24, z = c.pz + s * 0.30 + k * 0.24, r = c.prop === "BAG" ? 0.22 : 0.13;
+  _room(c, front = .25) {
+    const S = this.rd.space, s = Math.sin(c.yaw), k = Math.cos(c.yaw), x = c.px - k * .34 + s * front, z = c.pz + s * .34 + k * front, r = .22;
     return S.thing(x, z, r + 0.02) > r && !this.rd.plan.hit(x, z, r) && S.clear(x, z, r, c.id);
   }
   /** One frame of bending down. True until they stand upright again. */
   step(c, dt) {
     if (!(c.stoop > 0)) return false;
-    const rd = this.rd, K = rd.cast, P = c.P, was = c.stoop, bag = c.prop === "BAG" || c.stoopFor === "BAG";
+    const rd = this.rd, K = rd.cast, P = c.P, at = c.kitGrip ? AT : .52, was = c.stoop, bag = c.prop === "BAG" || c.stoopFor === "BAG";
     c.stoop -= dt;
     rd._step(c, 0, 0, c.stoopYaw, dt, false);
     P.fill(0);
-    if (c.stoopHow === STOW) { if (c.stoop > AT - 0.1) { P[0] = 0.42; P[5] = 0.3; P[7] = 0.3; P[8] = 0.75; P[10] = 0.35; P[3] = 0.15; } }
-    else if (c.stoop > AT - 0.14) { // on bent knees, one hand down beside the right foot
-      const d = bag ? 1 : 0.86;
-      P[0] = 0.78 * d; P[1] = -0.10; P[3] = -0.1; P[5] = 0.55; P[7] = 0.7; P[8] = 0.62; P[9] = 0.22; P[10] = 0.10;
-      P[11] = 1.02 * d; P[12] = 1.62 * d; P[13] = 0.80 * d; P[14] = 1.42 * d;
-    } else { P[6] = 0.06; P[7] = 0.22; P[9] = 0.10; P[10] = 0.12; }
-    K.castPose?.(c.h, P, 0.2); c.act = "LOAD"; c.hold = -1;
-    if (was > AT && c.stoop <= AT) this._hand(c);
-    if (c.stoop <= 0) { c.stoop = 0; rd._act(c, "IDLE"); c.think = 0; }
+    // The director also uses the stoop timer to peer under the car.
+    // That movement never takes or releases an item.
+    if (!c.kitGrip && c.stoop <= at - .14) {
+      P[6] = .06; P[7] = .22; P[9] = .10; P[10] = .12;
+    } else {
+      const d = c.kitGrip ? 1.24 : bag ? 1 : .86;
+      P[0] = c.kitGrip ? .975 : .78 * d; P[1] = -.10; P[3] = -.1;
+      P[5] = .55; P[7] = .7; P[8] = .62; P[9] = .22; P[10] = .10;
+      P[11] = 1.02 * d; P[12] = 1.62 * d; P[13] = .80 * d; P[14] = 1.42 * d;
+    }
+    if (c.kitGrip) {
+      const bend = smooth(Math.min((TIME - c.stoop) / .47, c.stoop / .55));
+      for (let i = 0; i <= 14; i++) P[i] *= bend;
+      P[3] += .28 * bend; P[4] -= .36 * bend;
+      P[9] += .15 * (1 - bend); P[10] += .12 * (1 - bend);
+      c.kitGrip.weight = smooth(Math.min((TIME - c.stoop) / .45, c.stoop / .50));
+      // As the knees extend, lift the wrist clear before it swings
+      // back to the thigh. The case comes up with the same hand.
+      c.kitGrip.lift = .286 * smooth((AT - c.stoop - .04) / .52);
+    }
+    K.castPose?.(c.h, P, c.kitGrip ? .21 : .2, c.kitGrip); c.act = "LOAD"; c.hold = -1;
+    if (c.kitGrip && was > at && c.stoop <= at) this._hand(c);
+    if (c.stoop <= 0) { c.stoop = c.stoopHow = 0; c.kitGrip = null; rd._act(c, "IDLE"); c.think = 0; }
     return true;
   }
   _hand(c) {
     const rd = this.rd, K = rd.cast, name = c.stoopFor;
     if (c.stoopHow === UP) {
-      for (let k = 0; k < MAX; k++) { const o = this.list[k]; if (o.on && o.name === name && o.who === c.id && K.castTake(c.h, o.gi)) { o.on = false; rd.space.unbox(BOX_ID + k); c.prop = name; return; } }
+      const o = c.leftKit;
+      if (!owns(o, c) || o.name !== name || !K.castTake(c.h, o.gi)) return;
+      o.on = false; rd.space.unbox(BOX_ID + o.index);
+      c.prop = name; c.leftKit = null;
       return;
     }
-    if (c.stoopHow === DOWN) {
-      let k = 0; while (k < MAX && this.list[k].on) k++;
-      if (k === MAX) { k = 0; this._clear(0); }
-      const o = this.list[k], v = this.v; let x = c.px - Math.cos(c.yaw) * 0.30 + Math.sin(c.yaw) * 0.24, z = c.pz + Math.sin(c.yaw) * 0.30 + Math.cos(c.yaw) * 0.24;
-      if (K.castHand?.(c.h, "R", v) && (v[9] - x) ** 2 + (v[11] - z) ** 2 < 0.09) { x = v[9]; z = v[11]; }
-      const g = rd.ground(x, z), gi = K.castPut(c.h, x, Number.isFinite(g) ? g : c.py, z, c.yaw);
-      if (gi < 0) { c.prop = ""; K.castProp?.(c.h, null); return; }
-      o.on = true; o.gi = gi; o.name = c.prop; o.x = x; o.z = z; o.scene = c.scene; o.t = 0; o.who = c.id;
-      const r = o.name === "BAG" ? 0.21 : 0.08; rd.space.box(BOX_ID + k, x, z, c.yaw, o.name === "BAG" ? 0.11 : 0.08, r, 0, 0.5);
+    const o = this.list.find(item => !item.on);
+    if (!o) return; // never evict another visible case
+    const v = this.v;
+    let { x, z } = c.kitGrip;
+    if (K.castHand?.(c.h, "R", v) && (v[9] - x) ** 2 + (v[11] - z) ** 2 < .09) {
+      x = v[9]; z = v[11];
     }
+    const g = rd.ground(x, z), gi = K.castPut(c.h, x, Number.isFinite(g) ? g : c.py, z, c.stoopYaw);
+    if (gi < 0) return;
+    o.on = true; o.gi = gi; o.name = c.prop; o.x = x; o.z = z;
+    o.scene = c.scene; o.who = c.id; o.h = c.h; o.yaw = c.stoopYaw;
+    o.t = o.wait = 0; o.returning = false; c.leftKit = o;
+    rd.space.box(BOX_ID + o.index, x, z, o.yaw, .22, .11, 0, .5);
     c.prop = name; K.castProp?.(c.h, name || null);
   }
 }

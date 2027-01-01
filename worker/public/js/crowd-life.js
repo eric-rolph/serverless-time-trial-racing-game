@@ -18,7 +18,7 @@
  *
  * People for other modules (rescue.js, camp-life.js), see "cast" below:
  *   castClaim(role, x, y, z, yaw, opts) -> handle | -1 · castRelease(h, now) · castReleaseGroup(group, now)
- *   castWalk · castStop · castPlace · castFace · castYaw · castAct · castPose · castLook · castWatch · castProp · castBagYaw · castStowBag · castRideBags · castHelmet
+ *   castWalk · castStop · castPlace · castFace · castYaw · castAct · castPose · castLook · castWatch · castProp · castPut · castTake · castClear · castBagYaw · castStowBag · castRideBags · castHelmet
  *   castHand · castHead · castNozzle · castPos · castBusy · castScared · castWatching · castDraw · castCount
  *
  * Safety: people jump clear of any car, borrowed or not; clearSlots opens the crowds drawn by crowd-mesh.js.
@@ -95,6 +95,7 @@ const PROP_NAMES = ["balloons", "long-lens cameras", "smartphones", "cups", "bea
 const H_OPEN = 0, H_FULL = 1, H_FIRE = 2;
 const T_BROOM = 0, T_BAG = 1, T_SCREEN = 2, T_CUTTER = 3, T_MAP = 4, T_FRISBEE = 5, T_BOOK = 6, T_SACK = 7, T_LEASH = 8,
   T_STRETCHER = 9, T_SHEET = 10, T_COVER = 11, T_COLLAR = 12, T_CLOTH = 13, T_BELTS = 14, T_PEN = 15;
+const ROADSIDE = 10; // A case on the road belongs to this rescue until recovered.
 // Detached kit, retained on its door until the vehicle finishes its trip.
 // The handle rests on the stop below the arm rest in fleet-build.js.
 const CAB_BAG = 8, HOOK_X = .729, HOOK_Y = .968, HOOK_Z = .462;
@@ -646,6 +647,7 @@ class Actor {
     resetSpectator(this);
     this.fr = new Float64Array(108);
     this.tread = new Gait();  // where the feet stand and how the hips move over them
+    this.kitGrip = null;
     this.brace = false;       // the hands are on something: the body stays where the pose has it
     this.nx = 0; this.ny = 0; this.nz = 0; // neck (shoulder-ride seat) world position
     this.dist = 0; this.inView = false; this.lodAcc = 0; this.posed = false; this.zeroed = true;
@@ -963,6 +965,23 @@ function signingLook(a, v, other, out) {
 // room for the little finger above the page and raise the elbow on exit.
 const PEN_GRIP = [.34, -.37, 1.17, 1.12, 1.11];
 const BOOK_PAD = .0255, BOOK_COARSE = .12;
+// Match the stance solver's actual shoulder. The grip is placed in
+// world coordinates so the case stays still as the knees bend.
+const kitShoulder = new Float64Array(3);
+function reachKit(a, grip) {
+  const P = a.fin, s = a.scale, f = a.fr;
+  const root = kitShoulder, w = grip.weight;
+  shoulderAt(P, -1, 0, 0, 0, a.yaw, s, root);
+  for (let i = 0; i < 3; i++)
+    root[i] = f[F_TORSO + 9 + i] - SH_X * f[F_TORSO + i] + SH_Y * f[F_TORSO + 3 + i] - root[i];
+  const raise = P[RR], apart = P[RA], elbow = P[RE], twist = P[RT];
+  armTo(P, -1, root[0], root[1], root[2], a.yaw, s, grip.x, grip.y + grip.lift, grip.z, 0.17, true);
+  P[RR] = raise + w * wrapPi(P[RR] - raise);
+  P[RA] = mix(apart, P[RA], w);
+  P[RE] = mix(elbow, P[RE], w);
+  P[RT] = twist + w * wrapPi(P[RT] - twist);
+}
+
 const signShoulder = new Float64Array(3), signWrist = new Float64Array(12);
 
 // From the forearm to a marker pinched between the thumb and index
@@ -3451,7 +3470,7 @@ export class CrowdLife {
   castAct(h, act) {
     const a = this._castOf(h), id = typeof act === "string" ? CAST_ACT[act] : undefined;
     if (!a || id === undefined || a.taken) return false;
-    a.own = false;
+    a.own = false; a.kitGrip = null;
     this._setAct(a, id);
     this._handProp(a, actProp(id), true);
     return true;
@@ -3461,9 +3480,10 @@ export class CrowdLife {
    * Each eases to its new value within about blendSec; 0 sets it at once. While they walk, the legs belong to
    * the walk. null returns to the last castAct.
    */
-  castPose(h, channels, blendSec = 0.25) {
+  castPose(h, channels, blendSec = 0.25, kitGrip = null) {
     const a = this._castOf(h);
     if (!a || a.taken) return false;
+    a.kitGrip = kitGrip;
     if (!channels) { a.own = false; return true; }
     for (let k = 0; k < NPOSE; k++) { const v = channels[k]; a.ownPose[k] = Number.isFinite(v) ? v : 0; }
     a.ownRate = blendSec > 0.01 ? 3 / blendSec : 1e4;
@@ -3507,11 +3527,42 @@ export class CrowdLife {
     if (!a || a.taken) return false;
     return this._handProp(a, name ? CAST_PROP[name] || null : null, false);
   }
+
+  /** Leave a case at the medic's feet. Its row in the instance
+   * buffer stays live when the hand and then the actor move away. */
+  castPut(h, x, y, z, yaw) {
+    const a = this._castOf(h), p = a && this._props[a.propR];
+    if (!a || a.taken || !p?.active || p.owner !== a.i || p.kind !== P_KIT || p.sub !== T_BAG ||
+        !Number.isFinite(x + y + z + yaw)) return -1;
+    this._releaseProp(p.gi, ROADSIDE, 0, 0, 0);
+    p.x = x; p.y = y + .405; p.z = z;
+    p.ry = yaw - Math.PI / 2; p.rx = 0; p.carrier = h;
+    p.placed = true;
+    this._writePlaced(p, this._propArr[p.kind], p.idx * 16);
+    return p.gi;
+  }
+
+  /** Only the actual item on the ground can be picked up. */
+  castTake(h, gi) {
+    const a = this._castOf(h), p = this._props[gi];
+    if (!a || a.taken || a.propR >= 0 || !p?.active || p.sim !== ROADSIDE || p.carrier !== h) return false;
+    p.placed = false;
+    p.pickedUp = this._time;
+    this._attachProp(gi, a.i, AT_HAND_R);
+    return true;
+  }
+
+  castClear(gi, h) {
+    const p = this._props[gi];
+    if (p?.active && p.sim === ROADSIDE && p.carrier === h) this._freeProp(p);
+  }
+
   /** Rotate the handle lengthwise on a narrow approach, then line it
    * up with the open door. The grip buffer is free until handoff. */
   castBagYaw(h, offset, target = 0, aim = 0) {
     const a = this._castOf(h), p = a && this._props[a.propR];
     if (p?.kind !== P_KIT || p.sub !== T_BAG) return;
+    p.pickedUp = -Infinity;
     p.grasp[0] = offset; p.grasp[1] = target; p.grasp[2] = aim;
   }
 
@@ -4165,7 +4216,7 @@ export class CrowdLife {
     a.f_delay = 0; a.f_fall = 0; a.f_ground = 0; a.f_hf = 0; a.f_evacStop = NaN;
     a.anchor = null; a.lift = 0; a.onScreen = false;
     a.seed = this._rand();
-    a.tread.is(a.seed); a.tread.heavy = role === R_FIRE ? 1 : 0; a.brace = false; a.plant = true; a.gait = 0;
+    a.tread.is(a.seed); a.tread.heavy = role === R_FIRE ? 1 : 0; a.brace = false; a.kitGrip = null; a.plant = true; a.gait = 0;
     a.releasePalm = null;
     a.time = a.seed * 40; a.breath = a.seed * TAU; a.effort = a.calm = 0;
     a.leftHand.set(HANDS.LOOSE); a.rightHand.set(HANDS.LOOSE);
@@ -4410,6 +4461,7 @@ export class CrowdLife {
       // Default to a long edge parallel to the thigh. The actor can
       // turn it across the chest or aim it at a particular door.
       if (kind === P_KIT && sub === T_BAG) {
+        p.pickedUp = -Infinity; p.carrier = -1;
         p.grasp[0] = -Math.PI / 2; p.grasp[1] = p.grasp[2] = 0;
       }
       if (kind === P_KIT && (sub === T_BOOK || sub === T_PEN)) p.grasp[15] = 0;
@@ -10562,6 +10614,7 @@ export class CrowdLife {
       this.medical?.supportHelmet?.(a, F_TORSO);
     }
     a.cupWrist.fill(0);
+    if (a.kitGrip && a.own && !a.taken && !a.dodge) reachKit(a, a.kitGrip);
     // The arm can recoil on a warning. Keep only the wrist of a prop
     // still in hand. A released book or marker no longer drives a grip.
     if ((a.role === R_DRIVER || a.role === R_KID) && !a.taken && !a.dodge && !a.own && !a.cast &&
@@ -10785,6 +10838,11 @@ export class CrowdLife {
           p.vx = p.vy = p.vz = 0;
         }
         if (p.sim === CAB_BAG) { this._cabBag(p, arr, i * 16); continue; }
+        if (p.sim === ROADSIDE) {
+          this._writePlaced(p, arr, i * 16);
+          p.zeroed = false;
+          continue;
+        }
         if (p.sim === 9) continue; // casualties.js lays it where it belongs
         if (p.sim === 1) {
           // helium balloon: buoyancy to ~2.4 m/s, wind drift + sway, then shrink away high above
@@ -11067,6 +11125,11 @@ export class CrowdLife {
       if (p.kind === P_KIT && p.sub === T_BAG) {
         yaw += .16 * a.fin[SY];
         yaw += p.grasp[0] + p.grasp[2] * wrapPi(p.grasp[1] - yaw);
+        // Keep the same face out while the knees straighten. Only
+        // then settle the weight beside the thigh as the medic turns.
+        const since = this._time - p.pickedUp;
+        if (since < 1.24) yaw = p.ry + smooth01((since - .18) / 1.06) * wrapPi(yaw - p.ry);
+        else if (a.kitGrip && a.own) yaw += a.kitGrip.weight * wrapPi(a.kitGrip.yaw - yaw);
       }
       fRotY(tmp, 12, yaw);
       fRotX(tmp, 12, sz);
