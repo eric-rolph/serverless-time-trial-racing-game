@@ -438,7 +438,11 @@ export class Gait {
         const w = this.W0[i];
         const forward = ((this.XT[i] - this.X0[i]) * Math.sin(w)
           + (this.ZT[i] - this.Z0[i]) * Math.cos(w)) / this.s;
-        pitch += .19 * smooth(.10, .25, forward) * smooth(0, .34, u) * (1 - smooth(.34, .85, u));
+        const trail = smooth(.14, .22, forward) * Math.min(this.s, 1);
+        const roll = smooth(0, .34, u) * (1 - smooth(.34, .90, u));
+        pitch += .29 * trail * roll;
+        // The heel rolls over the toe before the whole foot lifts.
+        this.C[i] += (.004 * smooth(.23, .32, span) - .005 * trail) * roll * (1 - reach);
       }
       return mix(pitch, a, reach);
     }

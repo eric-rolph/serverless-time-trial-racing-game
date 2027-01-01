@@ -63,12 +63,15 @@ describe("braking and pushing off around a tight corner", () => {
       const hz = 60, dt = 1 / hz;
       const { cl, ctx, a, feet } = startRoute(role, seed, hz, degrees, pace, 4, level);
       const recovering = [false, false];
-      let peak = 0, knee = 0, grounded = 0, heel = 0, moving = false;
+      let peak = 0, knee = 0, grounded = 0, heel = 0, slide = 0, moving = false;
+      const plant = e => {
+        if (e && e.time > .06) slide = Math.max(slide, e.slide);
+      };
       try {
         for (let i = 0; i < (8/pace + 3) * hz; i++) {
           cl.update(dt, ctx);
           const g = a.tread;
-          feet.look(F, a, level, dt, () => {});
+          feet.look(F, a, level, dt, plant);
           moving ||= a.moving;
           if (!moving || a.moving || g.going) continue;
           // A foot already airborne at the stop still has to finish
@@ -87,8 +90,12 @@ describe("braking and pushing off around a tight corner", () => {
         expect(peak).toBeLessThan(clearance);
         // The engineer draws the trailing boot forward. The heel
         // should roll up, even though the toe hardly leaves the ground.
-        if (role === 8) expect(heel).toBeGreaterThan(.14);
-        expect(heel).toBeLessThan(.25);
+        if (role === 8) {
+          expect(heel).toBeGreaterThan(.26);
+          expect(heel).toBeLessThan(.35);
+        } else expect(heel).toBeLessThan(.25);
+        feet.on.forEach(plant);
+        expect(slide).toBeLessThan(.010);
         expect(knee).toBeLessThan(.90);
         expect(grounded).toBeLessThan(.008);
       } finally { cl.dispose(); }
