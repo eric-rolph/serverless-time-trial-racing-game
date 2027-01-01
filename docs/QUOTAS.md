@@ -45,7 +45,7 @@ The free plan allows [5 million rows read per day](https://developers.cloudflare
 | Page p after it | about 100 p + 100 + N | The same, at most 50 pages |
 | Own place (`/api/place`) | N + 1 | Only for a driver who is not among the first hundred |
 | Posted lap | about N | Once for each lap |
-| Cup (`/api/cup`) | at most 12 events Ã— 8 laps, and 24 for each driver in it: under 2,500 | Every five minutes for each location that is asked |
+| Cup (`/api/cup`) | at most 12 events × 8 laps (up to 32 where several share the eighth time), and 24 for each driver in it: under 2,500 | Every five minutes for each location that is asked |
 | Own rating (`/api/driver`) | at most 48 | When the driver page opens |
 
 The count is exact because it is counted. From about 3,000 drivers on one circuit, keep the number of drivers in a row of its own instead.

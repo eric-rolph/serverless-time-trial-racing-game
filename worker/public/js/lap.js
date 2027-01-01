@@ -432,6 +432,7 @@ export async function submitLap(log, name, onStage, proof = null, opts = null) {
  */
 export function whyUnranked(run = {}) {
   if (run.localTools) return "Practice on this computer. Not ranked.";
+  if (run.own) return "Your own circuit. Not ranked.";
   if (run.archive) return "A past circuit. Not ranked.";
   if (run.wet) return "Wet practice. Not ranked.";
   if (run.corner) return "Corner practice. Not ranked.";

@@ -176,3 +176,5 @@ jobs:
         run: python trackgen/test_designer.py
       - name: Surface map tests
         run: python trackgen/test_surface_map.py
+      - name: Circuit import tests
+        run: python trackgen/test_import.py

@@ -5,6 +5,8 @@ import { createLedgerClient } from "../src/ledger";
 import { sealLeaderboardEntry } from "../src/integrity";
 import { resetLeaderboardCache } from "../src/leaderboard";
 import { fnv1a64, hex64 } from "../src/protocol";
+// @ts-expect-error browser ES module without .d.ts
+import { pageOf } from "../public/js/next-goal.js";
 import { WORLD_LAYOUT_VERSION } from "../public/js/world-colliders.js";
 import { sqliteLedger } from "./ledger-in-sqlite";
 
@@ -58,7 +60,7 @@ it("serves every driver exactly once over the pages, also among equal times", as
 
 it("tells a driver the exact place, and one without a lap only how many there are", async () => {
   const { get, post } = await board(251);
-  expect((await get(`/api/place?player=${key(180).slice(0, 16)}`)).body).toEqual({ event, total: 251, place: { rank: 181, total: 251, slower: 70, ms: 75_450 } });
+  expect((await get(`/api/place?player=${key(180).slice(0, 16)}`)).body).toEqual({ event, total: 251, place: { rank: 181, total: 251, slower: 70, ms: 75_450, position: 181 } });
   expect((await get(`/api/place?player=${"f".repeat(16)}`)).body).toEqual({ event, total: 251, place: null });
   for (const bad of ["", "abc", key(1), "%25", "' OR 1=1 --     "]) expect((await get(`/api/place?player=${encodeURIComponent(bad)}`)).status).toBe(400);
   expect((await get(`/api/place?player=${"f".repeat(16)}`, { method: "POST" })).status).toBe(405);
@@ -66,6 +68,19 @@ it("tells a driver the exact place, and one without a lap only how many there ar
   expect(await post(180, 30_010)).toMatchObject({ improved: true, rank: 11, total: 251, slower: 239 });
   expect(await post(180, 31_000)).toMatchObject({ improved: false, rank: 11, total: 251, slower: 239 });
   expect(await post(900, 29_000)).toMatchObject({ rank: 1, total: 252, slower: 251 });
+});
+
+it("finds the page of every driver in a tie that reaches over the border", async () => {
+  const { get } = await board(251, (i) => 30_000 + (i >= 90 && i < 110 ? 90 : i));
+  const pages: any[] = [];
+  for (const p of [1, 2, 3]) pages.push((await get(`/api/leaderboard?page=${p}`)).body.entries);
+  const seen = new Set<number>();
+  for (let i = 88; i < 112; i++) {
+    const { place } = (await get(`/api/place?player=${key(i).slice(0, 16)}`)).body, page = pageOf(place);
+    expect(pages[page - 1][place.position - 1 - 100 * (page - 1)].pubkey, `driver ${i}`).toBe(key(i));
+    if (i >= 90 && i < 110) { expect(place).toMatchObject({ rank: 91, slower: 141 }); seen.add(page); }
+  }
+  expect([...seen].sort()).toEqual([1, 2]); // the shared rank alone would have said page 1 for all
 });
 
 it("is right on an empty board", async () => {

@@ -137,10 +137,14 @@ export function placeLine(total, at = null) {
   return percent !== null ? `You are P${at.rank}, faster than ${percent}% of ${at.total} drivers.`
     : at.total > 1 ? `You are P${at.rank} of ${at.total} drivers.` : "Your lap is the only one so far.";
 }
-/** Your place from a list that holds everybody, or null when the lap is not in it. */
+/** The page of a hundred rows that holds a place of /api/place: drivers who share a rank can be on two pages. */
+export const pageOf = ({ position, rank }) => Math.ceil((position ?? rank) / 100);
+
+/** Your place from the first of `total` drivers, or null when only the ledger knows it: the lap is not among them, or
+ *  drivers who are not shown may have the same time. */
 export function placeIn(entries, ownKey, total = entries.length) {
   const own = ownKey && entries.find((e) => e.pubkey === ownKey);
-  return own ? { rank: 1 + entries.filter((e) => e.ms < own.ms).length, total, slower: total - entries.filter((e) => e.ms <= own.ms).length } : null;
+  return own && (total <= entries.length || entries.some((e) => e.ms > own.ms)) ? { rank: 1 + entries.filter((e) => e.ms < own.ms).length, total, slower: total - entries.filter((e) => e.ms <= own.ms).length } : null;
 }
 
 /** Which ghost to drive against. An earlier choice always wins. */

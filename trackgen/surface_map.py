@@ -193,9 +193,9 @@ def rim_rule(g, painted, city):
     return out
 
 
-def gravel_beds(g, city):
+def gravel_beds(g, city, asked=None):
     """ambience.js: raked gravel outside the four hardest corners. Returns {station: (side, inner, outer)} in m from
-    the edge, side +1 = left."""
+    the edge, side +1 = left. `asked`: the beds a circuit drawn by hand names itself (ext.gravel), instead of those four."""
     n, kappa, tan, side = g["n"], g["kappa"], g["tan"], g["side"]
     beds = {}
     if city:
@@ -204,10 +204,10 @@ def gravel_beds(g, city):
     a = 0
     while a < n and hard[a]:
         a += 1
-    if a >= n:
+    if a >= n and asked is None:
         return beds
     zones, run = [], -1
-    for s in range(1, n + 1):
+    for s in range(1, n + 1 if asked is None else 1):
         inz = s < n and hard[(a + s) % n]
         if inz and run < 0:
             run = s
@@ -220,7 +220,7 @@ def gravel_beds(g, city):
             run = -1
     zones.sort(key=lambda z: -z["peak"])
     step = float(np.hypot(*(np.roll(g["pos"], -1, 0) - g["pos"])[:, [0, 2]].T).mean())
-    for z in zones[:4]:
+    for z in zones[:4] if asked is None else [dict(start=x["i0"], len=x["n"], peakIdx=x["apex"]) for x in asked]:
         p = z["peakIdx"]
         inside = float(np.dot(tan[(p + 1) % n] - tan[p], side[p]))
         out = -(1 if inside > 0 else -1 if inside < 0 else 1)
@@ -324,8 +324,15 @@ def plan(track):
     roles = np.zeros((2, n), dtype=np.uint8)
     painted = painted_kerbs(g, turns, roles)
     raised = np.abs(g["kappa"]) > KERB_KAPPA
+    asked = (track.get("surface") or {}).get("kerbs", [])   # a circuit drawn by hand: [dict(i0, n, kind)]
+    for x in asked:
+        j = (x["i0"] + np.arange(x["n"])) % n
+        if x["kind"] == "none":
+            painted[j] = 0
+        elif x["kind"] in ("flat", "rumble"):               # surface_relief.kerbs turns role 2 into a rumble strip
+            roles[:, j] = np.where(painted[j].T, 2 if x["kind"] == "rumble" else 1, roles[:, j])
     rim = rim_rule(g, painted, city)
-    beds = gravel_beds(g, city)
+    beds = gravel_beds(g, city, ext.get("gravel"))
     lanes = road_surfaces(distance[n], n)
     folds = fold_depth(g, SHOULDER)
 
@@ -387,7 +394,7 @@ def plan(track):
             raise SystemExit(f"station {i} needs {len(merged)} bands, the kernel reads {MAX_BANDS}")
         stations.append(dict(left=h + reach_l, bands=merged))
     return dict(stations=stations, limit_left=limits[:, 1], limit_right=limits[:, 0], grid=_outer_ground(g, stations, ground),
-                geometry=g, turns=turns, roles=roles, painted=painted, raised=raised, city=city,
+                geometry=g, turns=turns, roles=roles, painted=painted, raised=raised, city=city, asked=asked,
                 session=dict(air=25.0, road=30.0, rubber=0.5, dust=0.0), ground=ground,
                 counts=dict(turns=len(turns), painted=int(painted.sum()), raised=int(raised.sum()), gravel=len(beds)))
 

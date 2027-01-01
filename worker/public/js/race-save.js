@@ -56,18 +56,19 @@ export function keepRace(race, sim, report, page = {}) {
 
 /**
  * Where a kept race can go on: { here: true } on this page, { go } at that address, or { why } it cannot, in words for the
- * player. `key` is the event of this page, `today` the circuit the plain address opens, `past` the index of the archive.
+ * player. `key` is the event of this page, `today` the circuit the plain address opens, `past` the index of the archive, `own` the circuits from files on
+ * this device (own-circuits.js).
  */
-export function wayOn(saved, { key, today = "", past = [] }) {
+export function wayOn(saved, { key, today = "", past = [], own = [] }) {
   if (saved.version !== VERSION) return { why: "It was saved by an earlier version of the game." };
   if (saved.page.key === key) return { here: true };
   const parts = (k) => /^([0-9a-f]{16})-(\w+)-w(\d+)(-wet)?$/.exec(k) ?? [], [, track, sim, layout] = parts(saved.page.key), now = parts(key);
   if (!track || sim !== now[2]) return { why: "The physics of the car have changed since." };
   if (layout !== now[3]) return { why: "The barriers have been moved since." };
-  const query = new URLSearchParams(), line = past.find((c) => c.id === track);
+  const query = new URLSearchParams(), mine = own.find((c) => c.id === track), line = mine ?? past.find((c) => c.id === track);
   if (track !== today) {
-    if (!line?.drivable) return { why: "Its circuit is not among the past circuits." };
-    query.set("archive", track);
+    if (!mine && !line?.drivable) return { why: "Its circuit is not among the past circuits." };
+    query.set(mine ? "own" : "archive", track);
   }
   if (saved.wet) query.set("surface", "wet");
   return { go: query.size ? `?${query}` : "", circuit: saved.page.circuit || line?.name || "" };

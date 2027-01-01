@@ -116,4 +116,6 @@ it("finds the way back to the circuit a race was driven on, or says why there is
   expect(wayOn(kept(`${old}-${sim}-w6`), page).why).toMatch(/past circuits/);
   expect(wayOn(kept(`${a}-${sim}-w6`), { ...page, past: [] }).why).toMatch(/past circuits/);
   expect(wayOn(kept(`${b}-${sim}-w6`, { version: 1 }), page).why).toMatch(/earlier version/);
+  // a circuit from a file is opened as such while it is on this device
+  expect(wayOn(kept(`${old}-${sim}-w6`), { ...page, own: [{ id: old, name: "Larkfold" }] })).toEqual({ go: `?own=${old}`, circuit: "Larkfold" });
 });

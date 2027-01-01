@@ -589,7 +589,8 @@ json   u8[length]  UTF-8, finite numbers with at most 4 decimals
   "features":[{"i0","apex","i1","dir","kind","entryM","exitM","approachPct",
                "gradeMinPct","riseM","bankMinDeg","bankMaxDeg","recoveryPct"}],  optional
   "banks":[{"i","side","len","toe","depth","rise"}],
-  "pads":[{"i","side","len","front","depth","y"}] }
+  "pads":[{"i","side","len","front","depth","y"}],
+  "gravel":[{"i0","n","apex"}], "pits":±1 }     optional, only on circuits drawn by hand
 ```
 
 Sample indices run from 0 to S−1, and `i0..i1` may wrap past the line. `side` is ±1 along
@@ -607,6 +608,11 @@ minimum on the approach (43 samples) to the maximum at entry (23 samples).
 Bank angles cover the first bend, positive toward its inside. The guide matches the
 closest peak in the same direction and uses local copy for recognised `kind` values.
 A missing feature or unknown kind needs no special handling by existing readers.
+
+`gravel` and `pits` come from `trackgen/circuit_import.py` ([guide](CIRCUIT-IMPORT.md)). `gravel` lists
+the beds (first sample, count, sample of the apex) in place of the four tightest corners, for the picture
+and for the surface map. `pits` is the side of the pits, +1 along `side`. Without it they are at −1.
+Both change the world colliders, so a circuit with them is another circuit with another hash.
 
 Vertex order on these tracks: ribbon `[0, 4S)`, aprons `[4S, 12S)`, kerbs, the
 terrain grid `[V−4−N, V−4)`, then the 4 ground-quad vertices. Grid cells are

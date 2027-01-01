@@ -4,7 +4,7 @@ import { turnNote } from "./corner-names.js";
 import { cornerPractice, stationMetres } from "./corner-practice.js";
 import { DT_MS, Sim } from "./sim.js";
 import { resultView } from "./result-view.js";
-import { medalTimes, medalOf, nextGoal, goalLine, ghostPlan, drawBoard, placeLine } from "./next-goal.js";
+import { medalTimes, medalOf, nextGoal, goalLine, ghostPlan, drawBoard, pageOf, placeLine } from "./next-goal.js";
 import { Career, ACHIEVEMENTS, packOutline } from "./career.js";
 import { firstSteps, device, keyLine, coarse } from "./first-steps.js";
 import { challenge } from "./challenge.js";
@@ -836,7 +836,7 @@ export function debrief(lapMs, record, sectors, prior, rivalSectorTicks = null, 
   });
   if (against) strip.dataset.than = `Difference to ${against}`;
   const share = $("shareLap");
-  share.hidden = false;
+  share.hidden = Boolean(app?.own); // nobody else has a circuit from a file
   share.onclick = () => challenge.share({ ms: lapMs, name: ($("name").value || "").trim(), medal, circuit: place, key: screens.data.ownKey });
 }
 
@@ -862,9 +862,9 @@ export const screens = {
     $("ghostChoice").addEventListener("ghostchoice", () => { picked = false; this.armGhost(); });
     const showMe = (behavior) => $("entries").querySelector(".you,.mine")?.scrollIntoView({ block: "center", behavior });
     $("boardMe").onclick = async () => {
-      const { ownAt } = this.data, size = 100;
+      const { ownAt } = this.data;
       if ($("entries").querySelector(".you,.mine") || !ownAt) return showMe("smooth");
-      await app.boardPage?.(Math.ceil(ownAt.rank / size));
+      await app.boardPage?.(pageOf(ownAt));
       showMe("auto");
     };
     $("boardPrev").onclick = () => app.boardPage?.(this.data.page - 1);
@@ -997,7 +997,6 @@ export const screens = {
     $("pcDry").onclick = () => app.wet && app.surface?.(false);
     $("pcWet").onclick = () => !app.wet && app.surface?.(true);
     $("pcPast").disabled = !app.circuits;
-    if (!app.circuits) $("pcPastNote").textContent = "None yet. The first one arrives with the next circuit.";
     $("pcPast").onclick = () => app.circuits();
     if (app.returnPage === "practice") show(true);
   },
