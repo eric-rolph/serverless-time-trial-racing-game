@@ -31,8 +31,8 @@ function friends(seed, hz, site, grade = 0) {
   const pair = [cl._actors[scene.a[0]], cl._actors[scene.a[1]]], a = pair[0];
   const ctx = { carPos: new V(), carSpeed: 0, rivals: null, caution: false, paused: false, flagMode: 0,
     camPos: new V(a.x, a.y + 2.1, a.z + 6), camFwd: new V(0, -.15, -1).normalize() };
-  const tick = i => {
-    ctx.carPos.set(scene.x, scene.y, scene.z + (i >= hz && i < 1.57 * hz ? 28 : 400));
+  const tick = (i, nearby = i >= hz && i < 1.57 * hz) => {
+    ctx.carPos.set(scene.x, scene.y, scene.z + (nearby ? 28 : 400));
     cl.update(1 / hz, ctx);
   };
   return { pair, cl, scene, tick };
@@ -159,6 +159,52 @@ describe("friends celebrating in the crowd", () => {
     cl.dispose();
   });
 
+  it.each([[14, 24], [7, 60], [14, 120]])("looks up in answer and turns back first, seed %i at %i Hz", (seed, hz) => {
+    const { cl, pair, tick } = friends(seed, hz, "bank");
+    const [a, b] = pair, axis = new V(b.x - a.x, 0, b.z - a.z).normalize();
+    const marks = [{}, {}];
+    for (let i = 0; i < 3 * hz; i++) {
+      tick(i);
+      if (i < hz) continue;
+      for (const [k, actor] of pair.entries()) {
+        // Read the actual head and chest axes halfway through each turn.
+        const m = marks[k], t = i / hz, dir = k ? -1 : 1;
+        const facing = o => dir * new V().fromArray(actor.fr, o).normalize().dot(axis) > .74;
+        if (facing(42)) m.look ??= t;
+        else if (t > 2) m.back ??= t;
+        if (facing(30)) m.turn ??= t;
+        else if (t > 2) m.return ??= t;
+        if ((palm(actor).p.y - actor.y) / actor.scale > 1.10) m.offer ??= t;
+        if ((actor.fr[58] - actor.y) / actor.scale > 1.36) m.cheer ??= t;
+      }
+    }
+    const [lead, answer] = marks;
+    expect(lead.look).toBeLessThan(lead.turn);
+    expect(answer.look - lead.look).toBeGreaterThan(.07);
+    expect(answer.turn - lead.turn).toBeGreaterThan(.04);
+    expect(answer.offer - lead.offer).toBeGreaterThan(.02);
+    expect(lead.back - answer.back).toBeGreaterThan(.13);
+    expect(lead.return - answer.return).toBeGreaterThan(.13);
+    if (a.propL < 0 && b.propL < 0) expect(lead.cheer - answer.cheer).toBeGreaterThan(.12);
+    else expect(pair.every((actor, k) => actor.propL >= 0 && !marks[k].cheer)).toBe(true);
+    cl.dispose();
+  });
+
+  it("absorbs the downhill return step without dropping the hips on heel strike", () => {
+    const { cl, pair, tick } = friends(14, 120, "bank", -.12);
+    const heights = [0, 0];
+    let speed = 0;
+    for (let i = 0; i < 4 * 120; i++) {
+      tick(i);
+      for (const [k, a] of pair.entries()) {
+        if (i > 2 * 120) speed = Math.max(speed, Math.abs(a.fr[22] - heights[k]) * 120);
+        heights[k] = a.fr[22];
+      }
+    }
+    expect(speed).toBeLessThan(.75);
+    cl.dispose();
+  });
+
   it.each([[76, 30], [55, 30], [9, 120], [79, 60]])("clears the next step and handholds, seed %i at %i Hz", (seed, hz) => {
     const { cl, pair, tick, scene } = friends(seed, hz, "aisle");
     const z = scene.row * 1.06;
@@ -208,6 +254,52 @@ describe("friends celebrating in the crowd", () => {
     expect(a.active).toBe(true);
     expect(a.cupWrist[5]).toBe(0);
     expect(step).toBeLessThan(.11);
+    cl.dispose();
+  });
+
+  it("waits for a new shared cue after one spectator briefly cheers during the lift", () => {
+    const { cl, pair: [a, b], tick } = friends(14, 60, "bank");
+    for (let i = 0; i < 84; i++) tick(i);
+    const cue = a.f_hf;
+    let spread = a.cupWrist[5], prior = palm(a).p, speed = 0, next = Infinity;
+    expect(spread).toBeGreaterThan(.1);
+    b.react = CHEER;
+    b.reactT = .106;
+    for (let i = 84; i < 430; i++) {
+      tick(i);
+      const p = palm(a).p;
+      speed = Math.max(speed, 60 * p.distanceTo(prior));
+      prior = p;
+      if (a.f_hf === cue) {
+        expect(a.cupWrist[5]).toBeLessThanOrEqual(spread);
+        spread = a.cupWrist[5];
+      } else if (a.f_hf === b.f_hf) next = Math.min(next, p.distanceTo(palm(b).p));
+    }
+    expect(speed).toBeLessThan(5);
+    expect(spread).toBe(0);
+    expect(next).toBeLessThan(.002);
+    cl.dispose();
+  });
+
+  it.each([14, 7])("comes down to a repeat strike from the cheer, seed %i", seed => {
+    const { cl, pair, tick } = friends(seed, 60, "bank");
+    let previous, hits = 0, touching = false, speed = 0, low = Infinity;
+    for (let i = 0; i < 430; i++) {
+      tick(i, i >= 60 && i < 278);
+      const now = pair.map(palm), [l, r] = now;
+      const meet = l.p.distanceTo(r.p) < .008 && l.n.dot(r.n) < -.98;
+      if (meet && !touching) hits++;
+      touching = meet;
+      if (previous) for (const [k, a] of pair.entries()) {
+        speed = Math.max(speed, now[k].p.distanceTo(previous[k].p) * 60);
+        if (a.f_hf > 2 && a.act === HIGHFIVE)
+          low = Math.min(low, (now[k].p.y - a.y) / a.scale);
+      }
+      previous = now;
+    }
+    expect(hits).toBe(4);
+    expect(low).toBeGreaterThan(1.3);
+    expect(speed).toBeLessThan(5);
     cl.dispose();
   });
 
