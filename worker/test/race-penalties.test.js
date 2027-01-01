@@ -4,6 +4,7 @@ import { describe, expect, it } from "vitest";
 import { AIRaceManager, buildLocalFallbackGrid } from "../public/js/ai-race.js";
 import { PitLaneManager } from "../public/js/pit-lane.js";
 import { account, accountWords, atBox, byLap, hold, intoLane, order, overLine, owedWords, PenaltyRadio, stood, tooLate, wentThrough, wheelWords } from "../public/js/race-penalties.js";
+import { PitStops } from "../public/js/pit-stops.js";
 import { laneWords } from "../public/js/race-pits-view.js";
 import { parseTrack } from "../public/js/track.js";
 import { buildWorldLayout } from "../public/js/world-colliders.js";
@@ -213,5 +214,23 @@ describe("the player at his box", () => {
     expect(v.pit.state).toBe("penalty");
     expect(v.pit.filterInputs({ throttle: 1, brake: 0 }, 0)).toEqual({ throttle: 0, brake: 1 });
     expect(laneWords(v.pit.snapshot(), v.f)).toEqual({ badge: "Penalty", limit: "5.0 s", msg: "Stand still, then the tyres" });
+  });
+});
+
+describe("the crew of a rival", () => {
+  /** What his crew is told about the car in one picture. */
+  const told = (pit, at = {}) => {
+    const car = { z: 0, v: 0, far: 10, yaw: 0, x: 0, corner: [0, 0, 0, 0], wheels: [[], [], [], []], ...at }, r = { visible: true, userData: { pitCar: { pitTimer: 1, pitHold: 0, ...pit } } };
+    const crew = { update() { throw "told"; } }, place = [[0, 0, 0], [0, 0, 0]], F = { x: 0, z: 0, c: 1, s: 0 };
+    try { PitStops.prototype._rivalStop.call({ crews: [null, crew], cars: [null, car], rival: r, rivals: [r], place, frame: F, eye: { x: 0, z: 0 }, out: [], _track() {} }, 0.02); } catch (e) { if (e !== "told") throw e; }
+    return [car.coming, car.serving, car.released, car.unseen];
+  };
+  it("sees him come, works on him, lets him go, and leaves him alone while he serves a penalty", () => {
+    expect(told({ pitPhase: "entering" }, { z: -40, v: 20 })).toEqual([true, false, false, false]);
+    expect(told({ pitPhase: "pitting" })).toEqual([false, true, false, false]);
+    expect(told({ pitPhase: "exiting" }, { z: 5, v: 8 })).toEqual([false, false, true, false]);
+    expect(told({ pitPhase: "pitting", pitHold: 3 })).toEqual([true, false, false, false]);
+    expect(told({ pitPhase: "pitting", pitWork: false })).toEqual([true, false, false, false]);
+    expect(told({ pitPhase: "pitting" }, { far: 90 })[3]).toBe(true);
   });
 });

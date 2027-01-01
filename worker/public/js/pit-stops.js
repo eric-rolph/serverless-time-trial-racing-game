@@ -454,7 +454,9 @@ export class PitStops {
     this.out[1] = true; this.hisNear = eye < PROPS;
     this._track(car, r, dt, ox, oz);
     const stop = c.pitPhase === "pitting", e = stop ? clamp(RIVAL_STOP - c.pitTimer, 0, RIVAL_STOP) : 0;
-    car.serving = stop && car.v < 1.5 && c.pitWork !== false && !(c.pitHold > 0); // nobody touches a car that serves a penalty car.released = c.pitPhase === "exiting"; car.coming = (c.pitPhase === "entering" && car.z < 4) || (stop && !car.serving); car.unseen = car.far > 60;
+    // Nobody touches a car that serves a penalty
+    car.serving = stop && car.v < 1.5 && c.pitWork !== false && !(c.pitHold > 0);
+    car.released = c.pitPhase === "exiting"; car.coming = (c.pitPhase === "entering" && car.z < 4) || (stop && !car.serving); car.unseen = car.far > 60;
     car.prog = car.serving ? e / RIVAL_STOP : 0; for (let k = 0; k < 4; k++) car.corner[k] = clamp((e - 0.30 - 0.05 * k) / 2.15, 0, 1);
     car.lift = car.serving ? 0.095 * clamp((e - 0.05) / 0.2, 0, 1) * (1 - clamp((e - RIVAL_STOP + 0.22) / 0.08, 0, 1)) : 0;
     if (car.serving) for (let k = 0; k < 4; k++) { const g = k % 2 ? -1 : 1, d = k < 2 ? 1 : -1, cy = Math.cos(car.yaw), sy = Math.sin(car.yaw), w = car.wheels[k]; w[0] = car.x + cy * g * HUB_X + sy * d * HUB_Z; w[1] = 0.33 + car.lift; w[2] = car.z - sy * g * HUB_X + cy * d * HUB_Z; }
