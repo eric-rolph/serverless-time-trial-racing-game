@@ -1662,8 +1662,11 @@ void crowdDrive(float seed, int fl, float scl) {
     float stand = mode == 1 ? zStand : (.079 + .036 * h4) / scl;
     float stagger = .048 * (h4 - .5);
     float width = .094 + .021 * h6;
-    float lift = smoothstep(.15, 1.0, seatRise);
-    float forward = smoothstep(.01, .87, seatRise);
+    // Only a wave gives advance notice of the next rise. A warning
+    // needs the full interval to lower a drink and move out of the seat.
+    float ready = smoothstep(0.0, .18, riseCue);
+    float lift = mix(seatRise, smoothstep(.15, 1.0, seatRise), ready);
+    float forward = mix(seatRise, smoothstep(.01, .87, seatRise), ready);
     vec3 hip = vec3(.016 * sway * lift, mix(hipSit, legs, lift), mix(-(${SEAT_SETBACK} + .045) / scl, stand + .009, forward));
     // Short legs dangle until the pelvis moves off the pan. Keep the
     // leg within reach, then take weight on the same spot all the way up.
@@ -1672,22 +1675,26 @@ void crowdDrive(float seed, int fl, float scl) {
       // A child's shins clear the lip before the toes reach the floor.
       // For short legs the high seat is a step down rather than up.
       float off = smoothstep(.025, .64, seatRise);
-      stand = mix(-${SEAT_SETBACK} / scl + .43, stand, smoothstep(.03, .47, seatRise));
+      float swing = 1.0 - smoothstep(.03, .48, seatRise);
+      width = mix(width, .085 + .055 * h6, swing);
+      stagger = mix(stagger, .10 * (h4 - .5), swing);
+      stand = mix(stand, (.07 + .05 * h4) / scl + .5 * stagger, swing);
       drop += max(0.0, hipSit - .53) * (1.0 - off);
       float unseat = smoothstep(.38, .64, seatRise) * (1.0 - smoothstep(.64, 1.0, seatRise));
       hip.y -= .069 * unseat;
     }
     vec3 left = vec3(width, drop, stand - .5 * stagger);
     vec3 right = vec3(-width, drop, stand + .5 * stagger);
-    mat3 tread = cMy(-gTurn);
+    float unturn = (h7 - .5) * (mode == 0 ? .16 : .5) - gTurn;
+    mat3 tread = cMy(unturn);
     gAnkL = mix(gAnkL, tread * left, load);
     gAnkR = mix(gAnkR, tread * right, load);
-    gShoeTurn = -gTurn * load;
+    gShoeTurn = unturn * load;
     gHip = mix(gHip, tread * hip, load);
     // Flex the trunk before the seat unloads. Let the legs finish
     // extending as the upper body straightens above the feet.
     float leanIn = smoothstep(0.0, .33, seatRise) * (1.0 - smoothstep(.33, .97, seatRise));
-    gBend += load * (.54 * leanIn - .45 * rising);
+    gBend += ready * load * (.54 * leanIn - .45 * rising);
   }
 }
 
