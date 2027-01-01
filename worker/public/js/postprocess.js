@@ -1400,6 +1400,7 @@ void main() {
     float dPeel = vUv.x - peelFront;
     float dPeelN = dPeel / 0.022;
     float peelBand = exp(-(dPeelN * dPeelN));
+    peelBand *= mix(0.33, 1.0, smoothstep(0.22, 0.36, abs(vUv.x - 0.5))); // faint where the road is
     if (peelBand > 0.004) {
       // Crisp refractive polycarbonate tear-off peel ridge + specular film edge glint
       sampleUv.x += dPeel * 0.42 * peelBand;

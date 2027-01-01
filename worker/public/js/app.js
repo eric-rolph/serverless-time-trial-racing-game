@@ -25,7 +25,7 @@ import { Input, canChangeDirection, quantize, quantizeOnline, RIM_LOCK_DEG, whee
 import { DriverFeedback } from "./pedal-guard.js";
 import { travelSlip, WheelContact } from "./wheel-contact.js";
 import { RotorTelemetry } from "./rotor-telemetry.js";
-import { bendAhead, gazeFrom, gazeTo, gearLabel, rimDeg, signedSpeed, steadyRim } from "./onboard-motion.js";
+import { bendAhead, gazeFrom, gazeTo, gearLabel, leanTaken, rimDeg, signedSpeed, steadyRim } from "./onboard-motion.js";
 import { chaseFrame, stepChase } from "./chase-framing.js";
 import { AIRaceManager, CAR_MASS, DEFAULT_RACE_SETTINGS, computeCircuitDrsZones, buildLocalFallbackGrid, hasDrsWings } from "./ai-race.js";
 import { GhostPath, RaceReplayRecorder, WorldLog } from "./replay.js";
@@ -126,7 +126,7 @@ import { RackTrace, TelemetryHUD, driverWheelIndices } from "./telemetry.js";
 import { RaceReport } from "./race-report.js";
 import { launchTrigger, reacted, reactionRating, standingStartSummary } from "./standing-start.js";
 import { FanatecFFB } from "./ffb.js";
-import { CockpitFeel } from "./cockpit-feel.js";
+import { CockpitFeel, extractChassisAttitude } from "./cockpit-feel.js";
 import { DISPLAY_PAGES } from "./cockpit-display.js";
 import { GamepadHaptics, DualSenseHaptics, RoadSample, roadContactMask, triggerGrip, signal } from "./haptics.js";
 import { parseSurfaceMap } from "./surface-map.js";
@@ -10096,6 +10096,22 @@ function poseGroup(group, prevS, currS, alpha) {
   group.translateY(SHELL_Y);
 }
 
+const _carTilt = { pitch: 0, roll: 0 };
+/**
+ * In the cockpit the drawn car leans on its springs by a quarter of what it does (leanTaken): the driver does not perceive it.
+ * Only the picture from the seat; wheels, physics, recordings and every other camera keep the true car. Returns the lean left.
+ */
+function calmLean(station) {
+  const u = track.up[station], c = track.center[station], t = track.tangent[station];
+  const on = Math.max(-1, Math.min(1, ((car.position.x - c[0]) * t[0] + (car.position.y - c[1]) * t[1] + (car.position.z - c[2]) * t[2]) / TRACK_AVG_DS));
+  _camB.fromArray(u).lerp(_camC.fromArray(track.up[(station + (on < 0 ? track.S - 1 : 1)) % track.S]), Math.abs(on)).normalize();
+  const side = _camA.set(1, 0, 0).applyQuaternion(car.quaternion).dot(_camB), up = _camA.set(0, 1, 0).applyQuaternion(car.quaternion).dot(_camB);
+  const lean = Math.atan2(side, up), bank = extractChassisAttitude(car.quaternion, _carTilt).roll - lean;
+  const taken = leanTaken(lean, bank, Number(horizonLockEl.value) / 100);
+  car.rotateZ(-taken);
+  return lean - taken;
+}
+
 function poseWheels(prevS, currS, alpha, simRef = null, latGNow = 0) {
   car.updateMatrixWorld(true);
   const pf = simRef?.partFlags?.() ?? 0;
@@ -10303,6 +10319,8 @@ function drawRaceReplayFrame(now, dtMs) {
   car.position.set(p.x, p.y, p.z);
   car.quaternion.set(p.qx, p.qy, p.qz, p.qw);
   car.translateY(SHELL_Y);
+  const pSt = _stationFromXZ(p.x, p.z);
+  if (localEye) calmLean(pSt);
   car.updateMatrixWorld(true);
   const tyreWetness = Number(motion?.wet ?? lighting.wetness);
   for (let i = 0; i < 4; i++) {
@@ -10451,7 +10469,6 @@ function drawRaceReplayFrame(now, dtMs) {
 
   // Select focus car via Event-Scored Auto-Director or manual Tab override
   const totalLen = aiRace.geom.totalLen || 1000;
-  const pSt = _stationFromXZ(p.x, p.z);
   if (pitExit) ambience.userData.raceDayWorld?.setPitExitWarning(pitTraffic || pitExit.replay(p, pSt), rv.timeSec);
   _tvFocusPlayerSnap.pos[0] = p.x; _tvFocusPlayerSnap.pos[1] = p.y; _tvFocusPlayerSnap.pos[2] = p.z;
   _tvFocusPlayerSnap.station = pSt;
@@ -10955,6 +10972,8 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
   const telemetryPanel = viewer ? telemetry.replayPanel(sim, !!(sim.wet ?? wet), telemetry.visible) : telemetry;
   const liveLatG = telemetryPanel.viewLatG;
   const liveLonG = telemetryPanel.viewLonG;
+  const inSeat = started && !photo.active && (cameraMode === "cockpit" || cameraMode === "helmet");
+  _feelParams.lean = inSeat ? calmLean(((Math.floor((Number.isFinite(curr.lapProgress) ? curr.lapProgress : 0) * track.S) % track.S) + track.S) % track.S) : 0;
   poseWheels(prev, curr, alpha, sim, liveLatG);
   if (pitJackLift > 0.001) {
     for (let i = 0; i < 4; i++) {
@@ -11518,7 +11537,7 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
     _cockpitErgo.calibrated = fixedCockpitFovEl.checked;
     car.userData.placeCockpitEye(
       camera, gLatShift, gLonShift, Number(cockpitFovEl.value), feel,
-      horizonLockVal, glanceYawSmooth, feel.eyeBank, _cockpitErgo,
+      feel.eyeSteady, glanceYawSmooth, feel.eyeBank, _cockpitErgo,
     );
     snapCamera = false;
   } else if (cameraMode === "tcam") {
@@ -12484,9 +12503,9 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
         const offGrime = (visualOffTrack && curr.speed > 8) ? 0.075 * dtSec : 0;
         const smokeGrime = (radDmg > 0.35 || engDmg > 0.45) ? 0.04 * dtSec : 0;
         _visorGrime = Math.min(1, _visorGrime + distGrime + draftGrime + offGrime + smokeGrime);
-        // A visor that has got really dirty is cleaned where a driver does it: on a straight, by himself
+        // A visor that has got really dirty is cleaned where a driver does it: on a straight with nobody close ahead, by himself
         straightFor = curr.speed > 55 && Math.abs(liveLatG) < 0.4 && lastBrake < 0.05 ? straightFor + dtSec : 0;
-        if (_visorGrime > 0.7 && straightFor > 1 && !_tearOffActive && !carGivenUp) pullTearOff();
+        if (_visorGrime > 0.7 && straightFor > 1 && draftLevelNow < 0.05 && !_tearOffActive && !carGivenUp) pullTearOff();
       }
     } else {
       _visorSpray *= Math.exp(-2.5 * dtSec);

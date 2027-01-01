@@ -70,6 +70,7 @@ export class CockpitFeel {
       eyeYaw: 0,
       eyeRoll: 0,
       eyeBank: 0,
+      eyeSteady: 0, // how steady the horizon is held just now, 0 to 1
       rimHum: 0, // how far the drawn wheel trembles upwards, m
       rackKick: 0,
       gradeRoll: 0,
@@ -115,6 +116,7 @@ export class CockpitFeel {
     this._springs.fill(0);
     this.rough = this.stopHeld = 0;
     this.kerbSide = null; this.kerbOff = this.kerbBeats = 0;
+    this.tumble = 0;
     this.rackKick = 0;
     this.rackKickVel = 0;
     this.gravelPhase = 0;
@@ -220,7 +222,7 @@ export class CockpitFeel {
     const side = Math.sign(left - right), first = side !== this.kerbSide, beat = Math.floor(this.kerbBeats);
     this.kerbBeats = first ? 0 : (this.kerbBeats + dt * kerbBeat(kind, speed)) % 1000;
     this.kerbSide = side;
-    if (first || Math.floor(this.kerbBeats) !== beat) this.body.kerb(side, KERB_KNOCK[kind] * (first ? 1 : 0.6) * moving);
+    if (first || Math.floor(this.kerbBeats) !== beat) this.body.kerb(side, KERB_KNOCK[kind] * (first ? 1 : 0.6) * moving, first);
   }
 
   /** Advance one render frame.
@@ -229,6 +231,7 @@ export class CockpitFeel {
    *  - stableView:  boolean (when true, suppresses G-sway & look-to-apex while retaining gentle kerb/shift feel)
    *  - flatSpotSev: optional 4-element array [FR, FL, RR, RL] (0..1) or scalar tire lockup flat-spot severity
    *  - wheelSpin:   optional 4-element array [FR, FL, RR, RL] (rad) or scalar wheel spin angle for 1x/rev thump sync
+   *  - lean:        how far the car (`quat`, as drawn) leans against the road, rad, right side down: the rest of its roll is the road's
    *  - gazeCurv:    the same further ahead, where the driver's eyes are (gazeFrom, gazeTo in onboard-motion.js)
    *  - kerbs:       kind of kerb under each wheel (road-things.js, kerbBelow), null = not known
    *  - apexCurv:    optional signed upcoming track curvature (rad/m, +left / -right, i.e. -kappa from smoothedCurvature)
@@ -236,6 +239,7 @@ export class CockpitFeel {
   step({
     dtSec = 1 / 60,
     quat,
+    lean = 0,
     wheels = null,
     wheelState = null,
     tireLoads = null,
@@ -269,14 +273,20 @@ export class CockpitFeel {
     strapped = true,
   } = {}) {
     const dt = clamp(finite(dtSec, 1 / 60), 0.001, 0.05);
-    const hLock = clamp(finite(horizonLock, 0.65), 0, 1);
     const motion = clamp(finite(headMotion, 0.65), 0, 1);
     this._headScale = stableView ? Math.min(motion, 0.12) : motion;
     // Stable view keeps crisp, subtle kerb/shift/suspension texture (~52%) without G-sway or apex panning
     const shockGain = idle ? 0 : motion * (stableView ? 0.52 : 1.0);
     const gGain = idle || stableView ? 0 : motion;
 
+    const wasPitch = this.attitude.pitch, wasRoll = this.attitude.roll;
     const att = quat ? extractChassisAttitude(quat, this.attitude) : (this.attitude.pitch = 0, this.attitude.roll = 0, this.attitude);
+    // A car that is thrown about (30 to 80 degrees a second) takes the view some of the way with it: round a horizon held quite
+    // still the whole cockpit would whirl through the picture
+    const turned = Math.abs(att.roll - wasRoll), thrown = idle || !this.initialized ? 0
+      : clamp(((Math.abs(att.pitch - wasPitch) + Math.min(turned, 2 * Math.PI - turned)) * DEG / dt - 30) / 50, 0, 1);
+    this.tumble += (thrown - this.tumble) * (1 - Math.exp(-(thrown > this.tumble ? 10 : 1.5) * dt));
+    const hLock = clamp(finite(horizonLock, 0.65), 0, 1) * (1 - 0.3 * this.tumble);
     if (!this.initialized || idle) {
       this.gradePitch = att.pitch;
       this.gradeRoll = att.roll;
@@ -760,7 +770,7 @@ export class CockpitFeel {
     this.lookYaw += (apexTarget - this.lookYaw) * (1 - Math.exp(-apexRate * dt));
 
     // What the driver himself perceives (seat-body.js). The gaze lies in the bend ahead and not on the hands; when the rear has
-    // let go it leans to where the car goes, by a degree and a half at most: more of it swung the view about when the tail came back
+    // let go half of that stays: a view that followed the slide as well swung about when the tail came back
     const seat = this._seat;
     if (!idle && moving > 0.15) {
       if (kerbs) this._kerbs(kerbs, contacts, spd, moving, dt);
@@ -771,13 +781,13 @@ export class CockpitFeel {
       if (gearWay) this.body.gear(gearWay);
     }
     seat.slide = clamp((Math.abs(rearSlipAvg) - 0.13) / 0.17, 0, 1) * moving;
-    seat.dt = dt; seat.latG = latG; seat.lonG = lonG; seat.pitch = att.pitch; seat.roll = att.roll;
-    seat.gaze = gazeInto(wheelForBend(finite(gazeCurv)), spd) * (1 - seat.slide) + vSlip * 0.06 * seat.slide;
+    seat.dt = dt; seat.latG = latG; seat.lonG = lonG; seat.pitch = att.pitch; seat.roll = att.roll - lean;
+    seat.gaze = gazeInto(wheelForBend(finite(gazeCurv)), spd) * (1 - 0.5 * seat.slide);
     seat.speed = spd; seat.tow = draftLevel; seat.carried = contacts ? this._carried(tireLoads, spd) : 0;
     const strip = kerbs && Math.max(kerbs[0], kerbs[1], kerbs[2], kerbs[3]) === 3; // a rumble strip hums
     seat.rough = strip ? Math.max(0.7, this.rough) : this.rough;
     seat.tired = tired; seat.strapped = strapped;
-    seat.moving = moving; seat.strength = gGain / 0.65; seat.steady = hLock; seat.idle = idle;
+    seat.moving = moving; seat.strength = gGain / 0.65; seat.steady = clamp(finite(horizonLock, 0.65), 0, 1); seat.idle = idle;
     const eye = this.body.step(seat);
 
     // Clamp outputs tightly inside helmet visor clearance box
@@ -791,7 +801,10 @@ export class CockpitFeel {
     this.out.rollOffset = clamp(-this.rollShock + gRollLean, -0.12, 0.12);
     this.out.lookYaw = this.lookYaw;
     this.out.eyeX = eye.x / 1000; this.out.eyeY = eye.y / 1000; this.out.eyeZ = eye.z / 1000;
-    this.out.eyePitch = eye.pitch / DEG; this.out.eyeYaw = eye.yaw / DEG; this.out.eyeRoll = eye.roll / DEG; this.out.eyeBank = eye.bank; this.out.rimHum = eye.rim / 1000;
+    this.out.eyePitch = eye.pitch / DEG; this.out.eyeYaw = eye.yaw / DEG; this.out.eyeBank = eye.bank; this.out.rimHum = eye.rim / 1000;
+    // What the car leans on its springs tilts the horizon only in the raw seat: it tilts it against the load, the wrong way for a driver
+    this.out.eyeRoll = eye.roll / DEG + lean * (1 - hLock) * clamp((hLock - 0.6) / 0.2, 0, 1);
+    this.out.eyeSteady = hLock;
     this.out.rackKick = clamp(this.rackKick, -0.038, 0.038);
     this.out.gradeRoll = this.gradeRoll;
     this.out.shiftFovKick = this.shiftFovKick;

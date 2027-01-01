@@ -156,6 +156,32 @@ it("turns the view gently when the tail swings", () => {
   expect(Math.max(...late.slice(1).map((v, i) => Math.abs(v - late[i]) * 60))).toBeLessThan(3); // deg/s
 });
 
+it("keeps half of the look into a slow bend while the tail is out, and brings the rest back slowly", () => {
+  const camera = new CockpitFeel(), p = { ...frame(), speed: 20.5, latG: 1.8, gazeCurv: .02 }, turn = [];
+  for (let k = 0; k < 420; k++) {
+    const out = Math.max(0, Math.sin(Math.PI * (k - 180) / 75)) * (k < 255); // out and caught within one and a quarter seconds
+    p.velSlip = -.37 * out; p.wheels[2].slipAngle = p.wheels[3].slipAngle = .37 * out;
+    turn.push(camera.step(p).eyeYaw * 57.3);
+  }
+  const held = turn[179], after = turn.slice(180);
+  expect(held).toBeGreaterThan(1.5); // deg
+  expect(Math.min(...after)).toBeGreaterThan(held * .4);
+  expect(Math.max(...after)).toBeLessThan(held + .2);
+  expect(Math.max(...after.slice(1).map((v, i) => Math.abs(v - after[i]) * 60))).toBeLessThan(3.01); // deg/s
+});
+
+it("lets the view go some of the way with a car that is thrown about, and never with one that only corners", () => {
+  const camera = new CockpitFeel(), roll = a => ({ x: 0, y: 0, z: Math.sin(a / 2), w: Math.cos(a / 2) });
+  const steady = at => camera.step({ ...frame(), quat: roll(at), horizonLock: 1 }).eyeSteady;
+  let least = 1;
+  for (let k = 0; k < 240; k++) least = Math.min(least, steady(.06 * Math.sin(2 * Math.PI * .65 * k / 60))); // a hard left-right: 14 degrees a second
+  expect(least).toBe(1);
+  for (let k = 0; k < 30; k++) least = Math.min(least, steady(k / 60 * 2)); // 115 degrees a second
+  expect(least).toBeLessThan(.75);
+  for (let k = 0; k < 240; k++) least = steady(1);
+  expect(least).toBeGreaterThan(.99);
+});
+
 it("falls silent in the seat when the whole car goes light over a crest", () => {
   const camera = new CockpitFeel(), p = { ...frame(), speed: 75, dtSec: 1 / 60 };
   const hum = (load) => { p.tireLoads.fill(load); for (let k = 0; k < 60; k++) camera.step(p); return camera.body.hum.value; };

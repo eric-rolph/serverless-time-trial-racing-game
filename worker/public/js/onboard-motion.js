@@ -72,6 +72,20 @@ export const gazeInto = (deg, speed) => curve(deg, 2.6, 34) * (1 - ramp((speed *
 export const gazeFrom = (speed) => Math.max(10, speed * 0.75);
 export const gazeTo = (speed) => Math.max(26, speed * 1.65);
 
+const LEAN_KEPT = 0.15, LEAN_RAW = 0.5, LEAN_MOST = 0.07; // shares of the car's lean, and rad: 4 deg
+/**
+ * How far to turn the drawn car back about its long axis, rad, when it is seen from its own seat. lean: the car against the road,
+ * bank: the road against the world, rad, right side down; steady: how still the horizon is to be, 0 to 1.
+ * On springs and tyres the car leans outwards by a degree for each g. The driver is strapped into it and does not perceive that;
+ * in the picture it rocked either the horizon or, with a steady horizon, wheel, mirrors and halo by 3 degrees each way in a fast
+ * left-right. So the seat shows a quarter of it, and a part of a banked
+ * road goes into the lean as well, as when the springs give way on it. In a roll-over the car turns as it does.
+ */
+export const leanTaken = (lean, bank, steady) => {
+  const most = LEAN_MOST * Math.max(0, Math.min(1, (0.8 - Math.abs(lean)) / 0.3));
+  return Math.max(-most, Math.min(most, lean * (1 - LEAN_KEPT - LEAN_RAW * (1 - steady)) + 0.5 * steady * steady * bank));
+};
+
 /** How much a track bends between two places ahead of a station, rad/m, + = left. `step`: metres from one station to the next. */
 export function bendAhead(track, step, station, from, to) {
   const first = Math.round(from / step), last = Math.max(first + 2, Math.round(to / step));

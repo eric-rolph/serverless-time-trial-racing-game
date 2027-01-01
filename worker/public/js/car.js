@@ -11917,8 +11917,8 @@ export function buildCar(colorOrLivery = SCARLET, opacity = 1, withWheels = fals
       if (totalYaw) camera.rotateY(totalYaw);
       const totalPitch = (feel.eyePitch + seatPitch) * gCos;
       if (totalPitch) camera.rotateX(totalPitch);
-      // A quarter of a banked road stays in the picture, and none of it once the horizon is to be quite steady
-      const totalRoll = (feel.eyeRoll - gRoll * hLock * Math.min(0.25, 1.25 * (1 - hLock))) * gCos;
+      // A sixth of a banked road stays in the picture, and none of it once the horizon is to be quite steady
+      const totalRoll = (feel.eyeRoll - gRoll * hLock * Math.min(0.15, 0.75 * (1 - hLock))) * gCos;
       if (totalRoll) camera.rotateZ(totalRoll);
     } else {
       camera.up.set(0, 1, 0);

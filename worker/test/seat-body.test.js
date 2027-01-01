@@ -51,7 +51,7 @@ describe("the driver's body in the seat", () => {
       const rows = ride((t) => ({ latG: 2.8 * Math.sin(2 * Math.PI * f * t) }), 8).slice(240);
       expect(held).toBeLessThan(4.5); // mm
       expect(Math.max(...rows.map((r) => Math.abs(r.x)))).toBeLessThan(f < 0.7 ? 3.7 : 3.2);
-      expect(Math.max(...rows.map((r) => Math.abs(r.roll)))).toBeLessThan(0.5); // deg
+      expect(Math.max(...rows.map((r) => Math.abs(r.roll)))).toBeLessThan(0.3); // deg
     }
   });
 
@@ -76,6 +76,7 @@ describe("the driver's body in the seat", () => {
     expect(over("roll", -1)).toBeLessThan(0.35);
     const brake = ride((t) => ({ lonG: t > 1 ? -3 : 0 }), 4), held = at(brake, 3.9).z;
     expect(brake.find((r) => r.z > held * 0.63).t - 1).toBeLessThan(0.2);
+    expect(at(ride((t) => ({ lonG: t > 1 ? -3 : 0 }), 2, 144), 1.08).z).toBeGreaterThan(2.5); // mm: the first bite is there at once
   });
 
   it("turns the view no quicker than eyes follow a bend, also when the tail swings", () => {
@@ -157,6 +158,9 @@ describe("the driver's body in the seat", () => {
       expect(Math.max(...rows.filter((r) => r.t > 0.2).map((r) => Math.abs(r[key])))).toBeLessThan(most * 0.05); // over in a fifth of a second
       for (const r of rows) expect(Math.abs(r.pitch) + Math.abs(r.yaw) + Math.abs(r.roll)).toBe(0); // the world does not jump
     }
+    // Getting onto the kerb jolts wheel and hands, the teeth after it hardly
+    expect(far(left, "rim")).toBeGreaterThan(2);
+    expect(far(after((b) => b.kerb(1, 1, false)), "rim")).toBeLessThan(1);
     // At 30 pictures a second a knock is still there
     for (const hz of RATES) expect(far(after((b) => b.kerb(1, 1), 0.4, hz), "x")).toBeGreaterThan(2.2);
     // A long kerb is a patter of ten a second at most
