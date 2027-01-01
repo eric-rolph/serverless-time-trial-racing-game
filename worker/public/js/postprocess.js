@@ -1233,6 +1233,7 @@ uniform float uVisorGrime;
 uniform float uTearOffProgress;
 uniform float uHelmetCam;
 uniform vec3 uHelmetLag;
+uniform vec4 uSeat; // the driver's own eyes: edge of the visor, narrowed attention (0 to 1), and how far the edge has slid (share of the picture)
 uniform vec3 uShiftGlowCol;
 uniform float uLocalShade;
 uniform float uHeadlightInt;
@@ -1414,6 +1415,7 @@ void main() {
     float dPeel = vUv.x - peelFront;
     float dPeelN = dPeel / 0.022;
     float peelBand = exp(-(dPeelN * dPeelN));
+    peelBand *= mix(0.33, 1.0, smoothstep(0.22, 0.36, abs(vUv.x - 0.5))); // faint where the road is
     if (peelBand > 0.004) {
       // Crisp refractive polycarbonate tear-off peel ridge + specular film edge glint
       sampleUv.x += dPeel * 0.42 * peelBand;
@@ -2023,7 +2025,29 @@ void main() {
   // Optical cinema-lens cos-4 vignette (gentle, deepens slightly at high speed)
   // (the small wide lens of a camera at the driver's eye darkens its corners more)
   float vig = 1.0 - smoothstep(0.20, 0.98, r2) * (0.19 + 0.08 * speedFactor + 0.12 * clamp(uCockpit, 0.0, 1.0));
+  // The edge of the visor's opening, far too near to the eye to be sharp: a shadow at the brow, less in the lower right corner
+  // and hardly any in the left one, because a helmet never sits quite straight before the eyes
+  float brow = 0.0;
+  #ifndef LIGHT
+  if (uSeat.x > 0.001) {
+    vec2 e = (centered - uSeat.zw) * vec2(2.0, 2.12) + vec2(0.0, 0.04);
+    e *= e;
+    brow = smoothstep(0.80, 2.30, dot(e, e)) * mix(mix(0.30, 0.80, smoothstep(-0.2, 0.3, centered.x)), 1.0, smoothstep(-0.2, 0.25, centered.y));
+  }
+  #endif
+  // At speed a driver attends to the road far ahead and hardly to what lies beside him: a hint of dusk at the edges, no blur,
+  // and not once more where the visor is dark already
+  vig *= 1.0 - 0.26 * uSeat.y * smoothstep(0.12, 0.60, r2) * (1.0 - uSeat.x * brow);
   col *= vig;
+
+  #ifndef LIGHT
+  // The visor's edge itself: in a low sun it glows
+  if (uSeat.x > 0.001) {
+    vec2 sunWay = uSunUv - vUv;
+    float glow = uVisorSun * exp(-dot(sunWay, sunWay) * 2.0) * brow * (1.0 - 0.6 * brow);
+    col = col * (1.0 - 0.50 * uSeat.x * brow) + max(uSunColor, vec3(0.0)) * (0.22 * uSeat.x * glow);
+  }
+  #endif
 
   // Analytic Curved 3D Helmet Visor Aperture with Shallow-DoF Optical Blur & Sleek Perimeter Tear-Off Tab (0 ms when uHelmetCam <= 0.01)
   #ifndef LIGHT
@@ -2657,6 +2681,7 @@ export class PostProcessPipeline {
         uTearOffProgress: { value: 0.0 },
         uHelmetCam: { value: 0.0 },
         uHelmetLag: { value: new THREE.Vector3(0, 0, 0) },
+        uSeat: { value: new THREE.Vector4() },
         uShiftGlowCol: { value: new THREE.Vector3(0, 0, 0) },
         uLocalShade: { value: 0.0 },
         uHeadlightInt: { value: 0.0 },
@@ -3281,6 +3306,7 @@ export class PostProcessPipeline {
     tearOffProgress,
     helmetCam,
     helmetLag,
+    seat,
     shiftGlowCol,
     localShade,
     mistDensity,
@@ -3632,6 +3658,7 @@ export class PostProcessPipeline {
       cU.uVisorGrime.value = isStill ? 0.0 : (Number.isFinite(visorGrime) ? Math.max(0, Math.min(1, visorGrime)) : this._visorGrime);
       cU.uTearOffProgress.value = isStill ? 0.0 : (Number.isFinite(tearOffProgress) ? Math.max(0, Math.min(1, tearOffProgress)) : this._tearOffProgress);
       cU.uHelmetCam.value = helmetVal;
+      if (seat && cockpitFlag && !isStill) cU.uSeat.value.copy(seat); else cU.uSeat.value.set(0, 0, 0, 0);
       if (helmetLag) {
         if (Array.isArray(helmetLag)) {
           cU.uHelmetLag.value.set(helmetLag[0] || 0, helmetLag[1] || 0, helmetLag[2] || 0);

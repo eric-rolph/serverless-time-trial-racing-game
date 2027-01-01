@@ -96,7 +96,7 @@ describe("CockpitFeel horizon stabilization, neck physics & rack micro-kick", ()
     car.quaternion.setFromEuler(new Euler(0, 0, 0.25)); // 14 deg chassis roll
     const camChassis = new PerspectiveCamera(62, 16 / 9, 0.1, 2400);
     const camHorizon = new PerspectiveCamera(62, 16 / 9, 0.1, 2400);
-    const zeroFeel = { headX: 0, headY: 0, headZ: 0, pitchOffset: 0, rollOffset: 0, lookYaw: 0, rackKick: 0 };
+    const zeroFeel = { eyeX: 0, eyeY: 0, eyeZ: 0, eyePitch: 0, eyeYaw: 0, eyeRoll: 0 };
 
     car.userData.placeCockpitEye(camChassis, 0, 0, 62, zeroFeel, 0);
     car.userData.placeCockpitEye(camHorizon, 0, 0, 62, zeroFeel, 1);

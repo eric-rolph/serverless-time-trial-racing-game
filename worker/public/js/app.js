@@ -19,13 +19,13 @@ import { PORTRAIT_KEY, reception } from "./finish-route.js";
 import { DriverScene } from "./driver-scene.js";
 import { leaveTyreMarks, RivalTyres } from "./tyre-marks.js";
 import { brakeReference } from "./brake-reference.js";
-import { parseTrack, buildTrackSections, buildReferenceLine, referenceLineMaterial, Minimap, fnv1a64 } from "./track.js";
+import { parseTrack, buildTrackSections, buildReferenceLine, referenceLineMaterial, smoothedCurvature, Minimap, fnv1a64 } from "./track.js";
 import { setupBrakePreview } from "./brake-preview.js";
 import { Input, canChangeDirection, quantize, quantizeOnline, RIM_LOCK_DEG, wheelLockDeg, OPTIMAL_MANUAL_SHIFT_RPM, OPTIMAL_BOOST_SHIFT_RPM } from "./input.js";
 import { DriverFeedback } from "./pedal-guard.js";
 import { travelSlip, WheelContact } from "./wheel-contact.js";
 import { RotorTelemetry } from "./rotor-telemetry.js";
-import { gearLabel, rimDeg, signedSpeed, steadyRim } from "./onboard-motion.js";
+import { bendAhead, gazeFrom, gazeTo, gearLabel, leanTaken, rimDeg, signedSpeed, steadyRim } from "./onboard-motion.js";
 import { chaseFrame, stepChase } from "./chase-framing.js";
 import { AIRaceManager, CAR_MASS, DEFAULT_RACE_SETTINGS, computeCircuitDrsZones, buildLocalFallbackGrid, hasDrsWings } from "./ai-race.js";
 import { GhostPath, RaceReplayRecorder, WorldLog } from "./replay.js";
@@ -126,11 +126,11 @@ import { RackTrace, TelemetryHUD, driverWheelIndices } from "./telemetry.js";
 import { RaceReport } from "./race-report.js";
 import { launchTrigger, reacted, reactionRating, standingStartSummary } from "./standing-start.js";
 import { FanatecFFB } from "./ffb.js";
-import { CockpitFeel } from "./cockpit-feel.js";
+import { CockpitFeel, extractChassisAttitude } from "./cockpit-feel.js";
 import { DISPLAY_PAGES } from "./cockpit-display.js";
 import { GamepadHaptics, DualSenseHaptics, RoadSample, roadContactMask, triggerGrip, signal } from "./haptics.js";
 import { parseSurfaceMap } from "./surface-map.js";
-import { RoadWatch } from "./road-things.js";
+import { RoadWatch, kerbBelow } from "./road-things.js";
 import { recordedCaption, recordedSpeaker, radioRole, gridBriefing } from "./radio-recordings.js";
 import { RaceEngineerDirector, ENGINEER_PRIORITY, readRaceGaps } from "./race-engineer.js";
 import { isHandheldPad, padGlyphs } from "./gamepad-profiles.js";
@@ -2353,6 +2353,13 @@ let _visorSpray = 0;
 let _visorGrime = 0;
 let _tearOffActive = false;
 let _tearOffProgress = 0;
+let straightFor = 0; // s of full speed on a straight with clear air: when a driver has a hand free
+/** The outer film comes off the visor. */
+function pullTearOff() {
+  _tearOffActive = true;
+  _tearOffProgress = 0;
+  audio.playVisorTear();
+}
 let _playerActiveCompound = "S";
 let _lastBoxKeyMs = -Infinity;
 let prevChaseSlipMag = 0;
@@ -4494,7 +4501,7 @@ const flagStabEl = $("flagStab"), flagLockEl = $("flagLock"), flagClipEl = $("fl
 const drivingLineEl = $("drivingLine"), showGhostEl = $("showGhost"), cameraLockEl = $("cameraLock");
 const cockpitFovEl = $("cockpitFov"), virtualWheelEl = $("virtualWheel"), turnCuesEl = $("turnCues");
 const fixedCockpitFovEl = $("fixedCockpitFov");
-const horizonLockEl = $("horizonLock"), headMotionEl = $("headMotion"), chaseMotionEl = $("chaseMotion");
+const horizonLockEl = $("horizonLock"), visorEdgeEl = $("visorEdge"), headMotionEl = $("headMotion"), chaseMotionEl = $("chaseMotion");
 const mFfbEl = $("mFfb"), ffbPeakEl = $("ffbPeak"), ffbClipEl = $("ffbClip"), mSteerEl = $("mSteer");
 const rimAngleEl = $("rimAngle"), brakePctEl = $("brakePct"), mThrottleEl = $("mThrottle");
 const mBrakeEl = $("mBrake"), mHandbrakeEl = $("mHandbrake"), gpNameEl = $("gpName");
@@ -6317,9 +6324,7 @@ addEventListener("keydown", e => {
   if (started && act === "page") return cycleMfdPage();
   if (started && page === "KeyO" && isCockpitLike(cameraMode)) {
     if (e.repeat || _tearOffActive || frozen || carGivenUp || countdownMs > 0 || !running()) return;
-    _tearOffActive = true;
-    _tearOffProgress = 0;
-    audio.playVisorTear();
+    pullTearOff();
     setStatus("Visor clean");
     return;
   }
@@ -8593,6 +8598,7 @@ const _carBrakeTempC = new Float32Array(4).fill(140);
 const _subtickLoads = new Float32Array(4);
 const _wheelDmgArr = new Float32Array(4);
 const _feelShock = { maxVel: 0, bumpstop: 0, asymVel: 0 };
+const bendOfTrack = smoothedCurvature(track); // for the kerbs of a circuit without a surface map
 const TRACK_AVG_DS = Math.max(0.5, (aiRace.geom?.totalLen || guide?.distance?.[guide.distance.length - 1] || (track.S * 3)) / Math.max(1, track.S));
 const _ffbHints = {
   kerbDelta: 0, frontUndersteer: 0, speedMps: 0, steer: 0, yawRate: 0,
@@ -8626,7 +8632,7 @@ const _feelParams = {
   idle: true, horizonLock: 0.65, headMotion: 0.65, stableView: false,
   rpm: 900, draftLevel: 0, velSlip: 0,
   subtickShock: _feelShock, scrapeIntensity: 0, wheelDamage: new Float32Array(4), engineDamage: 0,
-  flatSpotSev: wheelContact.activeFlat, wheelSpin: _wheelSpinArr, apexCurv: 0,
+  flatSpotSev: wheelContact.activeFlat, wheelSpin: _wheelSpinArr, apexCurv: 0, gazeCurv: 0, kerbs: new Uint8Array(4), tired: 0, strapped: true,
 };
 const _audioTireUtil = new Float32Array(4);
 const _audioTireLoad = new Float32Array(4);
@@ -8663,7 +8669,7 @@ function readOnlineRace(board, out) {
 }
 const _carTelParams = {
   renderer, scene, mirrorCamera: camera, sim: null, wheels: null, wheelSteer: _wheelSteer,
-  steerAngle: 0, virtualWheel: true, rimAngle: 0, rackKick: 0, rpm: 900,
+  steerAngle: 0, virtualWheel: true, rimAngle: 0, rackKick: 0, rimHum: 0, rpm: 900,
   brake: 0, throttle: 0, speed: 0, gear: 1, wet: false, wetness: 0, darkness: 0, timeSec: 0,
   unit: "km/h", cameraMode: "chase", backfire: 0,
   delta: null, lapTimeMs: 0, tireTemps: _carTireTemps, tireCoreC: _carTireCoreC, tireGrip: _carTireGrip, tireWear: _carTireWear,
@@ -8680,7 +8686,7 @@ const _carTelParams = {
 const _postFxParams = {
   exposure: 1, capture: false, focusDistance: 10, aperture: 0,
   bloomStrength: 0.4, bloomThreshold: 1.05, speedNorm: 0, shutter: 1, panning: false, wetness: 0, timeSec: 0, cockpit: false,
-  latG: 0, dtSec: 0.016, cameraCut: false, heatPlume0: _heatPlume0, heatPlume1: _heatPlume1, heatPlume1Shear: -1,
+  latG: 0, dtSec: 0.016, cameraCut: false, heatPlume0: _heatPlume0, heatPlume1: _heatPlume1, heatPlume1Shear: -1, seat: new THREE.Vector4(),
 };
 const _audioExtras = {
   wheelContact: null,
@@ -10090,6 +10096,22 @@ function poseGroup(group, prevS, currS, alpha) {
   group.translateY(SHELL_Y);
 }
 
+const _carTilt = { pitch: 0, roll: 0 };
+/**
+ * In the cockpit the drawn car leans on its springs by a quarter of what it does (leanTaken): the driver does not perceive it.
+ * Only the picture from the seat; wheels, physics, recordings and every other camera keep the true car. Returns the lean left.
+ */
+function calmLean(station) {
+  const u = track.up[station], c = track.center[station], t = track.tangent[station];
+  const on = Math.max(-1, Math.min(1, ((car.position.x - c[0]) * t[0] + (car.position.y - c[1]) * t[1] + (car.position.z - c[2]) * t[2]) / TRACK_AVG_DS));
+  _camB.fromArray(u).lerp(_camC.fromArray(track.up[(station + (on < 0 ? track.S - 1 : 1)) % track.S]), Math.abs(on)).normalize();
+  const side = _camA.set(1, 0, 0).applyQuaternion(car.quaternion).dot(_camB), up = _camA.set(0, 1, 0).applyQuaternion(car.quaternion).dot(_camB);
+  const lean = Math.atan2(side, up), bank = extractChassisAttitude(car.quaternion, _carTilt).roll - lean;
+  const taken = leanTaken(lean, bank, Number(horizonLockEl.value) / 100);
+  car.rotateZ(-taken);
+  return lean - taken;
+}
+
 function poseWheels(prevS, currS, alpha, simRef = null, latGNow = 0) {
   car.updateMatrixWorld(true);
   const pf = simRef?.partFlags?.() ?? 0;
@@ -10297,6 +10319,8 @@ function drawRaceReplayFrame(now, dtMs) {
   car.position.set(p.x, p.y, p.z);
   car.quaternion.set(p.qx, p.qy, p.qz, p.qw);
   car.translateY(SHELL_Y);
+  const pSt = _stationFromXZ(p.x, p.z);
+  if (localEye) calmLean(pSt);
   car.updateMatrixWorld(true);
   const tyreWetness = Number(motion?.wet ?? lighting.wetness);
   for (let i = 0; i < 4; i++) {
@@ -10445,7 +10469,6 @@ function drawRaceReplayFrame(now, dtMs) {
 
   // Select focus car via Event-Scored Auto-Director or manual Tab override
   const totalLen = aiRace.geom.totalLen || 1000;
-  const pSt = _stationFromXZ(p.x, p.z);
   if (pitExit) ambience.userData.raceDayWorld?.setPitExitWarning(pitTraffic || pitExit.replay(p, pSt), rv.timeSec);
   _tvFocusPlayerSnap.pos[0] = p.x; _tvFocusPlayerSnap.pos[1] = p.y; _tvFocusPlayerSnap.pos[2] = p.z;
   _tvFocusPlayerSnap.station = pSt;
@@ -10949,6 +10972,8 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
   const telemetryPanel = viewer ? telemetry.replayPanel(sim, !!(sim.wet ?? wet), telemetry.visible) : telemetry;
   const liveLatG = telemetryPanel.viewLatG;
   const liveLonG = telemetryPanel.viewLonG;
+  const inSeat = started && !photo.active && (cameraMode === "cockpit" || cameraMode === "helmet");
+  _feelParams.lean = inSeat ? calmLean(((Math.floor((Number.isFinite(curr.lapProgress) ? curr.lapProgress : 0) * track.S) % track.S) + track.S) % track.S) : 0;
   poseWheels(prev, curr, alpha, sim, liveLatG);
   if (pitJackLift > 0.001) {
     for (let i = 0; i < 4; i++) {
@@ -11078,7 +11103,7 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
     const rz = 2 * (cq[0] * cq[2] - cq[3] * cq[1]);
     const vFwd = curr.linVel[0] * fx + curr.linVel[2] * fz;
     const vLat = curr.linVel[0] * rx + curr.linVel[2] * rz;
-    if (vFwd > 3) velSlipNow = Math.max(-0.45, Math.min(0.45, Math.atan2(vLat, vFwd)));
+    if (vFwd > 3) velSlipNow = Math.max(-0.45, Math.min(0.45, Math.atan2(vLat, vFwd))) * Math.min(1, (vFwd - 3) / 3); // fades out before the car stands
   }
   const radDmgL = sim.zoneDamage?.(3) ?? 0;
   const radDmgR = sim.zoneDamage?.(4) ?? 0;
@@ -11097,20 +11122,22 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
   }
   flyChaser(idle || photo.active ? 0 : dtSec, drivingPit.onPitAsphalt);
   // Predictive upcoming track curvature (rad/m, +left / -right) over 25 to 72 m, about 0.9 s ahead
-  let apexCurvNow = 0;
+  let apexCurvNow = 0, gazeCurvNow = 0;
   if (track.tangent && track.S > 4 && curr.speed > 5) {
     const progNow = Number.isFinite(curr.lapProgress) ? curr.lapProgress : 0;
     const stIdx = ((Math.floor(progNow * track.S) % track.S) + track.S) % track.S;
     const lookM = Math.max(25, Math.min(72, curr.speed * 0.9)); // the head of a racing driver leads the turn by about a second
-    const lookSamples = Math.max(2, Math.round(lookM / TRACK_AVG_DS));
     const t0 = track.tangent[stIdx];
-    const t1 = track.tangent[(stIdx + lookSamples) % track.S];
     _camFwd.set(0, 0, 1).applyQuaternion(car.quaternion);
     if (_camFwd.x * t0[0] + _camFwd.z * t0[2] > 0.3) {
-      const dYaw = Math.atan2(t0[2] * t1[0] - t0[0] * t1[2], t0[0] * t1[0] + t0[2] * t1[2]);
-      apexCurvNow = Math.max(-0.08, Math.min(0.08, dYaw / lookM));
+      apexCurvNow = bendAhead(track, TRACK_AVG_DS, stIdx, 0, lookM);
+      gazeCurvNow = bendAhead(track, TRACK_AVG_DS, stIdx, gazeFrom(curr.speed), gazeTo(curr.speed));
     }
-  }
+    for (let i = 0; i < 4; i++) {
+      const at = curr.wheels?.[i]?.pos;
+      _feelParams.kerbs[i] = at && !drivingPit.onPitAsphalt ? kerbBelow(track, roadMap, bendOfTrack, at, stIdx) : 0;
+    }
+  } else _feelParams.kerbs.fill(0);
   _feelParams.dtSec = dtSec;
   _feelParams.quat = car.quaternion;
   _feelParams.wheels = curr.wheels;
@@ -11129,7 +11156,8 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
   _feelParams.rackNm = rackNow;
   const visualOffTrack = lastOffTrack && !drivingPit.onPitAsphalt;
   _feelParams.offTrack = visualOffTrack;
-  _feelParams.idle = (idle && !gridRevNow) || !started || photo.active;
+  const waiting = !viewer && countdownMs > 0 && !frozen && running(); // on the grid the driver pulls his belts tight
+  _feelParams.idle = (idle && !waiting) || !started || photo.active;
   _feelParams.horizonLock = horizonLockVal;
   _feelParams.headMotion = headMotionVal;
   _feelParams.stableView = stable;
@@ -11141,6 +11169,9 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
   _feelParams.flatSpotSev = viewer ? null : wheelContact.activeFlat;
   _feelParams.wheelSpin = _wheelSpinArr;
   _feelParams.apexCurv = apexCurvNow;
+  _feelParams.gazeCurv = gazeCurvNow;
+  _feelParams.tired = Math.min(1, curr.tick / TICK_RATE / 2400); // forty minutes at the wheel
+  _feelParams.strapped = viewer || countdownMs < 2300;
   const feel = cockpitFeel.step(_feelParams);
   // Drain 400 Hz subtick shock peak-hold after cockpitFeel consumes it
   _feelShock.maxVel = 0;
@@ -11506,7 +11537,7 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
     _cockpitErgo.calibrated = fixedCockpitFovEl.checked;
     car.userData.placeCockpitEye(
       camera, gLatShift, gLonShift, Number(cockpitFovEl.value), feel,
-      horizonLockVal, glanceYawSmooth, feel.gradeRoll ?? 0, _cockpitErgo,
+      feel.eyeSteady, glanceYawSmooth, feel.eyeBank, _cockpitErgo,
     );
     snapCamera = false;
   } else if (cameraMode === "tcam") {
@@ -11750,7 +11781,7 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
   // Dual-Pole Dynamic FOV + Live Broadcast TV Optical Lens Servo:
   //   - TV mode: instant cut snap on tvDidCut, else smooth optical zoom servo (5.8 rad/s)
   //   - Chase is already filtered. The garage camera uses its own framing.
-  //   - Other seats retain their speed, tow, braking and shift cues.
+  //   - Cockpit and helmet open slowly with speed; the cameras on the car keep their tow, braking and shift cues.
   if (started && !photo.active) {
     if (cameraMode === "tv") {
       fov = tvLens(camera, tvTargetFov, fov, dtSec, snapLens);
@@ -11765,39 +11796,36 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
       fov = fovBase = cockpitFovEl.valueAsNumber;
       fovDyn = 0;
     } else {
+      const seated = isCockpitLike(cameraMode); // brakes, gears and the tow move the driver in his seat, not the lens of his eye
       const speedKmh = curr.speed * 3.6;
       const vNorm = Math.max(0, Math.min(1, speedKmh / 295));
       const vCurve = vNorm * vNorm * (1.35 - 0.35 * vNorm);
-      const aeroBoost = (drsActive ? 1.8 : 0) + 2.2 * draftLevelNow;
+      const aeroBoost = seated ? 0 : (drsActive ? 1.8 : 0) + 2.2 * draftLevelNow;
       const brakePull = Math.max(-4.8, Math.min(0, liveLonG * 2.15));
       const accelPush = Math.max(0, Math.min(2.6, liveLonG * 1.85));
       const shiftKick = feel.shiftFovKick || 0;
-      const gridZoom = (!stable && countdownMs > 0 && currentCountdownLit > 0)
+      const gridZoom = (!stable && !seated && countdownMs > 0 && currentCountdownLit > 0)
         ? (-0.65 * currentCountdownLit)
         : 0;
-      const seatBase = isCockpitLike(cameraMode)
+      const seatBase = seated
         ? Number(cockpitFovEl.value)
         : cameraMode === "tcam"
           ? 66
           : 58;
-      const speedSpan = cameraMode === "helmet"
-        ? 5.0
-        : cameraMode === "cockpit"
-          ? 5.5
-          : cameraMode === "tcam"
-            ? 7.5
-            : cameraMode === "rearwing"
-              ? 8.5
-              : 10.5;
-      const dynScale = cameraMode === "helmet"
-        ? 0.65
-        : cameraMode === "cockpit"
-          ? 0.58
-          : cameraMode === "tcam"
-            ? 0.85
-            : cameraMode === "rearwing"
-              ? 0.72
-              : 0.95;
+      const speedSpan = seated
+        ? 7 * Math.min(1, headMotionVal / 0.65)
+        : cameraMode === "tcam"
+          ? 7.5
+          : cameraMode === "rearwing"
+            ? 8.5
+            : 10.5;
+      const dynScale = seated
+        ? 0
+        : cameraMode === "tcam"
+          ? 0.85
+          : cameraMode === "rearwing"
+            ? 0.72
+            : 0.95;
       const rawBase = seatBase + (stable ? 0 : (speedSpan * vCurve + aeroBoost + gridZoom));
       const targetBase = rawBase - (_pitCamBlend * 8.0);
       const targetDyn = stable ? 0 : (brakePull + accelPush + shiftKick) * dynScale;
@@ -11805,11 +11833,11 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
         fovBase = targetBase;
         fovDyn = targetDyn;
       } else {
-        fovBase += (targetBase - fovBase) * (1 - Math.exp(-dtSec / 0.22));
+        fovBase += (targetBase - fovBase) * (1 - Math.exp(-dtSec / (seated ? 0.8 : 0.22)));
         const dynTau = (Math.abs(targetDyn) > Math.abs(fovDyn) || targetDyn < fovDyn) ? 0.065 : 0.17;
         fovDyn += (targetDyn - fovDyn) * (1 - Math.exp(-dtSec / dynTau));
       }
-      fov = Math.max(isCockpitLike(cameraMode) && seatBase < 34 ? 10 : 34, Math.min(98, fovBase + fovDyn));
+      fov = Math.max(seated && seatBase < 34 ? 10 : 34, Math.min(98, fovBase + fovDyn));
     }
     snapLens = false;
   }
@@ -12326,7 +12354,8 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
       // (its time already counts parts of a tick)
       _carTelParams.rimAngle = steadyRim(_replayRim, _carTelParams.rimAngle, viewer.recording.tape.time * DT_MS * 0.001);
     }
-    _carTelParams.rackKick = feel.rackKick;
+    _carTelParams.rackKick = headMotionVal > 0 ? feel.rackKick : 0; // calm: not even the drawn wheel shudders
+    _carTelParams.rimHum = feel.rimHum;
     _carTelParams.rpm = rpmNow ?? (900 + curr.speed * 260);
     _carTelParams.brake = lastBrake;
     _carTelParams.throttle = lastThrottle;
@@ -12446,7 +12475,7 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
   }
 
   // Dynamic Cockpit & Helmet Visor Spray, Grime & Interactive 220 ms Tear-Off Wipe (forced 0 when still or non-cockpit)
-  const visorActive = started && !photo.active && isCockpitLike(cameraMode);
+  const visorActive = started && !photo.active && isCockpitLike(cameraMode) && visorEdgeEl.checked;
   // Finish an accepted pull even if the driver changes seats midway.
   if (_tearOffActive) {
     _tearOffProgress += dtSec / 0.22;
@@ -12474,6 +12503,9 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
         const offGrime = (visualOffTrack && curr.speed > 8) ? 0.075 * dtSec : 0;
         const smokeGrime = (radDmg > 0.35 || engDmg > 0.45) ? 0.04 * dtSec : 0;
         _visorGrime = Math.min(1, _visorGrime + distGrime + draftGrime + offGrime + smokeGrime);
+        // A visor that has got really dirty is cleaned where a driver does it: on a straight with nobody close ahead, by himself
+        straightFor = curr.speed > 55 && Math.abs(liveLatG) < 0.4 && lastBrake < 0.05 ? straightFor + dtSec : 0;
+        if (_visorGrime > 0.7 && straightFor > 1 && draftLevelNow < 0.05 && !_tearOffActive && !carGivenUp) pullTearOff();
       }
     } else {
       _visorSpray *= Math.exp(-2.5 * dtSec);
@@ -12552,11 +12584,8 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
       ? camera.userData.tvChroma
       : 0;
     const isHelmetNow = started && !photo.active && cameraMode === "helmet";
-    _helmetLagVec.set(
-      stable ? 0 : (feel.headX || 0) * 1.4,
-      stable ? 0 : ((feel.headY || 0) * 1.2 + (feel.pitchOffset || 0) * 0.4),
-      stable ? 0 : ((feel.rollOffset || 0) + (feel.kerbRollShock || 0) * 0.6),
-    );
+    const body = cockpitFeel.body; // the helmet slides on the head by a part of what the body moves
+    _helmetLagVec.set(-0.0006 * body.out.x, -0.0009 * body.out.z, 0);
     _postFxParams.exposure = exposure;
     _postFxParams.capture = photo.capturing;
     _postFxParams.focusDistance = photo.active ? photo.focusDistance : camera.position.distanceTo(focusTargetObj.position);
@@ -12576,6 +12605,7 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
     _postFxParams.cockpit = started && !photo.active && isCockpitLike(cameraMode);
     _postFxParams.helmetCam = isHelmetNow ? 1 : 0;
     _postFxParams.helmetLag = _helmetLagVec;
+    _postFxParams.seat.set(visorEdgeEl.checked && cameraMode === "cockpit" ? 0.4 + 0.6 * body.visor : 0, body.focus, _helmetLagVec.x, _helmetLagVec.y);
     _postFxParams.shiftGlowCol = car.userData.shiftGlowCol ?? null;
     _postFxParams.impactChroma = (!started || photo.active) ? 0 : _impactChroma;
     _postFxParams.latG = liveLatG;
@@ -13851,7 +13881,7 @@ async function prewarmScene() {
       _carTelParams.steerAngle = 0;
       _carTelParams.virtualWheel = virtualWheelEl.checked;
       _carTelParams.rimAngle = 0;
-      _carTelParams.rackKick = 0;
+      _carTelParams.rackKick = _carTelParams.rimHum = 0;
       _carTelParams.rpm = 6800;
       _carTelParams.brake = 1;
       _carTelParams.throttle = 0.85;
