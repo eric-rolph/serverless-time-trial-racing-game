@@ -98,10 +98,26 @@ try {
     const gl = __sttr.postFx.renderer.getContext(), ext = gl.getExtension("WEBGL_debug_renderer_info");
     const renderer = ext && gl.getParameter(ext.UNMASKED_RENDERER_WEBGL);
     const frames = [];
-    let onset = null;
+    let onset = null, visible = false, firstTowEnded = false;
+    // On slower starts the first tow can end before frame 420. Check its first
+    // rendered box without forcing layout in the frame timing loop.
+    const painted = new IntersectionObserver(([box]) => {
+      if (firstTowEnded) return;
+      visible = !meter.hidden && box.isIntersecting &&
+        box.intersectionRect.width > 0 && box.intersectionRect.height > 0 &&
+        fill.checkVisibility({ visibilityProperty: true, opacityProperty: true });
+      painted.disconnect();
+    });
     const observer = new MutationObserver(() => {
-      if (!meter.hidden && !onset) onset = { frame: frames.length, draft: __sttr.aiRace.playerDraftBest,
-        transform: fill.style.transform };
+      if (meter.hidden) {
+        // Discard a queued box before a later tow can make the gauge visible again.
+        firstTowEnded = onset !== null;
+        painted.takeRecords();
+        painted.disconnect();
+      } else if (!onset) {
+        onset = { frame: frames.length, draft: __sttr.aiRace.playerDraftBest, transform: fill.style.transform };
+        painted.observe(fill);
+      }
     });
     observer.observe(meter, { attributes: true, attributeFilter: ["hidden"] });
     const next = () => new Promise(requestAnimationFrame);
@@ -114,12 +130,10 @@ try {
       last = now;
     }
     observer.disconnect();
+    painted.disconnect();
     const { camera, wet, speed } = __sttr.info(), perf = __sttr.drivePerformance();
-    // Keep layout reads outside the measured frames.
-    const visible = fill.checkVisibility({ visibilityProperty: true, opacityProperty: true }) &&
-      fill.getBoundingClientRect().width > 0;
     return { renderer, camera, wet, speed, frames, onset, size: [gl.drawingBufferWidth, gl.drawingBufferHeight],
-      visible, breaks: perf.series.breakCount, scale: perf.scale.min, fault: __sttr.fault && String(__sttr.fault),
+      visible, hiddenAtEnd: meter.hidden, breaks: perf.series.breakCount, scale: perf.scale.min, fault: __sttr.fault && String(__sttr.fault),
       error: gl.getError() };
   });
   await page.keyboard.up("ArrowUp");
@@ -137,7 +151,7 @@ try {
   assert.ok(sample.wet && sample.camera === "cockpit" && sample.speed > 7 && sample.scale === 1);
   const { frames, onset } = sample;
   assert.ok(onset?.draft > 0.06 && onset.frame + 8 <= frames.length, "No usable first draft in this run");
-  assert.ok(sample.visible, "Choose a start with a visible tow through the sample");
+  assert.ok(sample.visible, "The first slipstream did not display a visible tow gauge");
   const pct = Math.round(Math.min(1, onset.draft) * 100);
   assert.equal(onset.transform, "scaleX(" + Number((pct / 100).toFixed(2)) + ")");
   const slow = [...frames].sort((a, b) => b - a).slice(0, Math.ceil(frames.length / 100));
