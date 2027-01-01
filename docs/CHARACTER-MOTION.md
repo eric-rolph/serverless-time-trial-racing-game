@@ -179,3 +179,19 @@ Use the three test files above. Repeat the greeting in a bank with seed 14. Star
 In the fan zone, view seed 137 from above the child’s right wrist. The child holds the near corner of the programme with the thumb on top. The driver supports the opposite edge before the thumb slides off. The reverse exchange should begin with the child reaching while the driver still supports the book. Check the phone framing during the stroke, the writing hand from the side and the clearance to the visor. At 60 Hz sample frames 60–85, 226, 254, 350–380 and 442. Replay with a warning during the handover and confirm there is no prop left on an opening palm.
 
 The directed comparison checks interaction at a known distance. Follow the same people at race speed and during replay, including a first cut from far to near. In the rear view the raised sleeve still pinches at the shoulder. The coarsest hand shape can leave a small palm gap and the fingers beside the marker can look too straight.
+
+### Stepping out of a turn
+
+The walker first slows onto one boot. If the route pauses for one update, that boot still carries the weight. On a tight reversal the inside foot must pass the planted toe, and the outside heel cannot reach so far forward that turning the pelvis swings the leg out to the side. Check both legs. Straightening one knee to get clearance can leave the other foot hanging as the runner pulls away.
+
+From `worker`, run `npx vitest run test/stride-pivot.test.js test/gait-route.test.js test/people-near.test.js`. At the repository root run `node tools/walk-turns.mjs --extend --json <output.json>`. The gait tests include these fixtures.
+
+- Let a vendor wait half a second and walk away at 1.96 m/s. At the greatest separation of the first step the hand opposite the forward boot should lead. Repeat at 24, 60 and 120 Hz. A previous update started the gait before deciding whether this was a fresh step. The vendor could move the arm on the same side as the stepping foot.
+- From the front, compare the adult turns for seeds 43, 212, 93 and 1031. Watch how far apart the ankles spread across the hips. Follow the inside foot from the back as well. Repeat with a child and an adult at a run. A tight exit must leave room between the shins and between the shoes.
+- For seed 43, use 1.53 m/s, a 176° left turn and 21 Hz. Add a 57 mm rise under the approach. Sample the sole at four positions including the tip of the toe as the heel comes up. A slope evaluated only at the ball of the foot can miss the lip. Repeat in the other direction and on camber. A vertical stair edge is a separate test.
+
+### Overhead greetings and clothing
+
+Repeat the bank 14 greeting above from behind the red shirt. Look between the shoulder blades as the palms part and the arms come down. The jacket lining belongs inside the front opening. It used to leave a short white line across a folded back. Switch to the side. The sleeve should turn around the shoulder as the arm rises, the hair should stay outside the collar and the skin of the thigh should stay inside the shorts.
+
+Use a short and a tall body and compare all three detail levels. Pause as both upper arms approach vertical, where an elbow crease can become a point. Face orientation and edge length are useful checks for a folded surface. Neither proves there is room between layers of cloth. Recheck the silhouette in motion and on a cut to a wider camera.
