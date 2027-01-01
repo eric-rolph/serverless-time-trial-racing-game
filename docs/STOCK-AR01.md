@@ -36,6 +36,8 @@ Kernel `7f064029` at `7ddbdb3f` (30 December 2026) gives the pit lane of a versi
 
 Kernel `b250cda5` at `21cda0f5` (31 December 2026) lays the living road of a version 3 file: unevenness of every length by the material and the age of each stretch, single things from the file, four kinds of kerb, and the air under the floor that takes the swing out of the car's body ([ROAD-SURFACE](ROAD-SURFACE.md) §8, [DRIVING-NEXT](DRIVING-NEXT.md) §7 and §14). All of it lies behind feature bit 4; on version 1 and 2 tracks, and on a version 3 track without the bit, the kernel takes the path it took, so version 5 keeps its number and its cases replay to the same states.
 
+Kernel `4976e4f3` at `c882e756` (31 December 2026) adds the road that changes: rubber, marbles and dust on a grid over the road, and the dirt each tyre carries ([DRIVING-NEXT](DRIVING-NEXT.md) §9 and §14, package 6). All of it lies behind feature bit 5; on version 1 and 2 tracks, and on a version 3 track without the bit, the kernel takes the path it took, so version 5 keeps its number. Checked with C1, C2, C3, C5, C6 and C7 driven from scratch.
+
 ## Containment and scoring in v4
 
 [World version 6](CONTRACTS.md) includes the wire above the steel fence. Kernel `d26622ba` at `e7e04ac` limits closing speed as a rail folds and preserves the contact side as a wreck slides across a joint. The change starts a fresh leaderboard event.
