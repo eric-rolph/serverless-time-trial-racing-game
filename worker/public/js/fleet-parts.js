@@ -123,7 +123,7 @@ export function wheel(M, bone, x, r, z, w, { rimR = r * 0.62, style = "alloy", r
     const q = lugs ? r - 0.036 : r, lx = (cx, prof, pt, uvAt, k = n) => { const rows = prof.map(([a, o]) => [a, s * o * w]); M.lathe(cx, r, z, "x", s > 0 ? rows : rows.reverse(), k, pt, { uvAt: uvAt && ((i, t) => uvAt(s > 0 ? i : rows.length - 1 - i, t)) }); };
     const strip = (cell, v) => (i, t) => { const K = CELL[cell]; return [t * 2, (K[1] + 0.7 + (K[3] - 1.4) * v[i]) / 1024]; };
     const one = (cx, inner) => {
-      M.smooth(); const tyre = tinted(C.rubber, { r: 0.045, g: 0.046, b: 0.048, dirt: 0.75 });
+      M.smooth(); const tyre = tinted(C.rubber, { r: 0.045, g: 0.046, b: 0.048, dirt: 0.5 });
       if (M.far) { lx(cx, [[q, -0.45], [q, 0.45], [rimR, 0.45]], C.rubber); if (!inner) lx(cx, [[rimR, 0.45], [0, 0.15]], rim); return; }
       if (inner) { lx(cx, [[rimR, -0.42], [q * 0.98, -0.45], [q, 0.30], [q * 0.965, 0.45]], tyre); return; }
       lx(cx, [[rimR, -0.42], [q * 0.985, -0.45]], tyre, null, 16); lx(cx, [[q * 0.985, -0.45], [q, 0.27], [q * 0.965, 0.45]], tyre, strip("tread", [0, 0.80, 1]));
@@ -170,30 +170,58 @@ export function lampUnit(M, face, q, cell, pt, { miss, cut = 6, cutV = 3, flip =
   const cx = (q[0][0] + q[1][0] + q[2][0] + q[3][0]) / 4, cy = (q[0][1] + q[1][1] + q[2][1] + q[3][1]) / 4, inn = q.map(([u, v]) => [u - Math.sign(u - cx) * rim, v - Math.sign(v - cy) * rim]);
   M.decals(3, () => M.patch(face, q, pt, { cell, cut, cutV, miss, flip, crop, lift: 0.004 })); M.frame(face, inn, rim, height, bezel, { miss, step: 0.16 });
 }
-/** Roof light bar: low base, end caps, coloured modules with their lens pattern. Left modules flash against the right ones. */
+/** Closed rings of points stacked upwards, outside to the outside. rows: [ring, ...] from below, a ring runs once round. */
+function drum(M, rows, pt) {
+  const [a, b] = rows[0], d = rows[1][0], c = [0, 0]; for (const q of rows[0]) { c[0] += q[0] / rows[0].length; c[1] += q[2] / rows[0].length; }
+  const u = [b[0] - a[0], b[1] - a[1], b[2] - a[2]], v = [d[0] - a[0], d[1] - a[1], d[2] - a[2]], out = (u[1] * v[2] - u[2] * v[1]) * ((a[0] + b[0]) / 2 - c[0]) + (u[0] * v[1] - u[1] * v[0]) * ((a[2] + b[2]) / 2 - c[1]);
+  M.loft(rows.map((r) => [...r, r[0]]), pt, { flip: out < 0 });
+}
+/**
+ * Roof light bar: a flat base on two feet, rows of diodes before a dark reflector on all four sides, one smoked shell round them and a dark lid. Off, it is
+ * nearly black. Left modules flash against the right ones. y: 0.075 above it lies the middle of the lamps.
+ */
 export function lightBar(M, y, z, w, cols, { d = 0.27, feet = 0.3 } = {}) {
-  M.flat(); both((s) => M.box(s * w * feet, y - 0.035, z, 0.09, 0.09, 0.13, C.ink)); M.box(0, y + 0.020, z, w, 0.034, d, C.plastic, { ch: 0.010 });
-  const cap = 0.05, W = w - cap * 2, m = W / cols.length;
+  const Y = y - 0.004, h = 0.062, hw = w / 2, hd = d / 2, e = Math.min(0.13, hd * 0.95), m = (w - 0.10) / cols.length, id = (x, i) => (x > 0.02 ? 0 : x < -0.02 ? 1 : 2) + 3 * (i % 2);
+  M.flat(); both((s) => M.box(s * w * feet, Y - 0.028, z, 0.09, 0.076, 0.13, C.ink, { tx: 0.8 }));
+  if (M.far) { M.box(0, Y + 0.02, z, w, 0.03, d, C.plastic); cols.forEach((c, i) => { const x = hw - 0.05 - m * (i + 0.5); M.box(x, Y + 0.06, z, m, 0.05, d * 0.9, beacon(c, id(x, i))); }); return; }
+  const ring = (k, yy, corner = e) => { const X = hw - k, Z = hd - k, c = Math.min(Z * 0.96, Math.max(0.01, corner - k * 0.6)), q = []; for (const [sx, sz, t0] of [[1, 1, 0], [-1, 1, 1], [-1, -1, 2], [1, -1, 3]]) for (const f of [0, 0.33, 0.67, 1]) { const t = ((t0 + f) * Math.PI) / 2; q.push([sx * (X - c) + Math.cos(t) * c, yy, z + sz * (Z - c) + Math.sin(t) * c]); } return q; };
+  M.smooth(); drum(M, [ring(0.05, Y + 0.004), ring(0.006, Y + 0.008), ring(0, Y + 0.014), ring(0, Y + 0.030), ring(0.007, Y + 0.034)], C.plastic); M.flat();
+  const lo = Y + 0.034, hi = lo + h; drum(M, [ring(0.036, lo), ring(0.040, hi)], C.bucketDark);
   cols.forEach((c, i) => {
-    const x = W / 2 - m * (i + 0.5), id = (x > 0.02 ? 0 : x < -0.02 ? 1 : 2) + 3 * (i % 2), pt = beacon(c, id), hy = 0.078, dd = d * 0.93; M.box(x, y + 0.076, z, m - 0.006, hy, dd, pt, { tz: 0.80, ch: 0.010, skip: "y" });
-    if (!M.far) M.decals(2, () => { for (const s of [1, -1]) M.sheet([x, y + 0.074, z + s * (dd * 0.45 + 0.0025)], [s, 0, 0], [0, 1, -s * dd * 0.2 / hy], m - 0.03, hy * 0.86, pt, "beacon", { crop: [0, 0, 1, 0.66] }); });
+    const x = hw - 0.05 - m * (i + 0.5), pt = beacon(c, id(x, i)); M.decals(1, () => { for (const s of [1, -1]) if (Math.abs(x) + m / 2 < hw - e * 0.62) M.sheet([x, lo + h * 0.50, z + s * (hd - 0.034)], [s, 0, 0], [0, 1, 0], m - 0.014, h * 0.80, pt, "beacon", { crop: [0, 0, 1, 0.66] }); });
+    if (i && i < cols.length - 1) return; // round the ends
+    const s = Math.sign(x), P = (t) => [s * (hw - e + Math.cos(t) * (e - 0.030)), Math.sin(t) * (e - 0.030)]; M.decals(1, () => { for (const q of [1, -1]) for (const [t0, t1] of [[0.06, 0.74], [0.80, 1.48]]) { const a = P(t0), b = P(t1), n = [(b[1] - a[1]) * s, -(b[0] - a[0]) * s]; M.sheet([(a[0] + b[0]) / 2, lo + h * 0.50, z + q * ((a[1] + b[1]) / 2 + hd - e)], [-(n[1] * q) * 1, 0, n[0]], [0, 1, 0], Math.hypot(a[0] - b[0], a[1] - b[1]) - 0.006, h * 0.80, pt, "beacon", { crop: [0, 0, 0.6, 0.66] }); } });
   });
-  both((s) => M.box(s * (w / 2 - cap / 2 + 0.002), y + 0.072, z, cap, 0.086, d * 0.94, C.plastic, { ch: 0.014, tz: 0.80 })); M.box(0, y + 0.118, z, w * 0.93, 0.010, d * 0.60, C.plastic);
+  M.smooth(); drum(M, [ring(0.008, lo), ring(0.006, lo + h * 0.55), ring(0.016, hi + 0.002), ring(0.030, hi + 0.008)], C.barShell); M.flat();
+  M.smooth(); drum(M, [ring(0.026, hi + 0.005), ring(0.030, hi + 0.014), ring(0.060, hi + 0.018)], C.plastic); const top = ring(0.060, hi + 0.018); for (let i = 1; i + 1 < top.length; i++) M.tri([0, hi + 0.020, z], top[i + 1], top[i], C.lid); M.tri([0, hi + 0.020, z], top[1], top[0], C.lid); M.tri([0, hi + 0.020, z], top[0], top[top.length - 1], C.lid); M.flat();
+  M.fine(() => { for (let k = 0; k < 5; k++) M.box((k - 2) * w * 0.18, hi + 0.021, z, 0.012, 0.006, d * 0.66, C.ink); M.smooth().tube([[w * feet * 0.6, Y - 0.05, z - hd * 0.4], [w * feet * 0.55, Y - 0.02, z - hd * 0.8], [w * feet * 0.4, Y + 0.012, z - hd * 0.7]], 0.006, C.cable, 4); M.flat(); });
 }
-/** Single round beacon. */
+/** Single round beacon: a clear coloured dome over a stack of diodes. */
 export function beaconPot(M, x, y, z, hex, n, r = 0.065, h = 0.13) {
-  M.smooth().lathe(x, y - 0.026, z, "y", [[r * 1.18, 0], [r * 1.18, 0.028], [r * 0.9, 0.032]], 10, C.plastic); const p = beacon(hex, n); M.lathe(x, y, z, "y", [[r, 0], [r * 0.96, h * 0.34], [r * 0.88, h * 0.84], [r * 0.60, h * 0.97], [0, h]], 10, p); M.flat();
+  M.smooth().lathe(x, y - 0.026, z, "y", [[r * 1.18, 0], [r * 1.18, 0.028], [r * 0.9, 0.032]], 12, C.plastic); const p = beacon(hex, n), dome = [[r, 0], [r * 0.97, h * 0.40], [r * 0.90, h * 0.80], [r * 0.62, h * 0.96], [0, h]];
+  if (M.far) M.lathe(x, y, z, "y", dome, 10, p); else { M.lathe(x, y, z, "y", [[r * 0.56, 0.004], [r * 0.56, h * 0.66]], 10, p, { uvAt: (i, t) => M.uv("beacon", (t * 2) % 1, 0.64 - i * 0.62) }); M.lathe(x, y, z, "y", [[r * 0.60, h * 0.66], [0, h * 0.70]], 10, C.ink); M.lathe(x, y, z, "y", dome, 12, lens(hex)); } M.flat();
 }
+/** Low square lamp for a corner of the roof or tail: diodes all round under one coloured hood. face: 0 on top of something, -1 on the tail, looking back. */
+export function cornerLamp(M, x, y, z, w, h, d, hex, n, face = 0) {
+  const p = beacon(hex, n); M.flat(); if (M.far) { M.box(x, y, z, w, h, d, p); return; }
+  M.box(x, y - (face ? 0 : h * 0.36), z + (face ? d * 0.36 : 0), w + 0.012, face ? h + 0.012 : h * 0.28, face ? d * 0.28 : d + 0.012, C.plastic, { ch: 0.006 }); M.box(x, y, z, w * 0.74, h * 0.62, d * 0.74, C.bucketDark);
+  M.decals(1, () => { const e = 0.002; for (const s of [1, -1]) if (!face || s === face) M.sheet([x, y, z + s * (d * 0.37 + e)], [s, 0, 0], [0, 1, 0], w * 0.72, h * 0.58, p, "beacon", { crop: [0, 0, 1, 0.66] }); if (!face) for (const s of [1, -1]) M.sheet([x + s * (w * 0.37 + e), y, z], [0, 0, -s], [0, 1, 0], d * 0.72, h * 0.58, p, "beacon", { crop: [0, 0, 1, 0.66] }); });
+  M.box(x, y, z, w, h, d, lens(hex, 0.36), { ch: Math.min(0.02, h * 0.3), skip: face ? "Z" : "y" });
+}
+/** Tinted clear plastic in the colour of a lamp. */
+export const lens = (hex, cover = 0.42) => paint(hex, 0.06, 0, { code: CODE.GLASS, dirt: 0, ao: cover });
+Object.assign(C, { lid: paint(0x202428, 0.5, 0, { dirt: 0.5 }), bucketDark: paint(0x0b0d0f, 0.35, 0.3, { dirt: 0, ao: 0.5 }), barShell: paint(0x090b0d, 0.05, 0, { code: CODE.GLASS, dirt: 0, ao: 0.20 }) });
 /** Small flashing lamp set in a face. */
-export function flasher(M, x, y, z, w, h, hex, n, dir = 1, d = 0.035) { M.flat().box(x, y, z, w + 0.024, h + 0.02, d * 0.6, C.blackGloss, { ch: 0.006 }); const p = beacon(hex, n); M.box(x, y, z + dir * d * 0.3, w, h, d * 0.7, p, { ch: 0.006 }); if (!M.far) M.decals(2, () => M.sheet([x, y, z + dir * (d * 0.65 + 0.002)], [dir, 0, 0], [0, 1, 0], w - 0.012, h - 0.01, p, "beacon", { crop: [0, 0, 1, 0.34] })); }
+export function flasher(M, x, y, z, w, h, hex, n, dir = 1, d = 0.035) { M.flat().box(x, y, z, w + 0.024, h + 0.02, d * 0.6, C.blackGloss, { ch: 0.006 }); const p = beacon(hex, n); M.box(x, y, z + dir * d * 0.3, w, h, d * 0.7, M.far ? p : C.bucketDark, { ch: 0.006 }); if (!M.far) M.decals(2, () => M.sheet([x, y, z + dir * (d * 0.65 + 0.002)], [dir, 0, 0], [0, 1, 0], w - 0.012, h - 0.01, p, "beacon", { crop: [0, 0, 1, 0.34] })); }
 export function marker(M, face, u, v, r, cell, pt, miss) { M.decals(3, () => M.rect(face, u, v, r * 2, r * 2, pt, { cell, miss, lift: 0.004 })); }
 /** Work light on a bracket, looking along dir (+Z or -Z turned by ry). */
 export function workLight(M, x, y, z, w, h, dir = 1) { M.flat().box(x, y, z, w, h, 0.075, C.ink); M.decals(1, () => M.sheet([x, y, z + dir * 0.0385], [dir, 0, 0], [0, 1, 0], w * 0.98, h * 0.98, C.work, "work")); M.box(x, y - h * 0.62, z - dir * 0.01, w * 0.3, h * 0.35, 0.03, C.ink); }
 
 // ---------------------------------------------------------------- fittings
 /** Door mirrors: two arms, a housing with rounded edges, glass that reflects, an indicator in its back. tall: the lorry kind with two panes. */
-export function doorMirror(M, x, y, z, k = 1, pt = C.plastic, { tall = false } = {}) {
+export function doorMirror(M, x, y, z, k = 1, pt = C.plastic, { tall = false, one = false } = {}) {
   both((s) => {
+    if (one && s < 0) return;
     const w = 0.21 * k, h = (tall ? 0.36 : 0.17) * k, cx = s * (x + 0.13 * k), cy = y + (tall ? 0.09 : 0.03) * k;
     M.smooth().tube([[s * (x - 0.05), y - 0.05 * k, z - 0.02], [s * (x + 0.02 * k), y - 0.045 * k, z], [s * (x + 0.06 * k), y - 0.01 * k, z]], 0.017 * k, C.plastic, 6); if (tall) M.tube([[s * (x - 0.05), y + 0.24 * k, z - 0.02], [s * (x + 0.06 * k), y + 0.22 * k, z]], 0.014 * k, C.plastic, 6);
     M.flat().box(cx, cy, z, w, h, 0.10 * k, pt, { ch: 0.032 * k, tx: 0.94, tz: 0.86 }); if (M.far) return;
@@ -230,10 +258,22 @@ export function chevrons(M, x0, x1, y0, y1, c1, c2, { size = 0.15, miss = 1, lif
     M.decals(2, () => { for (let k = 0; k < n; k++) { const a = y0 + h * k, b = a + h, o = -(k * 28) / 1024, U = (x) => 0.5 + (x - x0) / m + o, v0 = (K[1] + K[3] - 0.6) / 1024, v1 = (K[1] + 0.6) / 1024; M.patch(face, [[s * x0, a], [s * x1, a], [s * x1, b], [s * x0, b]], { ...c1, code: CODE.LETTER }, { miss, lift: lift + 0.0004, cut: 2, uv: [[U(x0), v0], [U(x1), v0], [U(x1), v1], [U(x0), v1]] }); } });
   }
 }
+/** Band of arrows that point along it, dark on reflecting cloth. dir 1: to the reader's right. cuts: where doors part it. */
+export function arrows(M, face, u0, u1, v0, h, c1, c2, dir = 1, cuts = [], o = {}) {
+  const at = [u0, ...cuts.filter((u) => u > u0 + 0.02 && u < u1 - 0.02).sort((a, b) => a - b), u1], K = CELL.diag, m = ((h / 2) * 1024) / 28, U = (u) => 0.03 + ((dir > 0 ? u - u0 : u1 - u) / m), lo = (K[1] + K[3] - 0.6) / 1024, hi = (K[1] + 0.6) / 1024;
+  for (let k = 0; k + 1 < at.length; k++) { const a = at[k], b = at[k + 1]; M.decals(1, () => M.rect(face, (a + b) / 2, v0 + h / 2, b - a, h, c2, { cut: 2, ...o })); if (M.far) continue;
+    M.decals(2, () => { for (const [y0, y1, p, q] of [[v0, v0 + h / 2, lo, hi], [v0 + h / 2, v0 + h, hi, lo]]) M.patch(face, [[a, y0], [b, y0], [b, y1], [a, y1]], { ...c1, code: CODE.LETTER }, { cut: 2, ...o, uv: [[U(a), p], [U(b), p], [U(b), q], [U(a), q]] }); }); }
+}
+/** Slanted bars, as on the corners of a vehicle that stands in the road. */
+export function bars(M, face, u, v, w, h, c1, c2, size = 0.14, o = {}) {
+  M.decals(1, () => M.rect(face, u, v, w, h, c2, o)); if (M.far) return; const K = CELL.diag, m = (size * 2) / 64 * 1024, n = Math.max(1, Math.round(h / (28 / 1024 * m))), d = h / n;
+  M.decals(2, () => { for (let k = 0; k < n; k++) { const a = v - h / 2 + d * k, b = a + d + (k < n - 1 ? 0.0025 : 0), q = -(k * 28) / 1024, U = (x) => 0.5 + x / m + q; M.patch(face, [[u - w / 2, a], [u + w / 2, a], [u + w / 2, b], [u - w / 2, b]], { ...c1, code: CODE.LETTER }, { ...o, uv: [[U(0), (K[1] + K[3] - 0.6) / 1024], [U(w), (K[1] + K[3] - 0.6) / 1024], [U(w), (K[1] + 0.6) / 1024], [U(0), (K[1] + 0.6) / 1024]] }); } });
+}
 /** Two rows of alternating reflective blocks. */
 export function battenburg(M, face, u0, u1, v0, h, c1, c2, w = 0.30, o) { const n = Math.max(1, Math.round((u1 - u0) / w)), d = (u1 - u0) / n; M.decals(1, () => { for (let k = 0; k < n * 2; k++) M.rect(face, u0 + d * ((k >> 1) + 0.5), v0 + h * ((k & 1) + 0.5), d, h, (k + (k >> 1)) & 1 ? c2 : c1, o); }); }
 /** Spray of mud behind a wheel. dir: the way the car drives, in reading direction of the face. */
-export function mud(M, face, u, v, w, h, dir, o = {}) { if (!M.far) M.decals(4, () => M.rect(face, u, v, w, h, C.mudCol, { cell: "mud", flip: dir > 0, cut: 3, cutV: 2, stay: 0.1, ...o })); }
+/** A splash where the wheels do not explain it: what they throw up is drawn by fleet-surface.js. */
+export function mud(M, face, u, v, w, h, dir, o = {}) { if (!M.far && face !== "L" && face !== "R") M.decals(4, () => M.rect(face, u, v, w, h, C.mudCol, { cell: "mud", flip: dir > 0, cut: 3, cutV: 2, stay: 0.1, ...o })); }
 export function extinguisher(M, x, y, z, k = 1, pt = C.red) {
   if (M.far) { M.flat().box(x, y + 0.25 * k, z, 0.15 * k, 0.5 * k, 0.15 * k, pt); return; }
   M.smooth().lathe(x, y, z, "y", [[0.082 * k, 0], [0.085 * k, 0.39 * k], [0.066 * k, 0.455 * k], [0.028 * k, 0.51 * k]], 10, pt); if (M.far) return;
@@ -241,8 +281,14 @@ export function extinguisher(M, x, y, z, k = 1, pt = C.red) {
   M.smooth().tube([[x + 0.02 * k, y + 0.53 * k, z], [x + 0.075 * k, y + 0.50 * k, z], [x + 0.098 * k, y + 0.38 * k, z], [x + 0.095 * k, y + 0.14 * k, z]], 0.011 * k, C.cable, 4); M.cyl(x + 0.095 * k, y + 0.12 * k, z, 0.016 * k, 0.10 * k, "y", C.ink, 5, { r2: 0.011 * k }); M.flat();
 }
 export function strapOver(M, pts, w = 0.045, pt = C.strap) { if (M.far) return; const K = CELL.strap; let len = 0; for (let i = 0; i + 1 < pts.length; i++) { const a = pts[i], b = pts[i + 1], d = Math.hypot(b[0] - a[0], b[1] - a[1], b[2] - a[2]), u0 = len / K[4], u1 = (len += d) / K[4], v0 = (K[1] + 1) / 1024, v1 = (K[1] + 15) / 1024; for (const f of [1, -1]) { const q = [[a, -1, u0, v0], [b, -1, u1, v0], [b, 1, u1, v1], [a, 1, u0, v1]].map(([p, o, u, v]) => [[p[0], p[1], p[2] + (o * w) / 2], [0.1 + u, v]]); if (f > 0) M.quad(q[0][0], q[1][0], q[2][0], q[3][0], pt, q[0][1], q[1][1], q[2][1], q[3][1]); else M.quad(q[3][0], q[2][0], q[1][0], q[0][0], pt, q[3][1], q[2][1], q[1][1], q[0][1]); } } }
-/** Traffic cones, one in the other. */
-export function cones(M, x, y, z, n = 3, k = 1) { M.flat().box(x, y + 0.015 * k, z, 0.30 * k, 0.03 * k, 0.30 * k, C.orange); for (let i = 1; i < n; i++) M.box(x, y + (0.015 + i * 0.045) * k, z, 0.29 * k, 0.022 * k, 0.29 * k, C.orange); const b = (0.03 + (n - 1) * 0.045) * k; M.smooth().lathe(x, y + b, z, "y", [[0.115 * k, 0], [0.083 * k, 0.17 * k], [0.060 * k, 0.29 * k], [0.026 * k, 0.45 * k], [0.018 * k, 0.455 * k], [0.018 * k, 0.40 * k]], 12, (i) => (i === 1 ? C.reflWhite : i > 3 ? C.well : C.orange)); M.flat(); }
+/** Traffic cones, one in the other: soft plastic gone dull and grubby on rubber feet, held by three uprights. */
+const CONE = tinted(C.orange, { r: 0.40, g: 0.048, b: 0.012, rough: 0.72, coat: 0 }), FOOT = C.rubber;
+export function cones(M, x, y, z, n = 3, k = 1) {
+  M.flat().box(x, y + 0.015 * k, z, 0.30 * k, 0.03 * k, 0.30 * k, FOOT); for (let i = 1; i < n; i++) { M.box(x + (i & 1 ? 0.006 : -0.005) * k, y + (0.015 + i * 0.045) * k, z, 0.29 * k, 0.022 * k, 0.29 * k, FOOT); M.cyl(x, y + (0.015 + i * 0.045) * k, z, 0.118 * k, 0.034 * k, "y", CONE, 8); }
+  const b = (0.03 + (n - 1) * 0.045) * k; M.smooth().lathe(x, y + b, z, "y", [[0.115 * k, 0], [0.083 * k, 0.17 * k], [0.060 * k, 0.29 * k], [0.026 * k, 0.45 * k], [0.018 * k, 0.455 * k], [0.018 * k, 0.40 * k]], 12, (i) => (i === 1 ? C.reflWhite : i > 3 ? C.well : CONE));
+  if (!M.far) for (let i = 0; i < 3; i++) { const a = 0.4 + i * TAU / 3, c = Math.cos(a), s = Math.sin(a); M.tube([[x + c * 0.135 * k, y, z + s * 0.135 * k], [x + c * 0.130 * k, y + b + 0.10 * k, z + s * 0.130 * k], [x + c * 0.150 * k, y + b + 0.13 * k, z + s * 0.150 * k]], 0.006, C.steel, 4); }
+  M.flat();
+}
 
 // ---------------------------------------------------------------- the cab
 /** The same suits as the crew that gets out. */

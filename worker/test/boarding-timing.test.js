@@ -7,7 +7,7 @@ describe("boarding starts with a supported turn", () => {
     const veh = { kind: key.replace(/Rear|Middle/g, "") }, mid = key.includes("Middle");
     for (const side of [0, 1]) for (const fps of [24, 60]) {
       const door = (key.includes("Rear") ? 2 : 0) + side;
-      const { time } = boardWay(veh.kind, door, mid);
+      const { time } = boardWay(veh.kind, door, mid, true); // the way in has keys of its own
       const c = { veh, door, mid, wayI: 1, ofT: 0.45, t: time };
       const dt = 1 / fps;
       let pose = time;

@@ -67,6 +67,20 @@ describe("in and out of the vehicles", () => {
     expect(worst.deep, JSON.stringify(worst)).toBeLessThan(0.055); // as deep as a cushion gives
   });
 
+  it.each(SEATS)("%s, %s side: he gets in facing the cab, through nothing, with his hands on it", (key, side, kind, door, middle) => {
+    const way = boardWay(kind, door, middle, true), v = vehicle(kind, door), a = person(ROLE[kind]), half = models.vehicleSpec(kind).W / 2, hand = [0, 0, 0];
+    let worst = { deep: 0 }, away = 0, miss = 0;
+    for (const scale of [0.97, 1.04]) for (let i = 0; i <= 40; i++) {
+      const t = way.time * i / 40; put(a, v, way, door, t, scale);
+      const d = depthInVehicle(models, cl, a, v), m = wayAt(way, t); if (d.deep > worst.deep) worst = { ...d, t: +t.toFixed(2) };
+      if (m[0] > half + 0.12) away = Math.max(away, Math.abs(m[3] + Math.PI / 2)); // still outside: how far from facing the cab
+      if (i > 24 && i < 37 && !middle) for (const [k, o] of [[door & 1 ? 60 : 48, 14], [door & 1 ? 48 : 60, 17]]) { for (let q = 0; q < 3; q++) hand[q] = m[o + q]; miss = Math.max(miss, Math.hypot(a.fr[k + 9] - hand[0] * (door & 1 ? -1 : 1), a.fr[k + 10] - hand[1], a.fr[k + 11] - hand[2])); }
+    }
+    expect(worst.deep, JSON.stringify(worst)).toBeLessThan(0.055);
+    expect(away * 180 / Math.PI).toBeLessThan(60);
+    expect(miss).toBeLessThan(0.10); // a hand's breadth of the grip
+  });
+
   it.each([0, 1])("clears the crane sill between keys with the turning boot, door %i", door => {
     const v = vehicle("craneFlatbed", door), way = boardWay(v.kind, door, true), a = person("RECOVERY");
     let worst = { deep: 0 };

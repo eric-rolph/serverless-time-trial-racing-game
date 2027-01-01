@@ -5,7 +5,13 @@
 //   yellow flags       give the place back within 15 s (30 s in the queue) or by the flag, or pay 5 s
 //   contact from behind   above 4.6 m/s, if it cost the other driver more than a second: 5 s
 //
+// How a penalty is paid is in race-penalties.js: in long races and races with pit rules it is served in the pits, in short
+// ones it is added to the time. There a hit from behind that puts the other car out of the race costs more than one that
+// cost it a second: a drive-through, and a stop and go for doing it again.
+//
 // Whoever was hit himself has two seconds in which nothing counts against him.
+
+import { account, AT_END, atBox, byLap, due, heldWords, hold, IGNORED, intoLane, order, orderWords, overLine, stood, tooLate, wentThrough } from "./race-penalties.js";
 
 export const STEWARD_MODES = Object.freeze(["off", "warnings", "full"]);
 export const PENALTY_SEC = 5;
@@ -18,7 +24,7 @@ const GIVE_BACK_SEC = 15, CLEAR_M = 3;
 const HARD_HIT = 4.6, HIT_WATCH_SEC = 6, HIT_LOSS_SEC = 1.0;
 const EXCUSE_SEC = 2;
 
-const file = () => ({ off: 0, on: 9, times: 0, counted: false, hitAt: -99, ahead: 0, told: false, fined: false, seconds: 0 });
+const file = () => ({ off: 0, on: 9, times: 0, counted: false, hitAt: -99, ahead: 0, told: false, fined: false, out: 0, ...account() });
 
 export class Stewards {
   /** `onDecision({ who, name, reason, text, seconds, timeSec })`: `who` is "player" or the id of a rival. */
@@ -110,11 +116,29 @@ export class Stewards {
   }
 
   /** A penalty of the player that the game has found itself, such as a jump start. It counts in every mode. */
-  add(race, { reason, text, seconds }) {
+  add(race, { reason, text, what = "", seconds }) {
     this._race = race;
     this._t = race.raceElapsedMs * 0.001;
+    if (what) return this._charge(PLAYER, this.player, reason, what, seconds);
     this.player.seconds += seconds;
     this._say(PLAYER, reason, text, seconds);
+  }
+
+  // ---------------------------------------------------------------- serving them (race-penalties.js)
+  /** What this driver has to drive into the pits for, or null. `who`: index of a rival, -1 the player. */
+  orderOf(who = PLAYER) { return due(this._file(who)); }
+  /** He turns into the pit lane. */
+  intoLane(race, who = PLAYER) { this._race = race; intoLane(this._file(who), race.vsc.active); }
+  /** He stands at his box: { sec, work }. Once that time is over, stood(). */
+  atBox(who = PLAYER) { return atBox(this._file(who)); }
+  stood(stop, who = PLAYER) { stood(this._file(who), stop); }
+  wentThrough(who = PLAYER) { return wentThrough(this._file(who)); }
+  /** He has crossed the line on the track with laps to go. */
+  overLine(race, who) {
+    this._race = race;
+    this._t = race.raceElapsedMs * 0.001;
+    const f = this._file(who), kind = f.orders.length ? overLine(f, race.vsc.active) : null;
+    if (kind) this._say(who, "ignored", `${kind === "through" ? "Drive-through" : "Stop and go"} not served in time: ${IGNORED[kind]} seconds added.`, IGNORED[kind]);
   }
 
   /** Somebody was pushed from the side: what happens to him in the next two seconds is not his fault. */
@@ -228,8 +252,17 @@ export class Stewards {
       this._hits.splice(k, 1);
       const pace = h.front === PLAYER ? (race.playerPaceMs || 0) : race.cars[h.front].paceMs;
       const usual = (race._distToRefTimeSec(this._dist(race, h.front)) - h.ref) * (pace > 0 ? pace / 1000 / race.refLapSec : 1.05);
-      if (out || t - h.at - usual > HIT_LOSS_SEC) this._fine(h.back, this._file(h.back), "contact", `Contact with ${this._code(h.front)} from behind`);
+      if (out && race.servedInPits && this.mode === "full") this._knockedOut(h);
+      else if (out || t - h.at - usual > HIT_LOSS_SEC) this._fine(h.back, this._file(h.back), "contact", `Contact with ${this._code(h.front)} from behind`);
     }
+  }
+
+  /** He has put the car in front out of the race. */
+  _knockedOut({ front, back }) {
+    const f = this._file(back), race = this._race, lap = back === PLAYER ? race.playerLap : race.cars[back].lap;
+    const kind = f.out++ ? "stopgo" : "through", what = `Put ${this._code(front)} out of the race`;
+    const open = order(f, kind, tooLate(lap, race.lapsExpected()));
+    this._say(back, "contact", open ? `${what}: ${orderWords(kind, byLap(f, lap))}` : `${what}: ${AT_END[kind]} seconds added.`, AT_END[kind], open ? kind : "");
   }
 
   /** The player led and drove past the safety car: twice the usual penalty, and the race is on again. */
@@ -240,13 +273,20 @@ export class Stewards {
 
   _fine(who, f, reason, what, seconds = PENALTY_SEC) {
     if (this.mode === "warnings") { this._say(who, reason, `${what}. That is a warning.`, 0); return; }
-    f.seconds += seconds;
-    this._say(who, reason, `${what}: ${seconds} seconds added.`, seconds);
+    this._charge(who, f, reason, what, seconds);
   }
 
-  _say(who, reason, text, seconds) {
+  _charge(who, f, reason, what, seconds) {
+    const race = this._race, lap = who === PLAYER ? race.playerLap : race.cars[who].lap;
+    // Nobody comes in any more on his last lap
+    const held = Boolean(race.servedInPits) && lap < race.lapsExpected();
+    if (held) hold(f, seconds); else f.seconds += seconds;
+    this._say(who, reason, `${what}: ${held ? heldWords(seconds) : `${seconds} seconds added.`}`, seconds, held ? "held" : "");
+  }
+
+  _say(who, reason, text, seconds, serve = "") {
     const d = {
-      who: who === PLAYER ? "player" : this._race.cars[who].id, name: this._code(who), reason, text, seconds,
+      who: who === PLAYER ? "player" : this._race.cars[who].id, name: this._code(who), reason, text, seconds, serve,
       timeSec: +this._t.toFixed(1), lap: who === PLAYER ? this._race.playerLap : this._race.cars[who].lap,
     };
     this.decisions.push(d);

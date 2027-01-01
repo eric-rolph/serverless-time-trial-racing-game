@@ -8,6 +8,9 @@
  *   const way = boardWay(kind, door, middle)     door 0 left front, 1 right front, 2 left rear, 3 right rear
  *   boardAt(way, body, yaw, door, t, scale, ground, P, out)   P: the 20 pose angles, out: x, y of the feet, z, heading, roll
  */
+import { armTo } from "./crew-space.js";
+import { WAYS_IN } from "./rescue-boarding-in.js";
+
 const HIP_H = 0.05, THIGH = 0.40, SHIN = 0.45; // the skeleton of crowd-life.js
 const SB = 0, SR = 1, SY = 2, HP = 3, LR = 5, LA = 6, LE = 7, RR = 8, RA = 9, RE = 10, HL = 11, KL = 12, HR = 13, KR = 14, RP = 16, HA = 17;
 /** One key: time, hips x y z, heading (0 forward, positive outward), lean, sway, head, legs apart, outer foot x y z, inner foot x y z, outer arm forward, out, elbow, inner arm the same. */
@@ -109,28 +112,46 @@ export const WAYS = {
   ],
 };
 
-/** Slopes for a curve through the keys that never swings past them: a foot that stands, stands still. */
-function prepare(rows) {
+/** Slopes for a curve through the keys that never swings past them: a foot that stands, stands still. hands: the rows give places for both hands instead of angles. */
+function prepare(rows, hands = false) {
   const n = rows.length, T = new Float64Array(n), V = new Float64Array(n * NV), M = new Float64Array(n * NV);
   for (let i = 0; i < n; i++) { T[i] = rows[i][0]; for (let k = 0; k < NV; k++) V[i * NV + k] = rows[i][k + 1]; }
   for (let i = 1; i < n - 1; i++) for (let k = 0; k < NV; k++) {
     const h0 = T[i] - T[i - 1], h1 = T[i + 1] - T[i], a = (V[i * NV + k] - V[(i - 1) * NV + k]) / h0, b = (V[(i + 1) * NV + k] - V[i * NV + k]) / h1;
     M[i * NV + k] = a * b <= 0 ? 0 : 3 * (h0 + h1) / ((2 * h1 + h0) / a + (h1 + 2 * h0) / b);
   }
-  return { n, T, V, M, time: T[n - 1], x: V[(n - 1) * NV], z: V[(n - 1) * NV + 2], turn: V[(n - 1) * NV + 3] };
+  // which foot stands (on the ground, the step, the floor of the cab) between one key and the next: the outer one 1, the inner one 2
+  const stands = new Uint8Array(n);
+  if (hands) for (let i = 0; i < n - 1; i++) for (let k = 0; k < 2; k++) { const o = 8 + k * 3; let d = 0; for (let q = 0; q < 3; q++) d += Math.abs(V[i * NV + o + q] - V[(i + 1) * NV + o + q]); if (d < 1e-6) stands[i] |= 1 << k; }
+  return { n, T, V, M, hands, stands, inside: Math.min(rows[0][10], rows[0][13]) - 0.12, time: T[n - 1], x: V[(n - 1) * NV], z: V[(n - 1) * NV + 2], turn: V[(n - 1) * NV + 3] };
 }
 export const makeWay = prepare;
 
 const cache = new Map();
-/** middle: the third one of a cab with a single row, who slides over once the seat beside the door is empty. */
-export function boardWay(kind, door, middle = false) {
-  const key = kind + (door > 1 ? "Rear" : "") + (middle ? "Middle" : "");
-  let w = cache.get(key);
-  if (!w) { const rows = WAYS[key] ?? WAYS[kind]; if (!rows) return null; cache.set(key, w = prepare(rows)); }
+const cacheIn = new Map();
+/**
+ * middle: the third one of a cab with a single row, who slides over once the seat beside the door is empty.
+ * inward: getting in is a movement of its own (rescue-boarding-in.js), but it is kept like the other one, from the seat to the ground, and played
+ * from its end. Into and out of the high cab of the crane truck they climb facing it, so that both ways are the same.
+ */
+export function boardWay(kind, door, middle = false, inward = false) {
+  const key = kind + (door > 1 ? "Rear" : "") + (middle ? "Middle" : ""), climbs = inward || kind === "craneFlatbed", kept = climbs ? cacheIn : cache;
+  let w = kept.get(key);
+  if (!w) { const own = climbs ? WAYS_IN[key] ?? WAYS_IN[kind] : null, rows = own ?? WAYS[key] ?? WAYS[kind]; if (!rows) return null; kept.set(key, w = prepare(rows, !!own)); if (own && middle) { const a = WAYS_IN[kind]?.[0], i = a ? rows.findIndex((r) => r[1] === a[1] && r[2] === a[2] && r[3] === a[3]) : 0; w.slid = i > 0 ? rows[i][0] : 0; } }
   return w;
 }
 
-const Q = new Float64Array(NV), G = new Float64Array(3), LEG = new Float64Array(3);
+const Q = new Float64Array(NV), G = new Float64Array(3), LEG = new Float64Array(3), HAND = new Float64Array(6), LOAD = new Float64Array(2);
+const ease = (u) => (u <= 0 ? 0 : u >= 1 ? 1 : u * u * (3 - 2 * u));
+/** How much of the weight each foot carries where it stands: comes and goes within a tenth of a second at both ends of its stand. */
+function loads(w, t) {
+  let i = 0; while (i < w.n - 2 && t > w.T[i + 1]) i++;
+  for (let k = 0; k < 2; k++) {
+    if (!(w.stands[i] >> k & 1)) { LOAD[k] = 0; continue; }
+    let a = i, b = i + 1; while (a > 0 && w.stands[a - 1] >> k & 1) a--; while (b < w.n - 1 && w.stands[b] >> k & 1) b++;
+    LOAD[k] = Math.min(ease((t - w.T[a]) / 0.1), b < w.n - 1 ? ease((w.T[b] - t) / 0.1) : 1);
+  }
+}
 function at(w, t) {
   let i = 0;
   while (i < w.n - 2 && t > w.T[i + 1]) i++;
@@ -154,7 +175,7 @@ function leg(ahead, down) {
 
 /** Where they are t seconds after they began to get out: angles in P; place, heading and roll in out. On a seat they lean with the vehicle, on their feet they stand upright. */
 export function boardAt(w, body, yaw, door, t, scale, ground, P, out, contacts = null) {
-  at(w, t);
+  at(w, t); if (w.hands) loads(w, t);
   const g = door & 1 ? -1 : 1, e = body.elements, sill = Math.max(0.2, w.V[8 + 1]), first = w.V[0], edge = Math.min(1, Math.max(0, (Q[0] - first) / Math.max(0.1, w.x - first))), k0 = edge * edge;
   place(e, ground, g * Q[0], Q[1] + (scale - 1) * 0.89 * k0, Q[2], k0); // on their feet the tall ones stand taller
   const x = G[0], y = G[1], z = G[2], h = yaw + g * Q[3], sh = Math.sin(h), ch = Math.cos(h), ca = Math.cos(Q[7]);
@@ -170,16 +191,18 @@ export function boardAt(w, body, yaw, door, t, scale, ground, P, out, contacts =
     if (contacts) {
       // The old sagittal angles alone lose sideways placement as the hips
       // turn. Pass the world contact to the same two-link solver as walking.
-      const j = left ? 0 : 5, u = Math.max(0, 1 - Q[o + 1] / 0.15);
+      const j = left ? 0 : 5, u = w.hands ? Math.max(LOAD[k] * (Q[o + 1] > 0.1 ? 0.85 : 1) /* a step carries him, but it is not the road */, 1 - Q[o + 1] / 0.15, 0.85 * Math.min(1, Math.max(0, t - (w.slid || 0)) / 0.3)) /* and in the air it goes where it is meant to go */ : Math.max(0, 1 - Q[o + 1] / 0.15);
       contacts[j] = G[0]; contacts[j + 1] = G[1]; contacts[j + 2] = G[2];
-      contacts[j + 3] = yaw + g * w.turn + (left ? 0.10 : -0.10);
+      contacts[j + 3] = yaw + (w.hands && Q[o + 1] > w.inside ? 0 : g * w.turn) + (left ? 0.10 : -0.10);
       contacts[j + 4] = u * u * (3 - 2 * u);
     }
     const dx = G[0] - x, dy = G[1] - y, dz = G[2] - z;
     leg((dx * Fx + dy * Fy + dz * Fz) / scale, (-(dx * Ux + dy * Uy + dz * Uz) - HIP_H * scale) / scale / ca);
     P[left ? HL : HR] = LEG[0]; P[left ? KL : KR] = LEG[1]; low = Math.max(low, LEG[2]);
-    const a = 14 + k * 3; P[left ? LR : RR] = Q[a]; P[left ? LA : RA] = Q[a + 1]; P[left ? LE : RE] = Q[a + 2];
+    const a = 14 + k * 3; if (w.hands) { place(e, ground, g * Q[a], Q[a + 1], Q[a + 2], 0); HAND[k * 3] = G[0]; HAND[k * 3 + 1] = G[1]; HAND[k * 3 + 2] = G[2]; } else { P[left ? LR : RR] = Q[a]; P[left ? LA : RA] = Q[a + 1]; P[left ? LE : RE] = Q[a + 2]; }
   }
   const tall = scale * (HIP_H + low * ca);
   out[0] = x - Ux * tall; out[1] = y - Uy * tall; out[2] = z - Uz * tall; out[3] = h; out[4] = cr < 1 ? roll : 0;
+  if (w.hands) for (let k = 0; k < 2; k++) armTo(P, k === 0 === g > 0 ? 1 : -1, out[0], out[1], out[2], h, scale, HAND[k * 3], HAND[k * 3 + 1], HAND[k * 3 + 2], 0.35); // a hand that holds on to something stays there
+  if (w.hands) for (const k of [LR, RR]) if (P[k] < -1.7) P[k] += 2 * Math.PI; else if (P[k] > 4.4) P[k] -= 2 * Math.PI; // a little behind the head, not once round by the front
 }

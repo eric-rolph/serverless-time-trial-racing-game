@@ -29,9 +29,9 @@ vec3 beatLight(vec3 wp, vec3 n, vec3 c, float band) {
   return sum;
 }
 `;
-const BLUE = 0, AMBER = 1, SLOTS = 7; // as many vehicles as the fleet has
+const BLUE = 0, AMBER = 1, SLOTS = 10; // as many vehicles as the fleet has
 /** The two nets: knots across and along, where they begin and how far apart the knots are [m]. Even numbers of meshes, so that every second line is a net of its own. */
-const NETS = [{ nx: 5, nz: 11, x: -3.4, z: 0, dx: 1.7, dz: 1.26 }, { nx: 11, nz: 11, x: -6.5, z: -6.5, dx: 1.3, dz: 1.3 }], KNOTS = NETS.map((q) => q.nx * q.nz), EACH = KNOTS[0] + KNOTS[1];
+const NETS = [{ nx: 5, nz: 11, x: -4.8, z: 0, dx: 2.4, dz: 2.6 }, { nx: 11, nz: 11, x: -6.5, z: -6.5, dx: 1.3, dz: 1.3 }], KNOTS = NETS.map((q) => q.nx * q.nz), EACH = KNOTS[0] + KNOTS[1];
 function netGeometry(T) {
   const at = [], tri = [];
   for (let s = 0; s < SLOTS; s++) for (let k = 0; k < 2; k++) {
@@ -76,7 +76,7 @@ export class RescueLights {
       vertexShader: "varying vec2 vP;\nvarying vec3 vCol;\nvoid main() { vP = uv * 2.0 - 1.0; vCol = instanceColor; gl_Position = projectionMatrix * viewMatrix * instanceMatrix * vec4( position, 1.0 ); }",
       fragmentShader: "varying vec2 vP;\nvarying vec3 vCol;\nvoid main() { float r = 1.0 - min( 1.0, length( vP ) ); gl_FragColor = vec4( vCol * ( r * r * ( 0.35 + 0.65 * r ) + 1.6 * pow( r, 9.0 ) ), 1.0 ); }",
     }), NGLOW);
-    // light on the ground multiplies what lies there, so the road keeps its grain. Two nets for each vehicle follow the ground in steps of 1.3 to 1.7 m: the headlamps' ahead, the beacons' all round.
+    // light on the ground multiplies what lies there, so the road keeps its grain. Two nets for each vehicle follow the ground in steps of 1.3 to 2.6 m: the headlamps' ahead, the beacons' all round.
     this.tint = Array.from({ length: SLOTS * 2 }, () => new T.Vector3());
     this.pools = new T.Mesh(netGeometry(T), new T.ShaderMaterial({
       uniforms: { uTint: { value: this.tint } }, transparent: true, depthWrite: false, blending: T.CustomBlending, blendSrc: T.DstColorFactor, blendDst: T.OneFactor, blendSrcAlpha: T.ZeroFactor, blendDstAlpha: T.OneFactor,
@@ -88,17 +88,18 @@ varying vec3 vCol;
 varying float vKind;
 void main() {
   int net = int( aAt.z + 0.5 ); vAt = aAt.xy; vCol = uTint[ net ]; vKind = mod( aAt.z, 2.0 );
-  // the same point of the picture, but as near as if the ground were a hand higher: small bumps between the knots do not cut the light
-  vec3 p = position, d = cameraPosition - p; p += d * min( 0.3, 0.12 / max( d.y, 0.4 ) );
+  // the same point of the picture, but as near as if the ground were a hand higher (round the vehicle less, or its tyres would be lit from outside): small bumps between the knots do not cut the light
+  vec3 p = position, d = cameraPosition - p; p += d * min( 0.12, ( vKind < 0.5 ? 0.10 : 0.025 ) / max( d.y, 0.4 ) );
   gl_Position = dot( vCol, vec3( 1.0 ) ) > 0.0 ? projectionMatrix * viewMatrix * vec4( p, 1.0 ) : vec4( 2.0, 2.0, 2.0, 1.0 );
 }`,
       fragmentShader: `varying vec2 vAt;
 varying vec3 vCol;
 varying float vKind;
-float lobe( float s ) { float w = 0.42 + 0.155 * vAt.y, d = ( vAt.x - s * ( 0.70 + 0.045 * vAt.y ) ) / w; return exp( - d * d ); }
+// dipped beam: a bright patch from a few metres ahead, wide on the near side, cut off some twenty metres out
+float lobe( float s ) { float w = 0.50 + 0.105 * vAt.y, d = ( vAt.x - s * ( 0.70 + 0.030 * vAt.y ) ) / w; return exp( - d * d ); }
 void main() {
   float a;
-  if ( vKind < 0.5 ) { float z = vAt.y; a = ( lobe( 1.0 ) + lobe( - 1.0 ) ) * smoothstep( 0.2, 2.6, z ) * ( 1.0 - smoothstep( 5.0, 12.5, z ) ) / ( 1.0 + z * z * 0.022 ) * ( 1.0 - smoothstep( 1.4, 3.4, abs( vAt.x ) ) ); }
+  if ( vKind < 0.5 ) { float z = vAt.y; a = ( lobe( 1.0 ) + lobe( - 1.0 ) ) * smoothstep( 0.6, 5.0, z ) * ( 1.0 - smoothstep( 15.0, 25.0, z ) ) / ( 1.0 + z * z * 0.0045 ) * ( 1.0 - smoothstep( 2.6, 4.7, abs( vAt.x ) ) ); }
   else { float r = length( vAt ); a = smoothstep( 0.9, 1.9, r ) * ( 1.0 - smoothstep( 2.0, 6.4, r ) ); a *= a; }
   gl_FragColor = vec4( vCol * a, 0.0 );
 }`,
@@ -142,7 +143,7 @@ void main() {
     }
     const dim = night * (1 - Math.min(1, Math.max(0, (far - 90) / 40))), s = v.index; if (dim < 0.03 || !(s < SLOTS)) return;
     const b = blue * dim, a = amber * dim, head = this.tint[s * 2], beat = this.tint[s * 2 + 1];
-    if (h > 0.05) head.set(4.6 * h * dim, 4.3 * h * dim, 3.7 * h * dim);
+    if (h > 0.05) head.set(7.4 * h * dim, 7.0 * h * dim, 6.0 * h * dim);
     if (b + a > 0.02) beat.set(0.25 * b + 4.2 * a, 0.9 * b + 1.7 * a, 5.6 * b + 0.12 * a);
     if (h > 0.05 || b + a > 0.02) this._beat(e, far, H[2], h * dim, beat);
     if (h > 0.05 || b + a > 0.02) { this.m++; this._lay(v, ground, s, H[2]); }

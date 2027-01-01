@@ -6,7 +6,7 @@
 // plans, pictures, sounds, replays and the CSV recording. The copy belongs to one circuit and one build of the simulation.
 import { StandingStart } from "./standing-start.js";
 
-const VERSION = 1, LONGEST = 64; // arrays above that are made from the circuit
+const VERSION = 2, LONGEST = 64; // arrays above that are made from the circuit
 const plain = (v) => v == null || typeof v === "number" || typeof v === "string" || typeof v === "boolean";
 const small = (v) => ArrayBuffer.isView(v) ? v.length <= LONGEST : Array.isArray(v) && v.length <= LONGEST && v.every(plain);
 
@@ -46,10 +46,10 @@ export function keepRace(race, sim, report, page = {}) {
     version: VERSION, at: Date.now(), page: structuredClone(page), memory: store, sim: take(sim),
     settings: structuredClone(race.settings), wet: race.wet, teamId: race.playerTeam.id, tyreLife: race.tyreLife, referenceMs: race.referenceMs,
     grid: { rivals: race.cars.map((c) => structuredClone(c.profile)), basePace: race.basePace, slot: race.playerGridSlot },
-    race: take(race, ["playerSets", "_gapNote", "rule"]), cars: race.cars.map((c) => take(c, ["sets"])), sc: take(race.sc),
+    race: take(race, ["playerSets", "playerShelf", "_gapNote", "rule"]), cars: race.cars.map((c) => take(c, ["sets", "shelf"])), sc: take(race.sc),
     stewards: { ...take(st, ["decisions", "player", "rivals"]), _cases: [], _hits: [] },
     story: Object.fromEntries(Object.entries(story).filter(([key]) => key !== "race").map(([key, v]) => [key, structuredClone(v)])),
-    report: { ...take(report, ["laps", "services"]), start: take(report.start) },
+    report: { ...take(report, ["laps", "services", "suspensions"]), start: take(report.start) },
   };
 }
 
