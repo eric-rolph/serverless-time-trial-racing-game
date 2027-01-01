@@ -222,7 +222,16 @@ describe("what the hands do", () => {
           // An earlier solution reached both grips but swung the free
           // elbow across the driver's eyes. Limit the arm's abduction.
           if (Math.abs(actor.fin[c.door ? 6 : 9]) > .8) throw new Error("high elbow");
-          if (!c.door) {
+          if (c.door) {
+            // A bent arm may be alongside the body yet point up behind
+            // the back. Project the upper arm into the car's up axis.
+            const f = actor.fr, up = c.veh.body.elements;
+            const pitch = actor.fin[5], roll = actor.fin[6];
+            const x = Math.sin(roll), y = -Math.cos(roll) * Math.cos(pitch), z = Math.cos(roll) * Math.sin(pitch);
+            let rise = 0;
+            for (let i = 0; i < 3; i++) rise += up[i + 4] * (x * f[24 + i] + y * f[27 + i] + z * f[30 + i]);
+            if (.28 * rise > .02) throw new Error("passenger elbow above shoulder " + .28 * rise);
+          } else {
             if (!R.cl.castHand(c.h, "R", grip)) throw new Error("missing wheel hand");
             position.fromArray(grip, 9).applyMatrix4(inv.copy(c.veh.body).invert());
             bag.rim = Math.max(bag.rim, Math.hypot(position.x - .215, position.y - 1.08, position.z - .53));

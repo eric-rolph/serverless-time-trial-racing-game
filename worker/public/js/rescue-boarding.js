@@ -349,10 +349,15 @@ export function pullDoor(body, panel, door, open, t, scale, P, root) {
   // The passenger rests on a thigh which rises with stature. The
   // driver's rim stays at the same vehicle coordinates for every build.
   const knee = Math.max(.939, .955 + .90 * (scale - 1));
-  const x = door ? -.294 : .243, y = door ? knee + .048 * lean : 1.076, z = door ? .329 : .521;
+  // Follow the rising knee, then settle once the hand has support.
+  const clearKnee = ease(t / .107) * ease((.31 - t) / .17);
+  const x = door ? -.294 : .243, y = door ? knee - .052 + .031 * lean + .019 * clearKnee : 1.076, z = door ? .427 : .521;
   const i = door ? LR : RR, j = door ? LT : RT;
   const turn = P[i], roll = P[i + 1], bend = P[i + 2], twist = P[j];
-  place(body.elements, null, side * .15, .884, .141, 0);
+  // Bracing farther along the thigh keeps the elbow below the
+  // shoulder at full reach. Guide it behind the crook of the knee.
+  if (door) place(body.elements, null, -.27, .93, .08, 0);
+  else place(body.elements, null, .15, .884, .141, 0);
   GUIDE.set(G);
   place(body.elements, null, x, y, z, 0);
   // Draw back behind the steering rim before curling the inside hand
