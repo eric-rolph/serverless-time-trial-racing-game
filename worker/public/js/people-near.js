@@ -901,10 +901,10 @@ function fitSleeves(s, lod, tri, from, pos, bone, wt, ex) {
 
 // The file: models/people.bin (packed with gzip): length of the head, head as JSON, numbers
 // ---------------------------------------------------------------------------
-// The mechanic mesh has curved fingers even at zero grip. Fit the
+// The adult meshes have curved fingers even at zero grip. Fit the
 // open right hand once in its own frame, before applying wrist rotation.
 // Keep the fingertip round and move the thumb out of the contact patch.
-function fitOpenPalm(from, count, bind, pos, bone, ex, uv, lod) {
+function fitOpenPalm(from, count, bind, pos, bone, ex, uv, lod, body) {
   const ramp = (a, b, x) => {
     const u = Math.max(0, Math.min(1, (x - a) / (b - a)));
     return u * u * (3 - 2 * u);
@@ -914,6 +914,20 @@ function fitOpenPalm(from, count, bind, pos, bone, ex, uv, lod) {
     if (bone[j] !== 6 || arm <= 1.91) continue;
     const local = n => bind[9 + n] + 2 * (bind[3 * n] * pos[j] + bind[3 * n + 1] * pos[j + 1] + bind[3 * n + 2] * pos[j + 2]) / 32767;
     const x = local(0), length = -local(1), z = local(2);
+    if (body !== BODY.man) {
+      // The spectator hands differ in width, thumb length and cuff height.
+      // Bring the ridge at the knuckles up and straighten the bent fingers.
+      const heavy = body === BODY.heavy, dress = body === BODY.dress;
+      const l = length - (heavy ? .045 : dress ? .01 : 0);
+      const rise = body === BODY.jacket ? .022 : heavy ? .025 : dress ? .012 : .011;
+      const lift = rise * ramp(.237, .287, l) * (1 - ramp(.352, .393, l));
+      const pad = heavy ? .0448 : dress ? .0148 : body === BODY.jacket ? .033 : .0379;
+      const thumb = ramp(.011, .024, z) * ramp(.239, .297, l) * (1 - ramp(.351, .4, l));
+      const open = lod === 2 ? .036 * ramp(.218, .282, l) : lift - .028 * thumb - .018 * ramp(.367, .409, l);
+      const offset = (open - .97 * Math.max(0, x + open - pad)) * ramp(1.91, 2.20, arm);
+      uv[j + 3] = 32768 + Math.round(offset * 500000);
+      continue;
+    }
     const thumb = ramp(.011, .0225, z) * ramp(.235, .324, length) * (1 - ramp(.355, .397, length));
     const tip = length + .0155 * (1 - ramp(-.05, -.025, z));
     const extension = .027 * ramp(.264, .315, length) - .0275 * ramp(.3655, .3935, tip) - .038 * thumb;
@@ -963,7 +977,7 @@ export function readPeople(buffer) {
           if ((bone[j] === 4 || bone[j] === 6) && ex[j + 1] > 152 && !ex[j]) ex[j + 2] = 1;
         }
       }
-      if (body === BODY.man) fitOpenPalm(from, l.n, s.bind[6], pos, bone, ex, uv, lod);
+      if (body !== BODY.child) fitOpenPalm(from, l.n, s.bind[6], pos, bone, ex, uv, lod, body);
       for (let i = 0; i < tri.length; i++) idx[w++] = tri[i] + from;
       from += l.n;
       if (!lod) {
