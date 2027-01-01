@@ -193,10 +193,36 @@ Qualifying sets your grid position. Both qualifying and race laps stay local.
 - **Two hours** after the start of a Grand Prix, or one hour after that of a sprint, the leader finishes his lap and drives one more. On a slow circuit a full race ends this way.
 - **Tyre wear** is real over a full distance. In a shorter race it is faster, so that it needs about as many stops.
 - **Tyres and stops** on the result page lists every set of every driver with its laps, and the reason for a disqualification or added time.
-- **Drive on later.** A long race is saved on this device after every lap and when you pause, except behind a safety car, in the pit lane or next to a rescue. After a reload or a closed tab choose **Drive on** on the race page. It works on the same circuit until the circuit or the game's physics change. Replays and the CSV recording start anew.
+- **Drive on later.** A long race is saved on this device after every lap and when you pause, except under a red flag, behind a safety car, in the pit lane or next to a rescue. After a reload or a closed tab choose **Drive on** on the race page. It works on the same circuit until the circuit or the game's physics change. Replays and the CSV recording start anew.
 - The CSV file of a long race holds its last 34 minutes.
-- Time penalties are always added at the end. The game has no drive-through and no stop-and-go penalty. A jump start costs five seconds.
-- There is no limit to the sets of tyres, and no intermediate tyre.
+- There is no intermediate tyre.
+
+#### Penalties
+
+In the long races, and in every race with pit rules, penalties are served in the pits. **Pit strategy**, the display in the wheel and the engineer say what you owe and by which lap.
+
+| Penalty | How you serve it | If you do not |
+| --- | --- | --- |
+| **5 or 10 seconds** | At your next stop. The car stands for that time before the crew may touch it. Also behind the safety car | Added to your time at the end. It costs the same, so you need no extra stop |
+| **Drive-through** | Drive through the pit lane without stopping, within the next two full laps | 40 seconds added |
+| **Stop and go** | Stand 10 seconds in your box, within the next two full laps. Nobody works on the car | 60 seconds added |
+
+- The usual offences cost five seconds: a jump start, speeding in the pit lane, leaving the track too often, passing under yellow, and a hit from behind that costs the other driver time. Passing the safety car costs ten.
+- In these races a hit from behind that puts the other car out costs a drive-through, and a stop and go if you do it again.
+- Laps behind a safety car do not count towards the two laps, and you cannot serve a drive-through or a stop and go there.
+- Given in the last three laps, or still open at the flag, a drive-through adds 20 seconds and a stop and go 30.
+- The rivals serve their penalties too. The result page says under **Tyres and stops** what was served and what was added.
+- Races of 3, 5 or 10 laps without pit rules add the time at the end. Nobody has to stop there, and driving through the pits would cost several times the five seconds.
+
+#### After a red flag
+
+A sprint or a longer race goes on after a red flag. The cars slow down, then a page asks for your tyres. **Keep these** or take another set: the change is free and is no stop, but it counts as a kind of tyre. Your car is repaired. Everybody lines up on the grid in the order of the red flag, with the lap they were in counted, and the lights start the race again. The gaps are gone, and lapped cars get one lap back. Cars that are out stay out. The two hours do not run on while the race is stopped. In the wet the safety car leads the first lap.
+
+The race ends at the red flag when fewer than three laps would be left, when the leader is home, when you cannot go on or when you choose **End the race here**. Short races always end there.
+
+#### Sets of tyres
+
+With **GP rules** a long race gives everybody five sets for the dry: one soft, two medium, two hard. That is what a real weekend leaves after practice and qualifying. The set you start on is one of them. The buttons for the next tyre show how many new sets you have, or how much is left of a used one. A set that comes off can go back on later, with its wear, so you are never without tyres. The rivals plan with the same five sets. Other races have no limit.
 
 ## Drive with the keyboard
 

@@ -39,7 +39,8 @@ Everything here works in the browser unless it says otherwise.
 | --- | --- |
 | Up to seven rivals, following your pace or at a fixed level | Done |
 | Pit stops, safety car with a queue and a restart (virtual in short races), stewards | Done |
-| Race length up to a full Grand Prix, with pit rules the rivals keep as well | [Done](DRIVING-GUIDE.md#long-races-and-pit-rules). Penalties served in the pit lane, limited sets of tyres and intermediates are missing |
+| Race length up to a full Grand Prix, with pit rules the rivals keep as well | [Done](DRIVING-GUIDE.md#long-races-and-pit-rules). Intermediate tyres are missing |
+| Penalties served in the pits, a new start after a red flag and a limited number of tyre sets, for you and the rivals | [Done](DRIVING-GUIDE.md#penalties), in long races |
 | A long race that can be driven on after a closed tab | Done, on the player's device |
 | Season of six circuits | Done, on the player's device |
 | Rescue crews, and drivers who can be hurt | Done |
