@@ -138,8 +138,10 @@ function prepare(rows, hands = false) {
       const span = Math.min(.34, T[b] - T[a]);
       // Lead with the inside toe. It must already point forward when
       // it passes the lower corner of the dashboard on the way in.
-      const start = mid - (k ? .2 : .5) * span;
-      pivot[k] = { start: Math.max(T[a], Math.min(start, T[b] - span)), span };
+      const start = Math.max(T[a], Math.min(mid - (k ? .2 : .5) * span, T[b] - span));
+      // Contact ramps up just before the planted key. Finish the turn
+      // while the sole is still clear, also when playing in reverse.
+      pivot[k] = { start, span: Math.min(span, T[b] - start - Math.min(.07, .2 * span)) };
       break;
     }
   }
