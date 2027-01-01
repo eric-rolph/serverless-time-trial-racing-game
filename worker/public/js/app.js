@@ -273,6 +273,8 @@ answerAtOnce(renderer.getContext());
 /** three.js counts the pictures of both shader stages together, but warns at the limit of one: for every picture drawn. */
 function countBothStages() { renderer.capabilities.maxTextures = renderer.getContext().getParameter(renderer.getContext().MAX_COMBINED_TEXTURE_IMAGE_UNITS); }
 countBothStages();
+// Each first question waits until the driver has done everything asked of it before. Ask now, before it has a queue of shaders.
+for (const name of ["WEBGL_multi_draw", "EXT_texture_filter_anisotropic"]) renderer.extensions.has(name);
 renderer.debug.checkShaderErrors = false; // three.js would ask the driver about each program and wait for the answer; buildShaders() looks itself
 renderer.setPixelRatio(pixelRatio());
 renderer.outputColorSpace = THREE.SRGBColorSpace;
