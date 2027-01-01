@@ -308,14 +308,18 @@ export function boardBag(body, panel, door, t, elapsed, scale, P, root) {
 export function pullDoor(body, panel, door, open, t, scale, P, root) {
   const side = door ? -1 : 1;
   P[HY] = side * .48 * ease((1.45 - t) / .69) * ease((open - .32) / .64);
+  // Clear the header before the outside shoulder follows the door.
+  // Keep the tuck through the lean even for the tallest medic.
+  const duck = ease((1.35 - t) / .30) * ease((t + .17) / .32) * ease(open / .8);
+  P[SB] += .23 * duck;
   const brace = ease((1.13 - t) / .76);
   if (!brace) return;
   const reach = ease((.98 - t) / .80) * ease(open / .35);
   const lean = ease((1.16 - t) / .72) * ease(open / .94);
-  P[SB] = between(P[SB], .568, lean);
-  P[SR] = between(P[SR], -side * .51, lean);
-  P[SY] = between(P[SY], -side * .08, lean);
-  P[HP] = between(P[HP], -.37, lean);
+  P[SB] = between(P[SB], .568 + .18 * duck, lean);
+  P[SR] = between(P[SR], -side * .41, lean);
+  P[SY] = between(P[SY], -side * .05, lean);
+  P[HP] = between(P[HP], -.37, lean) - .18 * duck;
   // Inside hand on the wheel or the passenger's leg. Stay braced as
   // the other arm draws the door in, then settle with the seat.
   // The passenger rests on a thigh which rises with stature. The
@@ -327,6 +331,15 @@ export function pullDoor(body, panel, door, open, t, scale, P, root) {
   place(body.elements, null, side * .15, .884, .141, 0);
   GUIDE.set(G);
   place(body.elements, null, x, y, z, 0);
+  // Draw back behind the steering rim before curling the inside hand
+  // over it. The door hand also passes above and behind the dashboard.
+  const e = body.elements;
+  const withdraw = door ? 0 : .17 * ease((1.15 - t) / .20) * ease((t - .45) / .37);
+  const arc = 4 * reach * (1 - reach);
+  for (let q = 0; q < 3; q++) {
+    HAND[3 + q] -= withdraw * e[8 + q];
+    HAND[q] += arc * (.14 * e[4 + q] - .18 * e[8 + q]);
+  }
   braceArm(P, -side, root, scale, between(HAND[3], G[0], brace),
     between(HAND[4], G[1], brace), between(HAND[5], G[2], brace), GUIDE);
   const fold = ease((1.13 - t) / .28);

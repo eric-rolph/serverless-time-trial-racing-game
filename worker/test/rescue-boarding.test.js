@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { beforeAll, describe, expect, it } from "vitest";
 import * as THREE from "../public/vendor/three.module.js";
-import { WAYS, boardAt, boardWay, wayAt } from "../public/js/rescue-boarding.js";
+import { WAYS, boardAt, boardBag, boardWay, pullDoor, wayAt } from "../public/js/rescue-boarding.js";
 import { soles } from "../../tools/gait_check.mjs";
 import * as figures from "../public/js/crew-figures.js";
 import * as models from "../public/js/rescue-models.js";
@@ -35,8 +35,13 @@ function vehicle(kind, door, roll = 0) {
   return { kind, body, pivots, bones };
 }
 /** Seat them t seconds into their way and give their parts the matrices they are drawn with. */
-function put(a, v, way, door, t, scale = 1) {
+function put(a, v, way, door, t, scale = 1, returning = false) {
   boardAt(way, v.body, 0, door, t, scale, flat, P, out, a.tread.contacts);
+  if (returning) {
+    const panel = v.bones[5 + door].matrixWorld;
+    boardBag(v.body, panel, door, t, way.time - t + .45, scale, P, out);
+    pullDoor(v.body, panel, door, 1, t, scale, P, out);
+  }
   a.scale = scale; a.fin.set(P); a.x = out[0]; a.y = out[1]; a.z = out[2]; a.yaw = out[3]; a.roll = out[4]; a.spin = a.lift = a.feetLow = 0; a.attachTo = -1;
   a.tread.clock(a.x, a.z, a.yaw, scale, 1 / 60);
   a.tread.cut = true;
@@ -79,6 +84,22 @@ describe("in and out of the vehicles", () => {
     expect(worst.deep, JSON.stringify(worst)).toBeLessThan(0.055);
     expect(away * 180 / Math.PI).toBeLessThan(60);
     expect(miss).toBeLessThan(0.10); // a hand's breadth of the grip
+  });
+
+  it.each([0, 1])("ducks under the roof while reaching for the pull, door %i", door => {
+    const way = boardWay("medicalCar", door, false, true), a = person("MEDIC");
+    let worst = { deep: 0 };
+    // GP 3, front seat. The unladen return keys alone cleared the roof,
+    // but a tall medic straightened too soon with the closing reach.
+    for (const roll of [-.16, 0, .16]) {
+      const v = vehicle("medicalCar", door, roll);
+      for (const scale of [.97, 1.02, 1.04]) for (let i = 66; i >= 12; i--) {
+        put(a, v, way, door, i / 60, scale, true);
+        const d = depthInVehicle(models, cl, a, v);
+        if (d.deep > worst.deep) worst = { ...d, roll, scale, t: i / 60 };
+      }
+    }
+    expect(worst.deep, JSON.stringify(worst)).toBeLessThan(.04);
   });
 
   it.each([0, 1])("clears the crane sill between keys with the turning boot, door %i", door => {
