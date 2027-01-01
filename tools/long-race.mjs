@@ -35,7 +35,9 @@ const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 const DT = 1 / 400, WASM = join(root, "assets/practice/ar01.wasm");
 
 export async function longRace({ circuit = "gp", length = "full", rules = null, seed = 1, cars = 8, level = 45, wet = false, field = false, failures = true, neutralAt = null, out = null }) {
-  const bytes = storedTwin(circuit, FEATURE_SURFACE | FEATURE_CONTROLS | FEATURE_CAR2 | FEATURE_TYRE2 | FEATURE_TYRELIFE);
+  // A circuit that is stored in version 3 races as it is
+  const stored = new Uint8Array(readFileSync(join(root, "assets/tracks", circuit, "track.bin")));
+  const bytes = stored[4] === 3 ? stored : storedTwin(circuit, FEATURE_SURFACE | FEATURE_CONTROLS | FEATURE_CAR2 | FEATURE_TYRE2 | FEATURE_TYRELIFE);
   const track = { ...parseTrack(bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength)), bytes };
   const sim = await Sim.instantiate(new WebAssembly.Module(readFileSync(WASM)));
   const { pitLane } = buildWorldLayout(track);
