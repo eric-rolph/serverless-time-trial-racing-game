@@ -340,7 +340,7 @@ export function pullDoor(body, panel, door, open, t, scale, P, root) {
   if (!brace) return;
   const reach = ease((.98 - t) / .80) * ease(open / .35);
   const lean = ease((1.16 - t) / .72) * ease(open / .94);
-  P[SB] = between(P[SB], .568 + .18 * duck, lean);
+  P[SB] = between(P[SB], .568 + .225 * duck, lean);
   P[SR] = between(P[SR], -side * .41, lean);
   P[SY] = between(P[SY], -side * .05, lean);
   P[HP] = between(P[HP], -.37, lean) - .18 * duck;
@@ -361,12 +361,12 @@ export function pullDoor(body, panel, door, open, t, scale, P, root) {
   const withdraw = door ? 0 : .17 * ease((1.15 - t) / .20) * ease((t - .45) / .37);
   const arc = 4 * reach * (1 - reach);
   for (let q = 0; q < 3; q++) {
-    HAND[3 + q] -= withdraw * e[8 + q];
+    HAND[3 + q] += withdraw * (-e[8 + q] + .16 * e[4 + q] - .15 * e[q]);
     HAND[q] += arc * (.14 * e[4 + q] - .18 * e[8 + q]);
   }
   braceArm(P, -side, root, scale, between(HAND[3], G[0], brace),
     between(HAND[4], G[1], brace), between(HAND[5], G[2], brace), GUIDE);
-  const fold = ease((1.13 - t) / .28);
+  const fold = ease((1.13 - t) / .19);
   P[i] = between(turn, P[i], fold);
   P[i + 1] = between(roll, P[i + 1], fold);
   P[i + 2] = between(bend, P[i + 2], fold);
