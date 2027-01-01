@@ -1251,7 +1251,7 @@ Checks after the repair (30 December, at `83103e5`, kernel `fcc17645`, built twi
 | Old circuits | 21 of 21 stored runs replay, also marked version 3 without features |
 | One hash in Node, Firefox, WebKit and the native build | Yes, every 400 ticks, 127,834 ticks with every feature on (`native-agree.mjs --road`, `browser-agree.mjs --road`) |
 | A local race: inputs and the rivals' reports | The same road and the same car (`road-state.test.js`, a field of rivals for 40 s; `road-check.mjs replay`, a lap with 2,016 reports) |
-| Step cost | COST_HERE |
+| Step cost | On Distelbach Ring, the PC to itself, best of nine, two passes: +1.9 and −2.2 % on the guide's lap, −7.4 and +2.5 % on a slow one (limit 6). The same circuit without the bit against the kernel before: −1.4, +5.7, +7.0 and 0.0 %, so a pass still scatters by as much as it has before (§13). The referee's whole replay of a lap of 146 s, loading and hash included: 0.51 s; the state hash takes 0.2 ms |
 | Wear, file against kernel | Distelbach Ring 18.6 laps against 21.4 (0.87); nine circuits of the next four seeds 0.73 to 0.95 at a pace of 11.2 m/s², which wears about a sixth less than the 12 of the races |
 | Track gate | Distelbach Ring and the nine new circuits pass |
 
