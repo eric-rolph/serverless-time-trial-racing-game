@@ -85,7 +85,7 @@ export class LiftRig {
   /** Both palms on the tyre (and the end of the wing), the rope in the fingers; whatever the car does, they push and hold, no harder than people can. */
   steady(c, k, v, dt) {
     const g = this.guides[k], S = this.rd.space, i = this.sc.index, s = this.outer(v), e = k ? -1 : 1;
-    const x = s * (k ? 1.01 : 0.965); const y = k ? 0.47 : 0.455; S.toWorld(i, x, y, e * 1.30 + 0.13, T0); S.toWorld(i, x, y, e * 1.30 - 0.13, T1); // the shoulder of the tyre, a hand on each side of its top
+    const x = s * (k ? 1.01 : 0.965); const y = k ? 0.48 : 0.47; S.toWorld(i, x, y, e * 1.30 + 0.13, T0); S.toWorld(i, x + s * k * 0.02, y + k * 0.035, e * 1.30 - 0.13, T1); // the shoulder of the tyre, a hand on each side of its top
     const q = Math.cos(c.yaw), n = -Math.sin(c.yaw), l = (T0[0] - T1[0]) * q + (T0[2] - T1[2]) * n > 0; g.hold = Math.min(1, Math.max(0, (g.hold || 0) + dt / 0.45));
     this.reach(c, l ? T0 : T1, l ? T1 : T0, g.hold * g.hold * (3 - 2 * g.hold), 0.12, 0.75, 0.08, 0.35); this._fingers(c, "PALM"); c.act = "STEADIES"; c.hold = -1; g.who = c.id; g.seen = this.rd.time;
     g.x = g.tx = T1[0]; g.y = g.ty = T1[1]; g.z = g.tz = T1[2];

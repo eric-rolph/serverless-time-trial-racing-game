@@ -37,6 +37,11 @@ export function rolling(legs, { s0 = 300, lat = 1.5, over = false, seed = 5, wat
 }
 
 describe("a car that is not at rest", () => {
+  it.each([300, 1200])("creeping off while they work at it: at the first movement everybody near it goes straight away from it (at %i m)", (s0) => {
+    const r = rolling([[45, 0], [14, 0.3]], { s0 }); // near: from 2.5 s after it began to move
+    expect(r.near).toBeGreaterThan(5); expect(r.inWay).toBe(0); r.R.rd.dispose();
+  }, 60_000);
+
   it.each([[0.3, 20], [1, 14], [3, 8], [8, 4]])("rolling on at %f m/s: nobody goes near it, and when it stands one looks, wedges it and waves the others in", (v, sec) => {
     const r = rolling([[16, 0], [sec, v], [32, 0]]);
     const ends = r.safe.filter((q) => q[1]).map((q) => q[0]);
