@@ -3579,7 +3579,10 @@ export class CrowdLife {
     g.sill = vehicle.x * g.sillX + vehicle.z * g.sillZ + vehicle.spec.W / 2;
   }
   /** Their hands rest on something (a car, somebody hurt): nothing below them may sway. `load`: 0 to 1, how heavy what they carry is. */
-  castBrace(h, on, load = 0) { const a = this._castOf(h); if (a) { a.brace = !!on; a.tread.load = load; } }
+  castBrace(h, on, load = 0, plant = true) {
+    const a = this._castOf(h);
+    if (a) { a.brace = !!on; a.plant = plant; a.tread.load = load; }
+  }
   /** Somebody or something stands within arm's reach: the closer, the less they move about while they stand there. 0: free, 1: right beside them. */
   castCalm(h, much) { const a = this._castOf(h); if (a) a.calm += (clamp(much, 0, 1) - a.calm) * 0.12; }
   /** How many people who only watch are near this place, and whether a stand is. */
@@ -4162,7 +4165,7 @@ export class CrowdLife {
     a.f_delay = 0; a.f_fall = 0; a.f_ground = 0; a.f_hf = 0; a.f_evacStop = NaN;
     a.anchor = null; a.lift = 0; a.onScreen = false;
     a.seed = this._rand();
-    a.tread.is(a.seed); a.tread.heavy = role === R_FIRE ? 1 : 0; a.brace = false; a.gait = 0;
+    a.tread.is(a.seed); a.tread.heavy = role === R_FIRE ? 1 : 0; a.brace = false; a.plant = true; a.gait = 0;
     a.releasePalm = null;
     a.time = a.seed * 40; a.breath = a.seed * TAU; a.effort = a.calm = 0;
     a.leftHand.set(HANDS.LOOSE); a.rightHand.set(HANDS.LOOSE);
@@ -9743,7 +9746,7 @@ export class CrowdLife {
       if (camera) tg[SB] += .19 * G.low;
       else osc[SB] += 0.42 * Math.min(1, G.low * 1.6);
     }
-    G.brace = a.own && !a.dodge && !a.panicStage && !(a.moving || G.going) && (a.brace || !isCrew(a.role) || a.taken > 0);
+    G.brace = a.own && !a.dodge && !a.panicStage && !(a.moving || G.going) && (a.brace && a.plant || !isCrew(a.role) || a.taken > 0);
 
     // Head / torso look-at
     const own = act === A_POSE;

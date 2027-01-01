@@ -191,10 +191,33 @@ describe("what the hands do", () => {
         if (c.h <= 255 || c.veh?.kind !== "medicalCar" || c.door >= 2) continue;
         const actor = R.cl._actors[c.h & 255];
         if (c.phase === 4 && c.prop === "BAG" && !bags.has(c.h)) {
-          bags.set(c.h, { door: c.door, id: actor.propR, vehicle: c.veh, trip: c.veh.trip, held: 0, atHook: false, released: false, pull: 0, ready: 0, gap: 0, rim: 0, tuck: 0, stepHead: 0, lastHead: null, curl: null, stepCurl: 0, visible: 0, closing: 0, moving: 0, drift: 0, grip: new m.THREE.Vector3(), step: 0 });
+          bags.set(c.h, { door: c.door, id: actor.propR, vehicle: c.veh, trip: c.veh.trip, held: 0, atHook: false, released: false, latch: 0, handle: 0, pull: 0, ready: 0, gap: 0, rim: 0, tuck: 0, stepHead: 0, lastHead: null, curl: null, stepCurl: 0, visible: 0, closing: 0, moving: 0, drift: 0, grip: new m.THREE.Vector3(), step: 0 });
         }
         const bag = bags.get(c.h);
         if (!bag) continue;
+        // The bag occupies the right hand on both approaches. Track
+        // the left wrist in the moving panel from contact through the
+        // first push, including the last frame with the door shut.
+        if (c.phase === 4 && c.first && c.there && c.veh.doors[c.door] < .90) {
+          if (!R.cl.castHand(c.h, "L", grip)) throw new Error("missing outside hand");
+          position.fromArray(grip, 9);
+          if (bag.wrist && bag.wrist.distanceTo(position) > .14) throw new Error("hand jumped on release");
+          if (!bag.wrist) bag.wrist = new m.THREE.Vector3();
+          bag.wrist.copy(position);
+          if (c.veh.doors[c.door] < .20) {
+            position.applyMatrix4(inv.copy(c.veh.bones[5 + c.door].matrixWorld).invert());
+            // Locking the knees as the walk ended used to lift the
+            // wrist by 30 mm for a frame while the handle moved sideways.
+            if (bag.lastY && Math.abs(position.y - bag.lastY) > .012) throw new Error("glove lifted off the bar");
+            bag.lastY = position.y;
+            // The wrist is farther out when the arm crosses the chest.
+            const dx = position.x - (c.door ? -1.063 : 1.082);
+            const dy = position.y - (c.door ? 1.008 : 1.023);
+            const dz = position.z - (c.door ? .082 : .131);
+            bag.handle = Math.max(bag.handle, Math.hypot(dx, dy, dz));
+            bag.latch++;
+          }
+        }
         // The glove must already be on the inside pull when the door
         // leaves its stop, and stay with the moving leaf through mid-swing.
         if (c.phase === 5 && c.wayI === 1 && c.t < 1.30) {
@@ -277,6 +300,8 @@ describe("what the hands do", () => {
       expect(bag.held).toBeGreaterThan(60);
       expect(bag.released).toBe(true);
       expect(bag.ready).toBeGreaterThanOrEqual(2);
+      expect(bag.latch).toBeGreaterThanOrEqual(4);
+      expect(bag.handle).toBeLessThan(.03);
       expect(bag.pull).toBeGreaterThanOrEqual(10);
       expect(bag.gap).toBeLessThan(.05); // one glove radius
       expect(bag.rim).toBeLessThan(.05);

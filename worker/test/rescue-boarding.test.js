@@ -1,12 +1,12 @@
 import { readFileSync } from "node:fs";
 import { beforeAll, describe, expect, it } from "vitest";
 import * as THREE from "../public/vendor/three.module.js";
-import { WAYS, boardAt, boardBag, boardWay, pullDoor, wayAt } from "../public/js/rescue-boarding.js";
+import { WAYS, boardAt, boardBag, boardWay, CAB_REACH, liftBag, openDoor, pullDoor, wayAt } from "../public/js/rescue-boarding.js";
 import { soles } from "../../tools/gait_check.mjs";
 import * as figures from "../public/js/crew-figures.js";
 import * as models from "../public/js/rescue-models.js";
 import { DOOR_OPEN, DOOR_WIDE } from "../public/js/rescue.js";
-import { loadModules, makeRig } from "../../tools/crew_clip.mjs";
+import { doorOverlap, FAULT_DEPTH, loadModules, makeRig } from "../../tools/crew_clip.mjs";
 import { depthInVehicle } from "../../tools/crew_solid.mjs";
 
 const P = new Float64Array(20), out = new Float64Array(5), flat = () => 0;
@@ -48,6 +48,32 @@ function put(a, v, way, door, t, scale = 1, returning = false) {
   a.set = a.tread.free = a.tread.held = true; a.tread.blend = 0; // as after castPlace()
   cl._rig(a);
 }
+
+describe("reaching for a medical car", () => {
+  it.each([0, 1])("distinguishes the mirror, the handle and the gap between them on side %i", door => {
+    const side = door ? -1 : 1;
+    const hit = (x, y, z, r) => doorOverlap(models, "medicalCar", 5 + door, side * x, y, z, r);
+    // These four points are all inside the old common bounding box.
+    expect(hit(1.08, .994, .13, .02)).toBe(0);
+    expect(hit(.98, .994, .13, .02)).toBeGreaterThan(FAULT_DEPTH);
+    expect(hit(.89, .87, .17, .02)).toBeGreaterThan(FAULT_DEPTH);
+    expect(hit(1.10, 1.216, .846, .036)).toBeGreaterThan(FAULT_DEPTH);
+    // A forearm can clip the mirror even if its centre misses.
+    expect(hit(1.16, 1.216, .846, .036)).toBeGreaterThan(0);
+    expect(hit(1.23, 1.216, .846, .036)).toBe(0);
+  });
+
+  it.each([0, 1])("leaves the approach and the end of the lift alone on side %i", door => {
+    const yaw = door ? 1.45 : -.85, root = [door ? -1.73 : 1.89, 0, -.26, yaw];
+    for (const [distance, fraction] of [[CAB_REACH, 0], [0, 1]]) {
+      const pose = new Float64Array(20);
+      liftBag(pose, door, yaw, fraction * .465);
+      const before = pose.slice(), panel = vehicle("medicalCar", door, .11).bones[5 + door].matrixWorld;
+      openDoor(panel, door, fraction, fraction, DOOR_OPEN, distance, 1, pose, root, 0);
+      expect(pose).toEqual(before);
+    }
+  });
+});
 
 describe("in and out of the vehicles", () => {
   beforeAll(async () => {

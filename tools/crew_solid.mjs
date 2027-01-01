@@ -20,7 +20,7 @@ function line(f, n, d, v, z) {
 
 export class Solid {
   /** tris: nine numbers for each triangle; h: size of a cell [m]. */
-  constructor(tris, h = 0.03) {
+  constructor(tris, h = 0.03, panel = false) {
     const lo = [FAR, FAR, FAR], hi = [-FAR, -FAR, -FAR];
     for (let i = 0; i < tris.length; i++) { const k = i % 3; lo[k] = Math.min(lo[k], tris[i]); hi[k] = Math.max(hi[k], tris[i]); }
     for (let k = 0; k < 3; k++) lo[k] -= 2.5 * h;
@@ -31,6 +31,18 @@ export class Solid {
       const a = [tris[t], tris[t + 1], tris[t + 2]], u = [0, 1, 2].map((k) => tris[t + 3 + k] - a[k]), v = [0, 1, 2].map((k) => tris[t + 6 + k] - a[k]);
       const m = Math.max(1, Math.ceil(Math.max(Math.hypot(...u), Math.hypot(...v), Math.hypot(u[0] - v[0], u[1] - v[1], u[2] - v[2])) / (h * 0.45)));
       for (let i = 0; i <= m; i++) for (let j = 0; j <= m - i; j++) { const p = i / m, q = j / m; g[(cell(a[0] + u[0] * p + v[0] * q, 0) * ny + cell(a[1] + u[1] * p + v[1] * q, 1)) * nz + cell(a[2] + u[2] * p + v[2] * q, 2)] = 1; }
+    }
+    if (panel) {
+      // A door has separate inner and outer skins with seams open at
+      // the edges. Keep the space between them solid even at a seam.
+      const side = nx <= nz, width = side ? nx : nz, stride = side ? ny * nz : 1;
+      for (let j = 0; j < ny; ++j) for (let k = 0; k < (side ? nz : nx); ++k) {
+        const row = side ? j * nz + k : (k * ny + j) * nz;
+        let left = 0, right = width - 1;
+        while (left < width && !g[row + left * stride]) ++left;
+        while (right > left && !g[row + right * stride]) --right;
+        for (let i = left + 1; i < right; ++i) g[row + i * stride] = 1;
+      }
     }
     const todo = new Int32Array(N); let n = 0;
     const push = (i) => { if (!g[i]) { g[i] = 2; todo[n++] = i; } };
@@ -47,6 +59,29 @@ export class Solid {
     for (let y = 0; y < ny; y++) for (let k = 0; k < nz; k++) along(nx, (x) => (x * ny + y) * nz + k);
     for (let i = 0; i < N; i++) f[i] = f[i] > 0 ? Math.max(0, Math.sqrt(f[i]) - 0.5) * h : 0;
     this.d = f;
+  }
+  /** Sphere penetration into the filled cells, zero outside.
+   * Only needed after the bounding box overlaps. */
+  overlap(x, y, z, r) {
+    const inside = this.depth(x, y, z);
+    if (inside) return r + inside;
+    const { h, lo, nx, ny, nz } = this;
+    const a = (x - lo[0]) / h, b = (y - lo[1]) / h, c = (z - lo[2]) / h, radius = r / h;
+    let nearest = radius * radius;
+    for (let i = Math.max(0, Math.floor(a - radius)); i < nx && i <= a + radius; ++i) {
+      const u = Math.max(0, i - a, a - i - 1);
+      if (u * u >= nearest) continue;
+      for (let j = Math.max(0, Math.floor(b - radius)); j < ny && j <= b + radius; ++j) {
+        const v = Math.max(0, j - b, b - j - 1), d = u * u + v * v;
+        if (d >= nearest) continue;
+        for (let k = Math.max(0, Math.floor(c - radius)); k < nz && k <= c + radius; ++k) {
+          if (!this.d[(i * ny + j) * nz + k]) continue;
+          const w = Math.max(0, k - c, c - k - 1);
+          nearest = Math.min(nearest, d + w * w);
+        }
+      }
+    }
+    return Math.max(0, r - h * Math.sqrt(nearest));
   }
   /** How deep a point is inside [m], 0 outside. Right to about half a cell. */
   depth(x, y, z) {

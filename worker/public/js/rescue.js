@@ -25,7 +25,7 @@ import {
 import { LOOK } from "./fleet-look.js";
 import { WORLD_ATMO } from "./lighting.js";
 import { HANDS } from "./crew-figures.js";
-import { boardAt, boardBag, boardWay, liftBag, pullDoor } from "./rescue-boarding.js";
+import { boardAt, boardBag, boardWay, liftBag, CAB_REACH, openDoor, pullDoor } from "./rescue-boarding.js";
 import { CrewThings } from "./rescue-things.js";
 import { CrewIdle } from "./crew-idle.js";
 import { sway } from "./crew-motion.js";
@@ -593,7 +593,7 @@ class Vehicle {
       this.vh += (w * w * (th - this.heave) - 0.9 * w * this.vh) * h; this.heave += this.vh * h;
     }
     this.pitch = clamp(this.pitch, -0.09, 0.09); this.roll = clamp(this.roll, -0.10, 0.10);
-    for (let k = 0; k < 4; k++) this.doors[k] += clamp(this.doorT[k] - this.doors[k], -dt / 0.75, dt / 0.55);
+    for (let k = 0; k < 4; k++) this.doors[k] += clamp(this.doorT[k] - this.doors[k], -dt / 0.75, dt / OPEN_TIME);
     this._lights(dt);
     this._skin();
   }
@@ -799,7 +799,7 @@ const ROOM = { stand: 0.32, talk: 0.36, hips: 0.38, reach: 0.46, push: 0.4, cut:
 /** How far the doors of a vehicle swing [rad]. The step of the crane truck lies right behind the hinge: its doors open wider. */
 const BY = { yaw: 0, side: 1 };
 export const DOOR_OPEN = 1.22, DOOR_WIDE = 1.5;
-const TAIL_OPEN = 2.45;
+const TAIL_OPEN = 2.45, OPEN_TIME = .55, RELEASE_LATCH = .91;
 const ROOF_HAND = [0.705, 1.75]; // edge of the medical car's roof over its rear doors: where a hand goes
 const DOOR_CLEAR = [0.92, 1.24]; // clear of the open leaf: out from the side of the body, back from the hinge [m]
 /** Mirrors: how far out, how far forward and how high on the vehicle [m]. */
@@ -815,7 +815,7 @@ class Crew {
   constructor(id) { this.id = id; this.way = new Float64Array(24); this.P = new Float64Array(20); this.on = new Float64Array(6); this.clear(); }
   clear() {
     this.h = -1; this.phase = C_FREE; this.job = -1; this.scene = null; this.veh = null; this.door = 0; this.scale = 1;
-    this.act = ""; this.prop = ""; this.cabBag = false; this.cabGrip = null; this.homeX = this.homeZ = 0;
+    this.act = ""; this.prop = ""; this.cabBag = false; this.cabGrip = null; this.latch = null; this.homeX = this.homeZ = 0;
     // where they are, and where the road is from there
     this.px = this.py = this.pz = 0; this.yaw = this.face = 0; this.v = this.now = 0; this.moving = false; this.hint = -1; this.s = this.lat = this.vl = 0;
     // where they are going
@@ -2318,12 +2318,44 @@ void main() {
     const v = c.veh;
     return !!v && (c.px - v.x) ** 2 + (c.pz - v.z) ** 2 < 25 || this.unseen(c.px, c.pz, 1);
   }
-  _raiseKit(c, t) {
+  _reachCab(c, near, dt) {
+    const v = c.veh, k = c.door, q = v.doors[k];
+    if (near >= CAB_REACH || q >= RELEASE_LATCH) return false;
+    const close = smooth((.245 - near) / .16) * (1 - smooth((q - .10) / .21));
+    if (!c.latch) {
+      c.latch = new Float32Array(5);
+      this.cast.castHands?.(c.h, c.latch, null);
+    }
+    const hand = c.latch;
+    hand[0] = .15 + .62 * close;
+    hand[1] = .05 + .16 * close;
+    hand[2] = .16 + .35 * close;
+    hand[3] = .22 + .65 * close;
+    hand[4] = .42 * close;
+    // The next crowd pose is displayed after the next hinge update.
+    // Stay on the current leaf if the swing has been stopped.
+    const ahead = q < v.doorT[k] ? Math.min(q + dt / OPEN_TIME, v.doorT[k]) : q;
+    // The last standing base includes weight transfer and a shorter
+    // supporting leg on a slope. Undo the neutral hip height for armTo.
+    const hip = c.scale * .9;
+    const stance = this.cast._castFrame?.(c.h, 96, O12) && Math.abs(O12[10] - c.py - hip) < .25;
+    O4[0] = stance ? O12[9] - O12[3] * hip : c.px;
+    O4[1] = stance ? O12[10] - O12[4] * hip : c.py;
+    O4[2] = stance ? O12[11] - O12[5] * hip : c.pz;
+    O4[3] = c.yaw;
+    openDoor(v.bones[5 + k].matrixWorld, k, q, ahead, DOOR_OPEN, near, c.scale, c.P, O4, v.yaw);
+    // Still settling over the last step. Hold the arm on the grip
+    // without straightening both legs the instant the walk stops.
+    this.cast.castBrace?.(c.h, true, .6, false);
+    this.cast.castPose?.(c.h, c.P, 0);
+    return true;
+  }
+  _raiseKit(c, t, dt) {
     const yaw = wrapPi(c.yaw - c.veh.yaw);
     if (c.phase === C_BACK) c.cabApproach = yaw;
     const turn = liftBag(c.P, c.door, yaw, t, c.cabApproach);
     this.cast.castBagYaw?.(c.h, -Math.PI / 2 * (1 - turn));
-    this.cast.castPose?.(c.h, c.P, .20);
+    if (c.phase !== C_BACK || !this._reachCab(c, 0, dt)) this.cast.castPose?.(c.h, c.P, .20);
   }
   _prop(c, name) {
     if (c.prop === name || this.things.change(c, name)) return;
@@ -2757,6 +2789,11 @@ void main() {
   _stepCrew(c, dt) {
     const K = this.cast, sc = c.scene, p = this._v0, S = this.space;
     if (!K.castPos(c.h, p)) { this._lost(c); return; } // taken back by crowd-life
+    if (c.latch && (c.phase !== C_BACK || !c.first || c.prop !== "BAG" ||
+        c.veh.doors[c.door] >= RELEASE_LATCH || !c.there && Math.hypot(c.x - p.x, c.z - p.z) >= CAB_REACH)) {
+      this.cast.castHands?.(c.h);
+      c.latch = null;
+    }
     K.castSill?.(c.h, c.phase === C_IN && c.wayI === 0 ? c.veh : null, c.door);
     K.castBrace?.(c.h, c.hold > 0, c.prop === "BAG" || c.prop === "EXTINGUISHER" ? 0.6 : 0);
     c.px = p.x; c.pz = p.z; c.py = p.y; S.about(c.px, c.pz);
@@ -2807,7 +2844,11 @@ void main() {
           if (c.act !== "IDLE" && c.act !== "LOAD") this._act(c, "IDLE");
           this._drive(c, dt);
           if (!c.there) this._burden(c, dt);
-          if (c.prop === "BAG" && v.kind === "medicalCar" && c.door < 2) this.cast.castBagYaw?.(c.h, c.front ? 0 : -Math.PI / 2);
+          if (c.prop === "BAG" && v.kind === "medicalCar" && c.door < 2) {
+            this.cast.castBagYaw?.(c.h, c.front ? 0 : -Math.PI / 2);
+            if (c.first && c.there) this._raiseKit(c, 0, dt);
+            else if (c.first) this._reachCab(c, Math.hypot(c.x - c.px, c.z - c.pz), dt);
+          }
           if (c.t > 60 && this.unseen(c.px, c.pz, 1, 0.9) || c.t > 90) this._free(c, false);
           return;
         }
@@ -2815,7 +2856,7 @@ void main() {
         this._step(c, 0, 0, c.goal, dt, false);
         if (!c.first) { this._linger(c, sc, dt, this._focus(sc)); return; }
         if (c.act !== "IDLE") this._act(c, "IDLE");
-        if (c.prop === "BAG" && v.kind === "medicalCar" && c.door < 2) this._raiseKit(c, Math.max(0, (v.doors[c.door] - .04) * .485));
+        if (c.prop === "BAG" && v.kind === "medicalCar" && c.door < 2) this._raiseKit(c, Math.max(0, (v.doors[c.door] - .04) * .485), dt);
         if (!this._turnIs(c, C_IN)) return;
         if (v.doors[c.door] < 0.92) return;
         const mid = v.spec.L > 5.9 && this._another(c); // who comes first moves over for the next one
