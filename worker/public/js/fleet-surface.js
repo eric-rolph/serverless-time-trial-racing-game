@@ -129,7 +129,7 @@ if ( flCode != 1.0 ) { // road dirt
     a = max( a, uAxle.w * fan * ( 0.50 + 0.50 * d.r ) );
   }
 ${wet ? `  film = uWetness * ( 0.55 * smoothstep( -0.45, -0.85, vFlN.z ) * smoothstep( 1.9, 0.5, vFlP.y ) + 0.24 * smoothstep( 0.95, 0.35, vFlP.y ) * step( 0.5, flAn.x + flAn.z ) ) * ( 1.0 - tyre ); a *= 1.0 - 0.72 * uWetness * tyre; // the road washes the tyres; what the wheels throw up hangs on the tail as a grey skin
-` : ""}  float dust = smoothstep( 1.0 - a * 0.95, 1.25 - a * 0.55, 1.0 - d.r + a * 0.25 + ( d.g - 0.5 ) * 0.5 * a ) * 0.85, k = max( min( 0.92, ( dust + a * ( 0.20 + 0.28 * d.g ) ) * step( 0.004, a ) ), min( 0.9, uAxle.w * 1.1 * smoothstep( 0.22, 0.72, fan * 1.1 + ( d.g - 0.5 ) * 0.9 ) ) * step( 0.02, fan ) ); // splashes, not a veil
+` : ""}  float dust = smoothstep( 1.0 - a * 0.95, 1.25 - a * 0.55, 1.0 - d.r + a * 0.25 + ( d.g - 0.5 ) * 0.5 * a ) * 0.85, k = max( min( 0.92, ( dust + a * ( 0.20 + 0.28 * d.g ) ) * step( 0.004, a ) ), min( 0.9, uAxle.w * 0.85 * smoothstep( 0.26, 0.82, fan * 1.1 + ( d.g - 0.5 ) * 0.9 ) ) * step( 0.02, fan ) ); // splashes, not a veil
   if ( flAn.y < 0.6 && flCoat > 0.5 ) { vec2 u = vec2( 2.3, 0.12 ); float run = textureGrad( uFlDirt, flQ * u + 0.37, flQx * u, flQy * u ).g; k = max( k, ( 0.07 + 0.55 * a ) * smoothstep( 0.50, 0.74, run ) ); } // what the last rain washed down
   float bend = length( dFdx( vNormal ) ) / max( 1e-4, length( flPx ) ), chip = flCoat * smoothstep( 12.0, 42.0, bend ) * smoothstep( 0.42, 0.66, d.b + 0.35 * ( d.g - 0.5 ) ) * ( 1.0 - smoothstep( 4.0, 11.0, length( vViewPosition ) ) ); // stones and boots find the edges first
   diffuseColor.rgb = mix( diffuseColor.rgb, vec3( 0.23, 0.225, 0.215 ), chip * 0.8 ); flRough = mix( flRough, 0.6, chip ); flCoat *= 1.0 - chip;
