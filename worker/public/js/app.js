@@ -95,7 +95,7 @@ import { PitLaneManager, PIT_SERVICE_DURATION_SEC, pitRepairs } from "./pit-lane
 import { WheelWork, wheelImpulse } from "./pit-work-timing.js";
 import { HostedServiceVisit, JACK_DROP_LEAD } from "./service-visit.js";
 import { playerPitRejoin, playerPitWindowSec, playerStopWindow } from "./pit-strategy.js";
-import { Lighting, WORLD_ATMO, applyWorldAtmosphere } from "./lighting.js";
+import { Lighting, WORLD_ATMO, applyWorldAtmosphere, askForSkyMap } from "./lighting.js";
 import { SEASON_ROUNDS, SEASON_TRIES, Season, fastestFinisher, periodOf } from "./season.js";
 import { careerRaceResult, raceResultRows } from "./career.js";
 import { career } from "./session.js";
@@ -278,6 +278,7 @@ countBothStages();
 for (const name of ["WEBGL_multi_draw", "EXT_texture_filter_anisotropic"]) renderer.extensions.has(name);
 renderer.debug.checkShaderErrors = false; // three.js would ask the driver about each program and wait for the answer; buildShaders() looks itself
 renderer.setPixelRatio(pixelRatio());
+if (innerWidth && innerHeight) renderer.setSize(innerWidth, innerHeight, false); // later it would wait behind the shaders
 renderer.outputColorSpace = THREE.SRGBColorSpace;
 renderer.toneMapping = THREE.ACESFilmicToneMapping;
 renderer.toneMappingExposure = 1.1; // per-condition, driven by Lighting.update
@@ -313,7 +314,7 @@ async function buildDuringLoad(build) {
 await loading("track", "Laying the track surface…");
 const models = handheld() ? undefined : modelsAhead(trackBuf);
 const spectators = early ? beginCrowd() : undefined;
-if (early) { early.roots(...spectators.system.slow); await loadingBreak(0.02); }
+if (early) { early.roots(...spectators.system.slow); askForSkyMap(renderer, postFx._sceneRT); await loadingBreak(0.02); }
 const trackGroup = await buildDuringLoad(buildTrackSections(track));
 scene.add(trackGroup);
 // A living road (track feature bit 4, docs/ROAD-SURFACE.md section 8): the single things of the file, for the sound of a
@@ -780,11 +781,13 @@ $("graphicsLevel")?.addEventListener("click", (e) => {
 let syncTimingBottom = null;
 const _vmRect = { x: 0, y: 0, w: 0, h: 0, valid: false };
 
-function resize() {
+function resize(always = true) {
   if (!innerWidth || !innerHeight) return; // mid-layout; the frame guard retries
-  const pr = pixelRatio();
-  renderer.setPixelRatio(pr); // scaling can change at runtime
-  renderer.setSize(innerWidth, innerHeight, false);
+  const pr = pixelRatio(), cv = renderer.domElement;
+  if (always || renderer.getPixelRatio() !== pr || cv.width !== Math.floor(innerWidth * pr) || cv.height !== Math.floor(innerHeight * pr)) {
+    renderer.setPixelRatio(pr); // scaling can change at runtime
+    renderer.setSize(innerWidth, innerHeight, false);
+  }
   postFx.setSize(innerWidth, innerHeight, pr);
   camera.aspect = innerWidth / innerHeight; // aspect-native: 32:9 just works
   camera.updateProjectionMatrix();
@@ -792,7 +795,7 @@ function resize() {
   refreshVirtualMirrorRect();
 }
 addEventListener("resize", resize);
-resize();
+resize(false); // the canvas had its size before the driver was busy
 // Boot-order guard: if the page loads while the window reports 0×0 (laptop
 // display-scaling reflow, restored/background windows), the buffer is created
 // empty and no resize event ever arrives — nothing renders, "can't see the
