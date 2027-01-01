@@ -311,6 +311,24 @@ it("keeps settled road playheads alive but updates the first changed wheel immed
   d.clear();
   step(34);
   expect(d.field.loops.has(1)).toBe(true);
+  // A recovering front brake still needs every tick. The rear wheel
+  // needs a new reading on each change, including the clean tick.
+  a._cornerLocks[1]=0;
+  const roadState={dirt:[0,0,.33,0]};
+  const drive=i=>{
+    a.ctx.currentTime=i/60;
+    d.drive({tick:i*7},null,null,{},30,0,1/60,1,false,false,false,roadState);
+  };
+  drive(35);
+  call.mockClear();
+  drive(36);
+  expect(call.mock.calls.map(a=>a[0])).toEqual([1]);
+  roadState.dirt[2]=.17;
+  drive(37);
+  drive(38);
+  roadState.dirt[2]=0;
+  drive(39);
+  expect(call.mock.calls.map(a=>a[0])).toEqual([1,1,2,1,1,2]);
 });
 
 it("prepares unstarted road voices once, binds the real clip on contact and handles pool misses",()=>{
@@ -385,6 +403,31 @@ it("delays only the optional contact request and preserves the bank cancellation
     await pending[0].fn();
     expect(fetch).toHaveBeenCalledWith(url,{signal});
   } finally { vi.unstubAllGlobals(); }
+});
+
+it("prepares only one further wheel at a time and plays nothing until a stone arrives",()=>{
+  const {a,d}=tapRig(), pending=[];
+  a.audible=true;
+  vi.stubGlobal("scheduler",{postTask:fn=>{pending.push(fn);return Promise.resolve();}});
+  try {
+    const drive=(c,t)=>d.wheel(c,{...input,material:"gravel"},t,1/60,1,1);
+    for(let c=0;c<4;c++) drive(c,0);
+    expect(d.wheels.filter(w=>w.road.taps)).toHaveLength(1);
+    for(let count=2;count<=4;count++){
+      d.refillRoad();
+      d.refillRoad();
+      expect(pending).toHaveLength(1);
+      pending.shift()();
+      expect(d.wheels.filter(w=>w.road.taps)).toHaveLength(count);
+    }
+    const strike=d.wheels[3].road.taps[0];
+    expect(strike.filter.dest).toBe(a.roadStereo[1]);
+    expect(strike.gate.gain.linearRampToValueAtTime).not.toHaveBeenCalled();
+    drive(3,.15);
+    expect(strike.gate.gain.linearRampToValueAtTime).toHaveBeenCalledOnce();
+    d.clear();
+    expect(strike.filter.dest).toBeNull();
+  } finally {vi.unstubAllGlobals();}
 });
 
 it("refills a bounded edge pool and prepares at most one silent rebound for each rear corner",()=>{

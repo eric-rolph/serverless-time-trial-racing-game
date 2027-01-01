@@ -94,7 +94,7 @@ export class Field {
       src.connect(body).connect(g);
     } else src.connect(g);
     g.connect(p).connect(dest);
-    const v = {src,name,tone:body?.frequency,level:g.gain,pan:p.pan,end:t+n/48000/rate};
+    const v = {src,name,tone:body?.frequency,level:g.gain,pitch:src.playbackRate,pan:p.pan,end:t+n/48000/rate};
     src.onended = ()=>{
       src.disconnect(); body?.disconnect(); g.disconnect(); p.disconnect();
       this.hits.delete(v);
@@ -140,8 +140,8 @@ export class Field {
     }
     v.at = t;
     set(v.level,gain,t,tau);
-    set(v.src.playbackRate,rate,t,.019);
-    set(v.pan,pan,t,.06);
+    if (v.pitch._field !== rate) set(v.pitch,rate,t,.019);
+    if (v.pan._field !== pan) set(v.pan,pan,t,.06);
     return v;
   }
   finish(t) {

@@ -481,7 +481,7 @@ function duckFromHere(duck, t, end) {
 /** Glides to `value`. A change under half a percent (`tol`) of the last goal is not worth a message to the audio thread. */
 function target(param, value, now, time = 0.035, tol = 0.005) {
   if (!param) return; // Optional filters can be absent from the fallback graph.
-  const c = about(param);
+  const c = param._about || about(param);
   if (c.at === value) return;
   const v = clamp(finite(value,c.base), c.lo, c.hi);
   if (v === c.at || (v !== 0 && Math.abs(v - c.at) <= Math.max(tol * Math.abs(c.at), tol < 0.004 ? 0 : c.fine))) return;
@@ -5351,18 +5351,19 @@ export class EngineAudio {
       // Use measured slip here, not the larger utilisation proxy. A loaded
       // tire can carry a lot of force in a bend without beginning to slide.
       const pre = cornerPreLocks[c];
-      const stretch = fade(pre, .004, .085 - .048 * wet) * (1 - fade(pre, .28, .84));
+      const stretch = pre ? fade(pre, .004, .085 - .048 * wet) * (1 - fade(pre, .28, .84)) : 0;
       const brakeBite = stretch * (1 - .86 * pressure);
       const lateral = Math.abs(lat);
       this.events.wheel(c, rolling, lk, lateral, sr, speed, line, throttle, extras?.handbrake);
       // A spinning rear tyre can still have the lateral angle of a tyre
       // at turn-in. Its combined slip is already past the warning zone.
-      const turnBite = .56 * fade(lateral, .58, .96) * (1 - fade(sr > PEAK_RATIO ? sl : lateral, 1, 1.45));
-      const driveBite = front ? 0 : .70 * fade(throttle, .06, .32) *
+      const turnBite = lateral <= .58 ? 0 : .56 * fade(lateral, .58, .96) * (1 - fade(sr > PEAK_RATIO ? sl : lateral, 1, 1.45));
+      const driveBite = front || sr <= threshLo ? 0 : .70 * fade(throttle, .06, .32) *
         fade(sr, threshLo, wet > .35 ? .095 : .13) * (1 - fade(sr, .14, .218));
       cornerBite[c] = rolling ? Math.max(brakeBite, turnBite, driveBite) * (1 - lk) *
         fade(cornerLoads[c], .03, .38) : 0;
-      cornerTemps[c] = clamp(finite(extras?.tyres?.[idx]?.temperature, finite(sim?.tireTemp?.(idx), 80)), 20, 140);
+      const temp = extras?.tyres?.[idx]?.temperature;
+      cornerTemps[c] = clamp(Number.isFinite(temp) ? temp : finite(sim?.tireTemp?.(idx), 80), 20, 140);
       if (heatSrc && Number.isFinite(heatSrc[idx])) {
         this.brakeHeat[c] = clamp(heatSrc[idx], 0, 1);
       } else {

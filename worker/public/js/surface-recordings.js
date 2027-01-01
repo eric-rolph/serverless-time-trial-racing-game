@@ -83,7 +83,13 @@ class Wheel {
       this[layer] = voice = new FieldVoice(a.ctx, a.channels.road, cut,
         { loop: true, rate, offset, highpass: def.highpass ?? 45 });
     }
-    voice.place(t, level * def.level, owner.width * PAN[this.c], def.hz * tone, rate, level ? .021 : .006);
+    const pan = owner.width * PAN[this.c], hz = def.hz * tone;
+    // A brief lift mutes the recording without stopping it.
+    // Restore its gain on touchdown even at the previous load.
+    if (this.loaded && voice.lastPan === pan && voice.lastRate === rate &&
+        voice.lastHz === hz && voice.roadLevel === level) return true;
+    voice.roadLevel = level;
+    voice.place(t, level * def.level, pan, hz, rate, level ? .021 : .006);
     return true;
   }
 }
@@ -322,7 +328,7 @@ export class SurfaceRecordings {
       const mud = material === "grass" && cover > (w.water?.id === ROLL.mud.id ? .42 : .58);
       const water = mud ? .75*wet*cover : wet*(1-off);
       const spray = cockpit ? 1 : 1.28;
-      const spraying = w.roll("water", mud ? "mud" : "wet", this, t,
+      const spraying = (water || pool || w.water) && w.roll("water", mud ? "mud" : "wet", this, t,
         level * (water + 1.25*pool) * spray, rate, tone);
       this.spray[side] += spraying ? .24 : .5;
 
