@@ -224,10 +224,20 @@ export function liftBag(P, door, yaw, t) {
   P[RA] = between(.31, right ? -.145 : .06, u) + .158 * arc;
   P[RE] = between(.12, 1.34, u);
   P[RT] = .32 * u;
-  if (!right) {
+  const facing = right ? ease((yaw - 1.05) / .17) : 0;
+  if (facing) {
+    // On a square approach to the right door, swing the bag behind
+    // the hip so that the edge of the door clears it. Turn the long
+    // edge across the chest only after it passes the raised knee.
+    const away = ease(t / .21) * (1 - ease((t - .235) / .47));
+    P[RR] -= .59 * facing * away;
+    P[RA] += .18 * facing * ease(t / .41) * (1 - ease((t - .65) / .23));
+    P[RE] += .25 * facing * ease((t - .355) / .34) * (1 - ease((t - .695) / .26));
+  } else if (!right) {
     P[RA] -= .108 * turn * ease(t / .44);
     P[RE] += .29 * turn * ease(t / .40);
   }
+  return between(ease((t - .205) / .38), ease((t - .60) / .32), facing);
 }
 
 /**

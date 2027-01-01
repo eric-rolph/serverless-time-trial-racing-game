@@ -2285,8 +2285,8 @@ void main() {
     return !!v && (c.px - v.x) ** 2 + (c.pz - v.z) ** 2 < 25 || this.unseen(c.px, c.pz, 1);
   }
   _raiseKit(c, t) {
-    liftBag(c.P, c.door, wrapPi(c.yaw - c.veh.yaw), t);
-    this.cast.castBagYaw?.(c.h, -Math.PI / 2 * (1 - smooth((t - .205) / .38)));
+    const turn = liftBag(c.P, c.door, wrapPi(c.yaw - c.veh.yaw), t);
+    this.cast.castBagYaw?.(c.h, -Math.PI / 2 * (1 - turn));
     this.cast.castPose?.(c.h, c.P, .20);
   }
   _prop(c, name) {

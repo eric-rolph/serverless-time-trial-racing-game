@@ -129,6 +129,23 @@ describe("the car goes up on the truck", () => {
 });
 
 describe("what the hands do", () => {
+  it("carries the bag clear of the swinging front door on the right at club", () => {
+    // Crew clip 4. On this approach the bag used to cut across the
+    // trailing edge of the door even before the first step into the cab.
+    const R = rig("club", true);
+    let swinging = 0, entering = false;
+    const run = measure(R, 4, { seconds: 90, every: 1 / 30, each: () => {
+      for (const c of R.rd.crew) {
+        if (c.veh?.kind !== "medicalCar" || c.door !== 1 || c.prop !== "BAG") continue;
+        if (c.there && c.phase === 4 && c.veh.doors[1] > .25 && c.veh.doors[1] < .90) swinging++;
+        if (c.phase === 5) entering = true;
+      }
+    } });
+    expect(swinging).toBeGreaterThan(7);
+    expect(entering).toBe(true);
+    expect(run.faults.filter(f => f.what === "bag")).toEqual([]);
+  }, 60000);
+
   it("takes the same medical bag from each glove to the front door clamp and away", () => {
     const R = rig("rot-916939", true), bags = new Map();
     const grip = new Float64Array(12), position = new m.THREE.Vector3(), inv = new m.THREE.Matrix4();
