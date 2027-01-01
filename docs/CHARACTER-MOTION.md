@@ -195,3 +195,19 @@ From `worker`, run `npx vitest run test/stride-pivot.test.js test/gait-route.tes
 Repeat the bank 14 greeting above from behind the red shirt. Look between the shoulder blades as the palms part and the arms come down. The jacket lining belongs inside the front opening. It used to leave a short white line across a folded back. Switch to the side. The sleeve should turn around the shoulder as the arm rises, the hair should stay outside the collar and the skin of the thigh should stay inside the shorts.
 
 Use a short and a tall body and compare all three detail levels. Pause as both upper arms approach vertical, where an elbow crease can become a point. Face orientation and edge length are useful checks for a folded surface. Neither proves there is room between layers of cloth. Recheck the silhouette in motion and on a cut to a wider camera.
+
+### The last step and the ground under a shoe
+
+Watch separately for a knee that rises too quickly and a shoe that seems to move while it carries weight. A low recovery step can solve the first and worsen the second. In an ordinary walk, a short step begun just after the character stops now has a separate arc. The pelvis transfers towards the supporting leg. The free heel rolls off the ground and the ankle turns through the swing. A short backward or sideways step also clears the sole. A foot already in flight keeps its planned stride. Steps on equipment, supported actions and rescue timing use their own controller.
+
+For a reproducible check, start with the level-ground cases in [stride-pivot.test.js](../worker/test/stride-pivot.test.js). Walk four metres, turn, walk four metres again and allow both feet to settle. Compare at 60 Hz, then repeat at low and high rates, from the front, back and both sides. Measure steps **started after the route ends** separately from the longer stride that was in flight at the time. `Feet` follows heel, midsole, ball and toe. Contact displacement is measured while a step is loaded.
+
+| Role | Seed | Turn | Speed | Greatest clearance after stopping, before → after | Peak knee speed, before → after | Most loaded slide in the route, before → after |
+|---|---:|---:|---:|---:|---:|---:|
+| Young spectator | 39 | 180° | 1.55 m/s | 43.5 → 18.7 mm | 18.14 → 7.30 rad/s | 3.15 → 4.96 mm |
+| Security | 39 | 180° | 2.20 m/s | 71.0 → 34.9 mm | 13.51 → 6.40 rad/s | 2.56 → 2.97 mm |
+| Engineer | 17 | 0° | 1.55 m/s | 71.4 → 31.1 mm | 14.80 → 8.25 rad/s | 2.08 → 2.78 mm |
+
+The lower rise trades a little loaded displacement for much smaller knee excursions in these three cases. Watch the trailing shoe from the engineer's left, especially at half speed. An earlier version stayed too flat and looked like a slide. Also retest seed 174151 at 2.94 m/s, −15°, 3.5 m and 120 Hz on a grade. Peak knee acceleration increased slightly there.
+
+Near the camera, each ordinary walker's ankle projects a contact shadow onto the same sloped plane as the body. The contact narrows toward the end of the shoe that stays down. At 46 mm of clearance the opacity must be below a quarter of the planted value. Check the lift and return on a cross slope of 8% in either direction at 20, 30, 60 and 120 Hz. Test the actual ground and the rendered shoe separately. A shadow can make an airborne boot look planted. The additional contacts use the existing instanced draw. A group of 96 walkers must retain its body shadows and leave enough slots for the stands.
