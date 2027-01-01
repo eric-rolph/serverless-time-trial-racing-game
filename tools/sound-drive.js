@@ -50,7 +50,11 @@ export async function init({mask = false} = {}) {
       }
       const sim = {rpm:()=>rpm,gear:()=>gear,tireLoad:i=>load[i],tireUtilization:i=>util[i],
         tireSurface:i=>surface[i],tireTemp:i=>temp[i]};
-      a.update(state,gas,sim,dt*1000,false,false,brake,cabin,1,null,1,null,frame.wallProx ?? 0,null,{
+      if (rotors?.omega && state.tick!==rotors.tick) throw Error("stale rotors at "+state.tick);
+      if (o.lookForward && !o.listener) a.setListenerPose(state.pos[0],state.pos[1]+.95,state.pos[2],0,0,1);
+      if (o.listener) a.setListenerPose(...o.listener.ear,...o.listener.forward);
+      a.update(state,gas,sim,dt*1000,!!o.countdown,false,brake,cabin,1,null,1,null,frame.wallProx ?? 0,null,{
+        allowRevOnGrid:!!o.countdown,gridRpm:o.countdown?rpm:undefined,pitAsphalt:!!o.pitAsphalt,
         draftLevel:frame.draftLevel,draftPan:frame.draftPan,
         rotors,partFlags:frame.partFlags,redlineRpm:o.redline,physicalRpm:o.redline>=10000,wheelSurfaces:surface,
         weather:o.dry ? {rain:0,waterDepth:0,wind:2,direction:.5,spray:0} : {rain:.72,waterDepth:1,wind:8,direction:.5,spray:.72}

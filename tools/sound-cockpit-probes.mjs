@@ -21,7 +21,10 @@ for (const mode of ["pedals", "walls", "wake"]) {
   const parked = mode === "pedals";
   const trace = Array.from({length:600}, (_,i) => {
     const f = structuredClone(parked ? idle : moving), s = f.state;
-    s.tick += i;
+    // Game ticks at 400 Hz. A wheel snapshot from another tick is
+    // intentionally ignored by the mixer, even in an offline render.
+    s.tick += Math.round(i*400/60);
+    if (f.rotors) f.rotors.tick = s.tick;
     const t = i/60;
     if (parked) {
       const age = i - (i >= 180 ? 180 : 60);
@@ -41,7 +44,7 @@ for (const mode of ["pedals", "walls", "wake"]) {
     return f;
   });
   if (parked) assert.equal(trace.filter(f => f.gas > 0).length,24);
-  const probe = {mode, trace, dry:true, ratios:lap.ratios, redline:parked ? 7500 : lap.redline};
+  const probe = {mode, trace, lookForward:true, dry:true, ratios:lap.ratios, redline:parked ? 7500 : lap.redline};
   await writeFile(join(out,mode+".trace.json"),JSON.stringify(probe));
 }
 
@@ -63,6 +66,58 @@ for (const row of gallery.trace) {
   row.wallProx = {left:near(90,360),right:near(255,495),overhead:near(260,360)};
 }
 await writeFile(join(out,"gallery.trace.json"),JSON.stringify(gallery));
+
+// Identical inputs at three positions reveal changes in early
+// reflections. Countdowns and pit asphalt also exercise the live gates.
+const pedals = await load(join(out,"pedals.trace.json"));
+const parked = async (name, source, location) => {
+  const probe = {...source};
+  if (location) {
+    delete probe.lookForward;
+    probe.location = location;
+    if (location === "grid") probe.countdown = true;
+    else probe.pitAsphalt = true;
+  }
+  await writeFile(join(out,name+".trace.json"),JSON.stringify(probe));
+};
+const quiet = structuredClone(pedals);
+quiet.mode = "idle";
+for (const row of quiet.trace) { row.gas = 0; row.rpm = 900; }
+await parked("idle",quiet);
+await parked("grididle",quiet,"grid");
+await parked("boxidle",quiet,"box");
+await parked("gridtaps",pedals,"grid");
+await parked("boxpedals",pedals,"box");
+
+// A short tap followed by a second before the engine settles, then a
+// longer pull and smaller corrections. Frame, duration, gas, rise, decay.
+const taps = [
+  [60,9,.22,900,11], [91,12,.21,1100,12], [159,25,.34,1510,15],
+  [260,6,.1,300,8], [300,47,.56,3300,16], [400,13,.17,730,13], [428,16,.37,1640,16]
+];
+const busy = structuredClone(quiet);
+busy.mode = "pit";
+for (const [frame,row] of busy.trace.entries()) {
+  for (const [start,length,gas,rise,decay] of taps) {
+    const age = frame-start;
+    if (age<0) continue;
+    if (age<length) row.gas = gas;
+    row.rpm += rise*Math.min(1,age/length)*Math.exp(-Math.max(0,age-length)/decay);
+  }
+}
+await parked("pit",busy);
+await parked("boxpit",busy,"box");
+
+// Hold beside the opening wall with the roof still ahead of the car.
+const apron = structuredClone(pedals);
+apron.mode = "apron";
+apron.surroundings = structuredClone(gallery.surroundings);
+const shift = apron.trace[0].state.pos[2]-185-first;
+for (const xyz of apron.surroundings.track.center) xyz[2] += shift;
+for (const body of apron.surroundings.colliders) body.pos[2] += shift;
+for (const roof of apron.surroundings.roofs) roof.z += shift;
+for (const row of apron.trace) row.wallProx = {left:1, right:0, overhead:0};
+await parked("apron",apron);
 
 // A controlled top-end pull, held load and coast. The production car
 // still supplies its own ratios, speed, pedal, limiter and shift point.

@@ -275,6 +275,14 @@ describe("the way to the audio thread", () => {
       const made = await build({ from: join(dir, "in"), to: join(dir, "out"), assets: join(dir, "none") });
       const synths = ["engine-voice.js", "brakes.js", "tires-road.js", "crowd-audio.js", "crash-audio.js", "rival-loops.js", "music.js"];
       let page = readFileSync(join(dir, "out", made.first.at(-1).url), "utf8");
+      // A collider lookup on the page used to pull in another copy of
+      // all the measured bands and the worklet renderers before driving.
+      const { SHAPES } = await import("../public/js/crash-shapes.js");
+      const crash = readFileSync(join(dir, "out", made.addresses.get("crash-audio.js")), "utf8");
+      for (const shape of Object.values(SHAPES)) {
+        expect(crash.includes(shape)).toBe(true);
+        expect(page.includes(shape)).toBe(false);
+      }
       // The score is a part of its own that the page loads by address, and it brings the music along
       const score = made.addresses.get("sound-score.js"), known = [];
       expect(page).toContain(score);
