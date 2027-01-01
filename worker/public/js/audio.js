@@ -33,8 +33,8 @@ const LEVEL = Object.freeze({
   voice: 0.72,   // radio, start lights and warnings
 });
 const WHEEL_M = 0.33; // radius of a tyre
-/** A trackside microphone hears a car at this distance at full level. */
-const TV_NEAR_M = 12;
+/** Limit the full-level region so a receding exhaust peaks close to the microphone. */
+const TV_NEAR_M = 10;
 const corners = name => ["FL", "FR", "RL", "RR"].map(c => name + c);
 const SURF = corners("surf"), KERB = corners("kerb");
 const SLIP = corners("slip"), LOAD = corners("load"), LOCK = corners("lock");
@@ -4987,7 +4987,7 @@ export class EngineAudio {
     if (this.auxLevel) {
       // Leave space for the actual torque change. The auxiliary case
       // is continuous and can cover the cut under full load.
-      const camAuxMul = cockpit ? .53 - .19 * nearIdle + .094 * pulling : tcam ? .30 : bumper ? .22 : tv ? (.21 + .13 * front - .08 * tvRecede) : .20;
+      const camAuxMul = cockpit ? .53 - .19 * nearIdle + .034 * pulling : tcam ? .30 : bumper ? .22 : tv ? (.21 + .13 * front - .08 * tvRecede) : .20;
       target(this.auxLevel, camAuxMul * (0.75 + 0.25 * misfireMul), t, 0.03);
     }
     // Keep limiter + depth === 1; sine-wave AM chop runs ONLY in fallback-loop mode
