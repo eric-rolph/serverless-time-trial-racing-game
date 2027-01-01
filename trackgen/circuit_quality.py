@@ -558,6 +558,16 @@ def _line(f):
             + " ".join(f"{k} {v:.2f}" for k, v in part.items()) + " | " + ", ".join(sorted(remarkable(m))))
 
 
+def latest(files, count, guests=None):
+    """The circuits that were on last, newest first. A guest counts for the days it stood in, not by its high number."""
+    if guests is None:
+        guests = (pathlib.Path(__file__).resolve().parent.parent / "assets" / "guest-circuits.txt").read_text(encoding="utf-8")
+    period = {guest: seed for seed, guest in (line.split()[:2] for line in guests.splitlines() if line.strip())}
+    number = lambda f: f.parent.name[4:]
+    turn = lambda f: (int(period.get(number(f), number(f))), number(f) in period)
+    return sorted(files, key=turn, reverse=True)[:count]
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("tracks", nargs="+", type=pathlib.Path, help="track.bin files, or with --pick the folders of the variants")
@@ -572,7 +582,7 @@ def main():
             print(_line(f))
         return
     here = {f.name for f in args.tracks}
-    before = sorted((f for f in args.before.glob("rot-*/track.bin") if f.parent.name not in here), key=lambda f: f.parent.name, reverse=True)[:6] if args.before else []
+    before = latest([f for f in args.before.glob("rot-*/track.bin") if f.parent.name not in here], 6) if args.before else []
     for row in pick(args.tracks, before, sequences=args.sequences_v1):
         print(json.dumps(row))
 
