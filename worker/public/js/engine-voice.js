@@ -442,17 +442,21 @@ export class EngineVoice {
           const buzz = .79+.44*this.casePull+.12*this.bankPressure+.33*(a-b);
           const bend = .24*this.rock + .66*this.bankPressure;
           const bank = sin(9*angle + bend), head = sin(18*angle + .52*this.casePull);
-          const teeth = sin(22*angle+.48*this.rock+.64*this.casePull);
-          const hub = sin(8*angle - bend), shell = sin(11*angle+.31*this.rock);
-          const edge = sin(16*angle-.29*this.casePull);
+          const teeth = sin(15*angle+.48*this.rock+.64*this.casePull);
+          const hub = sin(5*angle - bend), shell = sin(6*angle+.31*this.rock);
+          const edge = sin(12*angle-.29*this.casePull);
           const cut = (1-.32*tall)*(.72*head+.51*edge);
           const snap = strike*(.36*hard+(.26*this.rock+.55*rush+.11*push)*cut);
           const contact = (.51+.35*back-.24*loaded)*release;
-          const loadPath = shell*(.23+.07*loaded) + hub*(.21+.12*contact)
-            + bank*(.30+.22*contact+.13*driven) + lift*(.17+.15*drive)
-            + head*(.16+.24*loaded) + edge*(.18-.09*tall);
-          small += strain*high*(1-parked)*buzz*(.83*loadPath + (.9+.29*this.casePull)*tall*teeth
-            + .36*contact*cut + snap);
+          // Under torque the short, hard ring gives way to the firing
+          // order. Leave the lower shaft vibration when ignition cuts.
+          const clampLoad = clamp((drive-.11)*1.19,0,1);
+          const hollow = .50 + .50*clampLoad;
+          const loadPath = shell*(.20+.25*loaded + .21*tall) + hub*(.27+.32*contact+.22*tall)
+            + bank*(.34+.25*contact+.13*driven) + lift*(.10+.13*drive)
+            + hollow*(head*(.16-.06*loaded) + edge*(.19-.07*tall));
+          small += strain*high*(1-parked)*buzz*(.95*loadPath + (.40+.29*this.casePull)*tall*teeth*hollow
+            + .22*contact*cut + snap);
         }
       }
       this.hp[2] += this.kHp * (small - this.hp[2]); aux[i] = tanh((small - this.hp[2]) * 1.4) * 0.88;
