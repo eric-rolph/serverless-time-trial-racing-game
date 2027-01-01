@@ -205,6 +205,17 @@ describe("what the hands do", () => {
           bag.lastHead.copy(position);
           bag.tuck++;
         }
+        if (c.door && c.phase === 5 && c.wayI === 1 && c.t < 1.65) {
+          // On a slope the elbow used to turn inside out while the
+          // glove scarcely moved. Check the humerus, not the wrist.
+          const pitch = actor.fin[8], roll = actor.fin[9];
+          position.set(-Math.sin(roll), -Math.cos(roll) * Math.cos(pitch), Math.cos(roll) * Math.sin(pitch));
+          if (bag.upper) {
+            const turn = position.angleTo(bag.upper);
+            if (turn > .37) throw new Error("free upper arm flipped " + turn);
+          } else bag.upper = new m.THREE.Vector3();
+          bag.upper.copy(position);
+        }
         // Watch the rendered finger joints, including the approach.
         // A one-frame switch to GRIP can pass both wrist tests below.
         if (bag.released && (c.phase === 5 && c.wayI === 1 && c.t < .9 || c.sat) && c.veh.doors[c.door] > .37) {

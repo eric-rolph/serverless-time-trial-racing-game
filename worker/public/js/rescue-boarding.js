@@ -326,6 +326,26 @@ export function boardBag(body, panel, door, t, elapsed, scale, P, root) {
   return t <= RELEASE;
 }
 
+// Once the case is hung, the near shoulder passes the post. Keep
+// the elbow below the hand as it moves from the hook to the pull.
+// A wrist-only solve can change sides twice over this short arc.
+function handFromHook(body, panel, t, scale, P, root) {
+  const blend = ease((2.32 - t) / .44) * ease((t - .21) / .29);
+  if (!blend) return;
+  const oldLift = P[RR], oldRoll = P[RA], oldBend = P[RE], oldTwist = P[RT];
+  const across = ease((2.23 - t) / 2.04), inward = ease((2.18 - t) / 1.52);
+  place(body.elements, null, between(-1.47, -.972, inward), .858, .271, 0);
+  GUIDE.set(G);
+  place(panel.elements, null, between(-.674, -.733, across), between(1.01, 1.037, across), between(.568, .807, across), 0);
+  const e = body.elements, around = 4 * across * (1 - across);
+  for (let q = 0; q < 3; q++) G[q] += around * (.066 * e[q] + .043 * e[4 + q] - .114 * e[8 + q]);
+  braceArm(P, -1, root, scale, G[0], G[1], G[2], GUIDE);
+  P[RR] = between(oldLift, P[RR], blend);
+  P[RA] = between(oldRoll, P[RA], blend);
+  P[RE] = between(oldBend, P[RE], blend);
+  P[RT] = between(oldTwist, P[RT], blend);
+}
+
 /** Lead a closing front door from its interior pull. The hip and the
  * shoe contacts still follow the same return keys. t runs down to zero
  * as the medic sits, then the real hinge is the only remaining clock. */
@@ -337,7 +357,10 @@ export function pullDoor(body, panel, door, open, t, scale, P, root) {
   const duck = ease((1.35 - t) / .30) * ease((t + .17) / .32) * ease(open / .8);
   P[SB] += .23 * duck;
   const brace = ease((1.13 - t) / .76);
-  if (!brace) return;
+  if (!brace) {
+    if (door) handFromHook(body, panel, t, scale, P, root);
+    return;
+  }
   const reach = ease((.98 - t) / .80) * ease(open / .35);
   const lean = ease((1.16 - t) / .72) * ease(open / .94);
   P[SB] = between(P[SB], .568 + .225 * duck, lean);
@@ -384,4 +407,5 @@ export function pullDoor(body, panel, door, open, t, scale, P, root) {
   armTo(P, side, root[0], root[1], root[2], root[3], scale,
     between(HAND[0], G[0], reach), between(HAND[1], G[1], reach),
     between(HAND[2], G[2], reach), .28, true, root[4] * reach);
+  if (door) handFromHook(body, panel, t, scale, P, root);
 }
