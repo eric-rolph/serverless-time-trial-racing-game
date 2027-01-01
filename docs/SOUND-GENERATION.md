@@ -371,3 +371,9 @@ One large sweep with a hard ending. It lacks three distinct shifts. Use telemetr
 > Original close contact microphone sound effect for a modern open-wheel racing game. Only a carbon gearbox and its selector being cycled under torque. Dry and quiet inside the chassis. At 0.6 seconds a crisp pneumatic snick almost immediately followed by a dense hollow metallic thunk that shudders the casing and dies away in a tenth of a second. At 2.1 seconds an appreciably shorter, lighter and brighter selection. At 3.5 seconds a small low double knock from the teeth taking load. Brief mechanical resonance and a tiny rush of compressed air. No instrumental sounds, motor, revving, music, talking, beeps or extraneous ambience.
 
 Two close mechanical hits and a short loose rattle. The spacing is unsuitable for clocking the gearbox. Keep the short, dry contact and let shaft speed time the recovery in the model.
+
+### 141 · Two changes under full load
+
+> An isolated eight-second motorsport sound effect with two gear changes. A tiny racing microphone is bolted to a rigid carbon airbox directly above the driver's head. Exceptionally close turbo V6 sprinting through the top gears at high revs. On board, continuous acceleration. A bright rough urgent vowel rising over an uneven mechanical howl at full throttle. The high edge drops away abruptly at 2.3 seconds with a very short clack, resumes at a lower pitch and climbs again. A second quicker and quieter catch at 3.5 seconds. The heavy engine vibration stays present. The car eases off the throttle at 6 seconds, breezy hiss of wind and a distant concrete reflection emerge as the engine runs down. No talking or music. No other vehicles. Realistic raw location recording, no cinematic embellishment.
+
+The generated sound climbs as a single narrow vowel, then fades very quickly. The short rattle across the fall is a useful idea for re-engagement. Keep shaft speed and torque timing in the worklet. No sample used.

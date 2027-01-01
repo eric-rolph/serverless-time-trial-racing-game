@@ -1105,8 +1105,9 @@ Each score pair is realism / place on a ten-point scale. W, T and L count the 17
 | R131 | R1243 | 7.100 / 6.906 | 6.676 / 6.712 | 12 / 1 / 4 | 6.317 / 6.183 | 8.117 / 7.667 |
 | R135 | R134 | 7.394 / 7.129 | 7.400 / 7.150 | 1 / 13 / 3 | 7.183 / 7.067 | 7.833 / 7.367 |
 | R140 | R136 | 7.547 / 7.200 | 7.609 / 7.238 | 0 / 10 / 7 | 7.167 / 7.050 | 7.733 / 7.350 |
+| R141 | R136 | 7.379 / 7.147 | 7.353 / 7.124 | 4 / 12 / 1 | 6.617 / 6.533 | 7.133 / 6.817 |
 
-Across the corrected trials the maximum difference within a loudness-matched pair was 0.000368 LU. From R95 through R140 the mean absolute realism difference on 72 identical pairs was 0.00 points. Reversing 144 pairs changed the realism margin by 0.01 points on average in absolute terms. Treat changes of only a few hundredths as inconclusive. These results cannot certify localization, headset comfort or a 10/10 result for a human listener.
+Across the corrected trials the maximum difference within a loudness-matched pair was 0.000368 LU. From R95 through R141 the mean absolute realism difference on 74 identical pairs was 0.00 points. Reversing 148 pairs changed the realism margin by 0.01 points on average in absolute terms. Treat changes of only a few hundredths as inconclusive. These results cannot certify localization, headset comfort or a 10/10 result for a human listener.
 
 ### Decisions and retests
 
@@ -1126,6 +1127,9 @@ Across the corrected trials the maximum difference within a loudness-matched pai
 - R135 repeated the R129 change against R134. Only one mean realism advantage, three losses and thirteen ties. Both critics heard instances of air separating from the engine. The advantage did not repeat. Keep the approved R125 shape. At full throttle Chrome reported −14.54 LUFS on R134, outside the required −18.5 to −15. R136 reduced the steady auxiliary case contribution. The identical 2.5 s probe measured −15.22 LUFS.
 - R140 varied the relative strength of the case bands with gear and pulled back the rush at speed. It lost seven realism comparisons and tied ten against R136. Neither listener reliably identified the rising gear sequence. Both heard a sustained whine cover the motor, especially around re-engagement. Keep R136. Compare the timing of the next trial with gear telemetry. Keep a low mechanical bed during lift, change whine with transmitted torque and listen for an audible catch without exaggerating every cut.
 - R136 also cleared the full local browser regression. Full throttle measured −16.33 LUFS in chase, −15.22 in cockpit, −15.15 in T-cam and −15.26 in bumper. Score and incident silence passed across 17 transitions at both sample rates. The loudness checks do not establish realism.
+- R141 redistributed the strongest gearcase modes towards the sixth, ninth and fifteenth camshaft orders. Against R136 it won four comparisons, tied twelve and lost one. The judges disagreed on the Melbourne acceleration. One heard two likely changes at about 2.2 and 3.5 seconds. The other heard a possible extra change at 2.9. The supplied frame sequence selects at 2.32 and 3.49 in this cut. The second fall in measured RPM occurs before the selection flag. Judge torque and re-engagement independently of pitch. The gallery contains no gear change and remains a useful control for invented changes.
+- R142 increased the auxiliary level as well. The sixteenth and higher orders no longer dominated, but the sixth remained too steady. Hold this version. Try a touch of load on the case as the first cylinders fire again. Keep the rotating vibration under the cut and avoid a second thump when the gear flag follows late.
+- The [loading check](../worker/test/load-meter.test.js) caught an obsolete module preload for the separated crash processor. Fixed in 2dcfe1fd with the 34 loading and sound-module tests green locally. The initial branch also contained a repeated keyword in the Python lap tool. Removed it and generated three dry 600-frame traces from Spain, Monaco and Austria. All frames had matching rotor and state stamps. These are diagnostic resamplings. They cannot give the exact duration of a torque cut.
 
 
 ### Reproducible checks for the branch
