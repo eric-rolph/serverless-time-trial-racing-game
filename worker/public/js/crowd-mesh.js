@@ -750,10 +750,8 @@ const REC = 20; // floats per record: iA world x y z yaw | iB seed group flags s
 
 const CROWD_VERTEX = /* glsl */ `
 ${CROWD_GLSL.pars}
-#ifndef CROWD_FAR
 ${LIP_GLSL}
 ${GRASP_GLSL}
-#endif
 attribute vec2 aUv;
 attribute vec4 aPart;
 attribute vec4 iA;
@@ -817,13 +815,11 @@ float gBend, gTwist, gRoll, gHeadYaw, gHeadPitch, gTurn, gGone, gKneeOut, gHold,
 // The near pose and the objects carried by its hands share the same joints.
 // No additional pose buffers. The far ribbons keep their inexpensive motion.
 float gCurl = 0.0;
-#ifndef CROWD_FAR
 vec2 gReach, gShrug, gGrip;
 vec2 gLap = vec2(0.0);
 vec3 gHands;
 float gJoin = 0.0, gBrowse = 0.0, gJaw = 0.0;
 bool gClose = false;
-#endif
 
 void crowdDrive(float seed, int fl, float scl) {
   int mode = fl & ${F.MODE};
@@ -1240,7 +1236,6 @@ void crowdDrive(float seed, int fl, float scl) {
   // ---- Horror: hands to the head or the mouth, a pointing arm, or just frozen.
   float g1 = smoothstep(0.16, 0.50, shock) * (holder ? 0.0 : 1.0) * (1.0 - rainy);
   vec4 grasp = vec4(2.25, 0.95, 2.15, 0.35), mouth = vec4(1.12, 0.0, 2.36, 0.56);
-#ifndef CROWD_FAR
   if (gClose) {
     // With the detailed hands the fingertips extend well past the wrist.
     // Keep the palm below the eyes and the elbows inside the seat width.
@@ -1248,7 +1243,6 @@ void crowdDrive(float seed, int fl, float scl) {
     grasp = h4 < 0.55 ? vec4(1.37 + 0.15 * h6, 0.33, 2.45 + 0.08 * h3, 0.17)
                       : vec4(2.05 + 0.19 * h6, 0.47, 2.06 + 0.12 * h8, 0.60);
   }
-#endif
   float gesture = fract(h7 + response.w);
   // A few raise their hands. Most follow the scene with their eyes
   // and shoulders. Let a flinch subside well before the gaze does.
@@ -1308,7 +1302,6 @@ void crowdDrive(float seed, int fl, float scl) {
   // ---- Duck, then go.
   vec4 coverHead = vec4(2.07 + 0.23 * h4, 0.21 + 0.25 * h5, 1.88 + 0.21 * h6, 0.60);
   vec4 coverL = coverHead, coverR = coverHead + vec4(0.28 * (h3 - 0.5), 0.0, 0.0, 0.0);
-#ifndef CROWD_FAR
   if (gClose) {
     // The first shoulder comes up before the trailing hand. Some shield
     // both ears, others reach over their head or put a hand out to brace.
@@ -1365,7 +1358,6 @@ void crowdDrive(float seed, int fl, float scl) {
     if (jh < .36) gGrip = mix(gGrip, vec2(.12), jenv);
     if (jh > .58 && jh < .74) gGrip.y = mix(gGrip.y, .83, jenv * (1.0 - rightUp));
   }
-#endif
   // A standing brace reaches through a seated person's knees. Fold
   // towards the pads instead, keeping the right hand free to stow.
   if (wheels) coverL = coverR = vec4(.24, .16, 1.18, .29);
@@ -1394,7 +1386,6 @@ void crowdDrive(float seed, int fl, float scl) {
       float elbow = 0.78 + 0.37 * h7 + 0.44 * drive;
       vec4 driveL = vec4(-swing, 0.085 + 0.10 * h5, elbow - 0.23 * s1, 0.31);
       vec4 driveR = vec4(swing, 0.085 + 0.10 * h8, elbow + 0.23 * s1, 0.30);
-#ifndef CROWD_FAR
       if (gClose) {
         // Shoulder leads the upper arm. Flexion and the closing hand trail
         // its reversal. The phase still comes entirely from metres travelled.
@@ -1420,7 +1411,6 @@ void crowdDrive(float seed, int fl, float scl) {
         gShrug = mix(gShrug, 0.009 * drive + 0.013 * shoulder - sidePhase * (0.004 * c1), run);
         gGrip = mix(gGrip, 0.31 + 0.31 * h2 + 0.19 * drive + 0.13 * lag, run);
       }
-#endif
       gArmL = mix(gArmL, driveL, run);
       gArmR = mix(gArmR, driveR, run);
     } else {
@@ -1435,7 +1425,6 @@ void crowdDrive(float seed, int fl, float scl) {
     float swingRun = openGround ? 0.135 : 0.055;
     gTwist = mix(gTwist, (wheels ? 0.0 : swingRun * s1) - direction * (openGround ? 0.24 : 0.07) * check, run);
     gRoll = mix(gRoll, wheels ? 0.0 : -0.051 * c1, run);
-#ifndef CROWD_FAR
     if (gClose && !wheels) {
       gBend += run * (0.018 + 0.012 * h2) * s1 * c1;
       gRoll += run * 0.018 * s1;
@@ -1448,7 +1437,6 @@ void crowdDrive(float seed, int fl, float scl) {
         gArmR = mix(gArmR, guard, shield);
       }
     }
-#endif
     ly = mix(ly, gTurn + (h4 - 0.5) * 0.25 - direction * 1.08 * check, run);
     lp = mix(lp, 0.03 + 0.14 * h5, run);
   }
@@ -1510,12 +1498,10 @@ void crowdDrive(float seed, int fl, float scl) {
     float loose = seatRise * (1.0 - max(max(jenv, leftUp), shield));
     gArmL = mix(gArmL, vec4(0.075 + 0.07 * h8, 0.14, 0.19 + 0.13 * h5, 0.10), loose);
     gFilm = 0.0;
-#ifndef CROWD_FAR
     if (gClose) {
       gShrug.y = 0.008 * gSip + 0.015 * shield;
       gReach.y = 0.015 * gSip;
     }
-#endif
   }
   if ((fl & ${F.FLAG}) != 0) {
     float wv = sin(uCrowdFlagPhase * 2.4 + h2 * 6.28);
@@ -1536,7 +1522,6 @@ void crowdDrive(float seed, int fl, float scl) {
   } else {
     gFilm *= (1.0 - max(crouch, run)) * (1.0 - smoothstep(0.02, 0.25, shift));
   }
-#ifndef CROWD_FAR
   if (gClose) {
     gGrip.y = mix(gGrip.y, 0.64, gFilm);
     if (!openGround && !holder) {
@@ -1572,8 +1557,6 @@ void crowdDrive(float seed, int fl, float scl) {
       }
     }
   }
-#endif
-#ifndef CROWD_FAR
   if (gClose) {
     if (wheels && wheelReady > 0.0) {
       float free = smoothstep(0.0, 0.37, wheelReady);
@@ -1587,7 +1570,6 @@ void crowdDrive(float seed, int fl, float scl) {
     gTwist *= 1.0 - 0.56 * resting;
     gBend = mix(gBend, clamp(gBend, .037, .255), resting);
   }
-#endif
   // Keep the pole facing the circuit. The head can still follow a passing car.
   if ((fl & ${F.FLAG}) != 0) {
     gTurn = mix(gTurn, yaw - bodyYaw, .80 * gHold);
@@ -1607,14 +1589,16 @@ void crowdDrive(float seed, int fl, float scl) {
     gHeadYaw = mix(gHeadYaw, clamp(atan(target.x, target.z), -1.15, 1.15), listen);
     gHeadPitch = mix(gHeadPitch, clamp(-atan(target.y, length(target.xz)), -0.85, 0.85), listen);
   }
-#ifndef CROWD_FAR
-  gBrowse = min(gFilm, phoneLow) * (1.0 - max(fetch,jenv));
-  float reading = gBrowse * (1.0 - clamp(max(stare, g1), 0.0, 1.0));
-  // Angle from the eyes to the two reading positions. Let the
-  // spectator scan a few rows of the timing screen.
-  bool closeRead = ((int(iE.y + 0.5) >> 15) & 7) == 3;
-  gHeadYaw = mix(gHeadYaw, closeRead ? -0.345 : -0.287, reading);
-  gHeadPitch = mix(gHeadPitch, (closeRead ? 0.479 : 0.493) + 0.024 * sin(t * 1.7 + h2 * 37.0), reading);
+  // Distant heads follow the action even when a phone is lowered.
+  if (uCrowdKind != 2.0) {
+    gBrowse = min(gFilm, phoneLow) * (1.0 - max(fetch,jenv));
+    float reading = gBrowse * (1.0 - clamp(max(stare, g1), 0.0, 1.0));
+    // Angle from the eyes to the two reading positions. Let the
+    // spectator scan a few rows of the timing screen.
+    bool closeRead = ((int(iE.y + 0.5) >> 15) & 7) == 3;
+    gHeadYaw = mix(gHeadYaw, closeRead ? -0.345 : -0.287, reading);
+    gHeadPitch = mix(gHeadPitch, (closeRead ? 0.479 : 0.493) + 0.024 * sin(t * 1.7 + h2 * 37.0), reading);
+  }
   // Only the head origin in the three-point pose needs a jaw angle.
   // The two basis points keep zero alpha. The far ribbons skip this.
   if (uCrowdKind < -0.5 && aPart.x == ${CH.HEAD}.0 && position.y < 0.5 && position.z < 0.5) {
@@ -1651,7 +1635,6 @@ void crowdDrive(float seed, int fl, float scl) {
     }
     gJaw *= ready * (1.0 - max(hush, glad));
   }
-#endif
   gTurn += bodyYaw - yaw;
   gShoeTurn = 0.0;
   if (!openGround && !wheels && !holder) {
@@ -1714,7 +1697,6 @@ mat3 cSwing(vec3 from, vec3 to) {
   return mat3(1.0) + K + (K * K) * (1.0 / max(0.00001, 1.0 + dot(from, to)));
 }
 
-#ifndef CROWD_FAR
 // Width, thumb reach and the space between fingers vary across the
 // six adult meshes. Keep a fixed pinch in each forearm frame throughout
 // the draw. The back of the phone rests against two finger pads.
@@ -1788,7 +1770,6 @@ mat3 cServeFrame(vec3 direction, vec3 up) {
   vec3 across = normalize(cross(direction, up));
   return mat3(direction, across, cross(direction, across));
 }
-#endif
 
 vec3 slotColor(int slot, int fl, int kinds, out vec3 sec) {
   vec3 shirt = cUnpack(iC.x), trim = cUnpack(iC.y), hair = cUnpack(iD.x), skin = cUnpack(iC.w);
@@ -1796,36 +1777,39 @@ vec3 slotColor(int slot, int fl, int kinds, out vec3 sec) {
   float wetCoat = (fl & ${F.PONCHO}) != 0 ? smoothstep(0.25, 0.5, uCrowdWet) : 0.0;
   vec3 coat = fract(iB.x * 311.7) < 0.45 ? vec3(0.62, 0.70, 0.76) : fract(iB.x * 311.7) < 0.75 ? vec3(0.72, 0.52, 0.06) : vec3(0.10, 0.22, 0.46);
   sec = shirt;
-  if (slot == ${SL.SHIRT}) { sec = mix(trim, coat * 0.85, wetCoat); return mix(shirt, coat, wetCoat); }
-  if (slot == ${SL.SLEEVE}) return mix((fl & ${F.RAGLAN}) != 0 ? trim : shirt, coat, wetCoat);
-  if (slot == ${SL.FOREARM}) { vec3 c = (fl & ${F.LONG_SLEEVE}) != 0 ? ((fl & ${F.RAGLAN}) != 0 ? trim : shirt) : skin; return mix(c, coat, wetCoat); }
-  if (slot == ${SL.HAND} || slot == ${SL.SKIN}) return skin;
-  if (slot == ${SL.HAIR}) return mix(hair, coat, wetCoat);
-  if (slot == ${SL.HEAD}) { sec = head == ${HEADS.SHAVED} ? skin * 0.82 : hair; return skin; }
-  if (slot == ${SL.HAT}) { vec3 c = head == ${HEADS.SHAVED} ? skin * 0.94 : head == ${HEADS.HAIR} || head == ${HEADS.LONG} ? hair : cUnpack(iE.w); return mix(c, coat, wetCoat); }
-  if (slot == ${SL.THIGH}) return cUnpack(iC.z);
-  if (slot == ${SL.SHIN}) return (fl & ${F.SHORTS}) != 0 ? skin : cUnpack(iC.z);
-  if (slot == ${SL.SHOE}) return fract(iB.x * 61.7) < 0.45 ? vec3(0.55, 0.55, 0.53) : fract(iB.x * 61.7) < 0.7 ? vec3(0.16, 0.09, 0.05) : vec3(0.02, 0.02, 0.025);
-  if (slot == ${SL.SEAT}) return cUnpack(iE.x);
-  if (slot == ${SL.TRIM}) return mix(cUnpack(iE.w) * 0.8, coat, wetCoat);
-  if (slot == ${SL.PAPER} || slot == ${SL.LID}) return vec3(0.80, 0.77, 0.67);
-  if (slot == ${SL.STRAW}) return vec3(0.72, 0.13, 0.04);
-  if (slot == ${SL.WRAP}) return fract(iB.x * 33.41) < 0.55 ? vec3(0.79, 0.73, 0.64) : vec3(0.54, 0.31, 0.15);
-  if (slot == ${SL.BUN}) return vec3(0.82, 0.39, 0.11);
-  if (slot == ${SL.LINK}) return vec3(0.38, 0.052, 0.023);
-  if (slot == ${SL.MUSTARD}) return vec3(0.92, 0.57, 0.016);
-  if (slot == ${SL.CUP}) return fract(iB.x * 77.1) < 0.5 ? vec3(0.62, 0.60, 0.55) : vec3(0.45, 0.05, 0.04);
-  if (slot == ${SL.CLOTH} || slot == ${SL.BANNER}) { sec = trim; return shirt; }
-  if (slot == ${SL.GORE}) return fract(iB.x * 7.7) < 0.5 ? trim : shirt;
-  if (slot == ${SL.STEEL} || slot == ${SL.SPOKE}) return vec3(0.42, 0.44, 0.47);
-  if (slot == ${SL.HANDRIM}) return vec3(0.25, 0.27, 0.30);
-  if (slot == ${SL.SCREEN}) return vec3(0.35, 0.52, 0.80);
+  // Each slot selects one colour. A single exit keeps the compiler from
+  // expanding the rest of the vertex shader after each return.
+  vec3 pri = vec3(0.035, 0.037, 0.042);
+  if (slot == ${SL.SHIRT}) { sec = mix(trim, coat * 0.85, wetCoat); pri = mix(shirt, coat, wetCoat); }
+  if (slot == ${SL.SLEEVE}) pri = mix((fl & ${F.RAGLAN}) != 0 ? trim : shirt, coat, wetCoat);
+  if (slot == ${SL.FOREARM}) { vec3 c = (fl & ${F.LONG_SLEEVE}) != 0 ? ((fl & ${F.RAGLAN}) != 0 ? trim : shirt) : skin; pri = mix(c, coat, wetCoat); }
+  if (slot == ${SL.HAND} || slot == ${SL.SKIN}) pri = skin;
+  if (slot == ${SL.HAIR}) pri = mix(hair, coat, wetCoat);
+  if (slot == ${SL.HEAD}) { sec = head == ${HEADS.SHAVED} ? skin * 0.82 : hair; pri = skin; }
+  if (slot == ${SL.HAT}) { vec3 c = head == ${HEADS.SHAVED} ? skin * 0.94 : head == ${HEADS.HAIR} || head == ${HEADS.LONG} ? hair : cUnpack(iE.w); pri = mix(c, coat, wetCoat); }
+  if (slot == ${SL.THIGH}) pri = cUnpack(iC.z);
+  if (slot == ${SL.SHIN}) pri = (fl & ${F.SHORTS}) != 0 ? skin : cUnpack(iC.z);
+  if (slot == ${SL.SHOE}) pri = fract(iB.x * 61.7) < 0.45 ? vec3(0.55, 0.55, 0.53) : fract(iB.x * 61.7) < 0.7 ? vec3(0.16, 0.09, 0.05) : vec3(0.02, 0.02, 0.025);
+  if (slot == ${SL.SEAT}) pri = cUnpack(iE.x);
+  if (slot == ${SL.TRIM}) pri = mix(cUnpack(iE.w) * 0.8, coat, wetCoat);
+  if (slot == ${SL.PAPER} || slot == ${SL.LID}) pri = vec3(0.80, 0.77, 0.67);
+  if (slot == ${SL.STRAW}) pri = vec3(0.72, 0.13, 0.04);
+  if (slot == ${SL.WRAP}) pri = fract(iB.x * 33.41) < 0.55 ? vec3(0.79, 0.73, 0.64) : vec3(0.54, 0.31, 0.15);
+  if (slot == ${SL.BUN}) pri = vec3(0.82, 0.39, 0.11);
+  if (slot == ${SL.LINK}) pri = vec3(0.38, 0.052, 0.023);
+  if (slot == ${SL.MUSTARD}) pri = vec3(0.92, 0.57, 0.016);
+  if (slot == ${SL.CUP}) pri = fract(iB.x * 77.1) < 0.5 ? vec3(0.62, 0.60, 0.55) : vec3(0.45, 0.05, 0.04);
+  if (slot == ${SL.CLOTH} || slot == ${SL.BANNER}) { sec = trim; pri = shirt; }
+  if (slot == ${SL.GORE}) pri = fract(iB.x * 7.7) < 0.5 ? trim : shirt;
+  if (slot == ${SL.STEEL} || slot == ${SL.SPOKE}) pri = vec3(0.42, 0.44, 0.47);
+  if (slot == ${SL.HANDRIM}) pri = vec3(0.25, 0.27, 0.30);
+  if (slot == ${SL.SCREEN}) pri = vec3(0.35, 0.52, 0.80);
   if (slot == ${SL.PHONE}) {
     float tone = fract(iB.x * 47.3);
-    return tone < 0.60 ? vec3(0.045, 0.051, 0.069) : tone < 0.87 ? vec3(0.16, 0.20, 0.22) : vec3(0.36, 0.091, 0.057);
+    pri = tone < 0.60 ? vec3(0.045, 0.051, 0.069) : tone < 0.87 ? vec3(0.16, 0.20, 0.22) : vec3(0.36, 0.091, 0.057);
   }
-  if (slot == ${SL.GLASS}) return vec3(0.012, 0.013, 0.016);
-  return vec3(0.035, 0.037, 0.042);
+  if (slot == ${SL.GLASS}) pri = vec3(0.012, 0.013, 0.016);
+  return pri;
 }
 
 float cHas(int fl, int bit) { return (fl & bit) != 0 ? 1.0 : 0.0; }
@@ -1837,6 +1821,7 @@ void crowdVertex(out vec3 oPos, out vec3 oNrm) {
   int fl = int(iB.z + 0.5), kinds = int(iE.y + 0.5), head = (kinds >> 6) & 7;
   int chain = int(aPart.x + 0.5), slot = int(aPart.z + 0.5), vis = int(aPart.w + 0.5);
 
+  bool farStand = uCrowdKind == 2.0;
   bool roll = fract(seed * 53.71) < 0.38;
   // ---- Detail level of this person. The change-over distance differs per person, so a stand never changes at once.
   vec3 toCam = cameraPosition - (iA.xyz + vec3(0.0, 0.8, 0.0));
@@ -1871,9 +1856,7 @@ void crowdVertex(out vec3 oPos, out vec3 oNrm) {
       oPos = iA.xyz + Y * p; oNrm = normalize(Y * vec3(su, 1.0, so));
       vCUv = (vec2(((kinds >> 5) & 1) != 0 ? 3.0 : 1.0, 0.5) + vec2(0.03 + aUv.x * 0.94, 0.02 + aUv.y * 0.46)) * 0.25;   // tartan or stripes
     } else {
-#ifndef CROWD_FAR
-      gClose = uCrowdKind < -0.5 || (uCrowdClose > 0.5 && dCam < nearR);
-#endif
+      gClose = !farStand && (uCrowdKind < -0.5 || (uCrowdClose > 0.5 && dCam < nearR));
       crowdDrive(seed, fl, scl);
       float girth = iE.z, kid = cHas(fl, ${F.KID}), slight = cHas(fl, ${F.SLIGHT});
       // The skeleton, once. sg: this vertex belongs to the left (+1) or the right (-1) side.
@@ -1882,7 +1865,6 @@ void crowdVertex(out vec3 oPos, out vec3 oNrm) {
       mat3 C = cMy(gTwist) * cMx(gBend) * cMz(gRoll);
       vec3 co = gHip + vec3(0.0, C_HIP + C_WAIST, 0.0);
       vec3 sh = vec3(sg * C_SHX * (1.0 - 0.09 * slight + 0.12 * girth * (1.0 - slight)), C_SHY, 0.0);
-#ifndef CROWD_FAR
       if (gClose && ((fl & ${F.BANNER}) == 0 || gHold < 1.0) && (chain == ${CH.ARM_L} || chain == ${CH.ARM_R} || chain == ${CH.FLAG} || chain == ${CH.CANOPY} || chain == ${CH.BANNER})) {
         // The forearm folds inwards only once the elbow is in front of
         // the ribs. A fuller waist needs a wider swing and earlier lift.
@@ -1929,7 +1911,6 @@ void crowdVertex(out vec3 oPos, out vec3 oNrm) {
         gCurl = sg > 0.0 ? gGrip.x : gGrip.y;
         if (sg < 0.0 && (fl & (${F.FLAG} | ${F.UMBRELLA})) != 0) gCurl = max(gCurl, gHold * 0.85);
       }
-#endif
       // A carrier and its prop may straddle a detail boundary. Use the
       // same shoulder and finger grip on both sides and at every LOD.
       if ((fl & ${F.BANNER}) != 0) {
@@ -1952,7 +1933,6 @@ void crowdVertex(out vec3 oPos, out vec3 oNrm) {
         upright = mat3(side, up, cross(side, up));
         vec3 grasp = vec3(0.062, -0.349, -0.016), lips = vec3(0.0, 0.068, 0.098);
         vec3 direction = normalize(FA * grasp);
-#ifndef CROWD_FAR
         // The detailed hand closes around the same axis as the prop.
         // Between bites it stays upright while the wrist yields.
         float bend = 0.0;
@@ -1962,7 +1942,6 @@ void crowdVertex(out vec3 oPos, out vec3 oNrm) {
           direction = normalize(FA * grasp);
           bend = cWrist(grasp, direction, up);
         }
-#endif
         item = elbow + direction * length(grasp);
         if (gSip > 0.0001) {
           vec3 contact = neck + HM * lips - upright * (roll ? vec3(0.0, 0.114, 0.008) : vec3(0.0, 0.157, 0.0));
@@ -1983,18 +1962,13 @@ void crowdVertex(out vec3 oPos, out vec3 oNrm) {
             float along = (d*d + C_UARM*C_UARM - forearm*forearm) / (2.0*d);
             solved = shoulder + axis * along + outwards * sqrt(max(0.0, C_UARM*C_UARM - along*along));
             direction = normalize(shoulder + axis*d - solved);
-#ifndef CROWD_FAR
             if (gClose) bend = cWrist(grasp, direction, up);
             else break;
-#else
-            break;
-#endif
           }
           UA = cSwing(-UA[1], normalize(solved - shoulder)) * UA;
           FA = cSwing(normalize(FA * grasp), direction) * FA;
           elbow = solved;
         }
-#ifndef CROWD_FAR
         if (gClose) {
           vec3 tip = vec3(0.0, -bend, sqrt(max(0.0, 1.0 - bend*bend)));
           FA = cServeFrame(direction, up) * transpose(cServeFrame(normalize(grasp), tip));
@@ -2003,11 +1977,9 @@ void crowdVertex(out vec3 oPos, out vec3 oNrm) {
           upright = mat3(side, up, cross(side, up));
           gCurl = bend;
         }
-#endif
         hand = elbow + FA[1] * ${(HAND_Y + UARM).toFixed(3)};
         item = elbow + FA * grasp;
       }
-#ifndef CROWD_FAR
       if (gClose && (chain == ${CH.ARM_R} || chain == ${CH.FLAG} || chain == ${CH.CANOPY}) &&
           (fl & ${F.UMBRELLA | F.FLAG}) != 0) {
         bool flag = (fl & ${F.FLAG}) != 0;
@@ -2030,7 +2002,7 @@ void crowdVertex(out vec3 oPos, out vec3 oNrm) {
           gCurl = 2.0 + pitch;
         }
       }
-      if (chain == ${CH.ARM_R} && max(gFilm,gTuck) > 0.0 && (fl & ${F.CUP | F.BANNER | F.UMBRELLA | F.FLAG}) == 0) {
+      if (!farStand && chain == ${CH.ARM_R} && max(gFilm,gTuck) > 0.0 && (fl & ${F.CUP | F.BANNER | F.UMBRELLA | F.FLAG}) == 0) {
         vec3 pinch;
         float curl;
         mat3 localFrame = cHandset((kinds >> 15) & 7, pinch, curl);
@@ -2080,14 +2052,12 @@ void crowdVertex(out vec3 oPos, out vec3 oNrm) {
         item.yz -= vec2(0.092, 0.103) * gTuck * (1.0 - gFilm);
         gCurl = mix(gCurl, curl, smoothstep(0.0, 0.5, gFilm));
       }
-#endif
       // Hip and ankle are given; the knee goes where two bones of fixed length put it.
       vec3 H = gHip + vec3(sg * ${HIP_X}, 0.0, 0.0), A = sg > 0.0 ? gAnkL : gAnkR, d = A - H, ax = normalize(d);
       float l2 = C_SHIN - 0.07, L = clamp(length(d), 0.14, (C_THIGH + l2) * 0.998);
       float ck = clamp((C_THIGH * C_THIGH + L * L - l2 * l2) / (2.0 * C_THIGH * L), -1.0, 1.0);
       vec3 want = vec3(sg * gKneeOut, 0.55, 1.0), kd = normalize(want - ax * dot(want, ax));
       vec3 K = H + ax * (C_THIGH * ck) + kd * (C_THIGH * sqrt(1.0 - ck * ck)), E = H + ax * L;
-#ifndef CROWD_FAR
       vec2 cuff = vec2(0.0);
       float lap = sg > 0.0 ? gLap.x : gLap.y;
       if (lap > 0.0 && (chain == ${CH.ARM_L} || chain == ${CH.ARM_R})) {
@@ -2130,7 +2100,7 @@ void crowdVertex(out vec3 oPos, out vec3 oNrm) {
         cuff = lap * asin(clamp(vec2(sg * dot(FA[1], top), dot(FA[2], along)), vec2(-0.80, -0.408), vec2(0.89, 0.408)));
         gCurl = mix(gCurl, 0.08, lap);
       }
-      if (gJoin > 0.0 && (chain == ${CH.ARM_L} || chain == ${CH.ARM_R})) {
+      if (!farStand && gJoin > 0.0 && (chain == ${CH.ARM_L} || chain == ${CH.ARM_R})) {
         // Bring the two palms to a single point in the chest frame.
         // Match their inner surfaces after finger flex, not the wrists.
         int body = (kinds >> 15) & 7;
@@ -2152,7 +2122,7 @@ void crowdVertex(out vec3 oPos, out vec3 oNrm) {
         cuff = mix(cuff, vec2(hinge + sg * 0.16, -0.02), gJoin);
         gCurl = mix(gCurl, 0.045, gJoin);
       }
-      if (gDrive > 0.0 && (chain == ${CH.ARM_L} || chain == ${CH.ARM_R})) {
+      if (!farStand && gDrive > 0.0 && (chain == ${CH.ARM_L} || chain == ${CH.ARM_R})) {
         // Roll one radian for every 302 mm. Follow the rim through
         // contact, freewheel while reaching back and close on it again.
         // The hands reverse the same path while backing into the bay.
@@ -2187,154 +2157,153 @@ void crowdVertex(out vec3 oPos, out vec3 oNrm) {
         if (position.z > 0.5) gCurl = cuff.y;
         else if (position.y > 0.5) gCurl = cuff.x;
       }
-#endif
       mat3 YW = cMy(iA.w + gTurn);
       float size = scl * (1.0 - gGone);
-#ifdef CROWD_FAR
-      // Joints first, then a ribbon that faces the camera.
-      float tk = p.y, turned = 0.0;
-      vec3 j = p, axis = vec3(0.0, 1.0, 0.0);
-      if (chain == ${CH.TORSO}) {
-        vec3 top = co + C * vec3(0.0, 0.47, 0.0);
-        j = tk < 0.5 ? gHip - vec3(0.0, 0.05, 0.0) : tk < 1.5 ? co + C * vec3(0.0, 0.385, 0.0) : top; axis = top - gHip; turned = 1.0;
-        p.x *= 1.0 + 0.5 * max(girth, 0.0);
-      } else if (chain == ${CH.HEAD}) {
-        axis = HM * vec3(0.0, 1.0, 0.03);
-        j = neck + axis * (tk < 0.5 ? -0.03 : tk < 1.5 ? 0.165 : 0.27);
-        p.x *= (1.0 + 0.25 * kid) * (slot == ${SL.HAT} && head == ${HEADS.HAT} ? 1.45 : 1.0);
-      } else if (chain == ${CH.LEG_L}) {
-        // Both legs in one ribbon: the left knee and the middle of the feet.
-        vec3 foot = (gAnkL + gAnkR) * 0.5 - vec3(0.0, 0.05, 0.0);
-        j = tk < 0.5 ? gHip : tk < 1.5 ? vec3(0.0, K.y, K.z) : foot; axis = foot - gHip;
-        p.x += tk > 1.5 ? sign(p.x) * 0.45 * abs(gAnkL.z - gAnkR.z) : 0.0;
-        if (slot == ${SL.SHOE}) pri = mix(pri, (fl & ${F.SHORTS}) != 0 ? cUnpack(iC.w) : cUnpack(iC.z), 0.7);
-      } else { j = tk < 0.5 ? shoulder : tk < 1.5 ? elbow : hand; axis = hand - shoulder; }
-      vec3 view = toCam / max(dCam, 0.1), wide = normalize(cross(YW * axis, view) + vec3(1e-5, 0.0, 0.0));
-      // Bodies are deeper than they are flat: about 0.65 of their width from the side.
-      turned = mix(1.0, mix(0.66, 1.0, abs(dot(wide, YW[0]))), turned);
-      oPos = iA.xyz + gMove + (YW * j + wide * p.x * turned) * size;
-      oNrm = normalize(view * 0.70 + vec3(0.0, 0.34, 0.0) + wide * sign(p.x) * 0.42 + YW[2] * 0.35);
-      if (slot == ${SL.SHIRT}) pri = mix(pri, sec, 0.20);
-      // The far head is a camera-facing strip. Its face and nape still have
-      // to change sides when the spectator turns, even at the cheapest LOD.
-      if (chain == ${CH.HEAD}) {
-        vec3 facing = YW * HM[2];
-        oNrm = normalize(oNrm + 0.36 * facing);
-        if (slot == ${SL.SKIN} && head != ${HEADS.SHAVED}) {
-          float face = dot(facing, view) + sign(p.x) * dot(facing, wide) * 0.78;
-          pri = mix(cUnpack(iD.x), pri, smoothstep(-0.72, 0.18, face));
-        }
-      }
-      if (slot == ${SL.HAT} && head == ${HEADS.SHAVED}) pri = cUnpack(iC.w);
-      hgt = j.y;
-#else
-      if (chain == ${CH.TORSO}) {
-        float b1 = (p.y - 0.08) / 0.13, b2 = (p.y + 0.04) / 0.09, b3 = (p.y - 0.29) / 0.07;
-        float waist = exp(-b1 * b1), hips = exp(-b2 * b2), bust = exp(-b3 * b3), top = smoothstep(0.20, 0.40, p.y);
-        p.x *= 1.0 + girth * (0.55 * waist + 0.25) - slight * (0.13 * waist + 0.10 * top - 0.05 * hips);
-        p.z *= 1.0 + girth * 0.35;
-        p.z *= p.z > 0.0 ? 1.0 + 1.9 * max(girth, 0.0) * waist + slight * (1.0 - kid) * 0.20 * bust : 1.0;
-        q = mix(gHip + vec3(0.0, C_HIP, 0.0) + p, co + C * (p - vec3(0.0, C_WAIST, 0.0)), w);
-        m = mix(n, C * n, w);
-        float k = float(kinds & 15);
-        if (slot == ${SL.SHIRT} && ((fl & ${F.PONCHO}) == 0 || uCrowdWet < 0.35)) vCUv = (vec2(mod(k, 4.0), floor(k / 4.0) * 0.5) + vec2(0.012 + aUv.x * 0.976, 0.02 + aUv.y * 0.46)) * 0.25;
-        ao = 0.90 - 0.18 * (1.0 - abs(n.z)) * (1.0 - top);
-      } else if (chain == ${CH.HEAD}) {
-        if (head == ${HEADS.BACKWARDS} && vis == ${VIS.VISOR}) { p.xz = -p.xz; p.y -= 0.045; n.xz = -n.xz; }
-        if ((vis == ${VIS.DOME} || vis == ${VIS.CROWN}) && (head == ${HEADS.HAIR} || head == ${HEADS.LONG})) { p.xz *= 0.972; p.y += 0.014 * step(0.0, p.z); }   // hair lies closer than a cap
-        p *= mix(mix(vec3(1.0), vec3(0.94, 0.97, 0.95), slight), vec3(1.22, 1.14, 1.22), kid);
-        p.y -= 0.016;
-        if (head == ${HEADS.BEANIE} && vis == ${VIS.DOME}) p.y = p.y * 1.10 - 0.012;
-        q = neck + mix(C * p, HM * p, w);
-        m = mix(C * n, HM * n, w);
-        if (slot == ${SL.HEAD}) vCUv = vec2(0.25 * float((kinds >> 9) & 1) + (0.01 + aUv.x * 0.98) * 0.25, 0.5 + (0.01 + aUv.y * 0.98) * 0.25);
-        if (slot == ${SL.HAIR} || (slot == ${SL.HAT} && (head == ${HEADS.HAIR} || head == ${HEADS.LONG}))) vCUv = vec2(0.5 + aUv.x * 0.25, 0.63 + aUv.y * 0.11);
-        ao = slot == ${SL.SKIN} ? 0.66 : 1.0;
-      } else if (chain == ${CH.ARM_L} || chain == ${CH.ARM_R}) {
-        p.xz *= 1.0 + girth * 0.30 - 0.14 * slight;
-        vec3 lower = p + vec3(0.0, C_UARM, 0.0);
-        q = mix(shoulder + UA * p, elbow + FA * lower, w);
-        m = mix(UA * n, FA * n, w);
-        ao = 0.95;
-        if (vis == ${VIS.CUP}) {
-          vec3 food = position;
-          if (roll && gBite > 0.0 && position.y > .05) {
-            // Leave the outer crust a little taller than the filling.
-            // Only the exposed end changes. Never narrow the grip.
-            float across = position.x - .004;
-            float bite = max(0.0, 1.0 - 810.0 * across * across);
-            float tip = clamp((position.y - .05) / .064, 0.0, 1.0);
-            food.y -= gBite * tip * (.009 + .016 * bite);
+      if (farStand) {
+        // Joints first, then a ribbon that faces the camera.
+        float tk = p.y, turned = 0.0;
+        vec3 j = p, axis = vec3(0.0, 1.0, 0.0);
+        if (chain == ${CH.TORSO}) {
+          vec3 top = co + C * vec3(0.0, 0.47, 0.0);
+          j = tk < 0.5 ? gHip - vec3(0.0, 0.05, 0.0) : tk < 1.5 ? co + C * vec3(0.0, 0.385, 0.0) : top; axis = top - gHip; turned = 1.0;
+          p.x *= 1.0 + 0.5 * max(girth, 0.0);
+        } else if (chain == ${CH.HEAD}) {
+          axis = HM * vec3(0.0, 1.0, 0.03);
+          j = neck + axis * (tk < 0.5 ? -0.03 : tk < 1.5 ? 0.165 : 0.27);
+          p.x *= (1.0 + 0.25 * kid) * (slot == ${SL.HAT} && head == ${HEADS.HAT} ? 1.45 : 1.0);
+        } else if (chain == ${CH.LEG_L}) {
+          // Both legs in one ribbon: the left knee and the middle of the feet.
+          vec3 foot = (gAnkL + gAnkR) * 0.5 - vec3(0.0, 0.05, 0.0);
+          j = tk < 0.5 ? gHip : tk < 1.5 ? vec3(0.0, K.y, K.z) : foot; axis = foot - gHip;
+          p.x += tk > 1.5 ? sign(p.x) * 0.45 * abs(gAnkL.z - gAnkR.z) : 0.0;
+          if (slot == ${SL.SHOE}) pri = mix(pri, (fl & ${F.SHORTS}) != 0 ? cUnpack(iC.w) : cUnpack(iC.z), 0.7);
+        } else { j = tk < 0.5 ? shoulder : tk < 1.5 ? elbow : hand; axis = hand - shoulder; }
+        vec3 view = toCam / max(dCam, 0.1), wide = normalize(cross(YW * axis, view) + vec3(1e-5, 0.0, 0.0));
+        // Bodies are deeper than they are flat: about 0.65 of their width from the side.
+        turned = mix(1.0, mix(0.66, 1.0, abs(dot(wide, YW[0]))), turned);
+        oPos = iA.xyz + gMove + (YW * j + wide * p.x * turned) * size;
+        oNrm = normalize(view * 0.70 + vec3(0.0, 0.34, 0.0) + wide * sign(p.x) * 0.42 + YW[2] * 0.35);
+        if (slot == ${SL.SHIRT}) pri = mix(pri, sec, 0.20);
+        // The far head is a camera-facing strip. Its face and nape still have
+        // to change sides when the spectator turns, even at the cheapest LOD.
+        if (chain == ${CH.HEAD}) {
+          vec3 facing = YW * HM[2];
+          oNrm = normalize(oNrm + 0.36 * facing);
+          if (slot == ${SL.SKIN} && head != ${HEADS.SHAVED}) {
+            float face = dot(facing, view) + sign(p.x) * dot(facing, wide) * 0.78;
+            pri = mix(cUnpack(iD.x), pri, smoothstep(-0.72, 0.18, face));
           }
-          q = item + upright * food;
-          m = upright * n;
         }
-        if (vis == ${VIS.PHONE}) {
-          q = hand;
-          if (gFilm > 0.5 || (gTuck > 0.0 && gFilm > 0.0)) {
-            q = item + upright * vec3(position.x, position.y + ${(0.055 - HAND_Y).toFixed(3)}, position.z - 0.030);
+        if (slot == ${SL.HAT} && head == ${HEADS.SHAVED}) pri = cUnpack(iC.w);
+        hgt = j.y;
+      } else {
+        if (chain == ${CH.TORSO}) {
+          float b1 = (p.y - 0.08) / 0.13, b2 = (p.y + 0.04) / 0.09, b3 = (p.y - 0.29) / 0.07;
+          float waist = exp(-b1 * b1), hips = exp(-b2 * b2), bust = exp(-b3 * b3), top = smoothstep(0.20, 0.40, p.y);
+          p.x *= 1.0 + girth * (0.55 * waist + 0.25) - slight * (0.13 * waist + 0.10 * top - 0.05 * hips);
+          p.z *= 1.0 + girth * 0.35;
+          p.z *= p.z > 0.0 ? 1.0 + 1.9 * max(girth, 0.0) * waist + slight * (1.0 - kid) * 0.20 * bust : 1.0;
+          q = mix(gHip + vec3(0.0, C_HIP, 0.0) + p, co + C * (p - vec3(0.0, C_WAIST, 0.0)), w);
+          m = mix(n, C * n, w);
+          float k = float(kinds & 15);
+          if (slot == ${SL.SHIRT} && ((fl & ${F.PONCHO}) == 0 || uCrowdWet < 0.35)) vCUv = (vec2(mod(k, 4.0), floor(k / 4.0) * 0.5) + vec2(0.012 + aUv.x * 0.976, 0.02 + aUv.y * 0.46)) * 0.25;
+          ao = 0.90 - 0.18 * (1.0 - abs(n.z)) * (1.0 - top);
+        } else if (chain == ${CH.HEAD}) {
+          if (head == ${HEADS.BACKWARDS} && vis == ${VIS.VISOR}) { p.xz = -p.xz; p.y -= 0.045; n.xz = -n.xz; }
+          if ((vis == ${VIS.DOME} || vis == ${VIS.CROWN}) && (head == ${HEADS.HAIR} || head == ${HEADS.LONG})) { p.xz *= 0.972; p.y += 0.014 * step(0.0, p.z); }   // hair lies closer than a cap
+          p *= mix(mix(vec3(1.0), vec3(0.94, 0.97, 0.95), slight), vec3(1.22, 1.14, 1.22), kid);
+          p.y -= 0.016;
+          if (head == ${HEADS.BEANIE} && vis == ${VIS.DOME}) p.y = p.y * 1.10 - 0.012;
+          q = neck + mix(C * p, HM * p, w);
+          m = mix(C * n, HM * n, w);
+          if (slot == ${SL.HEAD}) vCUv = vec2(0.25 * float((kinds >> 9) & 1) + (0.01 + aUv.x * 0.98) * 0.25, 0.5 + (0.01 + aUv.y * 0.98) * 0.25);
+          if (slot == ${SL.HAIR} || (slot == ${SL.HAT} && (head == ${HEADS.HAIR} || head == ${HEADS.LONG}))) vCUv = vec2(0.5 + aUv.x * 0.25, 0.63 + aUv.y * 0.11);
+          ao = slot == ${SL.SKIN} ? 0.66 : 1.0;
+        } else if (chain == ${CH.ARM_L} || chain == ${CH.ARM_R}) {
+          p.xz *= 1.0 + girth * 0.30 - 0.14 * slight;
+          vec3 lower = p + vec3(0.0, C_UARM, 0.0);
+          q = mix(shoulder + UA * p, elbow + FA * lower, w);
+          m = mix(UA * n, FA * n, w);
+          ao = 0.95;
+          if (vis == ${VIS.CUP}) {
+            vec3 food = position;
+            if (roll && gBite > 0.0 && position.y > .05) {
+              // Leave the outer crust a little taller than the filling.
+              // Only the exposed end changes. Never narrow the grip.
+              float across = position.x - .004;
+              float bite = max(0.0, 1.0 - 810.0 * across * across);
+              float tip = clamp((position.y - .05) / .064, 0.0, 1.0);
+              food.y -= gBite * tip * (.009 + .016 * bite);
+            }
+            q = item + upright * food;
             m = upright * n;
           }
-          if (slot == ${SL.SCREEN}) {
-            vCUv = aUv - vec2(gBrowse > 0.1 ? 2.0 : 4.0, 0.0);
-            glow = 0.37 * max(max(gBrowse, gTrackShot), gRecord);
+          if (vis == ${VIS.PHONE}) {
+            q = hand;
+            if (gFilm > 0.5 || (gTuck > 0.0 && gFilm > 0.0)) {
+              q = item + upright * vec3(position.x, position.y + ${(0.055 - HAND_Y).toFixed(3)}, position.z - 0.030);
+              m = upright * n;
+            }
+            if (slot == ${SL.SCREEN}) {
+              vCUv = aUv - vec2(gBrowse > 0.1 ? 2.0 : 4.0, 0.0);
+              glow = 0.37 * max(max(gBrowse, gTrackShot), gRecord);
+            }
           }
+        } else if (chain == ${CH.FLAG}) {
+          // The pole stands in the fist; the cloth streams and lags behind the hand.
+          if (slot == ${SL.CLOTH}) {
+            // Gather the fly around the pole until the lower hem clears heads.
+            float lift = smoothstep(1.37, 1.59, hand.y * size);
+            float furl = smoothstep(0.1, 0.7, gPut);
+            p.x *= mix(.32, 1.0, lift) * (1.0 - .94 * furl);
+            float fly = p.x, ph = uCrowdFlagPhase * 5.2 + fract(seed * 19.7) * 6.28;
+            p.z = 0.13 * fly * sin(ph - fly * 6.5) + 0.05 * fly * sin(ph * 1.7 - fly * 11.0 + p.y * 3.0);
+            p.y -= 0.16 * fly * fly;
+            n = normalize(vec3(-0.8 * cos(ph - fly * 6.5) * fly, 0.0, 1.0));
+            vCUv = flagUv;
+          }
+          mat3 S = gCurl > 1.0 ? upright : cShaft(true, seed);
+          q = hand + S * p * gHold * (1.0 - smoothstep(uCrowdLod.z * 0.82, uCrowdLod.z, dCam)); m = S * n;
+        } else if (chain == ${CH.BANNER}) {
+          // Mirror the very same hand transform at both seats. Only the
+          // unsupported span and the lower edge wave. Keep the hem on the
+          // front of each palm and draw the free edge away from the sleeves.
+          float fold = (1.0 - 0.93 * smoothstep(0.1, 0.7, gPut)) * gHold;
+          float seat = p.x - w * ${PALM_SPAN}, sag = 1.0 - seat * seat / ${BANNER_HALF * BANNER_HALF};
+          float ph = uCrowdFlagPhase * 1.9 + seed * 20.0 + aUv.x * 9.0;
+          float wave = (0.014 * sag - 0.040 * p.y) * fold;
+          q = vec3(seat + w * hand.x, hand.y + (p.y - 0.045 * sag) * fold,
+                   hand.z + 0.015 - 0.088 * p.y * fold + sin(ph) * wave);
+          m = normalize(vec3(-3.8 * cos(ph) * wave, 0.088 + 0.040 * sin(ph), 1.0));
+          float k = float((kinds >> 4) & 3);
+          vCUv = vec2((mod(k, 2.0) + aUv.x) * 0.5, 0.75 + (floor(k / 2.0) + aUv.y) * 0.125);
+        } else if (chain == ${CH.CANOPY}) {
+          float open = smoothstep(0.25, 0.45, uCrowdWet);
+          p.xz *= slot != ${SL.DARK} || p.y > 0.0 ? open : 1.0;
+          mat3 S = gCurl > 1.0 ? upright : cShaft(false, seed);
+          q = hand + S * (p + vec3(0.0, 0.58, 0.0)) * step(0.02, open * gHold); m = S * n;
+          sec = pri;
+        } else if (chain == ${CH.CHAIR}) {
+          if (slot == ${SL.SPOKE}) {
+            vec3 hub = vec3(0.0, 0.305, -0.10);
+            p = hub + cMx(gWheel) * (p - hub);
+            n = cMx(gWheel) * n;
+          }
+          q = p / scl; ao = mix(0.6, 1.0, smoothstep(0.0, 0.6, p.y));
+        } else if (chain == ${CH.FOOT_L} || chain == ${CH.FOOT_R}) {
+          mat3 S = cMy(sg * 0.16 + gShoeTurn) * cMx(sg > 0.0 ? gToe.x : gToe.y);
+          q = E + S * p; m = S * n; ao = 0.86;
+        } else {
+          vec3 ty = normalize(H - K), tz = normalize(kd - ty * dot(kd, ty)), sy = normalize(K - E), sz = normalize(kd - sy * dot(kd, sy));
+          mat3 T = mat3(cross(ty, tz), ty, tz), S = mat3(cross(sy, sz), sy, sz);
+          p.xz *= (1.0 + girth * 0.35 - 0.05 * slight) * (slot == ${SL.SHIN} && (fl & ${F.SHORTS}) == 0 ? 1.0 + 0.07 * smoothstep(-0.70, -0.40, p.y) : 1.0);
+          q = mix(H + T * p, K + S * (p + vec3(0.0, C_THIGH, 0.0)), w);
+          m = mix(T * n, S * n, w); ao = 0.86;
         }
-      } else if (chain == ${CH.FLAG}) {
-        // The pole stands in the fist; the cloth streams and lags behind the hand.
-        if (slot == ${SL.CLOTH}) {
-          // Gather the fly around the pole until the lower hem clears heads.
-          float lift = smoothstep(1.37, 1.59, hand.y * size);
-          float furl = smoothstep(0.1, 0.7, gPut);
-          p.x *= mix(.32, 1.0, lift) * (1.0 - .94 * furl);
-          float fly = p.x, ph = uCrowdFlagPhase * 5.2 + fract(seed * 19.7) * 6.28;
-          p.z = 0.13 * fly * sin(ph - fly * 6.5) + 0.05 * fly * sin(ph * 1.7 - fly * 11.0 + p.y * 3.0);
-          p.y -= 0.16 * fly * fly;
-          n = normalize(vec3(-0.8 * cos(ph - fly * 6.5) * fly, 0.0, 1.0));
-          vCUv = flagUv;
-        }
-        mat3 S = gCurl > 1.0 ? upright : cShaft(true, seed);
-        q = hand + S * p * gHold * (1.0 - smoothstep(uCrowdLod.z * 0.82, uCrowdLod.z, dCam)); m = S * n;
-      } else if (chain == ${CH.BANNER}) {
-        // Mirror the very same hand transform at both seats. Only the
-        // unsupported span and the lower edge wave. Keep the hem on the
-        // front of each palm and draw the free edge away from the sleeves.
-        float fold = (1.0 - 0.93 * smoothstep(0.1, 0.7, gPut)) * gHold;
-        float seat = p.x - w * ${PALM_SPAN}, sag = 1.0 - seat * seat / ${BANNER_HALF * BANNER_HALF};
-        float ph = uCrowdFlagPhase * 1.9 + seed * 20.0 + aUv.x * 9.0;
-        float wave = (0.014 * sag - 0.040 * p.y) * fold;
-        q = vec3(seat + w * hand.x, hand.y + (p.y - 0.045 * sag) * fold,
-                 hand.z + 0.015 - 0.088 * p.y * fold + sin(ph) * wave);
-        m = normalize(vec3(-3.8 * cos(ph) * wave, 0.088 + 0.040 * sin(ph), 1.0));
-        float k = float((kinds >> 4) & 3);
-        vCUv = vec2((mod(k, 2.0) + aUv.x) * 0.5, 0.75 + (floor(k / 2.0) + aUv.y) * 0.125);
-      } else if (chain == ${CH.CANOPY}) {
-        float open = smoothstep(0.25, 0.45, uCrowdWet);
-        p.xz *= slot != ${SL.DARK} || p.y > 0.0 ? open : 1.0;
-        mat3 S = gCurl > 1.0 ? upright : cShaft(false, seed);
-        q = hand + S * (p + vec3(0.0, 0.58, 0.0)) * step(0.02, open * gHold); m = S * n;
-        sec = pri;
-      } else if (chain == ${CH.CHAIR}) {
-        if (slot == ${SL.SPOKE}) {
-          vec3 hub = vec3(0.0, 0.305, -0.10);
-          p = hub + cMx(gWheel) * (p - hub);
-          n = cMx(gWheel) * n;
-        }
-        q = p / scl; ao = mix(0.6, 1.0, smoothstep(0.0, 0.6, p.y));
-      } else if (chain == ${CH.FOOT_L} || chain == ${CH.FOOT_R}) {
-        mat3 S = cMy(sg * 0.16 + gShoeTurn) * cMx(sg > 0.0 ? gToe.x : gToe.y);
-        q = E + S * p; m = S * n; ao = 0.86;
-      } else {
-        vec3 ty = normalize(H - K), tz = normalize(kd - ty * dot(kd, ty)), sy = normalize(K - E), sz = normalize(kd - sy * dot(kd, sy));
-        mat3 T = mat3(cross(ty, tz), ty, tz), S = mat3(cross(sy, sz), sy, sz);
-        p.xz *= (1.0 + girth * 0.35 - 0.05 * slight) * (slot == ${SL.SHIN} && (fl & ${F.SHORTS}) == 0 ? 1.0 + 0.07 * smoothstep(-0.70, -0.40, p.y) : 1.0);
-        q = mix(H + T * p, K + S * (p + vec3(0.0, C_THIGH, 0.0)), w);
-        m = mix(T * n, S * n, w); ao = 0.86;
+        hgt = q.y;
+        oPos = iA.xyz + gMove + YW * q * size;
+        oNrm = normalize(YW * m + vec3(0.0, 1e-5, 0.0));
       }
-      hgt = q.y;
-      oPos = iA.xyz + gMove + YW * q * size;
-      oNrm = normalize(YW * m + vec3(0.0, 1e-5, 0.0));
-#endif
       // Neighbours, seats and the row in front take the light away low down.
       ao *= mix(0.50, 1.0, smoothstep(0.0, 1.05, hgt)) * ((fl & ${F.MODE}) == 0 ? 0.93 : 1.0);
       // By day one light falls on all of them. At night each stands in the shade of somebody else or just in the light: a
@@ -2368,9 +2337,9 @@ function crowdMaterial(kind, uniforms, atmosphere) {
   const mat = new THREE.MeshStandardMaterial({ roughness: 0.86, metalness: 0.0, side: THREE.DoubleSide });
   mat.name = ["Crowd near", "Crowd middle", "Crowd far", "Crowd things"][kind];
   mat.userData.atOnce = kind !== 3; // the crowd shows itself only while the first picture is drawn: too late to ask for its program
-  const far = kind === 2;
-  if (far) mat.defines = { ...mat.defines, CROWD_FAR: 1 };
-  mat.customProgramCacheKey = () => (far ? "ApexCrowdFar2027_v3" : "ApexCrowd2027_v3");
+  // One program across distances. The kind is constant for the whole draw,
+  // including the choice between ribbons and articulated bodies.
+  mat.customProgramCacheKey = () => "ApexCrowd2027_v4";
   const uKind = { value: kind };
   mat.onBeforeCompile = (shader) => {
     atmosphere?.(shader, ATMO_OPTS);
@@ -2385,7 +2354,6 @@ function crowdMaterial(kind, uniforms, atmosphere) {
 vec3 crowdMask = texture2D(uCrowdAtlas, vCUv).rgb;
 if (vCUv.x > 0.75 && vCUv.y > 0.5 && vCUv.y < 0.75) crowdMask.g = clamp((crowdMask.g - 0.5) / clamp(fwidth(crowdMask.g), 0.02, 1.0) + 0.5, 0.0, 1.0); // flags
 vec3 crowdCol = mix(mix(vCPri.rgb, vCSec.rgb, crowdMask.g), vec3(0.80), crowdMask.b) * crowdMask.r;
-#ifndef CROWD_FAR
 if (vCUv.x < -0.5) {
   // The glass is only centimetres across. Keep the controls legible
   // up close and filter the entire display down to one tone at range.
@@ -2418,7 +2386,6 @@ if (vCUv.x < -0.5) {
   }
   crowdCol = mix(panel, vec3(0.067, 0.10, 0.12), smoothstep(0.03, 0.14, fwidth(vCUv.x)));
 }
-#endif
 // colours fade in little light
 crowdCol = mix(crowdCol, vec3(dot(crowdCol, vec3(0.2126, 0.7152, 0.0722))), 0.45 * uCrowdNight);
 diffuseColor.rgb = crowdCol * vCPri.a;`)
@@ -2977,7 +2944,7 @@ export function createCrowdSystem({
     uCrowdHeat: heat, uCrowdHeatInfo: heatInfo, uCrowdHeatN: heatN,
     uCrowdLook: look, uCrowdBeat: beat, uCrowdRates: rates, uCrowdLod: lod, uCrowdMourn: mourn, uCrowdGlad: glad, uCrowdClose: { value: 0 },
   };
-  // All double sided, so that near, middle and hand-held things share one compiled program.
+  // Double sided at every distance so the four materials share a program.
   const mats = [0, 1, 2, 3].map((kind) => crowdMaterial(kind, uniforms, atmosphere));
   const shadeMat = shadeMaterial(uniforms);
   const bodies = crowdBodies();
@@ -3659,8 +3626,8 @@ export function createCrowdSystem({
 
   return {
     group,
-    /** Near and far bodies, only to ask the driver for their programs: no other takes it as long. */
-    slow: [nearPool.mesh, new THREE.Mesh(nearPool.geo, mats[2])],
+    /** Warm the shared crowd program before the first stand comes into view. */
+    slow: [nearPool.mesh],
     uniforms: { react, cars, carVel, clear, look, beat, watch, heat, heatInfo, heatN, flight, flightK, flightN },
     glsl: CROWD_GLSL,
     /** Give another vertex shader the uniforms that CROWD_GLSL.pars declares. */
