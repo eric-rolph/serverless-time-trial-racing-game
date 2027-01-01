@@ -2280,7 +2280,8 @@ dialog.panel { zoom:var(--ui,1) }
 @media (max-width:480px) { .restartTyres { grid-template-columns:1fr 1fr } }
 #restartPage { width:min(560px,94vw) }
 #restartPage .actions { display:flex; flex-wrap:wrap; gap:12px; align-items:center }
-@media (max-height:460px) { #restartPage { padding:12px 18px } #restartPage h2 { font-size:26px } #restartPage h3 { margin:10px 0 6px } .restartTyres { margin-bottom:10px } }
+@media (max-height:460px) { #pitMfd { max-height:calc(100dvh - 76px); overflow-y:auto } body.pit-mfd-open #map { display:none }
+  #restartPage { padding:12px 18px } #restartPage h2 { font-size:26px } #restartPage h3 { margin:10px 0 6px } .restartTyres { margin-bottom:10px } }
 #restartPage p { margin:10px 0 4px; line-height:1.4 }
 /* Pause menu and result page: the buttons stay, only the details scroll. */
 #menu { padding:0; overflow:hidden; width:min(560px,94vw); max-height:min(calc(94dvh/var(--ui,1)),900px) }
