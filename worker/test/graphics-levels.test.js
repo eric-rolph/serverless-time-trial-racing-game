@@ -45,6 +45,13 @@ describe("which picture a computer can draw", () => {
     expect([1, 2, 3].map(() => new AutoLevel(store, "card A").next(calm()))).toEqual(["medium", "medium", "medium"]);
     expect(new AutoLevel(store, "card A").next(calm())).toBe("high");
   });
+  it("remembers over a reload how often the better picture has failed", () => {
+    const calm = () => drive(new Judge(60), 16.7, 5, 1, 24), store = memory();
+    new AutoLevel(store, "card A").next(drive(new Judge(60), 30, 6, 1));
+    for (let k = 0; k < 2; k++) new AutoLevel(store, "card A").next(calm());
+    const again = new AutoLevel(store, "card A");
+    expect([again.level, again.need]).toEqual(["high", 4]);
+  });
   it("does not climb where a telephone starts low, nor with a card that has no room", () => {
     const phone = new AutoLevel(memory(), "phone", "low"), full = new AutoLevel(memory(), "card B");
     expect([1, 2, 3].map(() => phone.next(drive(new Judge(60), 16.7, 5, 1, 24)))).toEqual(["low", "low", "low"]);
