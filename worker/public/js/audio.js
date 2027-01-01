@@ -4985,7 +4985,9 @@ export class EngineAudio {
     target(this.induction, camIndBase * (load * (0.45 + rev - .43*pulling) * pull + (cockpit && !loop ? .24*idleBoost + .83*overrun + 1.1*bright + .11*strike + 1.72*fall*warm : 0)) * (0.65 + 0.35 * misfireMul) * (1-.84*shock), t, cockpit && overrun > .25 && !shock ? .14 : .035);
     // Camera-voiced Output 2 (`aux`): sits organically beneath the soaring V6 roar & straight-cut gearbox whine!
     if (this.auxLevel) {
-      const camAuxMul = cockpit ? .53 - .19 * nearIdle + .222 * pulling : tcam ? .30 : bumper ? .22 : tv ? (.21 + .13 * front - .08 * tvRecede) : .20;
+      // Leave space for the actual torque change. The auxiliary case
+      // is continuous and can cover the cut under full load.
+      const camAuxMul = cockpit ? .53 - .19 * nearIdle + .094 * pulling : tcam ? .30 : bumper ? .22 : tv ? (.21 + .13 * front - .08 * tvRecede) : .20;
       target(this.auxLevel, camAuxMul * (0.75 + 0.25 * misfireMul), t, 0.03);
     }
     // Keep limiter + depth === 1; sine-wave AM chop runs ONLY in fallback-loop mode

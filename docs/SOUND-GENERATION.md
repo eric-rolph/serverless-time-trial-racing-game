@@ -365,3 +365,9 @@ Uneven gaps and different attack lengths. The rough breath after the last one wo
 > Realistic raw binaural racing cockpit sound effect. Single continuous unedited take from beside the driver's helmet inside an open wheel racing car on a concrete-walled straight. The turbo six-cylinder engine accelerates at full load. The hard, grainy exhaust wail climbs in pitch then cuts torque for an instant with a small sharp mechanical clack and catches in the next gear. Two more faster upshifts, briefly interrupting the rising engine whine, each with a slightly different impact. The engine is dominant and close, rough vibrating under the listener. The wall reflections fall away at the end into open air. No crowd, no voices, no music.
 
 One large sweep with a hard ending. It lacks three distinct shifts. Use telemetry for the timing and check the relationship between the noise floor and the upper note.
+
+### 136 · Gear engagement
+
+> Original close contact microphone sound effect for a modern open-wheel racing game. Only a carbon gearbox and its selector being cycled under torque. Dry and quiet inside the chassis. At 0.6 seconds a crisp pneumatic snick almost immediately followed by a dense hollow metallic thunk that shudders the casing and dies away in a tenth of a second. At 2.1 seconds an appreciably shorter, lighter and brighter selection. At 3.5 seconds a small low double knock from the teeth taking load. Brief mechanical resonance and a tiny rush of compressed air. No instrumental sounds, motor, revving, music, talking, beeps or extraneous ambience.
+
+Two close mechanical hits and a short loose rattle. The spacing is unsuitable for clocking the gearbox. Keep the short, dry contact and let shaft speed time the recovery in the model.
