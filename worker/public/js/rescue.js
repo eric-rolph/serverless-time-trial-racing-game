@@ -2196,7 +2196,13 @@ void main() {
       const k = smooth(c.ofT / 0.45); O4[0] += c.ofx * k; O4[2] += c.ofz * k; O4[3] += c.ofy * k;
       const F = c.feet; if (F?.on && F.far) for (let i = 0; i < 2; i++) { // one small step with each foot to where the way in begins, instead of sliding there
         const u = clamp((0.45 - c.ofT) / 0.225 - (i === F.first ? 0 : 1), 0, 1), q = smooth(u), o = i * 5; if (q >= 1) continue;
-        doorFeet[o] = mix(F.at[i * 3], doorFeet[o], q); doorFeet[o + 1] = mix(F.at[i * 3 + 1], doorFeet[o + 1], q) + 0.12 * Math.sqrt(Math.sin(Math.PI * u)); doorFeet[o + 2] = mix(F.at[i * 3 + 2], doorFeet[o + 2], q); doorFeet[o + 3] += wrapPi(F.turn[i] - doorFeet[o + 3]) * (1 - q); doorFeet[o + 4] = 1 - 0.15 * smooth(Math.min(u, 1 - u) * 4);
+        // Ease off and onto the road while the boot still carries weight.
+        const edge = Math.min(u, 1 - u);
+        doorFeet[o] = mix(F.at[i * 3], doorFeet[o], q);
+        doorFeet[o + 1] = mix(F.at[i * 3 + 1], doorFeet[o + 1], q) + 0.12 * smooth(edge * 2);
+        doorFeet[o + 2] = mix(F.at[i * 3 + 2], doorFeet[o + 2], q);
+        doorFeet[o + 3] += wrapPi(F.turn[i] - doorFeet[o + 3]) * (1 - q);
+        doorFeet[o + 4] = 1 - 0.15 * smooth(edge * 4);
       }
     }
     if (c.phase === C_IN && c.cabBag) {
