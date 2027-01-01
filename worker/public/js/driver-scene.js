@@ -11,7 +11,7 @@
 //
 // Anchors, from the published rules and from watching: out of the car within about 7 s in an emergency, wheel back within
 // about 5 more; the car is left in neutral, switched off, with the wheel in place; nobody touches car and ground at once.
-import { ANKLE, AT, BONES, DriverFigure, FigureKit, Mover, kit } from "./driver-figure.js";
+import { ANKLE, AT, BALL, BONES, DriverFigure, FigureKit, Mover, kit } from "./driver-figure.js";
 import { TEAM_LIVERIES, resolveTeamLivery } from "./liveries.js";
 import { wayAt } from "./rescue-boarding.js";
 import { RADIO, answerFor, replyTo } from "./driver-words.js";
@@ -213,7 +213,7 @@ function stepDriver(m, dt, v, yaw) {
   m.walk(dt, vx, vz, yaw);
 }
 
-function settleBoot(b, g, i, ground, weight) {
+function settleBoot(b, g, i, ground, weight, rise = g.pitch) {
   // Match the uphill and downhill grade with the ankle. Leave
   // the gait target and the knee solve alone.
   const u = g.u;
@@ -234,7 +234,7 @@ function settleBoot(b, g, i, ground, weight) {
   const { bank } = g;
   // As the heel rises uphill the ankle moves towards the ball.
   // A smaller lever needs more flex to keep the toe on the slope.
-  const grade = Math.min(0.32, g.grade + Math.max(g.grade, 0) * clamp(g.pitch * 1.9, 0, 1.1));
+  const grade = Math.min(0.32, g.grade + Math.max(g.grade, 0) * clamp(rise * 1.9, 0, 1.1));
   const angle = Math.hypot(grade, bank);
   if (angle > 0.001) {
     axisQ(_q, (sx * bank - sz * grade) / angle, 0, (sz * bank + sx * grade) / angle, angle * (early + late) * weight);
@@ -332,6 +332,7 @@ class Actor {
     this.spot = null;
     this.crossing = false;
     this.yielding = -1;
+    this.scuff = null;
     for (const g of m.gait) g.bankBlend = undefined;
     this.passing = 0;
     this.loosening = this.tucking = false;
@@ -648,10 +649,24 @@ class Actor {
           if (!automatic) continue;
           g.bankBlend = 1;
         }
-        const planted = automatic || foot.f === AT.WORLD &&
+        const scuff = i === 1 && this.scuff && this.scuff === this.it && !foot.auto && foot.f === AT.WORLD;
+        const planted = automatic || scuff || foot.f === AT.WORLD &&
           Math.hypot(foot.wp[0] - g.x, foot.wp[1] - g.y, foot.wp[2] - g.z) < 0.035;
         g.bankBlend = clamp(g.bankBlend + (planted ? dt : -dt) / 0.16, 0, 1);
-        if (g.bankBlend > 0) settleBoot(m.body, g, i, m.ground, kit.reach(g.bankBlend));
+        // The hand-placed boot normally stays rigid. Here it rolls
+        // about the ball just as it does in a walking stride.
+        let rise = g.pitch;
+        if (scuff) {
+          const r = foot.wq;
+          const pitch = Math.asin(clamp(2 * (r[0] * r[3] - r[1] * r[2]), 0, 1));
+          // A planted toe shortens the lever less than the rigid
+          // boot used on a slope. Only part of the grade boost applies.
+          rise = pitch * 0.68;
+          axisQ(_q, 1, 0, 0, -pitch);
+          const toe = m.body.rot[BONES.toeR];
+          qmul(toe, toe, _q);
+        }
+        if (g.bankBlend > 0) settleBoot(m.body, g, i, m.ground, kit.reach(g.bankBlend), rise);
       }
     }
     this._touch();
@@ -1848,24 +1863,76 @@ class Actor {
     const f = i ? AT.HAND_R : AT.HAND_L;
     return !(this.m.props.helmet.f === f || (this.badArm && this.badArm === i + 1));
   }
-  *kick() { // at the gravel, not at anything that could hurt
-    const m = this.m, g = m.gait[1];
-    if (!this.o.open(g.x, g.z, g.x + Math.sin(m.yaw) * 0.65, g.z + Math.cos(m.yaw) * 0.65)) return;
-    this.mark("kicks the gravel");
-    this.plant(0, 0.5, 0.25);
-    this.hips(1, 0.03, 0.93, 0.04, 0.25);
-    if (this.free(0)) this.balance(0, 0.3);
-    if (this.free(1)) this.balance(1, 0.3);
-    const y = m.yaw, fx = Math.sin(y), fz = Math.cos(y), at = (f, u) => [g.x + fx * f, g.y + u, g.z + fz * f];
-    yield 0.26;
-    m.foot(1, AT.WORLD, at(-0.26, 0.14), g.yaw, 0.26, { pitch: 0.7 });
-    yield 0.24;
-    m.foot(1, AT.WORLD, at(0.42, 0.10), g.yaw, 0.20, { pitch: -0.25 });
-    m.sLean.v -= 0.5;
-    this.o.onDust?.(...at(0.25, 0.02));
-    yield 0.24;
-    m.foot(1, AT.WORLD, at(0, 0), g.yaw, 0.42, { arc: [0, 0.05, 0] });
-    yield 0.46;
+  *kick() {
+    const m = this.m, g = m.gait[1], y = m.yaw, fx = Math.sin(y), fz = Math.cos(y);
+    // The line to a rail says nothing about the wreck or the people
+    // tending it. Check the backswing as well as the extended toe.
+    const id = BODY_ID + this.slot;
+    const room = f => {
+      const x = g.x + fx * f, z = g.z + fz * f;
+      if (!this.o.space().clear(x, z, 0.16, id)) return false;
+      // Route planning may pass a moving helper. A boot must not.
+      for (const b of this.o.people()) {
+        if (b?.on && b.id !== id && Math.hypot(b.x - x, b.z - z) < 0.47) return false;
+      }
+      return true;
+    };
+    if (!room(-0.30) || !room(-0.15) || !room(0)) return;
+    const forward = () => room(0.14) && room(0.28) && room(0.42) && room(0.56) && room(0.66);
+    const clear = forward();
+    this.scuff = this.it;
+    // The cue clock overlaps long gestures. Apply that same tempo
+    // to the two short contacts to keep the whole action in time.
+    const tempo = this.known ? flowing(1) : 1;
+    const at = (f, u) => {
+      const x = g.x + fx * f, z = g.z + fz * f;
+      return [x, this.o.ground(x, z) + u, z];
+    };
+    this.mark(clear ? "kicks the gravel" : "scuffs the gravel");
+    this.plant(0, clear ? 0.42 : 0.19, 0.22);
+    // Load the left leg before the right one moves.
+    m.pelvis(AT.WORLD, [m.x - fx * 0.035 + fz * 0.056, m.y + 0.909, m.z - fz * 0.035 - fx * 0.056], y, 0.065, -0.028, 0.26);
+    if (clear) {
+      if (this.free(0)) this.balance(0, 0.3);
+      if (this.free(1)) this.balance(1, 0.3);
+      yield 0.26;
+      m.foot(1, AT.WORLD, at(-0.20, 0.111), g.yaw, 0.18, { pitch: 0.62 });
+      yield 0.18;
+      // Bring the boot through the grit before it swings up. Someone
+      // may have stepped between the driver and the car since wind-up.
+      m.foot(1, AT.WORLD, at(0.005, BALL * Math.sin(0.16) + 0.0015), g.yaw, 0.126 * tempo, { pitch: 0.16 });
+      yield 0.12 * tempo;
+      if (forward()) {
+        m.foot(1, AT.WORLD, at(0.32, 0.123), g.yaw, 0.18, { pitch: -0.22 });
+        m.sLean.v -= 0.42;
+        this.o.onDust?.(...at(0.13, 0.012));
+      }
+      // Even on an aborted swing the ankle must come to rest before
+      // retargeting it or its incoming speed drives it below the road.
+      yield 0.16;
+    } else {
+      // With a wheel in front, draw the gravel back under the ball
+      // of the boot. Lift free before returning to the same footprint.
+      this.look(g.x, g.y, g.z);
+      yield 0.26;
+      const drag = at(-0.192, BALL * Math.sin(0.39));
+      m.foot(1, AT.WORLD, drag, g.yaw, 0.205, { pitch: 0.39 });
+      yield 0.205;
+      this.o.onDust?.(...at(-0.045, 0.013));
+      // The toe catches. The chest follows it, then the heel comes free.
+      m.sLean.v += 0.44;
+      yield 0.083 * tempo;
+      m.foot(1, AT.WORLD, at(-0.245, 0.126), g.yaw, 0.195, { pitch: 0.51 });
+      yield 0.162;
+      m.lookFree(3);
+    }
+    m.foot(1, AT.WORLD, at(0, 0), g.yaw, 0.32, { arc: [0, 0.025, 0] });
+    yield 0.28;
+    // Take the weight before relaxing the shoulders and hands.
+    m.pelvis(AT.WORLD, [m.x - fx * 0.061 + fz * 0.016, m.y + 0.892, m.z - fz * 0.061 - fx * 0.016], y, 0.091, -0.01, 0.14);
+    // Retain the 1.5 s beat before the next action.
+    yield clear ? 0.20 : 0.21;
+    this.scuff = null;
     m.onFeet(0.3);
     this.arms();
     yield 0.3;

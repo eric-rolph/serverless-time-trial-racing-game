@@ -365,3 +365,56 @@ it("shares the first glove across the scene's irregular display updates", () => 
   expect(gloveL.on).toBeTruthy();
   expect(a.m.bare).toEqual([1, 1]);
 });
+
+it.each([24, 30, 60, 90, 120])("plants one boot and brushes the gravel only where there is room at %i Hz", hz => {
+  const bottom = soleProbe(), dt = 1 / hz;
+  for (const [x, z] of [[0, 0], [0.16, -0.15], [-0.06, 0.15]]) {
+    for (const obstacle of ["none", "wheel", "behind", "arrival"]) {
+      const scene = new DriverScene({ seed: 6 });
+      scene.ground = (u, v) => x * u + z * v;
+      const a = standing(scene, 0), m = a.m, b = m.body;
+      for (let i = 0; i < 30; ++i) a.update(dt);
+      const g = m.gait[1], heel = b.pos[BONES.footR][2], support = [...b.pos[BONES.toeL]];
+      if (obstacle === "wheel" || obstacle === "behind") {
+        scene.own.cars.push({ x: g.x, z: g.z + (obstacle === "wheel" ? 0.49 : -0.48), c: 1, s: 0, w: 0.5, l: 0.25 });
+      }
+      const hits = [];
+      scene.onDust = () => hits.push(bottom(m, 1));
+      a.it = a.kick();
+      a.wait = 0;
+      let back = 0, front = 0, slide = 0, depth = 0, highest = 0;
+      for (let i = 0; i < 2 * hz; ++i) {
+        if (obstacle === "arrival" && i === Math.round(hz * 0.4)) {
+          // A medic is still moving when the driver is about to kick.
+          scene.lastSpace = new CrewSpace();
+          Object.assign(scene.lastSpace.bodies[0], person(g.x, g.z + 0.76), { still: false, r: 0.25 });
+        }
+        a.update(dt);
+        const travel = b.pos[BONES.footR][2] - heel;
+        back = Math.min(back, travel);
+        front = Math.max(front, travel);
+        const left = b.pos[BONES.toeL];
+        slide = Math.max(slide, Math.hypot(left[0] - support[0], left[1] - support[1], left[2] - support[2]));
+        const low = bottom(m, 1);
+        depth = Math.min(depth, low);
+        highest = Math.max(highest, low);
+      }
+      expect(slide).toBeLessThan(0.004);
+      expect(depth).toBeGreaterThan(-0.006);
+      if (obstacle === "behind") {
+        expect(back).toBeGreaterThan(-0.02);
+        expect(hits).toHaveLength(0);
+        continue;
+      }
+      expect(back).toBeLessThan(-0.11);
+      expect(highest).toBeGreaterThan(obstacle === "arrival" ? 0.02 : 0.04);
+      if (obstacle === "none") expect(front).toBeGreaterThan(0.25);
+      else expect(front).toBeLessThan(0.05);
+      if (obstacle === "arrival") expect(hits).toHaveLength(0);
+      else {
+        expect(hits).toHaveLength(1);
+        expect(Math.abs(hits[0])).toBeLessThan(0.006);
+      }
+    }
+  }
+});
