@@ -158,7 +158,9 @@ export const LOOSE_KEY = Object.freeze({ slip: 1.1, rise: 0.85, fall: 0.9, turn:
 export const afterShift = (slip, before, dt) => Math.max(slip, before - 0.05 * dt);
 
 export class PedalGuard {
-  constructor() {
+  /** online: both computers of a room work the help out for both cars, and recordings are driven again. It stays as it was. */
+  constructor(online = false) {
+    this.online = online;
     this.feedback=new BrakeFeedback();
     this.reset();
   }
@@ -173,17 +175,17 @@ export class PedalGuard {
     // The tyres pull hardest at this much slip; sideways force takes its part of it.
     const target = (wet ? 0.085 : 0.105) * hold.slip * (0.65 + 0.35 * (finite(tel.rearGrip) || 1)) * heat * (1 - 0.4 * hold.turn * use);
     const rear = Math.max(0, tel.rearLon), rise = Math.max(0, rear - this.rear);
-    this.rear = afterShift(rear, this.rear, dt);
+    this.rear = this.online ? rear : afterShift(rear, this.rear, dt);
     let step = (target - tel.rearLon) * 60 * dt - 12 * hold.rise * rise;
     const angle = (wet ? 0.064 : 0.09) + hold.angle + rearRoom(tel.speed) * (wet ? 0.6 : 1);
     if (tel.speed > 5) step = Math.min(step, (angle - Math.abs(tel.rearSlip)) * 70 * dt);
     step = Math.min(step, (9 - 7 * unit((use - 0.4) / 0.35)) * dt);
     // Away from a standstill the tyres are still quiet: the gas comes as fast as the foot gave it.
-    if (tel.speed < 3 && tel.rearLon < 0.5 * target && use < 0.4) step = Math.max(step, 14 * dt);
+    if (!this.online && tel.speed < 3 && tel.rearLon < 0.5 * target && use < 0.4) step = Math.max(step, 14 * dt);
     const fall = (tel.rearLon > target || rise > 0.004 ? 48 * hold.fall : 14) * dt;
     this.gas = Math.max(0, Math.min(1, want + 0.1, this.gas + Math.max(-fall, step)));
     // At walking pace slip is a large number for a small thing: never let go of the gas altogether.
-    if (tel.speed < 3) this.gas = Math.max(this.gas, Math.min(want, wet ? 0.25 : 0.55));
+    if (!this.online && tel.speed < 3) this.gas = Math.max(this.gas, Math.min(want, wet ? 0.25 : 0.55));
     const out = Math.min(want, this.gas);
     this.gasShare = want > 0.05 ? out / want : 1;
     return out;

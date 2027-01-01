@@ -5043,7 +5043,7 @@ async function resetRun({ countdownMs: startCountdownMs = 400, grid = false, exe
   _ffbShiftDir = 0;
   _prevDrsActive = false;
   _ersSoc = 0.85;
-  _ersMode = "BAL";
+  _ersMode = "BAL"; _ersRest = 0; _boostHeld = false;
   _warnLeft = _warnRight = _warnRear = 0;
   syncFlankChevrons();
   _visorSpray = 0;
@@ -9883,6 +9883,7 @@ function advance(dtMs, frameEndMs = Infinity, betweenFrames = false) {
         const wasOff = lastOffTrack;
         lastOffTrack = (status & STATUS.OFF_TRACK) !== 0;
         lastSteer = own.steer / 32767;
+        _boostHeld = (own.flags & FLAG.BOOST) !== 0;
         prev = rb.prevStates[match.seat];
         curr = pw.states[match.seat];
         if (lastOffTrack && !wasOff && offTrackAt.length < 40) offTrackAt.push(curr.lapProgress);
@@ -9974,6 +9975,7 @@ function advance(dtMs, frameEndMs = Infinity, betweenFrames = false) {
       lastBrake = pwOwn.brake / 65535;
       lastHandbrake = !!(pwOwn.flags & FLAG.HANDBRAKE);
       lastSteer = pwOwn.steer / 32767;
+      _boostHeld = (pwOwn.flags & FLAG.BOOST) !== 0;
       lastOffTrack = (rb.world.status[match.seat] & STATUS.OFF_TRACK) !== 0;
       if (ticks.length > ticksBeforeRb) acc = 0;
     }
@@ -10023,7 +10025,7 @@ function advance(dtMs, frameEndMs = Infinity, betweenFrames = false) {
     lastInputSource = raw.source ?? "keyboard";
     const q = match ? match.world.inputs[match.seat] : quantize(raw,command);
     if (isLiveAiRace()) q.flags = raceFlags(q.flags, raw);
-    _boostHeld = Boolean(raw.boost);
+    _boostHeld = match ? (q.flags & FLAG.BOOST) !== 0 : Boolean(raw.boost);
     lastSteer = q.steer / 32767;
     const status = match ? match.world.status[match.seat] : sim.step(q.steer, q.throttle, q.brake, q.flags);
     const wasOff = lastOffTrack;
