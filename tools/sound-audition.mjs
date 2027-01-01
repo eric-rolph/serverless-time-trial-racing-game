@@ -1,3 +1,5 @@
+import {createHash} from "node:crypto";
+import {fileURLToPath} from "node:url";
 import {studio} from "./sound-studio.mjs";
 import {chromium} from "playwright";
 import {writeFile,mkdir,readFile,readdir} from "node:fs/promises";
@@ -7,11 +9,21 @@ const grip = process.argv[3] === "--grip";
 const wet = process.argv[3] === "--wet-strike";
 const cockpit = process.argv[3] === "--cockpit";
 const laps = process.argv[3] === "--laps";
-const balance = cockpit || wet || laps || process.argv[3] === "--balance";
-const onboard = balance || process.argv[3] === "--onboard";
+// The stereo option repeats a lap with no metering connections.
+const stereo = laps && process.argv[5] === "--stereo";
+const balance = cockpit || wet || (laps && !stereo) || process.argv[3] === "--balance";
+const onboard = laps || balance || process.argv[3] === "--onboard";
 const out = resolve(process.argv[2] || "audition");
 await mkdir(out,{recursive:true});
-const {server,url} = await studio(0, process.env.APEX_SOUND_ROOT || (!laps && onboard && process.argv[4] ? resolve(process.argv[4]) : undefined));
+const root = resolve(process.env.APEX_SOUND_ROOT || (!laps && onboard && process.argv[4]) ||
+  fileURLToPath(new URL("../worker/public/",import.meta.url)));
+const hashes={};
+for (const name of ["audio.js","engine-voice.js","sound-field.js","sound-detail.js","tires-road.js","brakes.js","acoustics.js"]) {
+  const source = await readFile(resolve(root,"js",name), "utf8");
+  hashes[name] = createHash("sha256").update(source.replaceAll("\r\n","\n")).digest("hex");
+}
+await writeFile(resolve(out,"sources.json"),JSON.stringify({hashes,clock:400,renderHz:48000,controlHz:60,channels:balance ? 16 : 2},null,2)+"\n");
+const {server,url} = await studio(0,root);
 const browser = await chromium.launch({channel:"chrome",args:["--disable-gpu","--mute-audio"]});
 try {
   const p = await browser.newPage();
@@ -45,7 +57,8 @@ try {
       assert.equal(input.trace.length, 600);
       assert.equal(input.ratios.length, 9);
       assert(input.ratios.every(v => Number.isFinite(v) && v > 0));
-      scenes[file.split(".")[0]] = [input];
+      scenes[file.split(".")[0]] = [input.location
+        ? (await import("./sound-location.mjs")).stationaryLocation(input) : input];
     }
     assert(Object.keys(scenes).length, "No lap traces found");
   } else if (onboard) {
@@ -96,16 +109,31 @@ try {
       const {a,step}=await init({mask:items[0].abs!=null});
       if (Object.keys(a.detail.field.buffers).length !== 4 || !a.engine || !a.detail.controls.buffer || !a.detail.motion.buffer) throw Error("Missing bank or engine");
       clearInterval(a._timer);
+      if (!a._voice || !a.tiresRoadWorklet || !a.brakeWorklet) throw Error("Audition requires the engine, road and brake worklets");
+      let failed = "";
+      for (const [key,node] of [["engine",a.engine],["road",a.tiresRoadWorklet],["brake",a.brakeWorklet]]) {
+        node.addEventListener("processorerror",()=>{ failed = key; });
+      }
       if (items[0].ratios) a.setGearRatios(items[0].ratios);
       if (items[0].surroundings) {
         const {track,colliders,roofs} = items[0].surroundings;
         a.setSurroundings(track,colliders,{roofs});
-        if (!a.echo || !a._profile?.roof.some(Boolean)) throw Error("Missing acoustic profile");
+        if (!a.echo || !a._profile || (!items[0].listener && !a._profile.roof.some(Boolean)))
+          throw Error("Missing acoustic profile");
+      }
+      if (items[0].listener) {
+        const {ear, forward, zones} = items[0].listener;
+        a.setListenerPose(...ear, ...forward);
+        a.setCrowdZones(zones);
+        a.trackside.unlocked = true;
       }
       // Capture stereo branches before the vehicle mix. Channels 0 and 1
       // retain the ordinary listener mix, including compression and radio.
+      // Listen downstream of the brake switch. Connecting its input
+      // here runs the sleeping processor before the first brake event
+      // and changes the sound heard by the driver.
       const taps = balance && {engine:a.engineSlow,tyres:a.channels.tires,
-        road:a.roadWeather,impact:a.impactGate,brake:a.brakeBus,
+        road:a.roadWeather,impact:a.impactGate,brake:a.brakeBranch.dest,
         tread:a.tyreTrim,gears:a.channels.gears};
       if (taps) {
         const merger=ctx.createChannelMerger(16);
@@ -148,11 +176,15 @@ try {
         }
         const t = f/60 - (items[0].abs!=null ? .75 : 0);
         step(items[i],t,1/60,items[i].trace?.[f]);
+        if (items[i].listener) a.updateRivals(null, "cockpit");
       }
+      if (items[0].listener && (!a.trackside.bed || !a.echo.sides.some(s => s.level > 0)))
+        throw Error("The stationary listener needs a live crowd bed and wall return");
       if (items[0].mode==="stands" && (!a.trackside.bed || !a.trackside.shots.length)) throw Error("Missing spectator loop or response");
       if (items[0].abs!=null && !a._activeRadioVoiceSrc) throw Error("Missing masked warning");
       if (render) await ctx.resume();
       const pcm=await (render || ctx.startRendering()),l=pcm.getChannelData(0),r=pcm.getChannelData(1);
+      if (failed) throw Error(failed+" worklet failed while rendering");
       let peak=0,sum=0;
       const data=new Int16Array(n*2),blocks=[];
       for(let i=0;i<n;i++){

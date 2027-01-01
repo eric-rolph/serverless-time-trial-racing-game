@@ -70,7 +70,7 @@ def replay(laps, data, template, start, name):
             wheel.update(pos=[-.84 if k % 2 == 0 else .84, .33, z + (1.3 if k < 2 else -1.3)],
                          steer=0, slipRatio=0, slipAngle=0)
         frames.append(frame)
-    return dict(mode=name, redline=13500, dry=True, ratios=ratios, trace=frames)
+    return dict(mode=name, redline=13500, dry=True, lookForward=True, lookForward=True, ratios=ratios, trace=frames)
 
 
 if __name__ == "__main__":
