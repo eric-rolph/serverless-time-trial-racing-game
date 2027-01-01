@@ -491,13 +491,28 @@ export async function myPubkeyHex() {
 }
 
 /** The standings of one circuit: pass the one that is loaded, or the board may belong to the next one already. */
-export async function fetchLeaderboardPayload({ fresh = false, track = "" } = {}) {
+export async function fetchLeaderboardPayload({ fresh = false, track = "", page = 1 } = {}) {
   const query = new URLSearchParams();
   if (track) query.set("track", track);
+  if (page > 1) query.set("page", page);
   const url = `/api/leaderboard${query.size ? `?${query}` : ""}`;
   const r = await fetch(url, { cache: fresh ? "reload" : "default", signal: AbortSignal.timeout(4000) });
   if (r.status === 409) return r.json(); // the rotation watcher needs the current circuit hashes
   if (!r.ok) throw new Error(`leaderboard: ${r.status}`);
+  return r.json();
+}
+
+/** Where a driver stands among all: { total, place: { rank, total, slower, ms } or null }. */
+export async function fetchPlace(player16) {
+  const r = await fetch(`/api/place?player=${player16}`, { signal: AbortSignal.timeout(4000) });
+  if (!r.ok) throw new Error(`place: ${r.status}`);
+  return r.json();
+}
+
+/** "cup": the cup of the real drivers. "driver": the laps one driver's rating is made of. */
+export async function fetchRanked(what, player16 = "") {
+  const r = await fetch(`/api/${what}${player16 && `?player=${player16}`}`, { signal: AbortSignal.timeout(6000) });
+  if (!r.ok) throw new Error(`${what}: ${r.status}`);
   return r.json();
 }
 

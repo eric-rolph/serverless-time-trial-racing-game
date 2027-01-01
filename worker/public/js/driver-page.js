@@ -1,6 +1,9 @@
 // The page behind the helmet: what you have driven, kept on this device.
 import { fmtMs } from "./lap.js";
 import { outlinePath } from "./career.js";
+import { cupView } from "./cup.js";
+import { DIVISIONS, RATED_BEST, RATED_FROM, RATED_LAST, ratingOf } from "./driver-rating.js";
+import { POINTS } from "./season.js";
 
 const $ = (id) => document.getElementById(id);
 const svgNS = "http://www.w3.org/2000/svg";
@@ -10,7 +13,7 @@ const el = (tag, cls, text) => { const n = document.createElement(tag); if (cls)
 const svg = (tag, attrs) => { const n = document.createElementNS(svgNS, tag); for (const k in attrs) n.setAttribute(k, attrs[k]); return n; };
 const day = (at) => (at > 0 ? new Date(at).toLocaleDateString(undefined, { day: "numeric", month: "short", year: "numeric", timeZone: "UTC" }) : "");
 
-let career = null, place = null, more = {}, shown = 12;
+let career = null, place = null, more = {}, shown = 12, asked = null;
 
 function totals(t) {
   const box = el("div", "totals");
@@ -130,6 +133,55 @@ function seasonPart(view) {
   }
   return part;
 }
+/** The rating from verified ranked laps, or how many circuits it still takes. */
+function ratingPart(results) {
+  const { rating, division, circuits } = ratingOf(results), part = el("div", "rating");
+  if (rating === null) {
+    part.append(el("p", "", `Your rating starts once you have a verified ranked lap on ${RATED_FROM} circuits. You have ${circuits || "none yet"}.`), bar(circuits, RATED_FROM));
+    return part;
+  }
+  const head = el("p", "ratingNow"), used = Math.min(RATED_BEST, circuits);
+  head.append(el("b", "", String(rating)), el("span", "", `Division ${division}`));
+  part.append(head, el("p", "", `The average of your ${used === circuits ? "" : "best "}${used} ${used === circuits ? "circuits" : `of the last ${Math.min(RATED_LAST, circuits)} circuits`}. 1000 is the time of the house lap Apex.`
+    + (division > 1 ? ` Division ${division - 1} begins at ${DIVISIONS[division - 2]}.` : "")));
+  return part;
+}
+const span = ({ from, to }) => [from, to].map((t) => new Date(t).toLocaleDateString(undefined, { day: "numeric", month: "short", timeZone: "UTC" })).join(" to ");
+/** The cup among real drivers. An empty one says so. */
+function cupPart(view) {
+  const part = el("div"), me = view.table.find((r) => r.you), rounds = el("ol", "rounds");
+  const standing = !view.table.length ? "Nobody has posted a verified ranked lap in this cup yet."
+    : me ? `You are P${me.pos} of ${view.table.length} with points.` : "You have no points in it yet.";
+  part.append(el("p", "", `${span(view)}, round ${view.round} of ${view.rounds.length}. ${standing}`),
+    el("p", "cupRule", `The ${POINTS.length} fastest verified ranked laps on each circuit score ${POINTS.slice(0, -1).join(", ")} and ${POINTS.at(-1)} points.`));
+  for (const r of view.rounds) {
+    const li = el("li", r.state);
+    li.append(el("b", "", r.title), el("small", "", r.text));
+    rounds.append(li);
+  }
+  part.append(rounds);
+  if (view.table.length) {
+    const table = el("table", "season cup"), top = el("tr");
+    for (const t of ["", "Driver", "Division", "Wins", "Points"]) top.append(el("th", "", t));
+    table.append(top);
+    for (const r of view.table) {
+      const tr = el("tr", r.you ? "you" : "");
+      for (const v of [r.pos, r.name, r.division ?? "\u2013", r.wins, r.points]) tr.append(el("td", "", String(v)));
+      table.append(tr);
+    }
+    part.append(table);
+  }
+  if (view.last) part.append(el("p", "cupRule", `Last cup: ${view.last.names.join(" and ")} won with ${view.last.points} points.`));
+  return part;
+}
+/** Both come from the referee after the page has opened. Each says for itself when it did not arrive. */
+function rankedParts(ask) {
+  const rating = el("div", "", "Loading\u2026"), cup = el("div", "", "Loading\u2026"), failed = () => el("p", "", "This could not be loaded. Open the page again to retry.");
+  ask.results().then((r) => rating.replaceChildren(ratingPart(r)), () => rating.replaceChildren(failed()));
+  ask.cup().then(({ data, player, nameOf }) => cup.replaceChildren(cupPart(cupView(data, { player, nameOf }))))
+    .catch(() => cup.replaceChildren(failed()));
+  return { rating, cup };
+}
 function keyBox(key) {
   const box = el("div", "keyBox"), note = el("p", "", "Your driver key proves that your times are yours. Save it to go on with the same name on another computer."), save = el("button", "", "Save driver key"), load = el("button", "", "Load driver key"), file = el("input");
   file.type = "file"; file.accept = ".json,.txt,.key,application/json,text/plain"; file.hidden = true;
@@ -181,6 +233,11 @@ function draw() {
   if (chart) { head("Your pace"); parts.push(chart); }
   const season = seasonPart(more.season?.view?.());
   if (season) { head("Season"); parts.push(season); }
+  if (more.ranked) {
+    asked ??= rankedParts(more.ranked); // once for each time the page is opened
+    head("Rating"); parts.push(asked.rating);
+    head("Cup"); parts.push(asked.cup);
+  }
   const all = career.achievements();
   head(`Achievements ${all.filter((a) => a.day).length} of ${all.length}`);
   const badges = el("div", "badges");
@@ -202,11 +259,12 @@ export const driverPage = {
     $("driverDialog").addEventListener("keydown", (e) => { if (e.code !== "Escape") e.stopPropagation(); });
     $("driverDialog").addEventListener("click", (e) => { if (e.target === $("driverDialog")) $("driverDialog").close(); });
   },
-  /** Later packages hand over { driverKey: {export, import}, season: {view} }. */
+  /** Later packages hand over { driverKey: {export, import}, season: {view}, ranked: {results, cup} }. */
   provide(parts) { more = { ...more, ...parts }; },
   open() {
     if (!career || $("driverDialog").open) return;
     shown = 12;
+    asked = null;
     draw();
     $("driverDialog").showModal();
     $("driverDialog").scrollTop = 0;

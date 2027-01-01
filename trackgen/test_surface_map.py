@@ -254,7 +254,7 @@ class Files(unittest.TestCase):
             self.assertEqual(S.request(), {})
         finally:
             del os.environ["APEX_TRACK_VERSION"]
-        names = ["surface", "controls", "car2", "tyre2", "relief", "life", "road"]
+        names = ["surface", "controls", "car2", "tyre2", "relief", "life", "road", "driveline"]
         self.assertEqual(S.request(), {"surface": {"features": names}})            # every new circuit
         v3 = pack({**track, **S.request()})
         self.assertEqual(v3, S.upgrade(v2, S.feature_bits(names)))

@@ -2867,6 +2867,15 @@ export function* buildTrackSections(track) {
     roadFresh = null;
   };
 
+  /** Puts back the picture of a road, as `trackEvoTex.image.data` held it. */
+  const restoreTrackEvolution = (pixels) => {
+    if (pixels?.length !== evoPixels.length) return;
+    evoPixels.set(pixels);
+    trackEvoAccum.set(trackEvoData);
+    evoHasWetOrMarble = true; // the next rain looks for itself
+    flushTrackEvolution();
+  };
+
   // The kernel's road (road-state.js). The worn line is drawn from the circuit's shape as ever; R adds the rubber laid
   // since the start, B holds the marbles as they lie. An eighth of the picture a call, 40 calls a second: 0.2 s
   // behind. `anew`: the road has been laid again.
@@ -2886,6 +2895,7 @@ export function* buildTrackSections(track) {
   track.tickTrackEvolution = tickTrackEvolution;
   track.flushTrackEvolution = flushTrackEvolution;
   track.resetTrackEvolution = resetTrackEvolution;
+  track.restoreTrackEvolution = restoreTrackEvolution;
   track.readRoadState = readRoadState;
   track.trackEvoTex = trackEvoTex;
   group.splatTrackEvolution = splatTrackEvolution;

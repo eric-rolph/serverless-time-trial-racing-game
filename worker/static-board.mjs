@@ -20,6 +20,6 @@ export async function publishedBoard(site, { track, sim }, get = fetch, now = Da
       response.headers.get("x-leaderboard-root") !== digest ||
       await computeLeaderboardDigest(event, entries) !== digest) return null;
   // Do not replicate fingerprints, seals, flags or replay hashes on the CDN.
-  return { event, generatedAtMs, entries: entries.map(({ name, pubkey, ticks, ms, trust }) =>
+  return { event, generatedAtMs, ...(Number.isSafeInteger(data.total) ? { total: data.total } : {}), entries: entries.map(({ name, pubkey, ticks, ms, trust }) =>
     ({ name, pubkey, ticks, ms, trust })) };
 }

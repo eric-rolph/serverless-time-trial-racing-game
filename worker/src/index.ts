@@ -9,7 +9,7 @@ import SIM_WASM_BYTES from "../assets/sim_wasm.bin";
 import TRACK_BIN from "../assets/track.bin";
 
 import { verifyAndAnalyzeBehavior } from "./behavior";
-import { BoardSnapshots, BOARD_FRESH_MS, BOARD_RETRY_S } from "./board-snapshot";
+import { BoardSnapshots, BOARD_FRESH_MS, BOARD_RETRY_S, sharedJson } from "./board-snapshot";
 import {
   AI_DAILY_SOFT_CAP_NEURONS,
   adaptAIRace,
@@ -64,10 +64,12 @@ import {
   createLedgerClient,
   RefereeLedger,
   type LedgerClient,
+  type Reference,
   type SessionClaim,
   type StagedUnclaimedRecord,
   type VerdictLedger,
 } from "./ledger";
+import { ratingOf } from "../public/js/driver-rating.js";
 import { RaceRoom } from "./race-room";
 import { routeDuel } from "./duel-channel";
 import {
@@ -153,6 +155,12 @@ const SESSION_USED_TTL_MS = LATE_LAP_MS + 300_000;
 const CHECK_FAILED = { type: "result", status: "rejected", reason: "check_failed" };
 /** A circuit without house laps is asked for again after this long, in case the files were only late. */
 const HOUSE_RETRY_MS = 60_000;
+/** Drivers on a page of the standings, and how far the pages go. */
+const BOARD_PAGE = 100;
+const MAX_BOARD_PAGES = 50;
+const CUP_FRESH_S = 300;
+/** A cup has the six rounds of a season (season.js). */
+const CUP_ROUNDS = 6;
 
 const SECURITY_HEADERS: Record<string, string> = {
   "x-content-type-options": "nosniff",
@@ -305,6 +313,8 @@ export function createRefereeHandler(assets: RefereeAssets): ExportedHandler<Env
   interface HouseGuard {
     hashes: Set<string>;
     laps: string[];
+    /** The time of the house lap that ratings are measured by. */
+    referenceMs: number | null;
     retryAt: number;
   }
   let houseGuard: HouseGuard | null = null;
@@ -364,27 +374,32 @@ export function createRefereeHandler(assets: RefereeAssets): ExportedHandler<Env
     masterSecret: Uint8Array,
     evKey: string,
     limit = 100,
-  ): Promise<{ entries: LeaderboardEntry[]; chainHead: string | null }> {
+  ): Promise<{ entries: LeaderboardEntry[]; total: number; chainHead: string | null }> {
     const kvEntries = await topEntries(env.LEADERBOARD, evKey, limit, {
       secret: masterSecret,
       allowUnsealedLegacy: true,
     });
     if (!ledger) {
-      return { entries: kvEntries, chainHead: null };
+      return { entries: kvEntries, total: kvEntries.length, chainHead: null };
     }
-    const { entries: doEntries, chainHead } = await ledger.topEntries(evKey, limit);
+    const { entries: doEntries, total, chainHead } = await ledger.topEntries(evKey, limit);
+    // The ledger's order comes first: among equal times the next page goes on with it
     const merged = new Map<string, LeaderboardEntry>();
+    for (const e of await sealedOnly(masterSecret, evKey, doEntries)) merged.set(e.pubkey, e);
     for (const e of kvEntries) {
-      merged.set(e.pubkey, e);
-    }
-    for (const e of doEntries) {
-      const check = await verifyLeaderboardEntry(masterSecret, evKey, e, { allowUnsealedLegacy: false });
-      if (!check.valid) continue;
       const cur = merged.get(e.pubkey);
-      if (!cur || e.ticks <= cur.ticks) merged.set(e.pubkey, e);
+      if (!cur || e.ticks < cur.ticks) merged.set(e.pubkey, e);
     }
     const sorted = [...merged.values()].sort((a, b) => a.ticks - b.ticks).slice(0, limit);
-    return { entries: sorted, chainHead };
+    return { entries: sorted, total: Math.max(Number(total) || 0, sorted.length), chainHead };
+  }
+
+  async function sealedOnly(masterSecret: Uint8Array, evKey: string, entries: LeaderboardEntry[]): Promise<LeaderboardEntry[]> {
+    const valid: LeaderboardEntry[] = [];
+    for (const e of entries) {
+      if ((await verifyLeaderboardEntry(masterSecret, evKey, e, { allowUnsealedLegacy: false })).valid) valid.push(e);
+    }
+    return valid;
   }
 
   let zippedTrack: Promise<ArrayBuffer> | null = null;
@@ -778,11 +793,12 @@ export function createRefereeHandler(assets: RefereeAssets): ExportedHandler<Env
   /** The laps the game itself drove on this circuit are public files, so a copy of one is nobody's lap. */
   async function loadHouseLaps(env: Env): Promise<HouseGuard> {
     if (houseGuard && (houseGuard.laps.length > 0 || Date.now() < houseGuard.retryAt)) return houseGuard;
-    const guard: HouseGuard = { hashes: new Set(), laps: [], retryAt: Date.now() + HOUSE_RETRY_MS };
+    const guard: HouseGuard = { hashes: new Set(), laps: [], referenceMs: null, retryAt: Date.now() + HOUSE_RETRY_MS };
     try {
       const file = `https://assets.internal/house/${trackHashHex}-${simHashHex}.json`;
       const resp = await env.ASSETS?.fetch(file);
-      const house = resp?.ok ? ((await resp.json()) as { guard?: Array<{ sha256?: unknown; fp?: unknown }> }) : null;
+      const house = resp?.ok ? ((await resp.json()) as { referenceMs?: unknown; guard?: Array<{ sha256?: unknown; fp?: unknown }> }) : null;
+      if (typeof house?.referenceMs === "number" && house.referenceMs > 0) guard.referenceMs = house.referenceMs;
       for (const lap of house?.guard ?? []) {
         if (typeof lap.sha256 === "string") guard.hashes.add(lap.sha256);
         if (typeof lap.fp === "string") guard.laps.push(lap.fp);
@@ -792,6 +808,11 @@ export function createRefereeHandler(assets: RefereeAssets): ExportedHandler<Env
     }
     houseGuard = guard;
     return guard;
+  }
+
+  async function currentReference(env: Env): Promise<Reference | null> {
+    const { referenceMs } = await loadHouseLaps(env);
+    return referenceMs ? { eventKey: eventKey(trackHashHex), ms: referenceMs } : null;
   }
 
   interface Submission {
@@ -988,10 +1009,12 @@ export function createRefereeHandler(assets: RefereeAssets): ExportedHandler<Env
 
     let improved: boolean;
     let rank: number;
+    let among: { total?: number; slower?: number } = {};
     if (ledger) {
-      const res = await ledger.recordLap(evKey, sealedEntry);
+      const res = await ledger.recordLap(evKey, sealedEntry, Date.now(), (await loadHouseLaps(env)).referenceMs);
       improved = res.improved;
       rank = res.rank;
+      among = { total: res.total, slower: res.slower };
       if (improved) {
         await recordLap(env.LEADERBOARD, evKey, sealedEntry, masterSecret).catch(() => {});
         invalidateLeaderboardEventCache(evKey);
@@ -1014,6 +1037,7 @@ export function createRefereeHandler(assets: RefereeAssets): ExportedHandler<Env
       status: "accepted",
       lapTimeMs: ticksToMs(lapTicks),
       rank,
+      ...among,
       trust,
       entryMac: sealedEntry.mac,
     };
@@ -1188,6 +1212,7 @@ export function createRefereeHandler(assets: RefereeAssets): ExportedHandler<Env
     let improved = false;
     let rank = 1;
     let chainHead: string | null = null;
+    let among: { total?: number; slower?: number } = {};
     if (ledger) {
       const prom = await ledger.consumeUnclaimedAndPromote({
         eventKey: activeEvKey,
@@ -1195,12 +1220,14 @@ export function createRefereeHandler(assets: RefereeAssets): ExportedHandler<Env
         claimId,
         sealedEntry,
         nowMs,
+        referenceMs: (await loadHouseLaps(env)).referenceMs,
       });
       if (!prom.ok) {
         return json({ error: prom.reason ?? "claim_failed" }, 409);
       }
       improved = !!prom.improved;
       rank = prom.rank ?? 1;
+      among = { total: prom.total, slower: prom.slower };
       chainHead = prom.chainHead ?? null;
       await deleteUnclaimedKV(env.LEADERBOARD, activeEvKey, pubkeyHex).catch(() => {});
       if (improved) {
@@ -1235,6 +1262,7 @@ export function createRefereeHandler(assets: RefereeAssets): ExportedHandler<Env
         status: "claimed",
         improved,
         rank,
+        ...among,
         lapTimeMs: stored.ms,
         name: cleanName,
         trust: stored.trust,
@@ -1435,12 +1463,16 @@ export function createRefereeHandler(assets: RefereeAssets): ExportedHandler<Env
           if (track !== trackHashHex) return json({
             error: "track_mismatch", live: { track: trackHashHex, sim: simHashHex }, rotation: currentRotationInfo(),
           }, 409, { "cache-control": "no-store" });
-          const evKey = eventKey(track);
+          const evKey = eventKey(track), page = Number(url.searchParams.get("page") ?? 1);
+          if (!Number.isInteger(page) || page < 1 || page > MAX_BOARD_PAGES) return json({ error: "bad page" }, 400);
           const board = await boards.read(url.origin, track, evKey, async () => {
             const ledger = createLedgerClient(env.REFEREE_LEDGER);
             const secret = await resolveSessionSecret(env.LEADERBOARD, env.SESSION_SECRET, ledger);
-            return loadVerifiedStandings(env, ledger, secret, evKey, 100);
-          });
+            if (page === 1) return loadVerifiedStandings(env, ledger, secret, evKey, BOARD_PAGE);
+            if (!ledger) return { entries: [], total: 0, chainHead: null };
+            const more = await ledger.topEntries(evKey, BOARD_PAGE, (page - 1) * BOARD_PAGE);
+            return { ...more, entries: await sealedOnly(secret, evKey, more.entries) };
+          }, page);
           if (!board) return json({ error: "standings_unavailable" }, 503, {
             "retry-after": String(BOARD_RETRY_S), "cache-control": "no-store",
           });
@@ -1460,6 +1492,54 @@ export function createRefereeHandler(assets: RefereeAssets): ExportedHandler<Env
             if (request.headers.get("if-none-match") === etag) return new Response(null, { status: 304, headers });
           }
           return new Response(request.method === "HEAD" ? null : JSON.stringify(board), { headers });
+        }
+
+        // Somebody's own place, for a driver who is not on the page of the standings that is open
+        case "/api/place": {
+          if (request.method !== "GET") return json({ error: "GET only" }, 405);
+          const player = url.searchParams.get("player") ?? "", evKey = eventKey(trackHashHex);
+          if (!/^[0-9a-f]{16}$/.test(player)) return json({ error: "bad player" }, 400);
+          const ledger = createLedgerClient(env.REFEREE_LEDGER);
+          if (!ledger) return json({ error: "standings_unavailable" }, 503, { "cache-control": "no-store" });
+          return json({ event: evKey, ...(await ledger.placeOf(evKey, player)) }, 200, { "cache-control": "private, max-age=30" });
+        }
+
+        // Real drivers over the six circuits of a season. Shared by everybody, so it is a little behind.
+        case "/api/cup": {
+          if (request.method !== "GET") return json({ error: "GET only" }, 405);
+          const ledger = createLedgerClient(env.REFEREE_LEDGER), period = currentRotationInfo().epoch, cup = Math.floor(period / CUP_ROUNDS);
+          if (!ledger) return json({ error: "standings_unavailable" }, 503, { "cache-control": "no-store" });
+          const value = await sharedJson(`${url.origin}/_apex/cup/${period}.json`, CUP_FRESH_S, async () => {
+            const secret = await resolveSessionSecret(env.LEADERBOARD, env.SESSION_SECRET, ledger);
+            const { events } = await ledger.cupEvents((cup - 1) * CUP_ROUNDS, period);
+            const rounds = [];
+            for (const e of events) {
+              const top = (await sealedOnly(secret, e.eventKey, e.top)).map(({ pubkey, name, ms }) => ({ player: pubkey.slice(0, 16), name, ms }));
+              rounds.push({ period: e.period, track: e.eventKey.slice(0, 16), top });
+            }
+            const now = rounds.filter((r) => r.period >= cup * CUP_ROUNDS);
+            const players = [...new Set(now.flatMap((r) => r.top.map((t) => t.player)))].slice(0, 96);
+            const { results } = await ledger.driverResults(players, await currentReference(env));
+            const divisions: Record<string, number> = {};
+            for (const p of players) {
+              const { division } = ratingOf(results[p] ?? []);
+              if (division) divisions[p] = division;
+            }
+            return { cup, period, rounds: now, last: rounds.filter((r) => r.period < cup * CUP_ROUNDS), divisions };
+          });
+          return json(value, 200, { "cache-control": "public, max-age=60" });
+        }
+
+        // What a driver's own rating is made of
+        case "/api/driver": {
+          if (request.method !== "GET") return json({ error: "GET only" }, 405);
+          const player = url.searchParams.get("player") ?? "";
+          if (!/^[0-9a-f]{16}$/.test(player)) return json({ error: "bad player" }, 400);
+          const ledger = createLedgerClient(env.REFEREE_LEDGER);
+          if (!ledger) return json({ error: "standings_unavailable" }, 503, { "cache-control": "no-store" });
+          const { results } = await ledger.driverResults([player], await currentReference(env));
+          return json({ results: (results[player] ?? []).map(({ eventKey: event, period, ms, reference }) => ({ track: event.slice(0, 16), period, ms, reference })) },
+            200, { "cache-control": "private, max-age=30" });
         }
 
         case "/api/ai/status": {

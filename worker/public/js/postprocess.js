@@ -2469,6 +2469,7 @@ export class PostProcessPipeline {
 
     // 3D camera-velocity & sun-projection scratch state (zero per-frame allocations)
     this._prevViewProj = new THREE.Matrix4();
+    this._eyeView = new THREE.Matrix4();
     this._cars = []; // of the player and of the field, each with its place in the last picture
     this._listed = -1;
     this._smearWarmed = false;
@@ -3285,6 +3286,7 @@ export class PostProcessPipeline {
     bloomThreshold = 1.05,
     speedNorm = 0,
     shutter = 1,
+    lensTurns = false, // television, drone: the turning of the camera streaks too
     panning = false, // a camera beside the road follows the car: its background runs past at any speed
     wetness = 0,
     cockpit,
@@ -3389,6 +3391,12 @@ export class PostProcessPipeline {
       const resetMotion = !this._hasPrevVP || isStill || cut || speedNorm < 0.06 || cockpitFlag !== this._prevCockpit;
       if (resetMotion) {
         this._prevViewProj.copy(this._currViewProj);
+      } else if (!lensTurns) {
+        // Eyes hold the road while head and car turn: only the way travelled streaks, the bend ahead stays sharp. A lens
+        // beside the track does smear when it is swung round.
+        const e = this._eyeView.copy(this.camera.matrixWorldInverse).elements, { x, y, z } = this._prevCamPos;
+        for (let i = 0; i < 3; i++) e[12 + i] = -(e[i] * x + e[4 + i] * y + e[8 + i] * z);
+        this._prevViewProj.multiplyMatrices(this.camera.projectionMatrix, this._eyeView);
       }
       const shutterScale = (typeof dtSec === "number" && Number.isFinite(dtSec) && dtSec > 0)
         ? THREE.MathUtils.clamp(0.008333 / Math.max(dtSec, 0.002), panning ? 0.1 : 0.45, 3.2) // a slow picture does not open a real shutter for longer

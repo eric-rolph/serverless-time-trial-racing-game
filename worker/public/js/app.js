@@ -44,6 +44,7 @@ import {
   fmtMs,
 } from "./lap.js";
 import * as lapApi from "./lap.js";
+import { placeIn, worldRank } from "./next-goal.js";
 import { archive } from "./archive.js";
 import { ownCircuits, ownCircuitsPage } from "./own-circuits.js";
 import { houseLaps, medalFor } from "./house-laps.js";
@@ -97,7 +98,7 @@ import { WheelWork, wheelImpulse } from "./pit-work-timing.js";
 import { HostedServiceVisit, JACK_DROP_LEAD } from "./service-visit.js";
 import { playerPitRejoin, playerPitWindowSec, playerStopWindow } from "./pit-strategy.js";
 import { isLong, longTime } from "./race-length.js";
-import { canKeep, gridOf, keepRace, RaceKeeper, resumeRace } from "./race-save.js";
+import { canKeep, gridOf, keepRace, RaceKeeper, resumeRace, wayOn } from "./race-save.js";
 import { DutyRadio, firstChoice, fromShelf, laneWords, showDuty, showOwed, showSets, tyreTable, wheelPenalty } from "./race-pits-view.js";
 import { endHere, lineUp, placeCar } from "./race-restart.js";
 import { RestartPage, restartTyres } from "./race-restart-view.js";
@@ -2287,6 +2288,7 @@ const _tvFocusOpts = { manualFocusIdx: null, trackLength: 0, atStationBoundary: 
 
 // Multi-car AI Race Replay recorder + playback state
 const raceReplayRec = new LocalRaceRecorder();
+raceReplayRec.roadPicture = track.trackEvoTex?.image.data ?? null;
 const raceReport = new RaceReport();
 const _raceReplaySamplePool = RaceReplayRecorder.createSamplePool(9);
 const _raceReplayPlayerSnap = {
@@ -2380,8 +2382,6 @@ let launchArmed = false;
 let launchReactionMs = null;
 let gridTrigger = null;
 let gridHeldBrakeDuringBuild = false;
-let gridNoBrakeGasMs = 0;
-let gridEarlyClutchRelease = false;
 let aiJumpStartFlagged = false;
 let aiPitSpeedingCount = 0;
 let lapTopSpeedMps = 0;
@@ -2393,7 +2393,7 @@ let _mfdPage = 0;
 let _mfdPageDirty = false;
 let _prevCarTelTimeSec = 0;
 let _ersSoc = 0.85;
-let _ersMode = "BAL";
+let _ersMode = "BAL", _ersRest = 0, _boostHeld = false;
 let _warnLeft = 0;
 let _warnRight = 0;
 let _warnRear = 0;
@@ -2981,8 +2981,7 @@ async function askForRestart(ev) {
   sectorTicks = [];
   prevCpMask = 0;
   renderSectors([]);
-  launchArmed = gridHeldBrakeDuringBuild = gridEarlyClutchRelease = aiJumpStartFlagged = gantryFadedForLap = false;
-  gridNoBrakeGasMs = 0;
+  launchArmed = gridHeldBrakeDuringBuild = aiJumpStartFlagged = gantryFadedForLap = false;
   countdownLitN = 0;
   countdownMs = countdownTotalMs = 3950 + Math.round(Math.random() * 1450);
   snapCamera = true;
@@ -5040,8 +5039,6 @@ async function resetRun({ countdownMs: startCountdownMs = 400, grid = false, exe
   launchReactionMs = null;
   gridTrigger = null;
   gridHeldBrakeDuringBuild = false;
-  gridNoBrakeGasMs = 0;
-  gridEarlyClutchRelease = false;
   aiJumpStartFlagged = false;
   aiPitSpeedingCount = 0;
   lapTopSpeedMps = 0;
@@ -5050,7 +5047,7 @@ async function resetRun({ countdownMs: startCountdownMs = 400, grid = false, exe
   _ffbShiftDir = 0;
   _prevDrsActive = false;
   _ersSoc = 0.85;
-  _ersMode = "BAL";
+  _ersMode = "BAL"; _ersRest = 0; _boostHeld = false;
   _warnLeft = _warnRight = _warnRear = 0;
   syncFlankChevrons();
   _visorSpray = 0;
@@ -5512,7 +5509,7 @@ const raceKeeper = new RaceKeeper();
 function keepLongRace() {
   if (!isLiveAiRace() || !isLong(aiRace.settings.laps) || carGivenUp || pitMgr.state !== "track" || !canKeep(aiRace)) return null;
   return raceKeeper.save(() => keepRace(aiRace, sim, raceReport, {
-    key: eventKey, place: aiRace.getStandings().find((r) => r.isPlayer)?.pos, ticks: ticks.length, lapStart: raceLapStartTicks, sectorTicks, mask: prevCpMask,
+    key: eventKey, circuit: track.ext?.name ?? "", road: track.trackEvoTex?.image.data, place: aiRace.getStandings().find((r) => r.isPlayer)?.pos, ticks: ticks.length, lapStart: raceLapStartTicks, sectorTicks, mask: prevCpMask,
     compound: _playerActiveCompound, next: pitMgr.nextCompound, duty: { ...dutyRadio.duty }, penalty: { ...dutyRadio.penalty }, timing: { ...raceTiming }, reaction: launchReactionMs, early: aiJumpStartFlagged,
   }));
 }
@@ -5521,14 +5518,21 @@ async function keepPausedRace() {
   if (!menu.open || frozen || !await keepLongRace()) return;
   if (menu.open && !frozen && !$("response").textContent) $("response").textContent = "Your race is saved. You can close this page and go on later.";
 }
+const keptWay = async (kept) => wayOn(kept, { key: eventKey, today: globalThis.apexCircuit?.trackHash ?? (pastCircuit ? "" : trackHashHex), past: await archive.index() });
 async function showKeptRace() {
-  const kept = await raceKeeper.look(eventKey);
+  const kept = await raceKeeper.look(), way = kept && await keptWay(kept);
   $("rcKept").hidden = !kept;
-  if (kept) $("rcKeptText").textContent = `Unfinished race: lap ${kept.race.playerLap} of ${kept.race.totalLaps}${kept.page.place ? `, P${kept.page.place}` : ""}`;
+  if (!kept) return;
+  const circuit = way.here ? "" : way.circuit || kept.page.circuit;
+  $("rcKeptText").textContent = `Unfinished race${circuit ? ` on ${circuit}` : ""}: lap ${kept.race.playerLap} of ${kept.race.totalLaps}${kept.page.place ? `, P${kept.page.place}` : ""}` +
+    (way.why ? `. It cannot go on. ${way.why}` : (way.here ? pastCircuit : way.go.includes("archive=")) ? ". It no longer counts for the season." : "");
+  $("rcKeptGo").hidden = Boolean(way.why);
 }
 $("rcKeptGo").onclick = async () => {
-  const kept = await raceKeeper.look(eventKey);
-  if (!kept || !await readyToStart()) return;
+  const kept = await raceKeeper.look(), way = kept && await keptWay(kept);
+  if (!kept || way.why) return showKeptRace();
+  if (!way.here) return location.assign(location.pathname + way.go);
+  if (!await readyToStart()) return;
   qualifyingForRace = false;
   try { await startAIRace({ kept: await raceKeeper.open(kept) }); } catch (e) { setStatus(`The race could not go on. ${e.message}`, "bad"); }
 };
@@ -5537,7 +5541,9 @@ void showKeptRace();
 /** Back to the saved moment, with the pause menu open: the player says when. */
 function putRaceBack(kept) {
   const { page } = kept;
+  track.readRoadState?.(sim.roadState(), true); // the road before the race: rubber shows from there on
   resumeRace(kept, aiRace, sim, raceReport);
+  track.restoreTrackEvolution?.(page.road);
   prev = sim.state(); curr = sim.state();
   ticks.length = page.ticks;
   raceLapStartTicks = page.lapStart;
@@ -5622,7 +5628,7 @@ async function startAIRace({ qualifyingLapMs = null, kept = null } = {}) {
   aiRace.setWet?.(wet);
   _touchedAt.fill(-1e9);
   _touchedBy = -1;
-  const setup = aiRace.setupRace(gridResp, kept?.settings ?? raceSetup(), { wet, grid: kept && gridOf(kept), qualifyingLapMs, playerTeamId: activeTeamLivery.id, playerBestMs: wet ? null : bestMs, referenceMs: house?.author ?? null, tyreLife: hasTyreLife(sim) });
+  const setup = aiRace.setupRace(gridResp, kept?.settings ?? raceSetup(), { wet, grid: kept && gridOf(kept), qualifyingLapMs, playerTeamId: activeTeamLivery.id, playerBestMs: wet ? null : bestMs, referenceMs: kept ? kept.referenceMs ?? null : house?.author ?? null, tyreLife: hasTyreLife(sim) });
   if (ranked) season.checkRotation(liveSeasonPeriod());
   const goalNotice = syncGoals(aiRace.cars, setup.playerGridPos);
   const firstSet = aiRace.playerCompound;
@@ -6980,6 +6986,8 @@ function openRaceReplay(review = null, incident = null) {
     duration,
     rate: 1,
     crowdTimeSec: startTime,
+    road: review || !raceReplayRec.roadPicture ? null : { at: aiRace.raceElapsedMs * 0.001, picture: raceReplayRec.roadPicture.slice() },
+    roadAt: NaN,
     fromMenu, returnFocus,
     seat: cameraMode,
     carCount: Math.max(1, sampleCount),
@@ -7067,7 +7075,8 @@ function openRaceReplay(review = null, incident = null) {
 
 function exitRaceReplay() {
   if (!raceReplayViewer) return;
-  const { fromMenu, returnFocus, seat, inspector: panel, rivalMeta, liveTyres } = raceReplayViewer;
+  const { fromMenu, returnFocus, seat, inspector: panel, rivalMeta, liveTyres, road } = raceReplayViewer;
+  if (road) { raceReplayRec.roadPicture.set(road.picture); track.trackEvoTex.needsUpdate = true; }
   if (panel) {
     trackGroup.userData.setOnlineGrid(netField?.world.sims.length ?? 0);
     document.body.classList.remove("netReview");
@@ -7973,6 +7982,7 @@ $("hapticsGain")?.addEventListener("input", () => syncForceSettings());
 // ---------------------------------------------------------------- leaderboard
 // The whole list stays in memory; next-goal.js draws it, session.js decides what goes with it.
 let boardEntries = [];
+let boardShown = { from: 0, entries: boardEntries }; // the page that is open: a hundred drivers, the first hundred as a rule
 const boardFeed = new BoardFeed(eventKey, {
   live: async fresh => {
     const data = await fetchLeaderboardPayload({ fresh, track: trackHashHex });
@@ -8006,7 +8016,7 @@ const sanitizeName = (s) => String(s).replace(/[<>&"']/g, "");
 
 syncArmedBoardRow = () => {
   for (const li of $("entries").querySelectorAll("li[data-i]")) {
-    const entry = boardEntries[Number(li.dataset.i)];
+    const entry = boardShown.entries[Number(li.dataset.i)];
     li.classList.toggle("armed", Boolean(entry && sessionGhost && sessionGhostPubkey && entry.pubkey === sessionGhostPubkey));
   }
 };
@@ -8067,15 +8077,23 @@ async function refreshBoard(fresh = false) {
   clearTimeout(boardWait);
   $("boardLive").disabled = $("boardRetry").disabled = true;
   const payload = await boardFeed.read(fresh);
-  const { entries, offline, snapshot, stale, generatedAtMs } = payload;
+  const { entries, offline, snapshot, stale, generatedAtMs } = payload, total = Math.max(payload.total ?? 0, entries.length);
   boardEntries = entries;
+  boardShown = { from: 0, entries };
   if (!offline && !snapshot) {
     serverRotationSeed = payload.rotation?.seed ?? null;
     updateResetLabel();
   }
   if (myKeyHex === null) myKeyHex = await myPubkeyHex().catch(() => null);
   // Stale results are never used by the referee for validation or a claim.
-  screens.board({ entries, house: boardHouse(), ownKey: myKeyHex, bestMs, offline: !!offline });
+  const ownAt = placeIn(entries, myKeyHex, total);
+  screens.board({ entries, total, ownAt, view: null, page: 1, house: boardHouse(), ownKey: myKeyHex, bestMs, offline: !!offline });
+  // Beyond the first hundred only the referee knows the place
+  if (!ownAt && myKeyHex && total > entries.length && !offline && !snapshot) {
+    lapApi.fetchPlace(myKeyHex.slice(0, 16)).then(({ event, place }) => {
+      if (place && event === eventKey && boardEntries === entries) screens.board({ ownAt: place });
+    }).catch(() => { /* the standings are there without it */ });
+  }
   const stamp = generatedAtMs ? new Date(generatedAtMs).toLocaleString([], { dateStyle: "short", timeStyle: "short" }) : "";
   boardNote.textContent = offline ? (stamp ? "Last available times · " + stamp : "")
     : snapshot || stale ? "Snapshot · " + stamp : "";
@@ -8093,19 +8111,39 @@ async function refreshBoard(fresh = false) {
   _infoBoardState.boardEntries = entries;
   ambience?.userData?.updateInfoBoards?.(_infoBoardState, true);
 }
+/** Another hundred drivers. Everything else goes on with the first hundred: the next rival, the ghost, the info boards. */
+async function openBoardPage(page) {
+  const bar = $("boardBar"), first = boardEntries;
+  bar.inert = true;
+  try {
+    if (page > 1) {
+      const data = await fetchLeaderboardPayload({ track: trackHashHex, page });
+      rotation.see(data);
+      if (!boardFeed.valid(data)) throw new Error("Different event");
+      if (boardEntries !== first) return; // refreshed meanwhile
+      if (!data.entries.length) return refreshBoard(true); // fewer drivers than the first page said
+      boardShown = { from: (page - 1) * 100, entries: data.entries };
+      screens.board({ view: boardShown, page, total: data.total });
+    } else {
+      boardShown = { from: 0, entries: boardEntries };
+      screens.board({ view: null, page: 1 });
+    }
+    $("entries").scrollTop = $("board").scrollTop = 0;
+  } catch { boardNote.textContent = "These drivers could not be loaded. Try again."; }
+  finally { bar.inert = false; }
+}
 // Row races that ghost; secondary Watch button opens it in the replay viewer.
 $("entries").addEventListener("click", (e) => {
   const li = e.target.closest("li[data-i]");
   if (!li) return;
-  const idx = Number(li.dataset.i);
-  const entry = boardEntries[idx];
+  const idx = Number(li.dataset.i), entry = boardShown.entries[idx], rank = boardShown.from + idx + 1;
   if (!entry) return;
   audio.start();
   if (!e.target.closest("button.watchEntry")) screens.picked(true);
   if (e.target.closest("button.watchEntry")) {
-    watch("rival", 0, { rival: { entry, rank: idx + 1 } });
+    watch("rival", 0, { rival: { entry, rank } });
   } else {
-    raceReplay(entry, idx + 1);
+    raceReplay(entry, rank);
   }
 });
 
@@ -8402,7 +8440,7 @@ async function performDeferredClaim(rawName, statusEl = null) {
     storageSet("sttr-name", $("name").value);
     if ($("claimPrompt")) $("claimPrompt").hidden = true;
     if ($("boardClaimBox")) $("boardClaimBox").hidden = true;
-    const msg = `Posted to standings as ${res.name} · World rank #${res.rank}${res.trust === "verified" ? " · Verified" : ""}`;
+    const msg = `Posted to standings as ${res.name} · ${worldRank(res)}${res.trust === "verified" ? " · Verified" : ""}`;
     if (statusEl) {
       statusEl.textContent = msg;
       statusEl.className = "ok";
@@ -8474,6 +8512,7 @@ screens.install({
   armed: () => sessionGhostPubkey,
   restart: restartSession,
   reload: () => refreshBoard(true),
+  boardPage: openBoardPage,
   guide: () => watch("guide"),
   turns: () => watch("guide", 0, { pick: true }),
   practise: aids ? (index) => { audio.start(); void practiceCornerByIndex(index); } : null,
@@ -8490,7 +8529,17 @@ if (ranked) {
   goalsReady = true;
   syncGoals();
 }
-driverPage.provide({ season, driverKey: { export: async () => (await driverKey.export()).file, import: (text) => driverKey.import(text) } });
+/** What real drivers did with ranked laps, for the driver page: asked for when it opens. */
+const rankedFacts = practice ? null : {
+  results: async () => (await lapApi.fetchRanked("driver", (await myPubkeyHex()).slice(0, 16))).results,
+  cup: async () => {
+    const [data, key, past] = await Promise.all([lapApi.fetchRanked("cup"), myPubkeyHex(), archive.index()]);
+    const names = new Map(past.map((c) => [c.id, c.name]));
+    if (!pastCircuit) names.set(trackHashHex, track.ext?.name ?? "");
+    return { data, player: key.slice(0, 16), nameOf: (id) => names.get(id) ?? "" };
+  },
+};
+driverPage.provide({ ranked: rankedFacts, season, driverKey: { export: async () => (await driverKey.export()).file, import: (text) => driverKey.import(text) } });
 /** Angle between where the car points and where it goes, in radians. */
 function slipAngle() {
   const [x, y, z, w] = curr.quat, v = curr.linVel, fx = 2 * (x * z + y * w), fz = 1 - 2 * (x * x + y * y);
@@ -8513,7 +8562,7 @@ if (ranked) {
     if (result.status === "unclaimed" && result.claimId && result.claimMac && result.eventKey) keepUnclaimed(lap, result);
     if (!lap.earlier && lap.facts.run === runId) return; // the result page tells it
     const time = lap.facts.ms ? ` of ${fmtMs(lap.facts.ms)}` : "";
-    setStatus(result.status === "accepted" ? `Your lap${time} has arrived: world rank #${result.rank}.`
+    setStatus(result.status === "accepted" ? `Your lap${time} has arrived. ${worldRank(result)}.`
       : result.status === "unclaimed" ? `Your lap${time} has arrived. Enter a driver name to post it.`
         : `Your lap${time} was not accepted. ${formatRejection(result.reason, result.detail, "")}`, result.status === "rejected" ? "bad" : "ok");
   });
@@ -8796,7 +8845,7 @@ async function onLapComplete() {
       } else if (submissionProof?.sessionToken) {
         trustTag = " · Verified";
       }
-      report(`Accepted · World rank #${result.rank}${tier ? " · " + tier : ""}${trustTag}`,
+      report(`Accepted · ${worldRank(result)}${tier ? " · " + tier : ""}${trustTag}`,
         result.trust === "flagged" ? "warn" : "ok", trustTitle);
       screens.ranked(result.rank);
       if (result.rank === 1 && result.trust !== "flagged") {
@@ -8923,7 +8972,7 @@ const _carTelParams = {
 };
 const _postFxParams = {
   exposure: 1, capture: false, focusDistance: 10, aperture: 0,
-  bloomStrength: 0.4, bloomThreshold: 1.05, speedNorm: 0, shutter: 1, panning: false, wetness: 0, timeSec: 0, cockpit: false,
+  bloomStrength: 0.4, bloomThreshold: 1.05, speedNorm: 0, shutter: 1, panning: false, lensTurns: false, wetness: 0, timeSec: 0, cockpit: false,
   latG: 0, dtSec: 0.016, cameraCut: false, heatPlume0: _heatPlume0, heatPlume1: _heatPlume1, heatPlume1Shear: -1, seat: new THREE.Vector4(),
 };
 const _audioExtras = {
@@ -9752,22 +9801,10 @@ function advance(dtMs, frameEndMs = Infinity, betweenFrames = false) {
       const dtS = Math.min(0.05, dtMs * 0.001);
       const revTarget = Math.min(7350, 950 + raw.throttle * 6810) + (raw.throttle > 0.72 ? Math.sin(performance.now() * 0.055) * 140 : 0);
       gridLaunchRpm += (revTarget - gridLaunchRpm) * Math.min(1, dtS * (revTarget > gridLaunchRpm ? 9.5 : 5.5));
-      // Jump-start steward monitor: holding throttle with NO brake through Lights 4–5 OR releasing clutch early before Lights Out!
+      // The game holds the clutch on the grid, so the gas alone only raises the revs: no offence. Who holds the car on the
+      // brake himself and lets go of it on the gas while the lights are on has jumped the start.
       if (holdingClutch) gridHeldBrakeDuringBuild = true;
-      if (lit >= 4) {
-        if (raw.throttle > 0.35 && !holdingClutch) {
-          gridNoBrakeGasMs += dtMs;
-          if (gridHeldBrakeDuringBuild) gridEarlyClutchRelease = true;
-        } else {
-          gridNoBrakeGasMs = Math.max(0, gridNoBrakeGasMs - dtMs * 0.5);
-        }
-        if (!aiJumpStartFlagged && (gridNoBrakeGasMs >= 320 || gridEarlyClutchRelease)) {
-          aiJumpStartFlagged = true;
-        }
-      } else if (lit >= 3 && gridHeldBrakeDuringBuild && !holdingClutch && raw.throttle > 0.35) {
-        gridEarlyClutchRelease = true;
-        aiJumpStartFlagged = true;
-      }
+      else if (lit >= 3 && gridHeldBrakeDuringBuild && raw.throttle > 0.35) aiJumpStartFlagged = true;
       aiRace.stepPhysics(dtS, sim, curr, false, lit);
     } else if (!drill) {
       lastThrottle = raw.throttle;
@@ -9816,7 +9853,6 @@ function advance(dtMs, frameEndMs = Infinity, betweenFrames = false) {
       }
       if (isLiveAiRace()) {
         aiRace.goGreen();
-        if (gridTrigger === "early") aiJumpStartFlagged = true;
         if (aiJumpStartFlagged) {
           aiRace.stewards.add(aiRace, { reason: "jump_start", what: "Jump start", seconds: 5 });
           audio.playTelemetryChime?.("pit_speeding");
@@ -9901,6 +9937,7 @@ function advance(dtMs, frameEndMs = Infinity, betweenFrames = false) {
         const wasOff = lastOffTrack;
         lastOffTrack = (status & STATUS.OFF_TRACK) !== 0;
         lastSteer = own.steer / 32767;
+        _boostHeld = (own.flags & FLAG.BOOST) !== 0;
         prev = rb.prevStates[match.seat];
         curr = pw.states[match.seat];
         if (lastOffTrack && !wasOff && offTrackAt.length < 40) offTrackAt.push(curr.lapProgress);
@@ -9992,6 +10029,7 @@ function advance(dtMs, frameEndMs = Infinity, betweenFrames = false) {
       lastBrake = pwOwn.brake / 65535;
       lastHandbrake = !!(pwOwn.flags & FLAG.HANDBRAKE);
       lastSteer = pwOwn.steer / 32767;
+      _boostHeld = (pwOwn.flags & FLAG.BOOST) !== 0;
       lastOffTrack = (rb.world.status[match.seat] & STATUS.OFF_TRACK) !== 0;
       if (ticks.length > ticksBeforeRb) acc = 0;
     }
@@ -10041,6 +10079,7 @@ function advance(dtMs, frameEndMs = Infinity, betweenFrames = false) {
     lastInputSource = raw.source ?? "keyboard";
     const q = match ? match.world.inputs[match.seat] : quantize(raw,command);
     if (isLiveAiRace()) q.flags = raceFlags(q.flags, raw);
+    _boostHeld = match ? (q.flags & FLAG.BOOST) !== 0 : Boolean(raw.boost);
     lastSteer = q.steer / 32767;
     const status = match ? match.world.status[match.seat] : sim.step(q.steer, q.throttle, q.brake, q.flags);
     const wasOff = lastOffTrack;
@@ -10522,7 +10561,7 @@ function reviewGauges(m, name) {
   }
 }
 
-const _replayRim = [0, 0, -1];
+const _replayRim = [0, 0, -1], _handRim = [0, 0, -1];
 // The hands of a recorded lap turn the wheel as hands do, also where the recording steers in steps
 function steadyReplayRim(t, timeSec) {
   if (t && Number.isFinite(t.rimAngle)) t.rimAngle = steadyRim(_replayRim, t.rimAngle, timeSec);
@@ -10539,6 +10578,10 @@ function drawRaceReplayFrame(now, dtMs) {
     }
   }
   syncRaceReplayTransport();
+  if (rv.road && !(Math.abs(rv.timeSec - rv.roadAt) < 0.25)) { // the road as it was then
+    rv.roadAt = rv.timeSec;
+    if (raceReplayRec.roadTape.show(rv.timeSec, raceReplayRec.roadPicture, rv.road)) track.trackEvoTex.needsUpdate = true;
+  }
 
   const count = rv.recording.sampleAt(rv.timeSec, _raceReplaySamplePool);
   // Slot zero drives the full local car model. The saved evidence remains
@@ -11018,6 +11061,7 @@ function drawRaceReplayFrame(now, dtMs) {
     _postFxParams.aperture = Math.min(tvAp, tvBlur(camera.fov, _postFxParams.focusDistance));
     _postFxParams.shutter = tvShutter();
     _postFxParams.panning = cameraMode === "tv" && lighting.darkness < 0.5;
+    _postFxParams.lensTurns = cameraMode === "tv" || cameraMode === "drone";
     _postFxParams.telephotoChroma = tvCh;
     _postFxParams.bloomStrength = lighting.bloomStrength ?? 0.40;
     _postFxParams.bloomThreshold = lighting.bloomThreshold ?? 1.05;
@@ -12523,7 +12567,10 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
   const measured = rotors?.measured ? rotors : null;
   const flow = rotors ? sim.boost() - rotors.recovery : 0;
   if (!idle && !viewer && started) {
-    _ersMode = flow > .01 ? "OTS" : flow < -.01 ? "HARV" : "BAL";
+    // The battery rests at every gear change and when the gas is cut for a moment: the word on the display stays
+    const ersNow = flow > .01 ? "OTS" : flow < -.01 ? "HARV" : "BAL";
+    _ersRest = ersNow === "BAL" && _ersMode !== "BAL" ? _ersRest + dtSec : 0;
+    if (ersNow !== "BAL" || _ersRest > .3) _ersMode = ersNow;
     _ersSoc = sim.energy();
     // Stint bodywork wear accumulator [marbles, brakeDust, mudSplatter, exhaustSoot] (starts 0 on boot/reset/pit)
     if (curr.speed > 5) {
@@ -12597,6 +12644,9 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
     if (viewer) {
       // (its time already counts parts of a tick)
       _carTelParams.rimAngle = steadyRim(_replayRim, _carTelParams.rimAngle, viewer.recording.tape.time * DT_MS * 0.001);
+    } else if (!input.rimActive) {
+      // A thumb on a stick or a key moves faster than hands on a wheel, and trembles. A real wheel is shown as it stands.
+      _carTelParams.rimAngle = steadyRim(_handRim, _carTelParams.rimAngle, timeSec);
     }
     _carTelParams.rackKick = headMotionVal > 0 ? feel.rackKick : 0; // calm: not even the drawn wheel shudders
     _carTelParams.rimHum = feel.rimHum;
@@ -12633,6 +12683,7 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
     _carTelParams.brakeBias = 58 + (setupNow?.bias ?? 0);
     _carTelParams.wheelSettings = readWheelSettings(setupNow);
     _carTelParams.draftLevel = draftLevelNow;
+    _carTelParams.boostHeld = !viewer && !idle && _boostHeld; // a thumb goes to the cap for the button alone, not for the car's own map
     _carTelParams.otsActive = _ersMode === "OTS"; // the tow of a car ahead is no button: draftLevel tells it
     _carTelParams.brakeTempC = _carBrakeTempC;
     _carTelParams.shiftCueRpm = shiftCueRpm;
@@ -12840,6 +12891,7 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
     const inChase = started && !photo.active && cameraMode === "chase";
     _postFxParams.shutter = inChase ? chaseAmount : started && !photo.active ? tvShutter() : 1;
     _postFxParams.panning = started && !photo.active && cameraMode === "tv" && lighting.darkness < 0.5;
+    _postFxParams.lensTurns = cameraMode === "tv" || cameraMode === "drone";
     const filmed = started && !photo.active && cameraMode === "tv" ? _tvTel.speed : curr.speed; // the camera pans with a rival while the own car stands
     _postFxParams.speedNorm = (!started || filmed < 1.0)
       ? 0

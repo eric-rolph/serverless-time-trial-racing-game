@@ -4,6 +4,7 @@
 // What is kept: the whole memory of the simulation (the car to the last bit), and the plain values of the race, the
 // rivals, the stewards and the report. What the page can make again from the circuit and the field is not kept: speed
 // plans, pictures, sounds, replays and the CSV recording. The copy belongs to one circuit and one build of the simulation.
+// When the three-day circuit has changed since, the race goes on where the old one is kept: among the past circuits.
 import { StandingStart } from "./standing-start.js";
 
 const VERSION = 2, LONGEST = 64; // arrays above that are made from the circuit
@@ -51,6 +52,25 @@ export function keepRace(race, sim, report, page = {}) {
     story: Object.fromEntries(Object.entries(story).filter(([key]) => key !== "race").map(([key, v]) => [key, structuredClone(v)])),
     report: { ...take(report, ["laps", "services", "suspensions"]), start: take(report.start) },
   };
+}
+
+/**
+ * Where a kept race can go on: { here: true } on this page, { go } at that address, or { why } it cannot, in words for the
+ * player. `key` is the event of this page, `today` the circuit the plain address opens, `past` the index of the archive.
+ */
+export function wayOn(saved, { key, today = "", past = [] }) {
+  if (saved.version !== VERSION) return { why: "It was saved by an earlier version of the game." };
+  if (saved.page.key === key) return { here: true };
+  const parts = (k) => /^([0-9a-f]{16})-(\w+)-w(\d+)(-wet)?$/.exec(k) ?? [], [, track, sim, layout] = parts(saved.page.key), now = parts(key);
+  if (!track || sim !== now[2]) return { why: "The physics of the car have changed since." };
+  if (layout !== now[3]) return { why: "The barriers have been moved since." };
+  const query = new URLSearchParams(), line = past.find((c) => c.id === track);
+  if (track !== today) {
+    if (!line?.drivable) return { why: "Its circuit is not among the past circuits." };
+    query.set("archive", track);
+  }
+  if (saved.wet) query.set("surface", "wet");
+  return { go: query.size ? `?${query}` : "", circuit: saved.page.circuit || line?.name || "" };
 }
 
 /** What setupRace needs to line up the same field. */
@@ -114,9 +134,9 @@ export class RaceKeeper {
       .catch(() => false /* no room or no storage: the race goes on without a copy */).finally(() => { this.busy = null; });
     return this.busy;
   }
-  /** The copy without its memory, if it belongs to `page.key`. */
-  async look(key) {
-    try { const s = await work("readonly", (st) => st.get(KEY)); return s?.version === VERSION && s.page.key === key ? s : null; } catch { return null; }
+  /** The copy without its memory, also one from another circuit: ask wayOn(). */
+  async look() {
+    try { const s = await work("readonly", (st) => st.get(KEY)); return s?.page?.key && s.race ? s : null; } catch { return null; }
   }
   async open(saved) { return { ...saved, memory: await unpack(saved.packed) }; }
   async drop() { this.turn++; try { await this.busy; await work("readwrite", (s) => s.delete(KEY)); } catch { /* nothing there */ } }

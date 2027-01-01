@@ -1,7 +1,7 @@
 // Downloads for a bad connection: a request that has gone quiet is given up and made again, a busy server gets time.
 // Whatever then still fails is the caller's to deal with: a missing picture never stops the game, a missing circuit asks.
 
-import { firstLevel, handheld } from "./graphics-levels.js";
+import { firstLevel, halves, handheld } from "./graphics-levels.js";
 
 export const PATIENCE = { quiet: 15_000, pauses: [1000, 3000, 8000] };
 export const FOR_EXTRAS = { pauses: [1000] }; // pictures the game can do without
@@ -55,7 +55,7 @@ export const LOW_PICTURES = (() => {
   try {
     const own = localStorage.getItem("sttr-picture");
     if (handheld()) return own !== "high";
-    return (own || JSON.parse(localStorage.getItem("sttr-picture-learned"))?.[0]?.level || firstLevel()) === "low";
+    return own && own !== "auto" ? own === "low" : halves(JSON.parse(localStorage.getItem("sttr-picture-learned"))?.[0], firstLevel());
   } catch { return handheld(); } // Some in-app browsers disable storage.
 })();
 /** Half of a picture, or the picture itself where that is wanted or cannot be helped. `flip`: upside down, as textures of three.js are by default. */
