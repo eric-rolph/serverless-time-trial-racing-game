@@ -208,6 +208,13 @@ target_include_directories(test_tyre2_car PRIVATE src)
 set_target_properties(test_tyre2_car PROPERTIES C_STANDARD 17 C_STANDARD_REQUIRED YES)
 add_test(NAME tyre2_car COMMAND test_tyre2_car)
 
+# Rubber, marbles and dirt on the road and the tyres (docs/DRIVING-NEXT.md ง9, package 6).
+add_executable(test_roadstate tests/test_roadstate.c tests/make_test_track.c)
+target_link_libraries(test_roadstate PRIVATE sim)
+target_include_directories(test_roadstate PRIVATE src)
+set_target_properties(test_roadstate PROPERTIES C_STANDARD 17 C_STANDARD_REQUIRED YES)
+add_test(NAME roadstate COMMAND test_roadstate)
+
 # What a stint does to that tyre (docs/DRIVING-NEXT.md ยง8, package 7): wear by
 # zone, graining, blistering, flat spots, the carcass, the life factor.
 add_executable(test_tyre2_life tests/test_tyre2_life.c tests/make_test_track.c)

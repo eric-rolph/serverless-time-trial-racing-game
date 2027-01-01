@@ -84,16 +84,27 @@ export const LIFE_TYRES = Object.freeze({
 /** There the player's tyre comes apart soon after its tread is worn through (physics/src/tyre2_life.c), at 1.03
  *  on a rival's scale: a rival comes in before his reaches this. */
 export const LIFE_WORN_THROUGH = 1;
-/** The compounds of a race: `life` on a circuit whose tyres have a life. */
-export const tyresOf = (life) => life ? LIFE_TYRES : CAR.compounds;
+/** What a lap does to a medium tyre of the older model: 1 wears it out. */
+export function lapLoadOf(geom) {
+  let lap = 0;
+  for (let i = 0; i < geom.S; i++) lap += tyreLoad(geom.segLen[i], Math.abs(geom.kappa[i]));
+  return lap;
+}
+/** The compounds of a race: `life` on a circuit whose tyres have a life. `laps`: how long the circuit says its medium
+ *  lasts at real life (surface-map.js, mediumLaps). LIFE_WEAR fits `gp` and circuits as quick as it; a slow one would
+ *  wear the rivals up to four times as fast as the player (docs/DRIVING-NEXT.md, question 60). */
+export function tyresOf(life, laps = 0, geom = null) {
+  if (!life) return CAR.compounds;
+  if (!(laps > 0) || !geom) return LIFE_TYRES;
+  const medium = 0.75 / (laps * lapLoadOf(geom)), scaled = (c) => ({ grip: LIFE_TYRES[c].grip, wear: LIFE_TYRES[c].wear * medium / LIFE_WEAR });
+  return { S: scaled("S"), M: scaled("M"), H: scaled("H"), W: CAR.compounds.W };
+}
 /** Grip left at this wear. Two worn rear and two better front tyres: a little milder than one worn tyre in the simulation. */
 export const tyreCondition = (wear) => 1 - 0.06 * wear - (wear > 0.75 ? 1.2 * (wear - 0.75) ** 2 : 0);
 /** How much faster than real life tyres wear in a race of this length: one stop in a long one, a slow finish in a middle one. */
 export function raceWearRate(geom, laps) {
   if (!(laps >= 5)) return 1;
-  let lap = 0;
-  for (let i = 0; i < geom.S; i++) lap += tyreLoad(geom.segLen[i], Math.abs(geom.kappa[i]));
-  return clamp(1 / (lap * laps * (laps >= STOP_LAPS ? 0.65 : 1.3)), 1, 20);
+  return clamp(1 / (lapLoadOf(geom) * laps * (laps >= STOP_LAPS ? 0.65 : 1.3)), 1, 20);
 }
 
 // Speed at which a bend of curvature k takes a given share of the grip: grip / v^2 falls with speed, so it can be looked up

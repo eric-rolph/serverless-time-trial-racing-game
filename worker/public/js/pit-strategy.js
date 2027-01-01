@@ -25,7 +25,7 @@ export function pitLoss(lane, length, lapSec, laneMetres, paceShare, slowSec, st
  * partial out-lap. A forecast is not a mandatory stop or a weather model. */
 export function playerStopWindow(race, wear, compound, next) {
   const path = race._pitPath, length = race.geom.totalLen;
-  const { totalLaps, playerLap, playerTotalDist } = race;
+  const { playerLap, playerTotalDist } = race, totalLaps = race.lapsExpected?.() ?? race.totalLaps;
   const rate = path?.lapLoad * race.tyreWearRate;
   const tyres = race.tyres ?? CAR.compounds;
   const loss = rate * tyres[compound]?.wear;

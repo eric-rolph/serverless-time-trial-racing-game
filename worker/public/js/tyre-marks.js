@@ -85,6 +85,7 @@ export function leaveTyreMarks(track, ai, racing, world, state, sim, brake, pit,
       for (let i = 0; i < ai.cars.length; ++i) plannedCar(track, ai.cars[i], wet);
     }
   }
+  track.readRoadState?.(sim.roadState?.()); // on a circuit whose road changes the kernel lays rubber and marbles
   track.tickTrackEvolution(SECONDS, wet);
 }
 

@@ -5645,7 +5645,7 @@ export class EngineAudio {
     if (idle || pit) {
       this._marbleLevel = 0;
     } else if (mapped) {
-      this._marbleLevel = ground.marbles(order, speed, wet, dtSec * playbackRate);
+      this._marbleLevel = ground.marbles(order, speed, wet, dtSec * playbackRate, rotors?.looseKnown && rotors.tick === state.tick ? rotors.loose : null);
     } else {
       let latOff = 0;
       if (Number.isFinite(extras?.latOffset)) {

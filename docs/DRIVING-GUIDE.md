@@ -143,7 +143,9 @@ Choose **Race** on the grid, set it up and press **Start race**.
 | --- | --- |
 | Rivals | Adaptive follows your pace. Or pick a fixed level from Rookie to Extreme |
 | Grid | 4, 6 or 8 cars |
-| Laps | 3, 5 or 10 |
+| Laps | 3, 5 or 10 laps. **Sprint** is just over 100 km. **Quarter**, **Half** and **Full** are parts of a Grand Prix of just over 305 km. The line below says how many laps that is here and about how long it takes |
+| Pits, from 5 laps on | See [Long races and pit rules](#long-races-and-pit-rules) |
+| Start on, for the long races in the dry | Your first tyres: soft, medium or hard |
 | Format | **Race** starts at once. **Qualify first** gives you a lap for your place on the grid |
 | Goal | One goal for the season if you like: beat a rival, no contact, or gain a place |
 | Start and order, under **Race rules** | Random, or a place you pick. The fastest car starts first or last |
@@ -176,6 +178,25 @@ Choose **Race** on the grid, set it up and press **Start race**.
 - **Crashes:** marshals, a tow truck and an ambulance come to a wreck, and the race slows down around them. After a very hard crash a driver can be seriously hurt. **Setup → Display → Serious injuries** turns that part of the scene off.
 
 Qualifying sets your grid position. Both qualifying and race laps stay local.
+
+### Long races and pit rules
+
+| Pits | What it asks for | If you do not do it |
+| --- | --- | --- |
+| **Free** | Nothing | |
+| **GP rules** | Two kinds of dry tyre, one of them medium or hard. Nobody who has used wet tyres has to | Disqualified. If the race is stopped for good: 30 seconds added |
+| **1, 2 or 3 stops** | So many tyre changes. This is the game's own rule, Formula 1 has none like it | 30 seconds for each missing stop. Not asked if the race is stopped |
+
+- A quarter, half or full Grand Prix starts with **GP rules**, every other length with **Free**. Choosing another length goes back to that.
+- The rule asks for a second kind of tyre, so for at least one stop. How many stops are fastest is your decision. The rivals follow the same rule with plans of their own, mostly two to four stops over a full distance. They come in early behind a safety car when that saves time.
+- **Pit strategy** (`P`) shows what is still missing and by which lap. The engineer reminds you three times at most.
+- **Two hours** after the start of a Grand Prix, or one hour after that of a sprint, the leader finishes his lap and drives one more. On a slow circuit a full race ends this way.
+- **Tyre wear** is real over a full distance. In a shorter race it is faster, so that it needs about as many stops.
+- **Tyres and stops** on the result page lists every set of every driver with its laps, and the reason for a disqualification or added time.
+- **Drive on later.** A long race is saved on this device after every lap and when you pause, except behind a safety car, in the pit lane or next to a rescue. After a reload or a closed tab choose **Drive on** on the race page. It works on the same circuit until the circuit or the game's physics change. Replays and the CSV recording start anew.
+- The CSV file of a long race holds its last 34 minutes.
+- Time penalties are always added at the end. The game has no drive-through and no stop-and-go penalty. A jump start costs five seconds.
+- There is no limit to the sets of tyres, and no intermediate tyre.
 
 ## Drive with the keyboard
 
