@@ -1400,8 +1400,12 @@ vec2 apexEvoUv      = vec2( fract( apexArcS / max( uTrackLength, 1.0 ) ), clamp(
   apexEvoUv.y = 0.5 * clamp( apexEvoUv.y, halfRow, 1.0 - halfRow );
   // RGB holds three samples along the lap and A repeats the next R.
   float evoWidth = float( textureSize( uTrackEvoMap, 0 ).x );
-  float soilCell = apexEvoUv.x * evoWidth - 1.0 / 6.0;
-  vec2 soilUv = vec2( ( floor( soilCell ) + 0.5 ) / evoWidth, apexEvoUv.y + 0.5 );
+  // Roughen the outline inside a fraction of one cell. Use world
+  // coordinates so the grit stays put as the camera moves.
+  vec2 soilEdge = apexFine.ar - 0.5;
+  float soilCell = apexEvoUv.x * evoWidth - 1.0 / 6.0 + 0.10 * soilEdge.x;
+  float soilV = clamp( apexEvoUv.y + 0.74 * halfRow * soilEdge.y, 0.5 * halfRow, 0.5 - 0.5 * halfRow );
+  vec2 soilUv = vec2( ( floor( soilCell ) + 0.5 ) / evoWidth, soilV + 0.5 );
   vec4 fines = texture2D( uTrackEvoMap, soilUv );
   vec4 weights = max( vec4( 0.0 ), 1.0 - abs( fract( soilCell ) * 3.0 - vec4( 0.0, 1.0, 2.0, 3.0 ) ) );
   float apexSoil = dot( fines, weights );
@@ -1572,16 +1576,15 @@ if ( uMoabDesert > 0.01 ) {
   diffuseColor.rgb = mix( diffuseColor.rgb, mix( vec3( 0.32, 0.245, 0.165 ), vec3( 0.42, 0.33, 0.23 ), apexFine.g ), apexSandDust );
 }
 #ifdef APEX_ROAD_FINE
-  // Loose fines settle in the same pores as the surrounding asphalt.
-  // Dry soil breaks up into streaks. Soaked soil leaves a darker film.
-  // A light coat of settled dust occupies the pores. Only thicker
-  // deposits cover the aggregate and leave a distinct track.
-  float apexDustGrain = 0.13 * fibers.r + 0.52 * apexFine.g + 0.35 * apexMed.b;
-  float apexClods = smoothstep( 0.48, 0.67, apexDustGrain + 0.19 * apexSoil );
-  float apexLayer = apexSoil * ( 0.14 + 0.91 * smoothstep( 0.086, 0.194, apexSoil ) );
-  float apexSoilCover = clamp( apexLayer * ( 0.53 + 2.10 * apexClods ), 0.0, 1.0 );
-  float apexSilt = clamp( apexSoilCover * ( 1.05 + 0.72 * apexClods ), 0.0, 1.0 );
-  vec3 apexEarth = mix( vec3( 0.235, 0.157, 0.088 ), vec3( 0.37, 0.274, 0.165 ), uMoabDesert );
+  // Settled dust fills pores. Build the fresh trail around the two
+  // peaks across the road, leaving aggregate visible between them.
+  float apexDustGrain = 0.22 * fibers.a + 0.30 * apexFine.a + 0.31 * apexMicroA.b + 0.17 * apexMicroB.a;
+  float apexClods = smoothstep( 0.46, 0.61, apexDustGrain + 0.17 * apexSoil );
+  float apexLayer = apexSoil * ( 0.13 + 0.93 * smoothstep( 0.136, 0.209, apexSoil ) );
+  float apexSoilCover = clamp( apexLayer * ( 0.23 + 2.28 * apexClods ), 0.0, 1.0 );
+  // Damp grit dulls the water even beyond the fresh, opaque streak.
+  float apexSilt = clamp( ( apexSoilCover + 0.47 * apexLayer ) * ( 1.19 + 0.86 * apexClods ), 0.0, 1.0 );
+  vec3 apexEarth = mix( vec3( 0.216, 0.159, 0.107 ), vec3( 0.37, 0.274, 0.165 ), uMoabDesert );
   apexEarth *= ( 0.67 + 0.66 * apexDustGrain ) * ( 1.0 - 0.62 * apexEffWet );
   diffuseColor.rgb = mix( diffuseColor.rgb, apexEarth, apexSoilCover );
   apexSandDust = max( apexSandDust, apexSoilCover * ( 1.0 - apexEffWet ) );

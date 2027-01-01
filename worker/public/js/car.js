@@ -3196,6 +3196,8 @@ export function buildWheel(opacity = 1, rimAccentHex = null, isRear = false, isR
                 + textureGrad(map, vMapUv + vec2(trStreak, 0.0), trDx, trDy) * 0.12
                 + textureGrad(map, vMapUv - vec2(trStreak, 0.0), trDx, trDy) * 0.12;
             }
+            // Save the original tread shade before scuff and temperature changes.
+            float trRubber = trSample.g;
             float trLat = abs(vMapUv.y - 0.5) * 2.0;
             float trShoulder = smoothstep(0.42, 0.96, trLat);
             // Sharper high-temp graining / thermal blistering micro-band above 108C
@@ -3242,20 +3244,23 @@ export function buildWheel(opacity = 1, rimAccentHex = null, isRear = false, isR
               }
             }
             if (uTireDirt > 0.005) {
-              // Non-periodic 3-octave circumferential value-noise fBm wrapped seamlessly over 1 tire revolution (vMapUv.x in [0..2])
+              // Texture repeats twice around a wheel. Deposits wrap once.
               float trUWrap = vMapUv.x * 0.5;
-              float trSmear = trCircumFbm(trUWrap, vMapUv.y, 4.0, 22.0, vec2(1.0, 4.7));
-              float trBlotch = trCircumFbm(trUWrap, vMapUv.y + (trSmear - 0.5) * 0.08, 6.0, 11.0, vec2(5.0, 17.3));
-              float trClodRaw = trCircumFbm(trUWrap, vMapUv.y, 12.0, 26.0, vec2(9.0, 41.2));
+              float trSmear = trCircumFbm(trUWrap, vMapUv.y, 24.0, 16.0, vec2(1.0, 4.7));
+              float trBlotch = trCircumFbm(trUWrap, vMapUv.y + (trSmear - 0.5) * 0.08, 53.0, 13.0, vec2(5.0, 17.3));
+              float trClodRaw = trCircumFbm(trUWrap, vMapUv.y, 151.0, 31.0, vec2(9.0, 41.2));
               // Islands of soil contract as the slick cleans, independently
               // of rubber crumbs. Keep the pattern fixed to the wheel.
-              float trClodEdge = mix(0.80, 0.43, uTireDirt);
-              float trClod = smoothstep(trClodEdge, trClodEdge + 0.16, trClodRaw);
-              float trGrassRaw = trCircumFbm(trUWrap, vMapUv.y, 16.0, 38.0, vec2(13.0, 63.8));
+              float trStill = trMicroAA * (1.0 - uSpinBlur);
+              float trChannel = smoothstep(0.010, 0.018, trRubber) * (1.0 - smoothstep(0.018, 0.026, trRubber));
+              float trClodEdge = mix(0.82, 0.49, uTireDirt) - 0.075 * trChannel;
+              float trClod = smoothstep(trClodEdge, trClodEdge + 0.10, trClodRaw) * trStill;
+              float trGrassRaw = trCircumFbm(trUWrap, vMapUv.y, 72.0, 38.0, vec2(13.0, 63.8));
               float trGrass = smoothstep(0.68, 0.90, trGrassRaw) * smoothstep(0.14, 0.92, trLat);
               float trEdgeLoad = mix(0.58, 1.0, smoothstep(0.12, 0.82, trLat));
               float trBreakup = smoothstep(0.24, 0.78, trSmear * 0.55 + trBlotch * 0.45);
-              float trRawMask = mix(0.18, 0.64, trBreakup * trEdgeLoad) + trClod * 0.39 * (0.45 + 0.55 * trLat);
+              float trSmudges = mix(0.035, 0.59, trBreakup * trEdgeLoad) + trClod * 0.55 * trEdgeLoad;
+              float trRawMask = mix(0.34 * trEdgeLoad, trSmudges, trStill);
               trDirtMask = clamp(uTireDirt * trRawMask, 0.0, 0.68);
               vec3 trEarth = vec3(0.032, 0.022, 0.013);
               vec3 trClodCol = vec3(0.071, 0.046, 0.023);
