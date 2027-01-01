@@ -428,21 +428,25 @@ export class Gait {
       // until its horizontal travel is nearly over.
       const final = this.shuffle[i] === FINAL_STEP;
       const reach = final ? smooth(.25, .50, span) : 0;
-      const edge = final ? .28 : this.walkRoute ? .16 : .20;
+      const edge = final ? .33 : this.walkRoute ? .16 : .20;
       const low = (this.walkRoute ? .023 : .014) * smooth(0, edge, Math.min(u, 1 - u));
       this.C[i] = mix(low, .055 * up, reach);
       let pitch = mix(this.P0[i], land * .3, smooth(0, .8, u));
-      // Peel the heel off the ground as a trailing shoe comes
-      // forward. Keep the sole level on a backward or sideways step.
+      // On a forward catch the trailing heel rolls up first. On a
+      // backward or lateral adjustment the sole releases later, and the
+      // heel clears the ground while the foot passes the other shoe.
       if (final) {
         const w = this.W0[i];
         const forward = ((this.XT[i] - this.X0[i]) * Math.sin(w)
           + (this.ZT[i] - this.Z0[i]) * Math.cos(w)) / this.s;
         const trail = smooth(.14, .22, forward) * Math.min(this.s, 1);
-        const roll = smooth(0, .34, u) * (1 - smooth(.34, .90, u));
-        pitch += .29 * trail * roll;
-        // The heel rolls over the toe before the whole foot lifts.
-        this.C[i] += (.004 * smooth(.23, .32, span) - .005 * trail) * roll * (1 - reach);
+        const roll = smooth(0, .34, u) * (1 - smooth(.34, .83, u));
+        const back = smooth(.08, .46, u) * (1 - smooth(.46, .88, u));
+        const gather = smooth(.06, .20, span) * (1 - trail);
+        pitch += .253 * trail * roll + .173 * gather * back;
+        pitch -= .085 * trail * smooth(.5, .68, u) * (1 - smooth(.68, .96, u));
+        this.C[i] += (.008 * gather * back + .004 * trail * smooth(.43, .67, u)
+          * (1 - smooth(.67, .86, u)) - .002 * trail * roll) * (1 - reach);
       }
       return mix(pitch, a, reach);
     }
@@ -519,11 +523,16 @@ export class Gait {
     this.base = Math.abs(y - this.base) > 0.5 || free ? y : this.base + (y - this.base) * (this.brace ? 1 : ease(this.v > 0.1 ? 16 : 10, dt)); // uneven ground is taken up by the knees
     const L = this.U[0] >= 0, R = this.U[1] >= 0, W = this.walk, run = this.run, keep = this.brace ? 0 : 1, h = Math.min(dt, 0.05);
     const to = this.brace ? 0 : L !== R ? L ? -0.8 : 0.8 : this.relax ? (this.lean > 0 ? .8 : -.8) : this.lean;
-    const w = L !== R ? 11 : this.relax ? 8 : 4.5;
+    // Shift over the supporting leg before the free boot crosses.
+    // By touchdown, return to the standing weight transfer.
+    const stop = L && this.shuffle[0] === FINAL_STEP ? this.U[0]
+      : R && this.shuffle[1] === FINAL_STEP ? this.U[1] : -1;
+    const w = stop >= 0 ? 15 : L !== R ? 11 : this.relax ? 8 : 4.5;
     this.sideV += (w * w * (to - this.side) - 2 * w * this.sideV) * h; this.side = clamp(this.side + this.sideV * h, -1.5, 1.5); // a spring that never overshoots
     const p = this.ph - Math.floor(this.ph), over = Math.sin(2 * Math.PI * (p - 0.06)) - (this.limp ? (this.bad ? 0.5 : -0.5) * this.limp : 0), sw = this.swing;
     const lastX = this.dx, lastRoll = this.roll;
-    this.dx = keep * mix(0.050 * this.side, sw * (mix(0.020, 0.008, run) + 0.008 * this.heavy + 0.012 * this.limp) * over, W);
+    const overFoot = stop > 0 ? .011 * smooth(0, .30, stop) * (1 - smooth(.70, 1, stop)) : 0;
+    this.dx = keep * mix((.050 + overFoot) * this.side, sw * (mix(0.020, 0.008, run) + 0.008 * this.heavy + 0.012 * this.limp) * over, W);
     this.roll = keep * mix(0.055 * this.side, (0.062 - 0.028 * run) * over, W);
     const c = Math.cos(this.yaw), n = Math.sin(this.yaw);
     if (this.walkRoute && keep && this.n > 2) {
@@ -798,7 +807,7 @@ export class Gait {
       // Let the boot clear the ground before travelling, and finish
       // travelling while the heel is still above the ground.
       const e = this.shuffle[i] === FINAL_STEP
-        ? smooth(.10, .865, u)
+        ? smooth(.16, .855, u)
         : along(clamp((u - mix(0.03, 0, r)) / mix(0.90, 0.985, r), 0, 1), mix(0.26, 0.13, r), mix(0.30, 0.18, r));
       const g = i ? -1 : 1, out = g * 0.014 * Math.sin(Math.PI * u) * Math.sin(Math.PI * u) * this.s, c = Math.cos(this.yaw), n = Math.sin(this.yaw);
       // A straight swing between clear footprints can still pass

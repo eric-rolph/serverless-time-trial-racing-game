@@ -62,7 +62,7 @@ describe("braking and pushing off around a tight corner", () => {
     it(`keeps the last ${name} recovery step below walking height`, () => {
       const hz = 60, dt = 1 / hz;
       const { cl, ctx, a, feet } = startRoute(role, seed, hz, degrees, pace, 4, level);
-      const recovering = [false, false];
+      const recovering = [false, false], pitch = [0, 0];
       let peak = 0, knee = 0, grounded = 0, heel = 0, slide = 0, moving = false;
       const plant = e => {
         if (e && e.time > .06) slide = Math.max(slide, e.slide);
@@ -83,6 +83,7 @@ describe("braking and pushing off around a tight corner", () => {
             peak = Math.max(peak, side ? feet.right : feet.left);
             knee = Math.max(knee, g.leg[6*side + 3]);
             heel = Math.max(heel, g.P[side]);
+            pitch[side] = Math.max(pitch[side], g.P[side]);
             grounded = Math.max(grounded, feet.low);
           }
         }
@@ -93,7 +94,12 @@ describe("braking and pushing off around a tight corner", () => {
         if (role === 8) {
           expect(heel).toBeGreaterThan(.26);
           expect(heel).toBeLessThan(.35);
-        } else expect(heel).toBeLessThan(.25);
+          // Both shoes move. A flat second step looks like a slide.
+          expect(Math.min(...pitch)).toBeGreaterThan(.12);
+        } else {
+          expect(heel).toBeGreaterThan(.14);
+          expect(heel).toBeLessThan(.25);
+        }
         feet.on.forEach(plant);
         expect(slide).toBeLessThan(.010);
         expect(knee).toBeLessThan(.90);
