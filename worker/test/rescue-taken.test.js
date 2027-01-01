@@ -129,6 +129,107 @@ describe("the car goes up on the truck", () => {
 });
 
 describe("what the hands do", () => {
+  it("carries the bag clear of the swinging front door on the right at club", () => {
+    // Crew clip 4. On this approach the bag used to cut across the
+    // trailing edge of the door even before the first step into the cab.
+    const R = rig("club", true);
+    let swinging = 0, entering = false, previous, largest = 0, samples = 0;
+    const run = measure(R, 4, { seconds: 90, every: 1 / 30, each: () => {
+      for (const c of R.rd.crew) {
+        if (c.veh?.kind !== "medicalCar" || c.door !== 1 || c.prop !== "BAG") continue;
+        if (c.there && c.phase === 4 && c.veh.doors[1] > .25 && c.veh.doors[1] < .90) swinging++;
+        if (c.phase === 5) entering = true;
+        if (c.veh.doors[1] < .03 || !c.there && !entering || c.phase === 5 && c.wayI) continue;
+        // The shoulder turns towards the opening during the first step.
+        // The case should not catch up by spinning through the wrist.
+        const bag = R.cl._props[R.cl._actors[c.h & 255].propR];
+        const M = R.cl._propArr[bag.kind], i = bag.idx * 16;
+        const yaw = Math.atan2(M[i + 8], M[i + 10]);
+        if (previous != null) {
+          const diff = yaw - previous;
+          largest = Math.max(largest, Math.abs(Math.atan2(Math.sin(diff), Math.cos(diff))));
+          samples++;
+        }
+        previous = yaw;
+      }
+    } });
+    expect(swinging).toBeGreaterThan(7);
+    expect(entering).toBe(true);
+    expect(samples).toBeGreaterThan(24);
+    expect(largest).toBeLessThan(.14); // 8 degrees per 30 Hz frame
+    expect(run.faults.filter(f => f.what === "bag")).toEqual([]);
+  }, 60000);
+
+  it("takes the same medical bag from each glove to the front door clamp and away", () => {
+    const R = rig("rot-916939", true), bags = new Map();
+    const grip = new Float64Array(12), position = new m.THREE.Vector3(), inv = new m.THREE.Matrix4();
+    const result = rescue(R, 14, atBarrier(R.rd, 14), () => {
+      for (const b of bags.values()) {
+        if (!b.released || b.vehicle.trip !== b.trip) continue;
+        const cargo = R.cl._props[b.id];
+        if (!cargo.active || cargo.zeroed || cargo.cab !== b.vehicle || cargo.owner >= 0) throw new Error("case lost after handoff");
+        const pose = R.cl._propArr[cargo.kind], i = 16 * cargo.idx;
+        position.fromArray(pose, i + 12);
+        if (b.visible < 15) b.step = Math.max(b.step, b.grip.distanceTo(position));
+        b.grip.copy(position);
+        b.visible++;
+        const open = b.vehicle.doors[b.door];
+        const closing = open > .15 && open < .85;
+        const moving = b.vehicle.state === 3 && b.vehicle.v > 2;
+        if (closing || moving) {
+          // Vehicles advance after the crowd. Track the very same
+          // instance while its door is closing and during acceleration.
+          const panel = b.vehicle.bones[5 + b.door].matrixWorld;
+          position.applyMatrix4(inv.copy(panel).invert());
+          const x = b.door ? -.729 : .729;
+          b.drift = Math.max(b.drift, Math.hypot(position.x - x, position.y - .968, position.z - .462));
+          if (closing) b.closing++;
+          if (moving) b.moving++;
+        }
+      }
+      for (const c of R.rd.crew) {
+        if (c.h <= 255 || c.veh?.kind !== "medicalCar" || c.door >= 2) continue;
+        const actor = R.cl._actors[c.h & 255];
+        if (c.phase === 4 && c.prop === "BAG" && !bags.has(c.h)) {
+          bags.set(c.h, { door: c.door, id: actor.propR, vehicle: c.veh, trip: c.veh.trip, held: 0, atHook: false, released: false, visible: 0, closing: 0, moving: 0, drift: 0, grip: new m.THREE.Vector3(), step: 0 });
+        }
+        const bag = bags.get(c.h);
+        if (!bag || c.phase !== 5) continue;
+        // Do not let the unloaded arm fold backwards across the neck
+        // while the knee passes the post.
+        if (c.wayI === 1 && actor.fin[5] > 2.45) throw new Error("free elbow inverted");
+        if (c.prop !== "BAG" || actor.propR !== bag.id) {
+          if (!bag.atHook) throw new Error("case lost before reaching clamp on door " + bag.door);
+          bag.released = true;
+          continue;
+        }
+        if (bag.released || bag.id < 0 || c.door !== bag.door) throw new Error("case changed hands");
+        const prop = R.cl._props[bag.id];
+        if (!prop.active || prop.owner !== actor.i || !R.cl.castHand(c.h, "R", grip)) throw new Error("missing grip");
+        bag.held++;
+        bag.grip.set(prop.x, prop.y, prop.z);
+        // Last hand contact is just above the clamp. Measure in the
+        // door frame, so neither the open angle nor camber is special.
+        const panel = c.veh.bones[5 + c.door].matrixWorld;
+        position.set(grip[9], grip[10], grip[11]).applyMatrix4(inv.copy(panel).invert());
+        bag.atHook = c.veh.doors[c.door] >= .92 && Math.abs(position.x - (c.door ? -.674 : .674)) < .045
+          && Math.abs(position.y - 1.01) < .045 && Math.abs(position.z - .568) < .045;
+      }
+    });
+    expect([...bags.values()].map(b => b.door).sort()).toEqual([0, 1]);
+    for (const bag of bags.values()) {
+      expect(bag.held).toBeGreaterThan(60);
+      expect(bag.released).toBe(true);
+      expect(bag.step).toBeLessThan(.075);
+      expect(bag.visible).toBeGreaterThan(20);
+      expect(bag.closing).toBeGreaterThan(0);
+      expect(bag.moving).toBeGreaterThan(0);
+      expect(bag.drift).toBeLessThan(.001);
+      expect(R.cl._props[bag.id].cab).toBeNull();
+    }
+    expect(result).toMatchObject({ taken: true, departed: true, removed: true });
+  }, 60_000);
+
   it("the men on the ropes hold the car straight: without them it comes to the deck at more than twice the angle", () => {
     const off = [0, 0];
     for (const n of [0, 2, 7]) for (const cut of [0, 1]) {

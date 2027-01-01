@@ -118,6 +118,13 @@ export function medicalCar(M, S) {
   if (!M.far) {
     cabin(M, S, { w: 0.86, wf: 0.84, fire: 1.12, dash: { z: 0.85, y: 1.035, h: 0.21 }, foot: [1.13, 1.118], back: -1.12, wall: 0, belt: 1.10, frame: W, drive: 1, wheelBox: [-0.95, 0.88, 0.60], crew: "medic", cap: "hair" });
     lining(M, doors[0], 0.868, 0.56, 1.09, 0.02, 0.98); lining(M, doors[1], 0.868, 0.56, 1.09, -0.88, -0.09); for (const d of doors) doorIron(M, d, 0.95, [0.62, 0.98], 0.86);
+    // A safety-yellow stop on each front door takes the medical bag by
+    // its handle. The two mounts rotate with the inner door trim.
+    both((s) => M.on_(s > 0 ? doors[0].left : doors[0].right, () => {
+      M.flat().box(s * .775, .904, .462, .134, .018, .048, C.steel, { ch: .004 });
+      M.box(s * .714, .933, .462, .024, .074, .059, C.plantYellow, { ch: .005 });
+      M.box(s * .825, .916, .462, .026, .064, .121, C.ink, { ch: .005 });
+    }));
     // luggage floor behind the bench: bags and oxygen
     M.flat().sheet([0, 0.80, -1.70], [1, 0, 0], [0, 0, -1], 1.70, 1.24, C.carpet); M.quad([-0.86, 0.40, -1.10], [0.86, 0.40, -1.10], [0.86, 0.82, -1.08], [-0.86, 0.82, -1.08], C.carpet); bag(M, 0.40, 0.81, -1.55, 0.54, 0.31, 0.40, C.bagRed); bag(M, -0.22, 0.81, -1.50, 0.50, 0.30, 0.36, C.bagGreen); bag(M, 0.30, 0.81, -1.98, 0.62, 0.22, 0.30, C.bagBlue); bottle(M, -0.66, 0.885, -1.70, 0.52); bottle(M, -0.50, 0.885, -1.94, 0.40, 0.055);
     M.box(-0.12, 0.90, -1.95, 0.30, 0.19, 0.24, C.plantYellow, { ch: 0.03 }); M.box(-0.12, 0.91, -2.075, 0.20, 0.10, 0.012, C.blackGloss); M.decals(1, () => M.sheet([-0.12, 0.915, -2.083], [-1, 0, 0], [0, 1, 0], 0.09, 0.05, C.letterWhite, "aid")); M.fine(() => { for (const x of [-0.70, -0.22, 0.22, 0.70]) M.box(x, 0.808, -1.78, 0.030, 0.012, 1.02, C.alu, { skip: "y" }); M.box(0, 0.955, -2.235, 1.50, 0.05, 0.03, C.scuff, { ch: 0.008 }); }); // shock box, bottles, bags on rails

@@ -73,7 +73,7 @@ describe("the crew file", () => {
       for (let k = p.start; k < p.start + p.count; k++) for (let c = 0; c < 3; c++) { const x = kit.position[kit.index[k] * 4 + c] / 4096; lo[c] = Math.min(lo[c], x); hi[c] = Math.max(hi[c], x); }
       return { lo, hi, n: p.count / 3 };
     };
-    for (const [name, lo, hi] of [["EXTINGUISHER", [-0.09, -0.49, -0.10], [0.09, 0.03, 0.13]], ["BAG", [-0.12, -0.42, -0.25], [0.12, 0.02, 0.25]], ["CUTTER", [-0.16, -0.18, -0.29], [0.16, 0.18, 0.46]], ["STRETCHER", [-0.30, -0.13, -2.24], [0.30, 0.06, 0.40]], ["RADIO", [-0.05, -0.08, -0.04], [0.05, 0.12, 0.04]]])
+    for (const [name, lo, hi] of [["EXTINGUISHER", [-0.09, -0.49, -0.10], [0.09, 0.03, 0.13]], ["BAG", [-0.25, -0.42, -0.12], [0.25, 0.02, 0.12]], ["CUTTER", [-0.16, -0.18, -0.29], [0.16, 0.18, 0.46]], ["STRETCHER", [-0.30, -0.13, -2.24], [0.30, 0.06, 0.40]], ["RADIO", [-0.05, -0.08, -0.04], [0.05, 0.12, 0.04]]])
       for (const step of [0, 1]) {
         const b = box(THING[name], step);
         for (let c = 0; c < 3; c++) { expect(b.lo[c], `${name} ${step}`).toBeGreaterThan(lo[c]); expect(b.hi[c], `${name} ${step}`).toBeLessThan(hi[c]); }
@@ -399,6 +399,30 @@ describe("in the show", () => {
 });
 
 describe("what the crews hold", () => {
+  it("keeps both detailed bags inside the medical car doors after the hinge moves", () => {
+    const F = show().cl.figures, bags = [{}, {}];
+    for (const bag of bags) F.thing(THING.BAG, new THREE.Matrix4().elements, 0, bag);
+    F.finish();
+    for (let k = 0; k < 2; k++) {
+      const side = k ? -1 : 1;
+      const pose = new THREE.Matrix4().makeRotationY(side * Math.PI / 2).setPosition(side * .729, .968, .462);
+      F.moveThing(bags[k], pose.elements, 0);
+      for (const detail of [0, 1]) {
+        const part = kit.parts[BODIES * STEPS + 2 * THING.BAG + detail];
+        let outside = -Infinity, front = -Infinity, back = Infinity;
+        for (let i = part.start; i < part.start + part.count; i++) {
+          const j = 4 * kit.index[i];
+          const point = [kit.position[j] / 4096, kit.position[j + 1] / 4096, kit.position[j + 2] / 4096];
+          const [x, , z] = place(F, CAP + k, 0, point);
+          outside = Math.max(outside, side * x);
+          front = Math.max(front, z); back = Math.min(back, z);
+        }
+        expect(outside).toBeLessThan(.868); // inner door skin
+        expect(outside).toBeGreaterThan(.80);
+        expect(front - back).toBeGreaterThan(.44); // long edge parallel to the door
+      }
+    }
+  });
   const P_EXT = 7, P_KIT = 12, T_BAG = 1, near = (cl, slots) => slots.filter((p) => p.active);
   const kitShape = (cl, p) => cl._propKit[P_KIT].array[p.idx * 4];
 

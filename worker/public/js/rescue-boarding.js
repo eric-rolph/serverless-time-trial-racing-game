@@ -206,3 +206,97 @@ export function boardAt(w, body, yaw, door, t, scale, ground, P, out, contacts =
   if (w.hands) for (let k = 0; k < 2; k++) armTo(P, k === 0 === g > 0 ? 1 : -1, out[0], out[1], out[2], h, scale, HAND[k * 3], HAND[k * 3 + 1], HAND[k * 3 + 2], 0.35); // a hand that holds on to something stays there
   if (w.hands) for (const k of [LR, RR]) if (P[k] < -1.7) P[k] += 2 * Math.PI; else if (P[k] > 4.4) P[k] -= 2 * Math.PI; // a little behind the head, not once round by the front
 }
+
+// One right-handed carry, mirrored door frames. The right arm comes
+// across the shirt on one side and around the door post on the other.
+const LT = 18, RT = 19, RELEASE = 2.40, SEATED = 1.23;
+const between = (a, b, u) => a + (b - a) * u;
+
+/** Start raising the case while the door opens. The boots still walk. */
+export function liftBag(P, door, yaw, t, approach = yaw) {
+  const right = door & 1, u = ease(t / .885), arc = Math.sin(Math.PI * u);
+  const turn = ease((-yaw - .80) / .54);
+  P.fill(0);
+  P[LR] = .04; P[LA] = .06; P[LE] = .28;
+  P[SB] = .04 * arc;
+  P[SY] = (right ? -.007 : .46) * u + .28 * turn * ease(t / .42);
+  P[RR] = .40 * u + .118 * arc;
+  P[RA] = between(.31, right ? -.145 : .06, u) + .158 * arc;
+  P[RE] = between(.12, 1.34, u);
+  P[RT] = .32 * u;
+  const facing = right ? ease((approach - 1.05) / .17) : 0;
+  if (facing) {
+    // On a square approach to the right door, swing the bag behind
+    // the hip so that the edge of the door clears it. Turn the long
+    // edge across the chest only after it passes the raised knee.
+    const away = ease(t / .21) * (1 - ease((t - .235) / .47));
+    P[RR] -= .59 * facing * away;
+    P[RA] += .18 * facing * ease(t / .41) * (1 - ease((t - .65) / .23));
+    P[RE] += .25 * facing * ease((t - .355) / .34) * (1 - ease((t - .695) / .26));
+  } else if (!right) {
+    P[RA] -= .108 * turn * ease(t / .44);
+    P[RE] += .29 * turn * ease(t / .40);
+  }
+  return between(ease((t - .205) / .38), ease((t - .265) / .76), facing);
+}
+
+/**
+ * Overlay the medical bag on the way into the front seat. Called just
+ * after boardAt, which supplies the ordinary hand contacts in HAND.
+ * t counts down. The last walking step lasts .45 s before t starts.
+ * Keep the load on the door side of the knee. Release it at the hook
+ * and recover both hands to the normal braced entry and seated pose.
+ */
+export function boardBag(body, panel, door, t, elapsed, scale, P, root) {
+  const right = door & 1, side = right ? -1 : 1;
+  const back = ease((t - SEATED) / (RELEASE - SEATED));
+  if (back) {
+    const turn = ease(elapsed / 1.02);
+    P[SY] = (right ? between(-.007, -.74, turn) : between(.46, 1.20, turn)) * back;
+
+    // Let the free hand find support instead of snapping from the walk.
+    // On the right, aim at the A-post ahead of the shoulder. A point
+    // alongside the neck would fold the elbow back as the head dips.
+    const i = right ? 3 : 0, brace = ease((t - SEATED) / (right ? .56 : .72));
+    const near = ease(elapsed / .79);
+    if (right) place(body.elements, null, -.905, 1.44, .383, 0);
+    else place(body.elements, null, 1.54, 1.13, .66, 0);
+    armTo(P, 1, root[0], root[1], root[2], root[3], scale,
+      between(HAND[i], G[0], brace), between(HAND[i + 1], G[1], brace), between(HAND[i + 2], G[2], brace), right ? .22 : .16, true);
+    if (P[LR] < -1.7) P[LR] += 2 * Math.PI;
+    else if (P[LR] > 4.4) P[LR] -= 2 * Math.PI;
+    P[LR] = between(.04, P[LR], near);
+    P[LA] = between(.06, P[LA], near);
+    P[LE] = between(.28, P[LE], near);
+    P[LT] *= near;
+  }
+
+  if (!right && t <= RELEASE) {
+    // Follow the knee in, then put the right palm on the original support.
+    const around = ease((t - 1.36) / .60);
+    place(body.elements, null, .511 + .609 * around, 1.089 + .06 * around, .566 + .07 * around, 0);
+    let x = G[0], y = G[1], z = G[2];
+    if (back) {
+      place(panel.elements, null, .674, 1.01, .568, 0);
+      x = between(x, G[0], back); y = between(y, G[1], back); z = between(z, G[2], back);
+    } else {
+      const reach = ease((t - .77) / .46);
+      x = between(HAND[3], x, reach); y = between(HAND[4], y, reach); z = between(HAND[5], z, reach);
+    }
+    armTo(P, -1, root[0], root[1], root[2], root[3], scale, x, y, z, .35 + .48 * ease(t / .64), true);
+    P[RA] = Math.max(P[RA], -.245);
+  } else if (back) {
+    const held = t > RELEASE, reach = ease(elapsed / .86) * back;
+    const lift = held ? .40 : P[RR], out = held ? (right ? -.145 : .06) : P[RA];
+    const elbow = held ? 1.34 : P[RE], twist = held ? .32 : P[RT];
+    const high = ease((t - RELEASE) / .47);
+    place(panel.elements, null, side * (.674 - .12 * high), 1.01 + .08 * high, .568, 0);
+    armTo(P, -1, root[0], root[1], root[2], root[3], scale, G[0], G[1], G[2], .59, true);
+    const delta = P[RR] - lift;
+    P[RR] = lift + Math.atan2(Math.sin(delta), Math.cos(delta)) * reach;
+    P[RA] = between(out, P[RA], reach);
+    P[RE] = between(elbow, P[RE], reach);
+    P[RT] = between(twist, P[RT], reach);
+  }
+  return t <= RELEASE;
+}

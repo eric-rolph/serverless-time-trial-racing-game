@@ -18,7 +18,7 @@
  *
  * People for other modules (rescue.js, camp-life.js), see "cast" below:
  *   castClaim(role, x, y, z, yaw, opts) -> handle | -1 · castRelease(h, now) · castReleaseGroup(group, now)
- *   castWalk · castStop · castPlace · castFace · castYaw · castAct · castPose · castLook · castWatch · castProp · castHelmet
+ *   castWalk · castStop · castPlace · castFace · castYaw · castAct · castPose · castLook · castWatch · castProp · castBagYaw · castStowBag · castRideBags · castHelmet
  *   castHand · castHead · castNozzle · castPos · castBusy · castScared · castWatching · castDraw · castCount
  *
  * Safety: people jump clear of any car, borrowed or not; clearSlots opens the crowds drawn by crowd-mesh.js.
@@ -95,6 +95,9 @@ const PROP_NAMES = ["balloons", "long-lens cameras", "smartphones", "cups", "bea
 const H_OPEN = 0, H_FULL = 1, H_FIRE = 2;
 const T_BROOM = 0, T_BAG = 1, T_SCREEN = 2, T_CUTTER = 3, T_MAP = 4, T_FRISBEE = 5, T_BOOK = 6, T_SACK = 7, T_LEASH = 8,
   T_STRETCHER = 9, T_SHEET = 10, T_COVER = 11, T_COLLAR = 12, T_CLOTH = 13, T_BELTS = 14, T_PEN = 15;
+// Detached kit, retained on its door until the vehicle finishes its trip.
+// The handle rests on the stop below the arm rest in fleet-build.js.
+const CAB_BAG = 8, HOOK_X = .729, HOOK_Y = .968, HOOK_Z = .462;
 const G_BLANKET = 0, G_COOLBOX = 1, G_RADIO = 2, G_DOG = 3, G_DOG_SIT = 4, G_SUNHAT = 5, G_BACKPACK = 6;
 // Attachment
 const AT_NONE = 0, AT_HAND_R = 1, AT_HAND_L = 2, AT_HEAD = 3, AT_ROOT = 4, AT_TORSO = 5, AT_FREE = 6, AT_BOTH = 7, AT_HEEL = 8;
@@ -1218,10 +1221,11 @@ class Prop {
   constructor(kind, idx) {
     this.kind = kind;
     this.lens = kind === P_CAMERA ? { frame: new Float64Array(12), lift: 0, speed: 0, eye: .2, depth: .133, grip: 0 } : null;
-    // Programme transform relative to the arm, then wrist roll and bend.
+    // Programme transform and wrist roll, or the bag's grip during
+    // the carry followed by its last position relative to the door.
     this.grasp = kind === P_KIT ? new Float64Array(18) : null;
     this.sub = 0;    // which shape of a shared mesh
-    this.bite = 0; this.restOn = null;
+    this.bite = 0; this.restOn = null; this.cab = null;
     this.idx = idx;  // slot inside its InstancedMesh
     this.gi = -1;    // index inside CrowdLife._props
     this.active = false;
@@ -1234,7 +1238,7 @@ class Prop {
     this.y0 = 0; this.floorY = 0; this.stand = -1;
     this.scale = 1;
     this.t = 0;
-    this.sim = 0; // 0 scripted, 1 balloon, 2 ballistic, 3 left lying out of sight, 4 spray, 5 beach ball
+    this.sim = 0; // 0 scripted, 1 balloon, 2 ballistic, 3 left lying out of sight, 4 spray, 5 beach ball, 8 cab baggage, 9 casualty equipment
     this.gait = 0; this.still = 0; this.link = -1; // dogs: legs, how long they have stood; leash: which dog
     this.r = 1; this.g = 1; this.b = 1;
     this.zeroed = true;
@@ -3503,6 +3507,56 @@ export class CrowdLife {
     if (!a || a.taken) return false;
     return this._handProp(a, name ? CAST_PROP[name] || null : null, false);
   }
+  /** Rotate the handle lengthwise on a narrow approach, then line it
+   * up with the open door. The grip buffer is free until handoff. */
+  castBagYaw(h, offset, target = 0, aim = 0) {
+    const a = this._castOf(h), p = a && this._props[a.propR];
+    if (p?.kind !== P_KIT || p.sub !== T_BAG) return;
+    p.grasp[0] = offset; p.grasp[1] = target; p.grasp[2] = aim;
+  }
+
+  /** Keep this instance. Save the glove's last transform relative to
+   * the open door before releasing ownership to the vehicle. */
+  castStowBag(h, vehicle, door) {
+    const a = this._castOf(h);
+    if (!a || a.propR < 0) return false;
+    const p = this._props[a.propR];
+    if (!p.active || p.owner !== a.i || p.kind !== P_KIT || p.sub !== T_BAG) return false;
+    const pose = p.grasp, side = door & 1 ? -1 : 1;
+    if (p.zeroed) {
+      this._m4.makeRotationY(side * Math.PI / 2).setPosition(side * HOOK_X, HOOK_Y, HOOK_Z);
+    } else {
+      this._grip.fromArray(this._propArr[P_KIT], p.idx * 16);
+      this._m4.copy(vehicle.bones[5 + door].matrixWorld).invert().multiply(this._grip);
+    }
+    this._m4.toArray(pose);
+    pose[16] = side; pose[17] = vehicle.trip;
+    p.cab = vehicle;
+    this._releaseProp(p.gi, CAB_BAG, 0, 0, 0);
+    return true;
+  }
+
+  /** Vehicles move after the crowd. Apply the new door transform to both
+   * representations before drawing, including the detailed crew mesh. */
+  castRideBags(vehicle) {
+    const arr = this._propArr[P_KIT];
+    for (const p of this._propSlots[P_KIT]) if (p.cab === vehicle) {
+      this._cabBag(p, arr, p.idx * 16);
+      if (p.active) this.figures?.moveThing?.(p, arr, p.idx * 16);
+    }
+  }
+
+  _cabBag(p, arr, o) {
+    const v = p.cab, pose = p.grasp;
+    if (v.trip !== pose[17]) { this._freeProp(p); return; }
+    // The handle settles onto the stop, then follows the door as it shuts.
+    const side = pose[16], u = smooth01(p.t / .34), start = Math.atan2(pose[8], pose[10]);
+    const yaw = start + wrapPi(side * Math.PI / 2 - start) * u;
+    this._grip.makeRotationY(yaw).setPosition(mix(pose[12], side * HOOK_X, u), mix(pose[13], HOOK_Y, u), mix(pose[14], HOOK_Z, u));
+    this._m4.multiplyMatrices(v.bones[side > 0 ? 5 : 6].matrixWorld, this._grip).toArray(arr, o);
+    p.x = arr[o + 12]; p.y = arr[o + 13]; p.z = arr[o + 14]; p.zeroed = false;
+  }
+
   /** Take a helmet off (false) or put it back on. */
   castHelmet(h, on) {
     const a = this._castOf(h);
@@ -4350,6 +4404,11 @@ export class CrowdLife {
       // The phone stays in hand after the group stops posing.
       // Clear the grip on reuse, including by a different vignette.
       if (kind === P_PHONE) p.portrait = false;
+      // Default to a long edge parallel to the thigh. The actor can
+      // turn it across the chest or aim it at a particular door.
+      if (kind === P_KIT && sub === T_BAG) {
+        p.grasp[0] = -Math.PI / 2; p.grasp[1] = p.grasp[2] = 0;
+      }
       if (kind === P_KIT && (sub === T_BOOK || sub === T_PEN)) p.grasp[15] = 0;
       this._setKit(p, 0, kind === P_FLAG ? 1 : 0, 0);
       p.sim = 0;
@@ -4410,7 +4469,7 @@ export class CrowdLife {
     p.active = false;
     p.owner = -1;
     p.attach = AT_NONE;
-    p.sim = 0;
+    p.sim = 0; p.cab = null;
   }
 
   /** Detach a held prop into free flight (world space). */
@@ -8098,7 +8157,7 @@ export class CrowdLife {
       if (!p.active) continue;
       const thing = p.sub === T_STRETCHER ? THING.STRETCHER : p.sub === T_CUTTER ? THING.CUTTER : p.sub === T_BAG ? THING.BAG : -1;
       if (thing < 0) continue;
-      const show = this._held(p, all) && !F.thing(thing, this._propArr[P_KIT], i * 16) || !F.ready ? p.sub : -9; // no simple shape has this number
+      const show = this._held(p, all) && !F.thing(thing, this._propArr[P_KIT], i * 16, p.cab ? p : null) || !F.ready ? p.sub : -9; // no simple shape has this number
       if (at.array[i * 4] !== show) { at.array[i * 4] = show; at.needsUpdate = true; }
     }
     for (let i = 0; i < MAX_ACTORS; i++) { const a = this._actors[i]; if (a.active && a.fig >= 0 && a.act === A_RADIO && !a.own && a.propL < 0) F.radio(a.fig); }
@@ -10722,6 +10781,7 @@ export class CrowdLife {
           p.sim = 2; p.t = 0;
           p.vx = p.vy = p.vz = 0;
         }
+        if (p.sim === CAB_BAG) { this._cabBag(p, arr, i * 16); continue; }
         if (p.sim === 9) continue; // casualties.js lays it where it belongs
         if (p.sim === 1) {
           // helium balloon: buoyancy to ~2.4 m/s, wind drift + sway, then shrink away high above
@@ -11000,7 +11060,12 @@ export class CrowdLife {
         sz = Math.cos(a.time * 1.1 + a.seed * 3) * 0.1;
       }
       fInit(tmp, 12, 1, px, py, pz);
-      fRotY(tmp, 12, a.yaw);
+      let yaw = a.yaw;
+      if (p.kind === P_KIT && p.sub === T_BAG) {
+        yaw += .16 * a.fin[SY];
+        yaw += p.grasp[0] + p.grasp[2] * wrapPi(p.grasp[1] - yaw);
+      }
+      fRotY(tmp, 12, yaw);
       fRotX(tmp, 12, sz);
       fRotZ(tmp, 12, sx);
       fWrite(tmp, 12, arr, o);
