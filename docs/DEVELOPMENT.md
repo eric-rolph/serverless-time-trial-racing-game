@@ -135,13 +135,12 @@ To drive the live circuit and submit completed laps:
 
 ```sh
 cd client
-cargo run --release -- race --server https://sttr-referee.ericrolph.workers.dev \
-  --submit-to wss://sttr-referee.ericrolph.workers.dev/api/submit --name "Your name"
+cargo run --release
 ```
 
-`--server` downloads the circuit and the **canonical** physics binary that the referee uses. A `sim.wasm` you built with a different compiler version will not match on replay.
+Every start fetches what the referee drives with today: the circuit, the **canonical** physics binary and the list of solid objects beside the road. Nothing has to be downloaded or updated by hand. Without a connection, the client uses the files of the last start and submits nothing. To set your name, run `cargo run --release -- race --name "Your name"`. `--no-submit` keeps your laps on this computer and `--server` takes another Worker.
 
-To fetch that binary by itself, run `curl -O https://sttr-referee.ericrolph.workers.dev/api/sim/current`.
+A `sim.wasm` you built with a different compiler version will not match on replay, so laps driven with `--sim-wasm` on the live circuit are not submitted.
 
 You can also send a recorded lap with `cargo run --release -- submit lap.laplog --to wss://<your-worker>/api/submit`. This command sends no session token, so a referee with `REQUIRE_SESSION_PROOF = "true"` rejects the lap. That is the setting in `worker/wrangler.toml`.
 

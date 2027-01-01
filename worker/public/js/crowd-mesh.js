@@ -808,6 +808,7 @@ mat3 cMz(float a) { float c = cos(a), s = sin(a); return mat3(c, s, 0.0, -s, c, 
 
 vec3 gHip, gAnkL, gAnkR, gMove;
 vec2 gToe;
+float gShoeTurn;
 float gFile = 0.0, gBite = 0.0;
 float gTrackShot = 0.0, gViewYaw = 0.0;
 float gWheel = 0.0, gDrive = 0.0, gBrake = 0.0;
@@ -1076,7 +1077,14 @@ void crowdDrive(float seed, int fl, float scl) {
   float eager = h4 * 0.95 + (mode == 2 ? 0.22 : 0.0);
   float seatRise = mode == 1 || mode == 3 ? 1.0 : 0.0;
   seatRise = max(seatRise, smoothstep(.08 + eager * .58, .77 + eager * .58, max(follow * .55 * yellow * (1.0 - still), cheer * .85)));
-  seatRise = max(seatRise, smoothstep(0.15, 0.55, wave));
+  // Give the legs a longer lead than the hands. At full speed the
+  // crest travels 11.5 metres per second and is four metres wide.
+  float riseCue = smoothstep(0.15, 0.55, wave);
+  if (mode == 0 && wave > 0.0 && !wheels && !holder) {
+    float joining = uCrowdWave.y * (1.0 - afraid) * (1.0 - mourn);
+    riseCue = smoothstep(.06, .89, joining) * (1.0 - smoothstep(.23, 2.25 + .3*h7, abs(wd)));
+  }
+  seatRise = max(seatRise, riseCue);
   float alarmRise = uCrowdLook.w > 0.0 && uCrowdBeat.z < 0.0 ? timing.x * (1.0 - glad) : smoothstep(0.18, 0.60, shock);
   // The short alarm gets people up. Silence can last minutes, so let
   // seated witnesses settle on the tread while still looking sideways.
@@ -1645,6 +1653,49 @@ void crowdDrive(float seed, int fl, float scl) {
   }
 #endif
   gTurn += bodyYaw - yaw;
+  gShoeTurn = 0.0;
+  if (!openGround && !wheels && !holder) {
+    // Keep the soles in the frame of the tread while the hips and
+    // shoulders turn towards the track. Release for the existing aisle
+    // move and duck. The wheelchair and banner routes are independent.
+    float load = 1.0 - smoothstep(0.0, 1.0, max(max(stepOut, afraid), max(crouch, run)));
+    float stand = mode == 1 ? zStand : (.079 + .036 * h4) / scl;
+    float stagger = .048 * (h4 - .5);
+    float width = .094 + .021 * h6;
+    // Only a wave gives advance notice of the next rise. A warning
+    // needs the full interval to lower a drink and move out of the seat.
+    float ready = smoothstep(0.0, .18, riseCue);
+    float lift = mix(seatRise, smoothstep(.15, 1.0, seatRise), ready);
+    float forward = mix(seatRise, smoothstep(.01, .87, seatRise), ready);
+    vec3 hip = vec3(.016 * sway * lift, mix(hipSit, legs, lift), mix(-(${SEAT_SETBACK} + .045) / scl, stand + .009, forward));
+    // Short legs dangle until the pelvis moves off the pan. Keep the
+    // leg within reach, then take weight on the same spot all the way up.
+    float drop = .07;
+    if (mode == 0 && (fl & ${F.KID}) != 0) {
+      // A child's shins clear the lip before the toes reach the floor.
+      // For short legs the high seat is a step down rather than up.
+      float off = smoothstep(.025, .64, seatRise);
+      float swing = 1.0 - smoothstep(.03, .48, seatRise);
+      width = mix(width, .085 + .055 * h6, swing);
+      stagger = mix(stagger, .10 * (h4 - .5), swing);
+      stand = mix(stand, (.07 + .05 * h4) / scl + .5 * stagger, swing);
+      drop += max(0.0, hipSit - .53) * (1.0 - off);
+      float unseat = smoothstep(.38, .64, seatRise) * (1.0 - smoothstep(.64, 1.0, seatRise));
+      hip.y -= .069 * unseat;
+    }
+    vec3 left = vec3(width, drop, stand - .5 * stagger);
+    vec3 right = vec3(-width, drop, stand + .5 * stagger);
+    float unturn = (h7 - .5) * (mode == 0 ? .16 : .5) - gTurn;
+    mat3 tread = cMy(unturn);
+    gAnkL = mix(gAnkL, tread * left, load);
+    gAnkR = mix(gAnkR, tread * right, load);
+    gShoeTurn = unturn * load;
+    gHip = mix(gHip, tread * hip, load);
+    // Flex the trunk before the seat unloads. Let the legs finish
+    // extending as the upper body straightens above the feet.
+    float leanIn = smoothstep(0.0, .33, seatRise) * (1.0 - smoothstep(.33, .97, seatRise));
+    gBend += ready * load * (.54 * leanIn - .45 * rising);
+  }
 }
 
 // Keep the same handle angle while moving between the detailed hand
@@ -2271,7 +2322,7 @@ void crowdVertex(out vec3 oPos, out vec3 oNrm) {
         }
         q = p / scl; ao = mix(0.6, 1.0, smoothstep(0.0, 0.6, p.y));
       } else if (chain == ${CH.FOOT_L} || chain == ${CH.FOOT_R}) {
-        mat3 S = cMy(sg * 0.16) * cMx(sg > 0.0 ? gToe.x : gToe.y);
+        mat3 S = cMy(sg * 0.16 + gShoeTurn) * cMx(sg > 0.0 ? gToe.x : gToe.y);
         q = E + S * p; m = S * n; ao = 0.86;
       } else {
         vec3 ty = normalize(H - K), tz = normalize(kd - ty * dot(kd, ty)), sy = normalize(K - E), sz = normalize(kd - sy * dot(kd, sy));
@@ -2286,8 +2337,12 @@ void crowdVertex(out vec3 oPos, out vec3 oNrm) {
 #endif
       // Neighbours, seats and the row in front take the light away low down.
       ao *= mix(0.50, 1.0, smoothstep(0.0, 1.05, hgt)) * ((fl & ${F.MODE}) == 0 ? 0.93 : 1.0);
+      // By day one light falls on all of them. At night each stands in the shade of somebody else or just in the light: a
+      // broken mass, not a wall of colours
+      float cLot = cHash(seed * 7.3 + 0.17, 0.31);
+      ao *= mix(1.0, 0.40 + 0.80 * cLot * cLot, 0.85 * uCrowdNight);
       // At night the lamps under the roof reach the seats; open ground gets what the masts spill.
-      glow += uCrowdNight * ((fl & 2) == 0 ? 0.075 : 0.018) * (0.65 + 0.35 * oNrm.y) * ao;
+      glow += uCrowdNight * ((fl & 2) == 0 ? 0.045 : 0.17) * (0.65 + 0.35 * oNrm.y) * ao;
       // Camera flashes: a few of the people who film, at dusk and at night.
       if (vis == ${VIS.PHONE} || (uCrowdKind > 1.5 && chain == ${CH.ARM_R} && slot == ${SL.FOREARM}))
         glow += uCrowdNight * gTrackShot * (uCrowdBeat.z < 0.0 && uCrowdLook.w > 0.0 ? 0.0 : 1.0) * step(0.988, cHash(floor(uWindTime * 9.0 + seed * 100.0), seed)) * 14.0;
@@ -2300,6 +2355,7 @@ void crowdVertex(out vec3 oPos, out vec3 oNrm) {
 
 const CROWD_FRAGMENT = /* glsl */ `
 uniform sampler2D uCrowdAtlas;
+uniform float uCrowdNight;
 varying vec2 vCUv;
 varying vec4 vCPri;
 varying vec4 vCSec;
@@ -2314,7 +2370,7 @@ function crowdMaterial(kind, uniforms, atmosphere) {
   mat.userData.atOnce = kind !== 3; // the crowd shows itself only while the first picture is drawn: too late to ask for its program
   const far = kind === 2;
   if (far) mat.defines = { ...mat.defines, CROWD_FAR: 1 };
-  mat.customProgramCacheKey = () => (far ? "ApexCrowdFar2027_v1" : "ApexCrowd2027_v1");
+  mat.customProgramCacheKey = () => (far ? "ApexCrowdFar2027_v3" : "ApexCrowd2027_v3");
   const uKind = { value: kind };
   mat.onBeforeCompile = (shader) => {
     atmosphere?.(shader, ATMO_OPTS);
@@ -2363,6 +2419,8 @@ if (vCUv.x < -0.5) {
   crowdCol = mix(panel, vec3(0.067, 0.10, 0.12), smoothstep(0.03, 0.14, fwidth(vCUv.x)));
 }
 #endif
+// colours fade in little light
+crowdCol = mix(crowdCol, vec3(dot(crowdCol, vec3(0.2126, 0.7152, 0.0722))), 0.45 * uCrowdNight);
 diffuseColor.rgb = crowdCol * vCPri.a;`)
       .replace("#include <emissivemap_fragment>", "totalEmissiveRadiance += crowdCol * vCSec.a;");
   };

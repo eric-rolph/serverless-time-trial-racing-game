@@ -279,6 +279,8 @@ A wheel in the air or torn off the car cannot trigger **LOCK**. The balance indi
 
 **Save lap as CSV** exports metric data at 20 Hz of simulation time plus a sample at the lap finish. You can also press `X` while paused in solo or a race against the computer. The plots can stay hidden. Solo keeps the last completed lap if available. A race against the computer exports your current race trace once driving starts.
 
+**Save lap for MoTeC** after a finished lap writes an `.ld` file for MoTeC i2. The game drives the lap again from its inputs and records 200 samples a second: pedals, steering, torque, accelerations, and for each wheel the travel, damper velocity, load, forces and slip. Temperatures, pressures and the battery have 20 a second. Steering and sideways g are positive to the left.
+
 In a race against the computer, `lap_progress` follows the race director’s distance along the circuit. It reaches `1.00000` on the timed crossing even if that falls between regular samples. The JSON report rounds this tick to the nearest millisecond. Driving after the flag stays in the CSV without adding a classified lap. Solo timing still uses the course samples checked by the referee.
 
 The first 69 columns include the track condition, per-wheel load, longitudinal and lateral force, thermal grip, force utilization, core temperature, brake rotor temperature (`brake_temp_*_c`), hydraulic brake pressure (`brake_pressure`), ERS state of charge (`ers_soc`), active wing state (`drs_open`), per-wheel tyre wear (`tire_wear_*`), and 3D world position (`pos_x_m`, `pos_y_m`, `pos_z_m`). Each tire has separate slip angle, slip ratio, temperature and suspension compression channels. Positive steering wheel degrees mean left. `ffb_nm` is simulated steering torque. `ffb_command` is the last signed normalized output, and `ffb_saturated` means demand reached full scale. Both output fields are blank without a connected device.
@@ -317,9 +319,17 @@ While you drive, commands go out on their own timer rather than with each pictur
 
 For a cockpit or helmet view on one flat screen, open **Setup → Display → More**. Use full screen and sit with your eyes level with the centre of the display. **Screen shape** uses the screen dimensions reported by your browser. If these are wrong, choose the matching ratio. Enter the diagonal in inches and your eye distance in centimetres under **True field of view**, then select **Apply**.
 
-This sets the vertical angle to the nearest degree and turns on **Calibrated view**. A 27-inch 16:9 display at 65 cm gives 29°. The camera keeps that angle through braking, shifts and acceleration. You can still adjust seat tilt and head movement. Narrow angles may put the mirrors or wheel outside your view. Press `V` for the overhead mirror.
+This sets the vertical angle to the nearest degree and turns on **Calibrated view**. A 27-inch 16:9 display at 65 cm gives 29°. The camera keeps that angle through braking, shifts and acceleration. You can still adjust seat tilt and the movement in the seat. Narrow angles may put the mirrors or wheel outside your view. Press `V` for the overhead mirror.
 
 The slider supports 10° to 85°. The calculator shows measurements outside this range and leaves your settings alone. Reapply after changing screens or moving your seat. For speed-dependent zoom again, turn off both **Calibrated view** and **Calm camera**.
+
+**Setup → Display → In the driver's seat** decides how much of the drive you feel in the cockpit:
+
+- **Calm** keeps your head still in the car and the horizon level, and the cockpit hardly rocks. Choose it if games make you queasy.
+- **Natural** is the default. The road and the horizon stay steady while your body moves in the car by a few millimetres: forward into the belts under braking, aside in corners, back on the gas. In a fast left-right the cockpit stays nearly still: you see about a quarter of what the car leans on its springs, because a driver strapped into it does not notice that. In slow bends you look a little towards the exit; above 160 km/h the view does not turn at all. Kerbs knock from the side your wheels are on, and getting onto one jolts the steering wheel. On a fast straight the steering wheel trembles slightly, and it goes quiet over a crest.
+- **Raw** gives you harder knocks and more load, and a view that rocks with the car. It does not turn further into bends, but the horizon moves more: go back to **Natural** if it makes you queasy.
+
+Each one only sets **Steady horizon**, **Movement in the seat** and **Visor** under **More → Cockpit**, where you can still change them one by one. **Natural** and **Raw** also turn off **Calm camera**. A dirty visor is cleaned on the next straight, or at once with `O`. The forces in a real wheel do not change.
 
 **Setup → Display** has four steps: **Low**, **Medium**, **High** and **Automatic**. Automatic finds out whether the graphics card or the processor holds the game back, changes the resolution or the detail to match, and remembers the answer for this computer.
 

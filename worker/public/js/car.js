@@ -9905,7 +9905,8 @@ export function buildCar(colorOrLivery = SCARLET, opacity = 1, withWheels = fals
   const wheelRig = new THREE.Group();
   wheelRig.name = "AR-01 / virtual wheel";
   // A 28 cm wheel, half a metre from the eyes, with its top edge just under the lip of the cowl.
-  wheelRig.position.set(0, .365, .460);
+  const WHEEL_Y = .365;
+  wheelRig.position.set(0, WHEEL_Y, .460);
   wheelRig.scale.setScalar(1.02);
   // Match the screen angle to the driver, with the column facing down into the cowl.
   wheelRig.rotation.x = 0.32;
@@ -11875,9 +11876,9 @@ export function buildCar(colorOrLivery = SCARLET, opacity = 1, withWheels = fals
   // Keep the eye inside the helmet at visor height. The downward gaze is
   // defined by the useful viewport fraction so the wheel remains legible
   // across vertical FOV changes without stretching or relocating the car.
-  // When `feel` (CockpitFeel output) is supplied, applies vestibulo-ocular
-  // horizon lock, 2nd-order neck/suspension shock motion, and look-to-apex
-  // while keeping `camera.up` clean for all other camera seats.
+  // `feel` (CockpitFeel output) moves the driver's body in the seat, turns the
+  // gaze into the bend and keeps the horizon steady (seat-body.js), and leaves
+  // `camera.up` clean for all other camera seats.
   const gaze = new THREE.Vector3();
   const _chassisUp = new THREE.Vector3();
   const _worldUp = new THREE.Vector3(0, 1, 0);
@@ -11891,11 +11892,10 @@ export function buildCar(colorOrLivery = SCARLET, opacity = 1, withWheels = fals
     const isHelmet = Boolean(ergo?.isHelmet);
     if (isHelmet && driverGroup) driverGroup.visible = false;
     const helmetForwardZ = isHelmet ? 0.015 : 0;
-    const helmetGain = isHelmet ? 1.15 : 1.0;
 
-    const shift = feel ? feel.headX : lateral * .24;
-    const eyeY = .579 + seatY + (feel ? feel.headY : 0);
-    const eyeZ = -.073 + seatZ + helmetForwardZ + (feel ? feel.headZ : longitudinal * .22);
+    const shift = feel ? feel.eyeX : lateral * .24;
+    const eyeY = .579 + seatY + (feel ? feel.eyeY : 0);
+    const eyeZ = -.073 + seatZ + helmetForwardZ + (feel ? feel.eyeZ : longitudinal * .22);
     // The centre of a calibrated screen is at eye level. For narrow manual
     // angles ease out the original downward tilt so the horizon stays in view.
     const tilt = ergo?.calibrated ? 0 : fov < 34 ? .203 * (fov / 34) ** 2
@@ -11913,11 +11913,12 @@ export function buildCar(colorOrLivery = SCARLET, opacity = 1, withWheels = fals
       camera.up.copy(_chassisUp).lerp(_worldUp, hLock).normalize();
       camera.lookAt(gaze);
       camera.up.set(0, 1, 0);
-      const totalYaw = (feel.eyeYaw ?? (feel.lookYaw || 0) * helmetGain) + gYaw;
+      const totalYaw = feel.eyeYaw + gYaw;
       if (totalYaw) camera.rotateY(totalYaw);
-      const totalPitch = ((feel.pitchOffset || 0) * helmetGain + seatPitch) * gCos;
+      const totalPitch = (feel.eyePitch + seatPitch) * gCos;
       if (totalPitch) camera.rotateX(totalPitch);
-      const totalRoll = ((feel.eyeRoll ?? (feel.rollOffset || 0) * helmetGain) - gRoll * hLock * 0.55) * gCos;
+      // A sixth of a banked road stays in the picture, and none of it once the horizon is to be quite steady
+      const totalRoll = (feel.eyeRoll - gRoll * hLock * Math.min(0.15, 0.75 * (1 - hLock))) * gCos;
       if (totalRoll) camera.rotateZ(totalRoll);
     } else {
       camera.up.set(0, 1, 0);
@@ -12013,6 +12014,7 @@ export function buildCar(colorOrLivery = SCARLET, opacity = 1, withWheels = fals
     steerAngle = 0, wheelSteer,
     rimAngle = 0,
     rackKick = 0,
+    rimHum = 0, // m, upwards: how far the road makes the wheel tremble in the driver's view
     virtualWheel = true,
     rpm = 1200,
     brake = 0,
@@ -12082,6 +12084,7 @@ export function buildCar(colorOrLivery = SCARLET, opacity = 1, withWheels = fals
     // in cockpit view so kerb strikes & road texture read visually on the rim.
     const visualKick = cockpit && Number.isFinite(rackKick) ? rackKick : 0;
     steerWheel.rotation.z = -(rimAngle + visualKick);
+    wheelRig.position.y = WHEEL_Y + (cockpit && Number.isFinite(rimHum) ? rimHum : 0); // the hands go with it
 
     const pageIdx = DISPLAY_PAGES[mfdPage] ? mfdPage : 0;
     const mfdTarget = pageTurn(pageIdx);

@@ -51,6 +51,7 @@ async function trace(track, wet, ticks, lapTicks, limit, finalHash, review, worl
     // distance, including when the reference spins and retraces some tarmac.
     const state = sim.state();
     tape?.capture(sim, i+1, status);
+    review?.each?.(sim, state, { steer: ticks.getInt16(o, true) / 32767, throttle: ticks.getUint16(o + 2, true) / 65535, brake: ticks.getUint16(o + 4, true) / 65535 }, i + 1);
     GhostPath.write(path, i + 1, state);
     graph.record(
       state,
