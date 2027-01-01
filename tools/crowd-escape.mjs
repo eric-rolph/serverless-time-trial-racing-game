@@ -219,7 +219,9 @@ void main() { gl_Position = vec4(0.0); ${main} }`));
     assert(meals.ordinary.lifted > 250 && meals.ordinary.bitten > 75 &&
       Math.max(meals.quiet.strawError, meals.ordinary.strawError) < .1, "keep ordinary bites and drinks");
     assert(r.near > 0.9 && r.mid > 0.9 && r.trackside > 0.9, "look at the distant impact despite the passing car");
-    assert(r.far > 0.7 && r.released > 0.8, "turn even the far face strips, then return to the race");
+    assert(r.released > .8, "near faces return to the race");
+    assert(r.far > .7 && r.farReleased > .7, "turn the far face strips, then return the same faces to the race");
+    assert(r.farJump < .02, "keep the far face, arm and seated height steady across the alarm handoff");
     assert(r.onset > 0.22 && r.recovery > 2 && r.poses > 8, "vary onset, recovery and gesture across the same row");
     assert(r.chair < 0.6, "spectators using wheelchairs stay seated");
     for (const s of r.flights) {

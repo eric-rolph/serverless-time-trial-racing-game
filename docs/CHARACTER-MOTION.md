@@ -211,3 +211,27 @@ For a reproducible check, start with the level-ground cases in [stride-pivot.tes
 The lower rise trades a little loaded displacement for much smaller knee excursions in these three cases. Watch the trailing shoe from the engineer's left, especially at half speed. An earlier version stayed too flat and looked like a slide. Also retest seed 174151 at 2.94 m/s, −15°, 3.5 m and 120 Hz on a grade. Peak knee acceleration increased slightly there.
 
 Near the camera, each ordinary walker's ankle projects a contact shadow onto the same sloped plane as the body. The contact narrows toward the end of the shoe that stays down. At 46 mm of clearance the opacity must be below a quarter of the planted value. Check the lift and return on a cross slope of 8% in either direction at 20, 30, 60 and 120 Hz. Test the actual ground and the rendered shoe separately. A shadow can make an airborne boot look planted. The additional contacts use the existing instanced draw. A group of 96 walkers must retain its body shadows and leave enough slots for the stands.
+
+### First visit and stand continuity, 1 January 2027
+
+The lit crowd now uses one program. The level of detail belongs to the draw, so a camera can move from bodies to distant strips or show both in the same picture. Prop draws keep their own uniform. The head on a strip follows the incident and passing cars even when the nearer person would glance down at a phone. The detailed pose texture still has a separate program. The palette assigns a colour and exits once. That change alone reduced the two-program total in a simplified WebGL test from 7.19 to 4.72 s.
+
+The measurements below compare decb473b with e779cfeb. Chrome 159, Windows, D3D11, RTX 5090, shared queue in exclusive full-speed mode. The browser shader disk cache was disabled for cold runs. The GPU driver could already have seen the programs. These numbers do not establish performance on the required lower-end PC.
+
+| Test | Two lit programs | Shared |
+| --- | ---: | ---: |
+| Production shader sources, first compile, link and point readback, trial first | 7.181 s | 2.868 s |
+| Same test, control first | 7.260 s | 2.859 s |
+| Dry 1080p, Drive ready, A B B A | 16.567 / 17.299 s | 15.230 / 15.273 s |
+| First physics tick including countdown | 19.345 / 20.085 s | 18.042 / 18.054 s |
+| Programs at first tick | 292 | 291 |
+| Paired frames, median / p95 / p99 | 7.2 / 9.8 / 12.6 ms | 7.2 / 9.8 / 12.2 ms |
+| Mean slowest percent | 15.52 ms | 14.48 ms |
+
+Use `node tools/startup-benchmark.mjs --first-tick --no-shader-cache` and `node tools/frame-cost.mjs <empty-folder> --size 1920x1080 --picture high --grid 8` in each tree. Compiler times here come from replaying the exact high-preset sources seen by WebGL in isolation. Fragment compilation ran before timing. Shader work in the app overlaps other setup. Count the measured whole-page saving separately.
+
+The independent grid runs had different triangle counts. Wet chase p99 went from 21.2 to 27.3 ms in one pair. To separate the material change, a local probe switched the lit materials every eight frames in the same seeded eight-car start and reversed the order. It stepped the clock by 16.7 ms, read back a pixel, and recorded 4,304 warm frames per version across chase, cockpit and TV, dry and wet, including Club. Mean 7.485 to 7.441 ms. The exploratory paired block bootstrap interval for the mean difference was −0.128 to +0.036 ms. Wet p99 alone rose from 12.8 to 13.4 ms, while the mean of the slowest wet percent fell from 16.84 to 16.27 ms. No clear overall slowdown. Recheck wet tails with a longer foreground drive. These are synchronized draw costs, not displayed frame intervals.
+
+The first review caught a gap. A near-face normal after 13 seconds could pass while distant strips stayed turned forever. `node tools/crowd-escape.mjs --guests` now checks both edges of those strips at 2.5 and 13 seconds and the fixed-time transition at 12 seconds. All 120 turned and 117 turned back. The largest change in the sampled colour, normal component, arm and hip at the handoff was zero. The middle and footing checks also passed. Run graphics checks in the GPU queue.
+
+A separate probe checked the active WebGL program and read the kind uniform after real draws. All four kinds shared the program, including far draws in the 512 × 128 mirror and 512 × 288 wet reflection passes. A transform feedback comparison covered ten states and 2,826,010 vertices. No nonfinite outputs or changed UVs. Maximum position component difference 0.954 µm. At five fixed Club camera distances from 3.8 to 102 m, three pairs of 1280 × 720 RGB images matched exactly. At 3.8 m the maximum channel difference was one. At 102 m, 16 pixels differed by more than three levels, compared with 11 on a second render using the same shader. The direct camera at the longest distance partly sees intervening scenery. High and low practice drives each sampled eight views without reported graphics failures. Local evidence in Apex-Character-Motion/Crowd-loading, including Checks.json and dry-probes.json.

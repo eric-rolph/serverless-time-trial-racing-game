@@ -370,14 +370,35 @@ export function checkReactions(gl, probe, stand, people, idle) {
       move: Math.max(...ids.map(i => Math.abs(duck[4*i+2] - rest[4*i+2]))),
       out: Math.min(...ids.map(i => exit[4*i+2])) });
   }
-  const ribbon = probe("#define CROWD_FAR 1\n" + stand, `
-    vec3 p,n; crowdVertex(p,n); result = vec4(vCPri.r,n.x,p.y,1.0);
+  const ribbon = probe(stand, `
+    vec3 p,n; crowdVertex(p,n); result = vec4(vCPri.r,n.x,gArmR.x,gHip.y);
   `, n);
   setSeats(ribbon, 2);
-  const left = at(ribbon, 2.5);
-  ribbon.set("position", [-0.09, 1, 0, 1]);
-  const right = at(ribbon, 2.5);
-  const far = share(i => right[4*i] > left[4*i] + 0.18);
+  // Read both skin edges of the same distant heads through the turn
+  // and back. A near head normal cannot tell us which side is lit here.
+  const sides = [0.088, -0.088];
+  const strips = t => sides.map(x => {
+    ribbon.set("position", [x, 1, 0, 1]);
+    return at(ribbon, t);
+  });
+  const [left, right] = strips(2.5);
+  const [lateLeft, lateRight] = strips(13);
+  const turned = i => right[4*i] > left[4*i] + .18;
+  const far = share(turned);
+  const farReleased = share(i => turned(i) && lateLeft[4*i] > lateRight[4*i] + .18);
+
+  ribbon.uniform("uCrowdCheer", -.9);
+  ribbon.uniform("uCrowdShock", .32);
+  ribbon.uniform("uCrowdWatch", -152, .6, 44, 1);
+  const startWatch = strips(12);
+  ribbon.uniform("uCrowdLook", 0, 0, 0, 0);
+  ribbon.uniform("uCrowdBeat", 0, 0, 0, 0);
+  let farJump = 0;
+  for (const [edge, x] of sides.entries()) {
+    ribbon.set("position", [x, 1, 0, 1]);
+    const held = ribbon.sample(12);
+    for (let j = 0; j < held.length; j++) farJump = Math.max(farJump, Math.abs(held[j] - startWatch[edge][j]));
+  }
 
   const ped = probe(people, `
     vec3 p,n;
@@ -490,6 +511,6 @@ export function checkReactions(gl, probe, stand, people, idle) {
     resumed = Math.max(resumed, ...normal.map((v,i) => Math.abs(v - prev[i])));
     gl.uniform1i(gl.getUniformLocation(ground.program, "uCrowdHeatN"), 1);
   }
-  return { near, mid, far, trackside, released, poses, chair, cheer, terraces, witness, settled, flights, onset: spread(start), recovery: spread(end),
+  return { near, mid, far, farReleased, farJump, trackside, released, poses, chair, cheer, terraces, witness, settled, flights, onset: spread(start), recovery: spread(end),
     standGap, trackGap, heldDrift, upperDeck, maxStep, hidden, spacing, hillside, laneGap, jump, resumed, largest };
 }
