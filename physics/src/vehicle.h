@@ -294,6 +294,7 @@ void vehicle_destroy( Vehicle* v );
 void vehicle_reset( b3WorldId world, Vehicle* v, b3Vec3 pos, float yaw );
 
 // Place the hubs for the first snapshot after a recovery, before any solver tick.
+void vehicle_grid_revs( Vehicle* v );
 void vehicle_seed_wheel_centers( Vehicle* v );
 
 // ABI 1.7 (AI Race pit stop): clear mechanical/aero/wheel damage & fit new, warm slicks.

@@ -332,6 +332,18 @@ Everything in this section runs only on a track file with feature bit 2 (`SIM_FE
 - **Brakes.** The pedal works the front brakes alone: each gives (1 − share) of the 3,880 Nm of both axles, where the share comes from `physics/src/car2_brake.inc`: the rear axle's part of all that slows the car, from 31 % at 40 km/h to 43 % at 280 km/h at stock wing on a dry road and from 38 to 47 % on a soaked one, 11 % of the rear axle's grip short of even use. The by-wire rear brakes fill in what gives the rear tyres that share: less what engine, motor and a downshift's shock hold back, plus what the crank (through the clutch) and the wheels push on while the car slows, with each axle's pad bite counted, and nine tenths of it while a shift has the clutch open. The rear cap of versions 1 and 2 (`brake_rear_hold`) does not apply. `sim_brake_front` gives the front torque to the client's pedal reference. Write the table again with `brake_envelope` after any change of weight, wings, springs, centre of mass or tyres.
 - **Checks.** `physics/tests/test_car2.c` (43 checks), `tools/energy-balance.mjs`, `worker/test/brake-reference.test.js`.
 
+## 6.10 Launch and upshifts of a circuit with feature bit 9 (1 January 2027)
+
+`SIM_FEATURE_DRIVELINE`. Without the bit a car drives bit for bit as before. With it:
+
+- **Revs on the grid.** A reset leaves the engine at 4,500 rpm, where the driver holds it with the clutch in, and not at idle.
+- **Clutch.** On the throttle it goes on slipping until the gearbox has nearly caught the engine, and carries the motor's torque too. Above the launch revs it bites harder, so the engine waits for the car. It closes by the speed over the road, so spinning wheels do not close it. Before, it closed from 1,100 to 1,500 rpm of the gearbox: the flywheel went into the tyres in one blow (1.8 g) and left the engine at 2,300 rpm (1.1 g).
+- **Upshift.** 12 ticks without drive (30 ms) instead of 28 [a choice: real gearboxes of the class change without a pause].
+- **Measured** on Distelbach with the help of Normal and a trigger held down: 21.7 km/h after half a second (before 8.9), 0 to 100 km/h in 2.2 s (before 2.5).
+- **Check.** `physics/tests/test_driveline.c`.
+
+Traction control of the game (`pedal-guard.js`) remembers the slip from before a gear change, so that the return of the drive is not taken for wheelspin.
+
 ## 7. Verification gates
 
 1. All existing native suites green (test_damage etc. unchanged).

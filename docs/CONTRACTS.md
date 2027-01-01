@@ -742,6 +742,7 @@ lane is exempt as before.
 | 6 | the tyre's life: wear by zone, graining, blistering, flat spots by sliding power, a carcass that fails, one factor of tyre life for the session (`sim_set_wear`; docs/DRIVING-NEXT.md §8). Needs bit 3: without it the file is refused. With the factor at 0 the track drives tick for tick as without the bit (`physics/tests/test_tyre2_life.c`) | yes |
 | 7 | water on the road, rain tyres | no |
 | 8 | weather timeline, wind | no |
+| 9 | the driveline: launch revs held on the grid, a clutch that slips until the speeds meet, upshifts of 30 ms (docs/DRIVETRAIN.md §6.10). No chunk, no state of its own, needs no other bit |
 
 Kernel: a file that asks for a bit the kernel has not built, or names another
 materials edition, is refused with `SIM_ERR_BAD_FEATURES` (−8), so a bit never
@@ -766,7 +767,7 @@ and version 3 is another file: the generator therefore writes a `TRX1` of
 had. The world beside the road is seeded by the file's hash as before, so a
 version 3 file has its own scenery, the same in the game and at the referee.
 The generator writes version 3 for every circuit since 30 December 2026, with
-bits 0 to 6 since this ABI; `APEX_TRACK_VERSION=2` makes an old one.
+bits 0 to 6 since this ABI and bit 9 since 1 January 2027; `APEX_TRACK_VERSION=2` makes an old one.
 
 ## 9. Versioning
 

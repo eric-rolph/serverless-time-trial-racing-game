@@ -95,3 +95,17 @@ describe("head and hands of a real driver", () => {
     expect(Math.abs(calm.eyeRoll) + Math.abs(calm.eyeYaw)).toBeLessThan(1e-6);
   });
 });
+
+describe("the drawn wheel under a thumb", () => {
+  it("does not shake with the tremor of a stick and turns no faster than hands", () => {
+    const state = [0, 0, -1], seen = [];
+    for (let k = 0; k < 240; k++) {
+      const t = k / 60, stick = t < 1 ? 0 : 0.35;
+      seen.push(steadyRim(state, stick + (t < 1 ? 0 : 0.05 * Math.sin(k * 2.1)), t));
+    }
+    const late = seen.slice(150);
+    expect(Math.max(...late) - Math.min(...late)).toBeLessThan(0.012);
+    expect(Math.max(...seen.map((a, i) => (i ? Math.abs(a - seen[i - 1]) : 0)))).toBeLessThan(12.5 / 60);
+    expect(seen.at(-1)).toBeCloseTo(0.35, 1);
+  });
+});
