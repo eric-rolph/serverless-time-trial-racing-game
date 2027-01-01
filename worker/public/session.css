@@ -2253,7 +2253,7 @@ dialog.panel { zoom:var(--ui,1) }
 #menu .actions .primary:hover { background:#ec3a2d }
 #menu:not(.result) .actions .primary { flex-basis:100% }
 #menu.result :is(#menuSetup,#menuKeys,#pauseQuick,#sessionClock) { display:none }
-#menu:not(.result) :is(#shareLap,#export) { display:none }
+#menu:not(.result) :is(#shareLap,#export,#exportMotec) { display:none }
 #menu.result .actions #again { order:-1 }
 #menu.result #launchRaceBtn:not([hidden]) + #resume + #again { background:#263144; font-size:16px; font-family:inherit; font-style:normal; text-transform:none }
 #menu.result #launchRaceBtn { order:-2 }
@@ -2360,7 +2360,7 @@ body.driverOut :is(#howDrive, #hint), body.carLeft :is(#dockBL, #dockBR, #timing
 .turnTable :is(th,td):first-child { text-align:left }
 .turnTable .loss { background:#ff594f1c } .turnTable .gain { color:#4fdc8b } .turnTable .lost { color:#ff8f7d }
 .turnTable button { min-height:26px; padding:2px 9px!important; font-size:13px!important; margin-left:4px }
-#export { align-self:flex-start; margin:4px 0 16px; min-height:36px }
+#export,#exportMotec { align-self:flex-start; margin:4px 8px 16px 0; min-height:36px }
 #pauseQuick { display:grid; grid-template-columns:auto 1fr 52px; align-items:center; gap:6px 14px; margin-top:12px; font-size:15px; font-weight:600 }
 #pauseQuick input { height:30px; margin:0 }
 #pauseQuick output { font:600 14px var(--mono); text-align:right; color:var(--accent) }
