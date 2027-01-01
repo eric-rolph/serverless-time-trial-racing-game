@@ -180,7 +180,7 @@ const railOrder = (pit, slot) => pit.flagsFirst && slot >= 3 && slot < 9 ? slot 
 // heights, and each torso is still settling from its own step along the rail.
 const highFiveShoulder = new Float64Array(3), highFiveFrame = new Float64Array(12);
 const flatWrist = [0, 0];
-function meetPalms(a, b, t, interrupt, pair = false) {
+function meetPalms(a, b, t, interrupt, pair = false, lead = false) {
   if (t <= .09 || t >= 1.06 || interrupt >= 1 || !b || b.act !== A_HIGHFIVE || b.panicStage || b.dodge || b.taken) return;
   const dx = b.x - a.x, dz = b.z - a.z, d = Math.hypot(dx, dz);
   if (d < .35 || d > .94) return;
@@ -191,11 +191,13 @@ function meetPalms(a, b, t, interrupt, pair = false) {
   const ny = .001, k = Math.sqrt(1 - ny * ny) / d;
   const nx = dx * k, nz = dz * k;
   const pad = (pair ? .035 : .0345) + .01342 * (a.skinGirth || 0);
-  const reach = smooth01((t - .31) / .22) * smooth01((.83 - t) / .25);
+  const reach = smooth01((t - .31) / .22) * smooth01(((pair ? .81 : .83) - t) / .25);
   // A spectator is still turning on the tread. Meet within the lower
   // shoulder's reach arc and shorten the backswing beside the stairs.
   const aisle = pair && d < .78;
-  const gap = (aisle ? .65 : pair ? .84 : 1) * (.092 + .059 * (1 - smooth01((t - .34) / .18))) * (1 - reach);
+  // Keep travelling into the receiver's raised hand as their knee gives.
+  const give = pair ? (lead ? .018 : -.018) * smooth01((t - .46) / .20) * smooth01((.91 - t) / .25) : 0;
+  const gap = (aisle ? .65 : pair ? .84 : 1) * (.092 + .059 * (1 - smooth01((t - .34) / .18))) * (1 - reach) - give;
   const px = (a.x + b.x) * .5 - nx * gap, pz = (a.z + b.z) * .5 - nz * gap;
   const height = aisle ? 1.668 : pair ? 1.625 : 1.68;
   const py = (a.y + b.y) * .5 + Math.min(a.scale, b.scale) * (height + .02 * reach - .045 * smooth01((t - .61) / .31));
@@ -225,9 +227,16 @@ function meetPalms(a, b, t, interrupt, pair = false) {
   // Keep the forearm folded until the hand has come up past the chest.
   const fold = (aisle ? .62 : pair ? .78 : 1) * active * smooth01((t - .09) / .183) * smooth01((.425 - t) / .18);
   P[RE] = mix(P[RE], 2.53, fold);
-  P[RR] -= .33 * fold;
-  P[RT] += (pair ? .24 : .42) * fold;
-  P[RA] -= (pair ? .025 : .17) * fold;
+  if (pair) {
+    // Let the elbow pass outside the ribs, then rotate the forearm
+    // in as the palm passes eye level. Both shoulders are still turning.
+    P[RT] -= .21 * fold;
+    P[RA] = mix(P[RA] + .12 * fold, .31, smooth01((t - .09) / .12) * smooth01((.435 - t) / .12));
+  } else {
+    P[RR] -= .33 * fold;
+    P[RT] += .42 * fold;
+    P[RA] -= .17 * fold;
+  }
 
   // Open the palm during the lift. The elbow still has a little
   // way to travel when the fingers come up past the chin.
@@ -235,7 +244,8 @@ function meetPalms(a, b, t, interrupt, pair = false) {
   a.cupWrist[2] = roll * turn;
   a.cupWrist[3] = (bend - .62 * fold) * turn;
   a.cupWrist[4] |= 2;
-  a.cupWrist[5] = turn;
+  // Relax the leading fingers first, independently of wrist rotation.
+  a.cupWrist[5] = pair ? turn * (1 - .55 * smooth01((t - (lead ? .62 : .70)) / .22)) : turn;
 
   // The partner can leave the scene on any tick. Cache the solved
   // pose so an interrupted reach can follow its own shoulder to cover.
@@ -243,7 +253,7 @@ function meetPalms(a, b, t, interrupt, pair = false) {
   arm[8] = .23 * Math.max(fold, turn);
   arm[0] = a.time + arm[8];
   arm[1] = P[RR]; arm[2] = P[RA]; arm[3] = P[RE]; arm[4] = P[RT];
-  arm[5] = a.cupWrist[2]; arm[6] = a.cupWrist[3]; arm[7] = turn;
+  arm[5] = a.cupWrist[2]; arm[6] = a.cupWrist[3]; arm[7] = a.cupWrist[5];
 }
 
 function withdrawPalm(a) {
@@ -8728,8 +8738,9 @@ export class CrowdLife {
       (a.i === scene.a[0] || a.i === scene.a[1]) ? scene : null;
     // Only the right hand is needed to greet a neighbour. The left
     // can still carry a drink through the turn and back to rest.
-    const paired = a.f_hf > 0 && !a.panicStage && !a.dodge && !a.react && !a.taken && !a.moving &&
-      this._vigs[a.vig]?.type === V_CELEBRATE && this._vigs[a.vig].k === 2;
+    const friends = this._vigs[a.vig]?.type === V_CELEBRATE && this._vigs[a.vig].k === 2 &&
+      !a.panicStage && !a.dodge && !a.react && !a.taken && !a.moving;
+    const paired = friends && a.f_hf > 0;
     const greeting = paired && act === A_HIGHFIVE;
     const ordinaryFan = !play && !programme && a.role <= R_PARENT && a.act !== A_CARRY_KID && !a.cast && !a.own && !a.taken && !a.set &&
       !a.hands && !a.dodge && !a.panicStage && !a.sale && !a.exact && !a.brace &&
@@ -8742,7 +8753,7 @@ export class CrowdLife {
     if (jump && a.hop < 0) act = A_CHEER;
     const phone = (act === A_PHONE || act === A_SELFIE || act === A_PHONE_LOW) && a.propR >= 0 &&
       !a.panicStage && !a.dodge && !a.taken && this._props[a.propR].portrait;
-    const folded = standing && act === A_IDLE && s < .25 && !this._vigs[a.vig]?.response;
+    const folded = !friends && standing && act === A_IDLE && s < .25 && !this._vigs[a.vig]?.response;
     if (folded) act = A_ARMS_CROSSED;
     const gesture = greeting || paired && (act === A_CHEER || act === A_IDLE) ||
       standing && (act === A_IDLE || act === A_CLAP || act === A_WAVE ||
@@ -8766,7 +8777,12 @@ export class CrowdLife {
         freeArms = true;
         if (act === A_IDLE && !(a.moving && a.f_delay <= 0) && !this._vigs[a.vig]?.response &&
             !this._hasNapkin(a.propR) && !this._hasNapkin(a.propL)) {
-          if (s < 0.25 && a.railSlot < 0) { tg[RR] = 0.46; tg[RA] = -0.13; tg[RE] = 1.66; tg[RT] = 1.42; tg[LR] = 0.51; tg[LA] = -0.08; tg[LE] = 1.54; tg[LT] = 1.42; freeArms = false; } // arms crossed
+          // Keep a clear route up from the hip even for a fan carrying a cup.
+          if (friends) {
+            tg[RR] = -.30; tg[LR] = -.08; tg[RT] = .19;
+            tg[RA] = .30 + .02 * s; tg[LA] = .23 - .03 * s;
+            tg[RE] = .38 + .13 * s; tg[LE] = .39 - .17 * s;
+          } else if (s < 0.25 && a.railSlot < 0) { tg[RR] = 0.46; tg[RA] = -0.13; tg[RE] = 1.66; tg[RT] = 1.42; tg[LR] = 0.51; tg[LA] = -0.08; tg[LE] = 1.54; tg[LT] = 1.42; freeArms = false; } // arms crossed
           else if (s < 0.45 && a.railSlot < 0) { tg[LR] = -0.12; tg[RR] = -0.12; tg[LA] = 0.2; tg[RA] = 0.2; tg[LE] = 0.5; tg[RE] = 0.5; } // hands in pockets
           osc[SR] = idleLean = 0.03 * Math.sin(t * 0.55 + s * 9);
           osc[HL] = 0.04 * Math.sin(t * 0.55 + s * 9);
@@ -8799,14 +8815,22 @@ export class CrowdLife {
             // Lower a forearm before the cheering ends. Stagger the
             // release so the two inside hands miss on the way down.
             const u = this._vigs[a.vig].total - a.f_hf;
-            const rest = smooth01((u - 3.18 - .24 * s) / .57);
+            const rest = smooth01((u - (close ? 2.96 : 3.18) - .24 * s) / (close ? .79 : .57));
+            // The receiver draws the elbows down for a shorter second cheer.
+            const echo = this._vigs[a.vig].a[0] !== a.i ?
+              smooth01((u - 1.68) / .47) * smooth01((3.48 - u) / .48) : 0;
+            tg[RR] -= .79 * echo; tg[RE] += .41 * echo;
+            tg[LR] -= 1.16 * echo; tg[LE] += .76 * echo;
             tg[RA] = .095; tg[LA] = .085; osc[RA] *= .2; osc[LA] *= .2;
-            tg[RR] -= 1.93 * rest; tg[LR] -= 1.74 * rest;
+            tg[RR] -= 1.93 * rest; tg[LR] -= 1.74 * rest; tg[RA] += .22 * rest;
             tg[RE] += .75 * rest; tg[LE] += .52 * rest;
-            if (this._vigs[a.vig].anchor.kind === K_AISLE) {
-              // Fold inward before the fingers pass the stair handholds.
-              tg[RT] += 1.21 * rest; tg[RE] += .23 * rest; tg[RR] -= .85 * rest;
-              tg[LT] += 1.07 * rest; tg[LE] += .40 * rest; tg[LR] -= .95 * rest;
+            if (close) {
+              // Lower a bent elbow over the glass before relaxing the wrist.
+              tg[RE] += .52 * rest; tg[RR] -= .76 * rest;
+            } else if (this._vigs[a.vig].anchor.kind === K_AISLE) {
+              // Draw back beside the ribs before passing the stair handholds.
+              tg[RT] -= .14 * rest; tg[RE] += .30 * rest; tg[RR] -= 1.34 * rest; tg[RA] += .08 * rest;
+              tg[LT] -= .14 * rest; tg[LE] += .44 * rest; tg[LR] -= 1.46 * rest; tg[LA] += .29 * rest;
             }
           }
           osc[BOB] = 0.035 * g * Math.max(0, up);
@@ -8995,14 +9019,17 @@ export class CrowdLife {
           const u = a.actT, lift = smooth01((u - (lead ? .04 : .12)) / .26);
           const hit = smooth01((u - .41) / .29), recoil = smooth01((u - .77) / .30);
           const up = smooth01((u - (lead ? 1.07 : .95)) / .42);
-          tg[RR] = -.24 * lift + 1.92 * hit - (lead ? .50 : .19) * recoil + 1.30 * up;
+          tg[RR] = -.29 - .14 * lift + 2.11 * hit - (lead ? .50 : .19) * recoil + 1.30 * up;
           tg[RE] = .72 + 1.43 * lift - .52 * hit + .34 * recoil - 1.44 * up;
-          tg[RA] = .10 + .04 * lift + .065 * hit - .14 * recoil + .04 * up;
-          tg[RT] = .64 * (1 - hit) + .24 * recoil * (1 - up);
+          tg[RA] = .21 + .065 * lift - .07 * hit - .14 * recoil + .04 * up;
+          tg[RT] = (.20 - .31 * smooth01((u - .14) / .18)) * (1 - hit) + .24 * recoil * (1 - up);
           tg[LR] = -.13 * lift + 2.46 * smooth01((u - 1.21) / .39); tg[LE] = .43 + .43 * recoil - .42 * up;
           tg[LA] = .12;
           tg[SB] = aisle ? -.07 * lift + .03 * recoil : .045 * lift + .015 * hit - .12 * recoil;
-          tg[BOB] = -.026 * lift * (1 - hit) - .018 * recoil * (1 - up);
+          // The planted pair gives under the strike before springing up.
+          const yieldLeg = lead ? 0 : smooth01((u - .63) / .14) * smooth01((1.06 - u) / .23);
+          tg[SB] -= .045 * yieldLeg;
+          tg[BOB] = -.026 * lift * (1 - hit) - .018 * recoil * (1 - up) - .032 * yieldLeg;
           const look = wrapPi(a.faceYaw - a.yaw);
           tg[SY] = clamp(.42 * look, -.52, .52) + .08 * hit - .12 * recoil;
           tg[HY] = clamp(look - tg[SY] - .105 * G.w, -.93, .93);
@@ -9967,6 +9994,13 @@ export class CrowdLife {
         this._foldIn(a, fin, (back + .1) / a.scale - hand, -sn * st.fx - cs * st.fz, sn * st.fz - cs * st.fx, dt, free && close && a.hop >= 0 && a.spring > 0, phone);
       }
     }
+    // Keep low arms clear of the widest shirt, including on the first
+    // frame and when the pane constraint draws the near elbow inward.
+    if (friends && (paired || act === A_IDLE)) {
+      const brace = smooth01((.92 - Math.abs(fin[RR])) / .47);
+      fin[RA] = mix(fin[RA], Math.max(fin[RA], .325), brace);
+      if (a.propL < 0) fin[LA] = mix(fin[LA], Math.max(fin[LA], .20), smooth01((.72 - Math.abs(fin[LR])) / .5));
+    }
     if (gap > 0) closeClap(fin, gap, meeting);
     // A roadside bearer holds the same grips as the scripted rescue crew.
     // Solve in the actor frame after the torso settles, before limiting joint speed.
@@ -10409,7 +10443,7 @@ export class CrowdLife {
           // A passing car may have interrupted only one of them.
           const other = this._A(scene, scene.a[0] === a.i ? 1 : 0);
           if (other && !other.react && a.f_hf === other.f_hf)
-            meetPalms(a, other, scene.total - a.f_hf - .22, 0, true);
+            meetPalms(a, other, scene.total - a.f_hf - .22, 0, true, scene.a[0] === a.i);
         }
       }
     }
