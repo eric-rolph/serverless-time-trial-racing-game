@@ -54,6 +54,81 @@ function startRoute(role, seed, hz, degrees, pace, length, ground) {
 }
 
 describe("braking and pushing off around a tight corner", () => {
+  for (const [name, role, seed, degrees, pace, clearance] of [
+    ["child", 1, 39, 180, 1.55, .022],
+    ["security", 3, 39, 180, 2.20, .040],
+    ["engineer", 8, 17, 0, 1.55, .032],
+  ]) {
+    it(`keeps the last ${name} recovery step below walking height`, () => {
+      const hz = 60, dt = 1 / hz;
+      const { cl, ctx, a, feet } = startRoute(role, seed, hz, degrees, pace, 4, level);
+      const recovering = [false, false], pitch = [0, 0];
+      let peak = 0, knee = 0, grounded = 0, heel = 0, slide = 0, moving = false;
+      const plant = e => {
+        if (e && e.time > .06) slide = Math.max(slide, e.slide);
+      };
+      try {
+        for (let i = 0; i < (8/pace + 3) * hz; i++) {
+          cl.update(dt, ctx);
+          const g = a.tread;
+          feet.look(F, a, level, dt, plant);
+          moving ||= a.moving;
+          if (!moving || a.moving || g.going) continue;
+          // A foot already airborne at the stop still has to finish
+          // its stride. Measure only steps begun after the root rests.
+          for (let side = 0; side < 2; ++side) {
+            if (g.U[side] === 0 && g.settle > 0) recovering[side] = true;
+            if (g.U[side] < 0) recovering[side] = false;
+            if (!recovering[side]) continue;
+            peak = Math.max(peak, side ? feet.right : feet.left);
+            knee = Math.max(knee, g.leg[6*side + 3]);
+            heel = Math.max(heel, g.P[side]);
+            pitch[side] = Math.max(pitch[side], g.P[side]);
+            grounded = Math.max(grounded, feet.low);
+          }
+        }
+        expect(peak).toBeGreaterThan(.008);
+        expect(peak).toBeLessThan(clearance);
+        // The engineer draws the trailing boot forward. The heel
+        // should roll up, even though the toe hardly leaves the ground.
+        if (role === 8) {
+          expect(heel).toBeGreaterThan(.26);
+          expect(heel).toBeLessThan(.35);
+          // Both shoes move. A flat second step looks like a slide.
+          expect(Math.min(...pitch)).toBeGreaterThan(.12);
+        } else {
+          expect(heel).toBeGreaterThan(.14);
+          expect(heel).toBeLessThan(.25);
+        }
+        feet.on.forEach(plant);
+        expect(slide).toBeLessThan(.010);
+        expect(knee).toBeLessThan(.90);
+        expect(grounded).toBeLessThan(.008);
+      } finally { cl.dispose(); }
+    });
+  }
+
+  it("unlocks smoothly when the trailing leg is straight at a stop", () => {
+    const dt = 1 / 120;
+    const { cl, ctx, a } = startRoute(2, 145319, 120, -120, 2.94, 4, level);
+    let closing = false, peak = 0;
+    try {
+      for (let i = 0; i < 600; i++) {
+        const g = a.tread;
+        const previous = g.leg[9];
+        cl.update(dt, ctx);
+        if (a.moving || g.going || g.settle <= 0) continue;
+        if (g.U[1] === 0) closing = true;
+        if (closing) peak = Math.max(peak, Math.abs(g.leg[9] - previous) / dt);
+        if (closing && g.U[1] < 0) break;
+      }
+      // The extended knee used to lock, then gain nearly a tenth
+      // of a radian in one frame of the short closing step.
+      expect(peak).toBeGreaterThan(1);
+      expect(peak).toBeLessThan(8);
+    } finally { cl.dispose(); }
+  });
+
   it("samples the toe only when committing a route step on curved ground", () => {
     const g = new Gait(), edge = lip(.057, .1, .16);
     g.clock(0, 0, 0, 1, 1 / 60);
