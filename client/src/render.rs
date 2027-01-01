@@ -2498,6 +2498,7 @@ impl RaceApp {
         let log = LapLog {
             track_hash: self.ctx.track.hash,
             ticks: self.game.log.clone(),
+            setup3: None,
             setup: None, // the native grid currently runs stock and records LAPLOG v1
             final_state_hash,
             claimed_lap_ticks,
