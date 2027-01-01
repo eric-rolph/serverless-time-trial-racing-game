@@ -76,24 +76,26 @@ describe("rain", () => {
 });
 
 describe("the files", () => {
-  it("keeps the shirt and elbow together when the hands rise to film", () => {
+  function checkSleeves(lod, lift, bend) {
     const f = file(), rest = [], posed = [], normals = [];
     const delta = new THREE.Vector3(), face = new THREE.Vector3(), other = new THREE.Vector3();
     let edges = 0, stretched = 0, folded = 0, samples = 0;
-    // A raised phone on each side. Skin the packed meshes in chest space
+    // Both arms, including the sleeve seam. Skin the mesh in chest space
     // using the same translations, joint order and weights as nearVertex.
     for (let body = 0; body < f.bodies.length; body++) {
-      const { start, count } = f.ranges[body * 3], joints = [
+      const { start, count } = f.ranges[body * 3 + lod], joints = [
         new THREE.Matrix4().makeTranslation(0, -.11, 0), new THREE.Matrix4(), new THREE.Matrix4().makeTranslation(0, .48, 0),
       ];
       for (const side of [1, -1]) {
-        const upper = new THREE.Matrix4().makeRotationX(-1.14).multiply(new THREE.Matrix4().makeRotationZ(side * .08))
+        const upper = new THREE.Matrix4().makeRotationX(-lift).multiply(new THREE.Matrix4().makeRotationZ(side * .08))
           .multiply(new THREE.Matrix4().makeRotationY(-side * .405)).setPosition(side * .193, .42, 0);
-        joints.push(upper, upper.clone().multiply(new THREE.Matrix4().makeTranslation(0, -.28, 0)).multiply(new THREE.Matrix4().makeRotationX(-1.69)));
+        joints.push(upper, upper.clone().multiply(new THREE.Matrix4().makeTranslation(0, -.28, 0)).multiply(new THREE.Matrix4().makeRotationX(-bend)));
       }
+      const bind = [], frame = joints.map(m => m.clone());
       joints.forEach((joint, k) => {
         const at = 4 * (body * 42 + k * 3);
-        joint.multiply(new THREE.Matrix4().set(...f.frames.subarray(at, at + 12), 0, 0, 0, 1));
+        bind.push(new THREE.Matrix4().set(...f.frames.subarray(at, at + 12), 0, 0, 0, 1));
+        joint.multiply(bind[k]);
       });
       for (let j = start; j < start + count; j++) {
         const i = f.idx[j], v = i * 4;
@@ -105,7 +107,19 @@ describe("the files", () => {
         for (let k = v; k < v + 4; k++) {
           const bone = joints[f.bone[k]], w = f.wt[k];
           if (!bone || w < 2) continue;
-          a.addScaledVector(delta.copy(p).applyMatrix4(bone), w);
+          const row = f.bone[k];
+          if ((row === 3 || row === 5) && w < 255 && f.ex[v + 1] < 68) {
+            // Mirror the upper arm correction in nearVertex before the
+            // joint transform. Keep the normal independent of the fold.
+            delta.copy(p).applyMatrix4(bind[row]);
+            const up = THREE.MathUtils.smoothstep(-frame[row].elements[5], -.40, .86);
+            const arc = 1.22 * (1 - w / 255) * up * (1 - THREE.MathUtils.smoothstep(delta.length(), .109, .26));
+            const phase = .5 - w / 255, c = arc * (.21 + 1.29 * phase), s = arc * (1 + .46 * phase);
+            const { y, z } = delta;
+            delta.y += y * c - z * s;
+            delta.z += z * c + y * s;
+            a.addScaledVector(delta.applyMatrix4(frame[row]), w);
+          } else a.addScaledVector(delta.copy(p).applyMatrix4(bone), w);
           b.addScaledVector(delta.copy(n).transformDirection(bone), w);
           weight += w;
         }
@@ -128,12 +142,33 @@ describe("the files", () => {
         if (face.dot(delta.addVectors(normals[a], normals[b]).add(normals[c])) < 0) folded++;
       }
     }
+    return { edges, stretched, folded, samples };
+  }
+
+  it("keeps the shirt and elbow together when the hands rise to film", () => {
+    const { edges, stretched, folded, samples } = checkSleeves(0, 1.14, 1.69);
     expect(edges).toBeGreaterThan(27000);
     expect(stretched).toBe(0);
     expect(samples).toBeGreaterThan(9000);
     // A tight fold can reverse a small face. A whole patch of reversed
     // faces made a deep, sharply shaded dent at the armpit.
     expect(folded / samples).toBeLessThan(.015);
+  });
+
+  it("keeps the shoulder from folding in and stretching when both arms go overhead", () => {
+    // Cover the three vertex budgets separately. A high-resolution
+    // shirt has enough small faces to hide problems on the coarse one.
+    const limits = [
+      { folds: .04, stretched: 60, min: 9500 },
+      { folds: .065, stretched: 110, min: 2200 },
+      { folds: .10, stretched: 140, min: 700 },
+    ];
+    for (const [lod, limit] of limits.entries()) {
+      const overhead = checkSleeves(lod, 2.74, .35);
+      expect(overhead.samples).toBeGreaterThan(limit.min);
+      expect(overhead.folded / overhead.samples).toBeLessThan(limit.folds);
+      expect(overhead.stretched).toBeLessThan(limit.stretched);
+    }
   });
 
   it("stay below 2.5 MB on the wire", () => {
@@ -165,6 +200,25 @@ describe("the files", () => {
       for (const tips of [left, right]) {
         expect(tips.size).toBeGreaterThan(55);
         expect([...tips].every(p => hand.has(p))).toBe(true);
+      }
+    }
+  });
+
+  it("keeps the longest hair clear of the nape on every body", () => {
+    const { shapes, wide, styles, bodies, frames } = file();
+    for (let body = 0; body < bodies.length; body++) {
+      const neck = frames[(body * 42 + 39) * 4 + 3];
+      for (const name of ["long", "wavy"]) {
+        const at = (body * styles.length + styles.indexOf(name)) * wide * 4;
+        let nearest = Infinity;
+        for (let i = at; i < at + wide * 4; i += 8) {
+          // Sample the central 124 mm of hair below the collar.
+          const drop = neck - shapes[i + 1];
+          if (drop > .035 && drop < .185 && Math.abs(shapes[i]) < .062 && shapes[i + 2] < -.05)
+            nearest = Math.min(nearest, -shapes[i + 2]);
+        }
+        expect(nearest).toBeGreaterThan(.115);
+        expect(nearest).toBeLessThan(.20);
       }
     }
   });
