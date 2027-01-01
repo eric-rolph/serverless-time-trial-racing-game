@@ -24,6 +24,7 @@ import {
 } from "./rescue-models.js";
 import { LOOK } from "./fleet-look.js";
 import { WORLD_ATMO } from "./lighting.js";
+import { HANDS } from "./crew-figures.js";
 import { boardAt, boardBag, boardWay, liftBag, pullDoor } from "./rescue-boarding.js";
 import { CrewThings } from "./rescue-things.js";
 import { CrewIdle } from "./crew-idle.js";
@@ -814,7 +815,7 @@ class Crew {
   constructor(id) { this.id = id; this.way = new Float64Array(24); this.P = new Float64Array(20); this.on = new Float64Array(6); this.clear(); }
   clear() {
     this.h = -1; this.phase = C_FREE; this.job = -1; this.scene = null; this.veh = null; this.door = 0; this.scale = 1;
-    this.act = ""; this.prop = ""; this.cabBag = false; this.cabGrip = 0; this.homeX = this.homeZ = 0;
+    this.act = ""; this.prop = ""; this.cabBag = false; this.cabGrip = null; this.homeX = this.homeZ = 0;
     // where they are, and where the road is from there
     this.px = this.py = this.pz = 0; this.yaw = this.face = 0; this.v = this.now = 0; this.moving = false; this.hint = -1; this.s = this.lat = this.vl = 0;
     // where they are going
@@ -2220,13 +2221,25 @@ void main() {
     if (c.cabBag && (c.phase === C_IN || c.sat)) {
       const open = v.doors[c.door];
       pullDoor(v.body, v.bones[5 + c.door].matrixWorld, c.door, open, t, c.scale, c.P, O4);
-      // The driver braces on the wheel. Both occupants release the
-      // pull before the latch closes. The fingers have their own easing.
-      const grip = t < .22 && open > .41 ? 2 : t < .60 ? 1 : 0;
-      if (grip !== c.cabGrip) {
-        c.cabGrip = grip;
-        const outer = grip === 2 ? "GRIP" : null;
-        this.cast.castHands?.(c.h, c.door ? null : outer, c.door ? outer : grip ? "GRIP" : null);
+      // The wrist targets and the fingers follow the same door. Shape
+      // the gloves over several frames, including the transfer to the rim.
+      if (t < .75) {
+        if (!c.cabGrip) {
+          const inner = new Float32Array(5), outer = new Float32Array(5);
+          c.cabGrip = { inner, outer };
+          if (c.door) this.cast.castHands?.(c.h, inner, outer);
+          else this.cast.castHands?.(c.h, outer, inner);
+        }
+        const { inner, outer } = c.cabGrip;
+        const brace = smooth((.75 - t) / .34);
+        const grip = smooth((.34 - t) / .22) * smooth((open - .26) / .21);
+        const sit = smooth((.21 - open) / .20);
+        const support = c.door ? HANDS.WORK : HANDS.UPRIGHT;
+        const rest = c.door ? HANDS.WORK : HANDS.GRIP;
+        for (let i = 0; i < 5; i++) {
+          inner[i] = mix(HANDS.LOOSE[i], support[i], brace);
+          outer[i] = mix(mix(HANDS.LOOSE[i], HANDS.GRIP[i], grip), rest[i], sit);
+        }
       }
     }
     this.cast.castPlace?.(c.h, O4[0], O4[1], O4[2], O4[3], O4[4], doorFeet);

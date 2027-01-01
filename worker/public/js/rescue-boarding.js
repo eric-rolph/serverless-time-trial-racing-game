@@ -318,7 +318,10 @@ export function pullDoor(body, panel, door, open, t, scale, P, root) {
   P[HP] = between(P[HP], -.37, lean);
   // Inside hand on the wheel or the passenger's leg. Stay braced as
   // the other arm draws the door in, then settle with the seat.
-  const x = door ? -.30 : .215, y = door ? .904 : 1.065, z = door ? .345 : .52;
+  // The passenger rests on a thigh which rises with stature. The
+  // driver's rim stays at the same vehicle coordinates for every build.
+  const knee = Math.max(.939, .955 + .90 * (scale - 1));
+  const x = door ? -.294 : .243, y = door ? knee + .048 * lean : 1.076, z = door ? .329 : .521;
   const i = door ? LR : RR, j = door ? LT : RT;
   const turn = P[i], roll = P[i + 1], bend = P[i + 2], twist = P[j];
   place(body.elements, null, side * .15, .884, .141, 0);
@@ -331,6 +334,10 @@ export function pullDoor(body, panel, door, open, t, scale, P, root) {
   P[i + 1] = between(roll, P[i + 1], fold);
   P[i + 2] = between(bend, P[i + 2], fold);
   P[j] = between(twist, P[j], fold);
+  if (open < .35) {
+    place(body.elements, null, side * (door ? .55 : .59), door ? .962 : 1.08, door ? .321 : .49, 0);
+    HAND[0] = G[0]; HAND[1] = G[1]; HAND[2] = G[2];
+  }
   place(panel.elements, null, side * .733, 1.037, .807, 0);
   armTo(P, side, root[0], root[1], root[2], root[3], scale,
     between(HAND[0], G[0], reach), between(HAND[1], G[1], reach),

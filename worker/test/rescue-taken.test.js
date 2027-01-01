@@ -191,7 +191,7 @@ describe("what the hands do", () => {
         if (c.h <= 255 || c.veh?.kind !== "medicalCar" || c.door >= 2) continue;
         const actor = R.cl._actors[c.h & 255];
         if (c.phase === 4 && c.prop === "BAG" && !bags.has(c.h)) {
-          bags.set(c.h, { door: c.door, id: actor.propR, vehicle: c.veh, trip: c.veh.trip, held: 0, atHook: false, released: false, pull: 0, ready: 0, gap: 0, rim: 0, tuck: 0, stepHead: 0, lastHead: null, visible: 0, closing: 0, moving: 0, drift: 0, grip: new m.THREE.Vector3(), step: 0 });
+          bags.set(c.h, { door: c.door, id: actor.propR, vehicle: c.veh, trip: c.veh.trip, held: 0, atHook: false, released: false, pull: 0, ready: 0, gap: 0, rim: 0, tuck: 0, stepHead: 0, lastHead: null, curl: null, stepCurl: 0, visible: 0, closing: 0, moving: 0, drift: 0, grip: new m.THREE.Vector3(), step: 0 });
         }
         const bag = bags.get(c.h);
         if (!bag) continue;
@@ -204,6 +204,13 @@ describe("what the hands do", () => {
           else bag.lastHead = new m.THREE.Vector3();
           bag.lastHead.copy(position);
           bag.tuck++;
+        }
+        // Watch the rendered finger joints, including the approach.
+        // A one-frame switch to GRIP can pass both wrist tests below.
+        if (bag.released && (c.phase === 5 && c.wayI === 1 && c.t < .9 || c.sat) && c.veh.doors[c.door] > .37) {
+          const curl = [actor.leftHand[2], actor.rightHand[2]];
+          if (bag.curl) for (let i = 0; i < 2; i++) bag.stepCurl = Math.max(bag.stepCurl, Math.abs(curl[i] - bag.curl[i]));
+          bag.curl = curl;
         }
         const ready = c.phase === 5 && c.wayI === 1 && c.t < .12;
         if (bag.released && (ready || c.sat) && c.veh.doors[c.door] > .39) {
@@ -253,6 +260,8 @@ describe("what the hands do", () => {
       expect(bag.pull).toBeGreaterThanOrEqual(10);
       expect(bag.gap).toBeLessThan(.05); // one glove radius
       expect(bag.rim).toBeLessThan(.05);
+      expect(bag.stepCurl).toBeGreaterThan(.05);
+      expect(bag.stepCurl).toBeLessThan(.35);
       expect(bag.tuck).toBeGreaterThan(30);
       expect(bag.stepHead).toBeLessThan(.060); // no recoil at 30 Hz
       expect(bag.step).toBeLessThan(.075);
