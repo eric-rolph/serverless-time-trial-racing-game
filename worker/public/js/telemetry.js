@@ -57,6 +57,7 @@ function dialScale(radius, lat, lon) {
 
 const ROW_STRIDE = 77;
 const INIT_ROW_CAP = 2560; // ~128 s at 20 Hz without reallocation
+const MAX_ROWS = 16 * INIT_ROW_CAP; // 34 min, 25 MB: a longer race keeps its latest part
 // 4 batched alpha buckets for zero-allocation G-force breadcrumb trail (4 strokes vs 44)
 const G_TRAIL_BUCKETS = Object.freeze([
   "rgba(34,224,208,0.12)",
@@ -342,7 +343,7 @@ export class TelemetryHUD {
     // CSV strings formatted lazily ONLY on exportCSV() or lapRows getter inspection).
     this._lapCap = playback ? 1 : INIT_ROW_CAP; // playback never records a lap
     this._lapBuf = new Float64Array(this._lapCap * ROW_STRIDE);
-    this._lapCount = 0;
+    this._lapCount = this._lapFirst = 0;
     this._lapRowsCache = null;
     this._doneCap = 0;
     this._doneBuf = null;
@@ -365,7 +366,7 @@ export class TelemetryHUD {
   get completedRowCount() { return this._raceStarted ? 0 : this._doneCount; }
 
   get lapRows() {
-    if (!this._lapRowsCache) this._lapRowsCache = formatTable(this._lapBuf, this._lapCount);
+    if (!this._lapRowsCache) this._lapRowsCache = formatTable(this._ordered(), this._lapCount);
     return this._lapRowsCache;
   }
 
@@ -420,7 +421,7 @@ export class TelemetryHUD {
       this.prevVel[0] = this.prevVel[1] = this.prevVel[2] = 0;
       this.hasPrevVel = false;
     }
-    this._lapCount = 0;
+    this._lapCount = this._lapFirst = 0;
     this._lapRowsCache = null;
     this.throttle = this.brake = this.steer = 0;
     this.lastTick = 0;
@@ -434,6 +435,15 @@ export class TelemetryHUD {
     this.preLock = false;
   }
 
+  /** The rows from the oldest to the latest, once a long race has gone round the store. */
+  _ordered() {
+    if (!this._lapFirst) return this._lapBuf;
+    const cut = this._lapFirst * ROW_STRIDE, out = new Float64Array(this._lapBuf.length);
+    out.set(this._lapBuf.subarray(cut), 0);
+    out.set(this._lapBuf.subarray(0, cut), this._lapBuf.length - cut);
+    return out;
+  }
+
   finishLap() {
     if (!this._lapCount) return;
     const needed = this._lapCount * ROW_STRIDE;
@@ -441,7 +451,7 @@ export class TelemetryHUD {
       this._doneCap = Math.max(this._lapCount, INIT_ROW_CAP);
       this._doneBuf = new Float64Array(this._doneCap * ROW_STRIDE);
     }
-    this._doneBuf.set(this._lapBuf.subarray(0, needed), 0);
+    this._doneBuf.set(this._ordered().subarray(0, needed), 0);
     this._doneCount = this._lapCount;
     this._doneRowsCache = null;
   }
@@ -573,14 +583,19 @@ export class TelemetryHUD {
     this.gTrailHead = (this.gTrailHead + 1) % TRAIL_LEN;
     if (this.gTrailCount < TRAIL_LEN) this.gTrailCount++;
     if (tick % (TICK_RATE / 20) && !finished) return;
-    if (this._lapCount >= this._lapCap) {
+    let at = this._lapCount;
+    if (at >= MAX_ROWS) { // write over the oldest row
+      at = this._lapFirst;
+      this._lapFirst = (at + 1) % MAX_ROWS;
+      this._lapCount--;
+    } else if (at >= this._lapCap) {
       const nextCap = this._lapCap * 2;
       const nextBuf = new Float64Array(nextCap * ROW_STRIDE);
       nextBuf.set(this._lapBuf, 0);
       this._lapBuf = nextBuf;
       this._lapCap = nextCap;
     }
-    const base = this._lapCount * ROW_STRIDE;
+    const base = at * ROW_STRIDE;
     const buf = this._lapBuf;
     const corners = driverWheelIndices(state);
     const ffbCommand = ffb?.command ?? null;
@@ -819,7 +834,7 @@ export class TelemetryHUD {
   /** Export latest completed lap (or live lap so far) as a MoTeC-ready CSV file. */
   exportCSV(trackHashHex = "track", suffix = "") {
     const useDone = this.completedRowCount > 0 && this._doneBuf;
-    const buf = useDone ? this._doneBuf : this._lapBuf;
+    const buf = useDone ? this._doneBuf : this._ordered();
     const count = useDone ? this._doneCount : this._lapCount;
     if (!count) return false;
     const lines = new Array(count + 1);
