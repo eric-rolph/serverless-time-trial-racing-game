@@ -225,13 +225,14 @@ function meetPalms(a, b, t, interrupt, pair = false, lead = false) {
   P[RE] = mix(elbow, P[RE], amount);
   P[RT] = twist + amount * wrapPi(P[RT] - twist);
   // Keep the forearm folded until the hand has come up past the chest.
-  const fold = (aisle ? .62 : pair ? .78 : 1) * active * smooth01((t - .09) / .183) * smooth01((.425 - t) / .18);
+  const overhead = pair && (a.raised & 2);
+  const fold = overhead ? 0 : (aisle ? .62 : pair ? .78 : 1) * active * smooth01((t - .09) / .183) * smooth01((.425 - t) / .18);
   P[RE] = mix(P[RE], 2.53, fold);
   if (pair) {
     // Let the elbow pass outside the ribs, then rotate the forearm
     // in as the palm passes eye level. Both shoulders are still turning.
     P[RT] -= .21 * fold;
-    P[RA] = mix(P[RA] + .12 * fold, .31, smooth01((t - .09) / .12) * smooth01((.435 - t) / .12));
+    if (!overhead) P[RA] = mix(P[RA] + .12 * fold, .31, smooth01((t - .09) / .12) * smooth01((.435 - t) / .12));
   } else {
     P[RR] -= .33 * fold;
     P[RT] += .42 * fold;
@@ -7537,6 +7538,9 @@ export class CrowdLife {
       }
       if (v.k === 2) {
         const other = this._A(v, k ? 0 : 1);
+        // Remember the interruption until the next shared cue. Otherwise
+        // a brief reaction can snap a withdrawing hand back onto the palm.
+        if (!other || a.react || a.dodge || a.panicStage || a.taken) v.f[1] = v.total;
         if (other && (close || (v.total % 7) > 6.1) && a.act !== A_HIGHFIVE && !a.react) {
           this._setAct(a, A_HIGHFIVE, true);
           a.faceMode = FM_YAW; a.faceYaw = Math.atan2(other.x - a.x, other.z - a.z);
@@ -7545,6 +7549,12 @@ export class CrowdLife {
           this._setAct(a, A_CHEER);
           a.faceMode = FM_YAW; a.faceYaw = v.yaw;
         } else if (a.act === A_CHEER && v.total - (a.f_hf || 0) > 4) this._setAct(a, A_IDLE);
+        if (a.act === A_HIGHFIVE && !a.react && !a.dodge && !a.panicStage && !a.taken && !a.moving) {
+          // The receiver turns back on the rebound. Keep the event clock
+          // shared so neither friend misses the strike or starts a repeat.
+          const turn = v.f[1] >= a.f_hf ? 1 : k ? smooth01((v.total - a.f_hf - 1.16 - .04 * a.seed) / .14) : 0;
+          if (turn) a.faceYaw = wrapPi(a.yaw + wrapPi(v.yaw - a.yaw) * turn);
+        }
       }
     }
     return alive === 0 || v.total > v.f[0];
@@ -8746,14 +8756,14 @@ export class CrowdLife {
     // Only the right hand is needed to greet a neighbour. The left
     // can still carry a drink through the turn and back to rest.
     const friends = this._vigs[a.vig]?.type === V_CELEBRATE && this._vigs[a.vig].k === 2 &&
-      !a.panicStage && !a.dodge && !a.react && !a.taken && !a.moving;
-    const paired = friends && a.f_hf > 0;
+      !a.panicStage && !a.dodge && !a.taken && !a.moving && (!a.react || act === A_CHEER);
+    const paired = friends && a.f_hf > 0 && !a.react;
     const greeting = paired && act === A_HIGHFIVE;
     const ordinaryFan = !play && !programme && a.role <= R_PARENT && a.act !== A_CARRY_KID && !a.cast && !a.own && !a.taken && !a.set &&
       !a.hands && !a.dodge && !a.panicStage && !a.sale && !a.exact && !a.brace &&
       a.propL < 0 && a.propR < 0 && a.attachTo < 0 && a.railSlot < 0;
     const standing = ordinaryFan && !a.moving && !G.flight && !G.sits && G.walk < .1;
-    const stand = (standing || paired) && a.stand >= 0 ? this._stands[a.stand] : null;
+    const stand = (standing || friends) && a.stand >= 0 ? this._stands[a.stand] : null;
     const close = stand && (a.x - stand.ox) * stand.fx + (a.z - stand.oz) * stand.fz < .5;
     const jump = act === A_JUMP && (standing || programme && programme.phase === 3 && programme.t >= .74 && programme.t < 1.14);
     const thrust = jump || a.hop >= 0 ? celebrate(a, dt, jump) : 0;
@@ -8762,12 +8772,14 @@ export class CrowdLife {
       !a.panicStage && !a.dodge && !a.taken && this._props[a.propR].portrait;
     const folded = !friends && standing && act === A_IDLE && s < .25 && !this._vigs[a.vig]?.response;
     if (folded) act = A_ARMS_CROSSED;
-    const gesture = greeting || paired && (act === A_CHEER || act === A_IDLE) ||
+    const gesture = greeting || friends && (act === A_CHEER || act === A_IDLE) ||
       standing && (act === A_IDLE || act === A_CLAP || act === A_WAVE ||
       act === A_POINT || act === A_CHEER || act === A_JUMP || act === A_FIST || act === A_JOY || act === A_ARMS_CROSSED);
     a.applause = gesture && act === A_CLAP ? a.applause + dt : 0;
     if (G.flight) G.ph = G.flight.phase + (G.flight.step + G.flight.first) * .5;
     let freeArms = false, legsSet = false, rate = a.fast ? 14 : 7, idleLean = 0;
+    // A friend cheering alone can take longer to unwind, even with a drink.
+    if (friends && !paired && (a.react || this._vigs[a.vig].f[1])) rate = 4.2;
     a.feetWant = 0;
     // relaxed default
     tg[LA] = 0.09; tg[RA] = 0.09; tg[LE] = 0.16; tg[RE] = 0.16; tg[HL] = 0.03; tg[HR] = 0.03; tg[KL] = 0.06; tg[KR] = 0.06;
@@ -8819,9 +8831,12 @@ export class CrowdLife {
             tg[RR] -= .04; tg[RA] += .08 * s;
           }
           if (paired) {
-            // Lower a forearm before the cheering ends. Stagger the
-            // release so the two inside hands miss on the way down.
             const u = this._vigs[a.vig].total - a.f_hf;
+            // Keep some knee bend for the downhill step and let the
+            // shoulders catch up with the head as the feet come round.
+            tg[BOB] = -.012;
+            tg[HY] -= .125 * G.w * (1 - smooth01((u - 1.54) / .46));
+            // Stagger the release so the inside hands miss on the way down.
             const rest = smooth01((u - (close ? 2.96 : 3.18) - .24 * s) / (close ? .79 : .57));
             // The receiver draws the elbows down for a shorter second cheer.
             const echo = this._vigs[a.vig].a[0] !== a.i ?
@@ -8840,7 +8855,7 @@ export class CrowdLife {
               tg[LT] -= .14 * rest; tg[LE] += .44 * rest; tg[LR] -= 1.46 * rest; tg[LA] += .29 * rest;
             }
           }
-          osc[BOB] = 0.035 * g * Math.max(0, up);
+          osc[BOB] = (paired ? .016 : .035) * g * Math.max(0, up);
           if (!legsSet && !a.moving) { osc[KL] = osc[KR] = 0.2 * g * Math.max(0, -up); osc[HL] = osc[HR] = 0.1 * g * Math.max(0, -up); }
         }
         break;
@@ -9025,31 +9040,51 @@ export class CrowdLife {
         break;
       case A_HIGHFIVE: {
         if (greeting) {
-          // Take the turn through the feet, then lead with the elbow.
-          // The second shoulder comes up a little later. Once the hands
-          // part, one draws back and the other leads into the cheer.
+          // Raise the inviting elbow first. Both friends need the full
+          // step to plant before impact, so delay the response above the hips.
           const scene = this._vigs[a.vig], lead = scene.a[0] === a.i;
-          const other = this._A(scene, lead ? 1 : 0);
+          const other = scene.f[1] < a.f_hf && this._A(scene, lead ? 1 : 0);
           const aisle = scene.anchor.kind === K_AISLE;
-          const u = a.actT, lift = smooth01((u - (lead ? .04 : .12)) / .26);
+          const u = a.actT, lift = lead ? smooth01((u - .005) / .185) : smooth01((u - .10) / .26);
           const hit = smooth01((u - .41) / .29), recoil = smooth01((u - .77) / .30);
-          const up = smooth01((u - (lead ? 1.07 : .95)) / .42);
+          const up = smooth01((u - (lead ? 1.10 : .95)) / .42);
+          const leave = lead ? 1.27 : 1.07 + .04 * s;
           tg[RR] = -.29 - .14 * lift + 2.11 * hit - (lead ? .50 : .19) * recoil + 1.30 * up;
           tg[RE] = .72 + 1.43 * lift - .52 * hit + .34 * recoil - 1.44 * up;
           tg[RA] = .21 + .065 * lift - .07 * hit - .14 * recoil + .04 * up;
-          tg[RT] = (.20 - .31 * smooth01((u - .14) / .18)) * (1 - hit) + .24 * recoil * (1 - up);
-          tg[LR] = -.13 * lift + 2.46 * smooth01((u - 1.21) / .39); tg[LE] = .43 + .43 * recoil - .42 * up;
+          tg[RT] = (.14 - .25 * smooth01((u - .14) / .18)) * (1 - hit) + .24 * recoil * (1 - up);
+          const cheer = smooth01((u - leave) / .39);
+          tg[LR] = -.13 * lift + 2.46 * cheer;
+          tg[LE] = .43 + .43 * recoil - .42 * up;
           tg[LA] = .12;
+          // Another car can arrive during the cheer. An arm already in
+          // the air comes down to the strike without sweeping past the cup.
+          const raised = a.previousAct === act ? a.raised : (a.was[LR] > 1.45 ? 1 : 0) | (a.was[RR] > 1.45 ? 2 : 0);
+          if (raised & 2) {
+            tg[RR] = mix(2.35, tg[RR], hit);
+            tg[RE] = mix(.73, tg[RE], hit);
+            tg[RA] = mix(.21, tg[RA], hit);
+            tg[RT] = mix(.05, tg[RT], hit);
+          }
+          if (raised & 1) {
+            tg[LR] += 2.7 * (1 - cheer);
+            tg[LE] -= (.16 + .35 * recoil) * (1 - up);
+          }
           tg[SB] = aisle ? -.07 * lift + .03 * recoil : .045 * lift + .015 * hit - .12 * recoil;
           // The planted pair gives under the strike before springing up.
           const yieldLeg = lead ? 0 : smooth01((u - .63) / .14) * smooth01((1.06 - u) / .23);
           tg[SB] -= .045 * yieldLeg;
           tg[BOB] = -.026 * lift * (1 - hit) - .018 * recoil * (1 - up) - .032 * yieldLeg;
-          const look = wrapPi(a.faceYaw - a.yaw);
-          tg[SY] = clamp(.42 * look, -.52, .52) + .08 * hit - .12 * recoil;
-          tg[HY] = clamp(look - tg[SY] - .105 * G.w, -.93, .93);
-          if (other) tg[HP] = -Math.atan2(other.y - a.y + 1.62 * (other.scale - a.scale), aisle ? .74 : .8) - tg[SB];
-          rate = 8;
+          // The receiver keeps watching the track a little longer.
+          // Look back towards it before the return step starts.
+          const notice = lead ? smooth01((u + .03) / .13) : smooth01((u - .075 - .04 * s) / .16);
+          const focus = notice * (1 - smooth01((u - leave) / .21));
+          const aim = other ? Math.atan2(other.x - a.x, other.z - a.z) : scene.yaw;
+          const look = wrapPi(scene.yaw + wrapPi(aim - scene.yaw) * focus - a.yaw);
+          tg[SY] = clamp(.42 * look - .19 * G.w * (1 - notice), -.44, .44) + .08 * hit - .12 * recoil;
+          tg[HY] = clamp(look - tg[SY] - .105 * G.w * notice, -.93, .93);
+          if (other) tg[HP] = -Math.atan2(other.y - a.y + 1.62 * (other.scale - a.scale), aisle ? .74 : .8) * focus - tg[SB];
+          rate = other && other.f_hf === a.f_hf ? 8 : 4.2;
           break;
         }
         if (this._vigs[a.vig]?.type === V_PIT_HIGHFIVE) {
@@ -10011,7 +10046,7 @@ export class CrowdLife {
     }
     // Keep low arms clear of the widest shirt, including on the first
     // frame and when the pane constraint draws the near elbow inward.
-    if (friends && (paired || act === A_IDLE)) {
+    if (friends && (paired || act === A_IDLE || act === A_CHEER)) {
       const brace = smooth01((.92 - Math.abs(fin[RR])) / .47);
       fin[RA] = mix(fin[RA], Math.max(fin[RA], .325), brace);
       if (a.propL < 0) fin[LA] = mix(fin[LA], Math.max(fin[LA], .20), smooth01((.72 - Math.abs(fin[LR])) / .5));
@@ -10457,7 +10492,7 @@ export class CrowdLife {
         else if (scene?.type === V_CELEBRATE && scene.k === 2 && a.act === A_HIGHFIVE && !a.react) {
           // A passing car may have interrupted only one of them.
           const other = this._A(scene, scene.a[0] === a.i ? 1 : 0);
-          if (other && !other.react && a.f_hf === other.f_hf)
+          if (other && !other.react && a.f_hf === other.f_hf && scene.f[1] < a.f_hf)
             meetPalms(a, other, scene.total - a.f_hf - .22, 0, true, scene.a[0] === a.i);
         }
       }
