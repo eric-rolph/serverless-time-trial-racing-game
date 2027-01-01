@@ -115,6 +115,25 @@ describe("the engine as it is heard", () => {
     }
   });
 
+  it("recovers the pressure lost before a late upshift without remembering a free rev", () => {
+    function catchAfter({ peak, speed, gear, pause = 0 }) {
+      const engine = new EngineVoice(SR);
+      const pedal = { redline: 13000, rpm: 10600, load: 1, gear, speed };
+      run(.2, () => ({ ...pedal, rpm: peak }), { engine });
+      run(.18, t => ({ ...pedal, rpm: peak + (10600 - peak) * t / .18 }), { engine });
+      if (pause) run(pause, () => pedal, { engine });
+      const next = { ...pedal, gear: gear + 1, speed: 59 };
+      run(.03, () => ({ ...next, upshift: 1 }), { engine });
+      run(.006, () => ({ ...next, upshift: 0 }), { engine });
+      return engine.takeup;
+    }
+    const road = { peak: 11600, speed: 59, gear: 5 };
+    expect(catchAfter(road)).toBeGreaterThan(.10);
+    expect(catchAfter({ ...road, peak: 10600 })).toBeLessThan(.002);
+    expect(catchAfter({ ...road, pause: 1.8 })).toBeLessThan(.003);
+    expect(catchAfter({ ...road, speed: 0, gear: 0 })).toBeLessThan(.002);
+  });
+
   it("recharges over firing events after a cut, faster in the taller pair", () => {
     const recover = gear => {
       const engine = new EngineVoice(SR);

@@ -94,7 +94,7 @@ export class Field {
       src.connect(body).connect(g);
     } else src.connect(g);
     g.connect(p).connect(dest);
-    const v = {src,name,tone:body?.frequency,level:g.gain,pan:p.pan,end:t+n/48000/rate};
+    const v = {src,name,tone:body?.frequency,level:g.gain,pitch:src.playbackRate,pan:p.pan,end:t+n/48000/rate};
     src.onended = ()=>{
       src.disconnect(); body?.disconnect(); g.disconnect(); p.disconnect();
       this.hits.delete(v);
@@ -140,8 +140,8 @@ export class Field {
     }
     v.at = t;
     set(v.level,gain,t,tau);
-    set(v.src.playbackRate,rate,t,.019);
-    set(v.pan,pan,t,.06);
+    if (v.pitch._field !== rate) set(v.pitch,rate,t,.019);
+    if (v.pan._field !== pan) set(v.pan,pan,t,.06);
     return v;
   }
   finish(t) {
@@ -375,8 +375,7 @@ export class Field {
     const a = grain(k,c), b = grain(k+1,c);
     return 1 + .39*(a+(b-a)*u*u*(3-2*u));
   }
-  contact(c,x,t,rate,mix,scuff) {
-    const a = this.a, v = unit(x.speed/75), side = x.side;
+  rollingBed(c,x,t,rate,mix,v) {
     // Share the quiet asphalt bed between axles. Restore the local
     // road bed on the rear wheel when it slips under power.
     const road = c>=2 && x.material==="freshAsphalt" && !x.spin ? null : paths[x.material];
@@ -392,8 +391,12 @@ export class Field {
       const rolling = asphalt ? (1.42+1.65*v+.31*unit(x.slip-.7)) *
         patch : 1;
       this.loop(c,road[0],t,pressure * mix * road[1] * (.5+v) * rolling,
-        (.48+.94*v)*rate*road[2]*(1+c*.021+.135*(patch-1)),side,a.channels.road);
+        (.48+.94*v)*rate*road[2]*(1+c*.021+.135*(patch-1)),x.side,this.a.channels.road);
     }
+  }
+  contact(c,x,t,rate,mix,scuff) {
+    const a = this.a, v = unit(x.speed/75), side = x.side;
+    this.rollingBed(c,x,t,rate,mix,v);
     if (c>=2 && x.load && x.material==="gravel") this.loop(8+c,"chips",t,.3*mix*unit(x.speed/9),
       (.82+.48*v)*rate,-side*.72,a.channels.road);
     // Hysteresis stops ABS chatter from repeatedly starting the same

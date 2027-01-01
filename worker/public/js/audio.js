@@ -37,7 +37,7 @@ const WHEEL_M = 0.33; // radius of a tyre
 const TV_NEAR_M = 10;
 const corners = name => ["FL", "FR", "RL", "RR"].map(c => name + c);
 const SURF = corners("surf"), KERB = corners("kerb");
-const SLIP = corners("slip"), LOAD = corners("load"), LOCK = corners("lock");
+const SLIP = corners("slip"), LOAD = corners("load"), LOCK = corners("lock"), DIRT = corners("dirt");
 const PRE = corners("preLock"), BITE = corners("bite"), TEMP = corners("temp"), DCOMP = corners("dComp");
 const RIB = corners("ribHz"), RIB_START = corners("ribStart");
 /** What can be heard in each scene: the car and the world, the quiet circuit behind the menus. */
@@ -481,7 +481,7 @@ function duckFromHere(duck, t, end) {
 /** Glides to `value`. A change under half a percent (`tol`) of the last goal is not worth a message to the audio thread. */
 function target(param, value, now, time = 0.035, tol = 0.005) {
   if (!param) return; // Optional filters can be absent from the fallback graph.
-  const c = about(param);
+  const c = param._about || about(param);
   if (c.at === value) return;
   const v = clamp(finite(value,c.base), c.lo, c.hi);
   if (v === c.at || (v !== 0 && Math.abs(v - c.at) <= Math.max(tol * Math.abs(c.at), tol < 0.004 ? 0 : c.fine))) return;
@@ -696,6 +696,7 @@ export class EngineAudio {
     this._teeth = gearTeeth();
     this._ratios = GEAR_RATIOS;
     this._air = new Breeze(7);
+    this._cutTail = false;
     this._cutAt = this._cutGear = 0; this._cutting = false; // see _hearShift()
     this._field = new RivalField(); // the other cars
     this.trackside = new TracksideRecordings(this);
@@ -819,6 +820,7 @@ export class EngineAudio {
     this.brakePopAfter = 0;
     this.lastPopIntensity = 0;
     this._lastRpm = this._blip = this._gripAt = 0;
+    this._cutTail = false;
     if (this._cutting) this._releaseCut(this.ctx.currentTime);
     this._exhaustPopAfter = 0;
     this._gridRpm = 900;
@@ -4505,6 +4507,7 @@ export class EngineAudio {
     const drive = (Math.abs(finite(state.speed)) * (throttle > 0.3 ? 1.03 : 1) * 9.5493) / WHEEL_M; // under power the tyres creep by 3 %
     const held = (g) => clamp(drive * this._ratios[g], 900, 15000);
     if (!(gear >= 1) || !(last > 0) || drive < 60) {
+      this._cutTail = false;
       if (this._cutting) this._releaseCut(t);
       this._blip = 0;
       return rpm;
@@ -4513,14 +4516,26 @@ export class EngineAudio {
     // quickly as a shift. When crank and selected pair still agree to
     // one rpm, the tyres explain the change. NaN keeps the replay estimate.
     const coupled = Math.abs(pairRpm - rpm) <= 1;
+    // One fall in shaft speed may span both sides of the gear event
+    // on a sparse replay. Do not keep cutting as that fall continues.
+    const upGear = this.prevGear > 0 && gear > this.prevGear;
+    if (rise > -40 || throttle < .3) this._cutTail = false;
+    if (upGear) {
+      // A predictive cut can time out just before the selector arrives.
+      // The paddle and dogs still sound once, without another spark cut.
+      if (this._cutTail && this._cutGear === this.prevGear && t - this._cutAt < .22)
+        this._gripAt = t;
+      this._cutTail = true;
+    }
     if (this._cutting) {
       if (gear !== this._cutGear || throttle < 0.3 || rise > -40 || t - this._cutAt > 0.12) { // a wheel that finds grip again also slows the engine, for one frame
         this._cutting = false;
         if (gear > this._cutGear) this._gripAt = t;
         else this._releaseCut(t);
       }
-    } else if (!coupled && gear < this._ratios.length - 1 && throttle > 0.5 && rpm > 3500 && rise < -58 && last < 1.07 * held(gear) && !(t - this._gripAt < 0.35)) {
+    } else if (!this._cutTail && !coupled && gear < this._ratios.length - 1 && throttle > 0.5 && rpm > 3500 && rise < -58 && last < 1.07 * held(gear) && !(t - this._gripAt < 0.35)) {
       const up = this.engine?.parameters?.get?.("upshift");
+      this._cutTail = true;
       this._cutting = true; this._cutGear = gear; this._cutAt = t;
       if (up) { hold(up, t); setParamAt(up, 1, t, 0, 1); }
     }
@@ -4719,6 +4734,7 @@ export class EngineAudio {
     const detect = playbackRate <= 1.5 && !idle && !allowRevOnGrid;
     if (!detect) {
       this._lastRpm = this._blip = this._gripAt = 0;
+      this._cutTail = false;
       if (this._cutting) this._releaseCut(t);
     }
     const turning = detect ? this._hearShift(state, rpm, gear, throttle, dtSec, t, measuredPairHz * 60) : rpm;
@@ -5335,18 +5351,19 @@ export class EngineAudio {
       // Use measured slip here, not the larger utilisation proxy. A loaded
       // tire can carry a lot of force in a bend without beginning to slide.
       const pre = cornerPreLocks[c];
-      const stretch = fade(pre, .004, .085 - .048 * wet) * (1 - fade(pre, .28, .84));
+      const stretch = pre ? fade(pre, .004, .085 - .048 * wet) * (1 - fade(pre, .28, .84)) : 0;
       const brakeBite = stretch * (1 - .86 * pressure);
       const lateral = Math.abs(lat);
       this.events.wheel(c, rolling, lk, lateral, sr, speed, line, throttle, extras?.handbrake);
       // A spinning rear tyre can still have the lateral angle of a tyre
       // at turn-in. Its combined slip is already past the warning zone.
-      const turnBite = .56 * fade(lateral, .58, .96) * (1 - fade(sr > PEAK_RATIO ? sl : lateral, 1, 1.45));
-      const driveBite = front ? 0 : .70 * fade(throttle, .06, .32) *
+      const turnBite = lateral <= .58 ? 0 : .56 * fade(lateral, .58, .96) * (1 - fade(sr > PEAK_RATIO ? sl : lateral, 1, 1.45));
+      const driveBite = front || sr <= threshLo ? 0 : .70 * fade(throttle, .06, .32) *
         fade(sr, threshLo, wet > .35 ? .095 : .13) * (1 - fade(sr, .14, .218));
       cornerBite[c] = rolling ? Math.max(brakeBite, turnBite, driveBite) * (1 - lk) *
         fade(cornerLoads[c], .03, .38) : 0;
-      cornerTemps[c] = clamp(finite(extras?.tyres?.[idx]?.temperature, finite(sim?.tireTemp?.(idx), 80)), 20, 140);
+      const temp = extras?.tyres?.[idx]?.temperature;
+      cornerTemps[c] = clamp(Number.isFinite(temp) ? temp : finite(sim?.tireTemp?.(idx), 80), 20, 140);
       if (heatSrc && Number.isFinite(heatSrc[idx])) {
         this.brakeHeat[c] = clamp(heatSrc[idx], 0, 1);
       } else {
@@ -5646,8 +5663,9 @@ export class EngineAudio {
     // Grid and pit share the turning engine but neither should fire a
     // kerb, loose material or tread recording under the stationary car.
     const motorOnly = pit || idle;
+    const tread = rotors?.looseKnown && rotors.tick === state.tick && !motorOnly ? rotors : null;
     if (!this._classified && (!motorOnly || cockpit && (allowRevOnGrid || !idle))) {
-      this.detail?.drive(state, order, sim, extras, speed, wet, dtSec, playbackRate, cockpit, tv, motorOnly);
+      this.detail?.drive(state, order, sim, extras, speed, wet, dtSec, playbackRate, cockpit, tv, motorOnly, tread);
     } else if (this.detail?.motorOnly || this.detail?.tick != null) this.detail.clear();
     if (roadVoices) {
       const spray = wet * moving * (.04 + .22 * speedNorm) * (cockpit ? .24 : .78);
@@ -5674,12 +5692,13 @@ export class EngineAudio {
       target(this.kerbFlutter[0].level, kerbGate * left, t, 0.012);
       target(this.kerbFlutter[1].level, kerbGate * right, t, 0.012);
     }
-    // Use the rubber drawn on the asphalt if the circuit is available.
-    // Older captures without positions retain the driver-offset estimate.
+    // Prefer the road sample from this exact physics tick. Older
+    // recordings fall back to the map, then the driver-offset estimate.
     if (idle || pit) {
       this._marbleLevel = 0;
-    } else if (mapped) {
-      this._marbleLevel = ground.marbles(order, speed, wet, dtSec * playbackRate, rotors?.looseKnown && rotors.tick === state.tick ? rotors.loose : null);
+      ground.pickup.fill(0);
+    } else if (mapped || tread) {
+      this._marbleLevel = ground.marbles(order, speed, wet, dtSec * playbackRate, tread);
     } else {
       let latOff = 0;
       if (Number.isFinite(extras?.latOffset)) {
@@ -5726,6 +5745,8 @@ export class EngineAudio {
         const idx = order?.[c] ?? c;
         setParam(tp, SLIP[c], cornerSlips[c], t, .014);
         setParam(tp, LOAD[c], cornerLoads[c], t, .016);
+        const onRoad = cornerLoads[c] > .03 && !ground.off[c] && !ground.kerb[c] && !hit[c];
+        setParam(tp, DIRT[c], onRoad ? tread?.dirt?.[idx] ?? 0 : 0, t, .035);
         setParam(tp, LOCK[c], cornerLocks[c], t, .012);
         setParam(tp, PRE[c], cornerPreLocks[c], t, .006);
         setParam(tp, BITE[c], cornerBite[c], t, .006);
@@ -5760,7 +5781,7 @@ export class EngineAudio {
       setParam(tp, "yaw", yawVal, t, 0.04);
       setParam(tp, "doppler", doppler, t, 0.02);
       setParam(tp, "marble", this._marbleLevel, t, 0.04);
-      setParam(tp, "marblePan", mapped ? ground.balance : 0, t, .022);
+      setParam(tp, "marblePan", mapped || tread ? ground.balance : 0, t, .022);
       setParam(tp, "draft", draft, t, 0.05);
       setParam(tp, "draftPan", draftPan, t, 0.05);
       setParam(tp, "drs", drsVal, t, 0.04);
