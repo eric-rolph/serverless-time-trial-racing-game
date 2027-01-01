@@ -4404,7 +4404,11 @@ export class CrowdLife {
       // The phone stays in hand after the group stops posing.
       // Clear the grip on reuse, including by a different vignette.
       if (kind === P_PHONE) p.portrait = false;
-      if (kind === P_KIT && sub === T_BAG) p.grasp.fill(0);
+      // Default to a long edge parallel to the thigh. The actor can
+      // turn it across the chest or aim it at a particular door.
+      if (kind === P_KIT && sub === T_BAG) {
+        p.grasp[0] = -Math.PI / 2; p.grasp[1] = p.grasp[2] = 0;
+      }
       if (kind === P_KIT && (sub === T_BOOK || sub === T_PEN)) p.grasp[15] = 0;
       this._setKit(p, 0, kind === P_FLAG ? 1 : 0, 0);
       p.sim = 0;

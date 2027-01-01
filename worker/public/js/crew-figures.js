@@ -835,6 +835,13 @@ worldPosition = figHere;
     const h = this.held[i], d = this.data;
     let w = (CAP + i) * WIDE * 4;
     for (let c = 0; c < 3; c++) for (let k = 0; k < 4; k++) d[w++] = m[o + k * 4 + c];
+    // The simple bag and its collision shape run along X. Both detailed
+    // meshes run along Z. Turn just their basis, leaving the grip fixed.
+    if (h.body === THING.BAG) {
+      for (let k = w - 12; k < w; k += 4) {
+        const x = d[k]; d[k] = -d[k + 2]; d[k + 2] = x;
+      }
+    }
     const z = h.body === THING.STRETCHER ? -0.92 : 0; // it hangs far to one side of its place
     h.x = m[o + 12] + m[o + 8] * z; h.y = m[o + 13] + m[o + 9] * z; h.z = m[o + 14] + m[o + 10] * z; h.on = true;
   }
