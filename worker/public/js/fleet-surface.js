@@ -170,7 +170,7 @@ if ( flCoat > 0.01 || flCode == 1.0 ) {
   float hill = 0.035 + 0.030 * sin( az * 3.0 + 1.3 ) + 0.018 * sin( az * 7.0 ) + 0.008 * sin( az * 17.0 + 0.7 ), up = max( 0.0, r.y );
   vec2 c = r.xz / ( up + 0.28 ) * 1.7; float cl = sin( c.x * 1.3 + 1.7 * sin( c.y * 0.9 ) ) * sin( c.y * 1.7 + 1.1 * sin( c.x * 1.1 ) ) + 0.45 * sin( c.x * 3.7 + c.y * 2.1 + sin( c.y * 4.3 ) );
   float sky = mix( 1.75, 0.80, smoothstep( 0.0, 0.55, up ) ) + 0.55 * smoothstep( 0.05, 0.85, cl ) * smoothstep( 0.06, 0.30, up );
-${night ? "  float nt = min( 1.0, uNightLampStrength ); sky *= mix( 1.0, 0.20, nt ); // over the floodlights the sky is black\n" : ""}  float k = mix( ${night ? "mix( 0.30, 0.85, nt )" : "0.30"}, mix( ${night ? "mix( 0.62, 0.22, nt )" : "0.62"}, sky, smoothstep( hill - soft, hill + soft, r.y ) ), smoothstep( - soft, soft, r.y + 0.004 ) );
+${night ? "  float nt = min( 1.0, uNightLampStrength * 2.5 ); sky *= mix( 1.0, 0.20, nt ); // over the floodlights the sky is black\n" : ""}  float k = mix( ${night ? "mix( 0.30, 0.85, nt )" : "0.30"}, mix( ${night ? "mix( 0.62, 0.22, nt )" : "0.62"}, sky, smoothstep( hill - soft, hill + soft, r.y ) ), smoothstep( - soft, soft, r.y + 0.004 ) );
   clearcoatSpecularIndirect *= 1.35 * k; if ( flCode == 1.0 ) reflectedLight.indirectSpecular *= 1.5 * k;
 }
 #include <aomap_fragment>
