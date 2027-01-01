@@ -270,6 +270,57 @@ describe("who is drawn", () => {
     return { _actors: Array.from({ length: n }, (_, i) => actor(i)), _bodyMult: mult, _bodyArr, _body: mult.map((m) => ({ instanceColor: { array: new Float32Array(128 * m * 3).fill(0.4) }, instanceMatrix: { needsUpdate: false } })), _trim: mult.map((m) => ({ array: new Float32Array(128 * m * 4).fill(0.4) })) };
   }
 
+  function groundWalk(a) {
+    Object.assign(a, { x: 0, onScreen: true, posed: true, yaw: 0, fr: new Float64Array(108), tread: { walkRoute: true } });
+    a.fr[11] = a.fr[47] = a.z;
+    a.fr[22] = .86;
+    for (const j of [72, 84]) a.fr.set([1, 0, 0, 0, 1, 0, 0, 0, 1, j === 72 ? .12 : -.12, .097, a.z], j);
+  }
+
+  it("follows each walking shoe independently and fades its contact during the swing", () => {
+    const { near } = stage(), L = walkers(1), a = L._actors[0];
+    const shade = near.root.getObjectByName("Shade below people");
+    const m = shade.instanceMatrix.array, dark = shade.geometry.getAttribute("aDark").array;
+    groundWalk(a);
+    near.adopt(L);
+    expect(shade.count).toBe(3);
+    expect(m[16 + 12]).toBeCloseTo(.12);
+    expect(m[32 + 12]).toBeCloseTo(-.12);
+    const planted = dark[1], other = dark[2];
+    a.fr[82] += .046;
+    near.adopt(L);
+    // As the foot leaves the ground its penumbra should no longer
+    // read as a second dark footprint on the road.
+    expect(dark[1]).toBeLessThan(.25 * planted);
+    expect(dark[1]).toBeGreaterThan(0);
+    expect(dark[2]).toBe(other);
+    a.fr[82] += .11;
+    near.adopt(L);
+    expect(shade.count).toBe(2);
+    expect(m[16 + 12]).toBeCloseTo(-.12);
+    // An aisle or a supported pose owns its own ground plane.
+    a.tread.flight = {};
+    near.adopt(L);
+    expect(shade.count).toBe(1);
+    a.tread.flight = null;
+    a.tread.walkRoute = false;
+    near.adopt(L);
+    expect(shade.count).toBe(1);
+  });
+
+  it("keeps all existing body shadows when every nearby walker has both boots down", () => {
+    const { near } = stage(), L = walkers(96);
+    L._actors.forEach(groundWalk);
+    near.adopt(L);
+    const shade = near.root.getObjectByName("Shade below people");
+    const m = shade.instanceMatrix.array;
+    let body = 0;
+    for (let i = 0; i < shade.count; i++) if (m[16 * i + 13] > .015) body++;
+    expect(body).toBe(96);
+    expect(shade.count).toBeGreaterThan(body);
+    expect(shade.count + 320).toBeLessThanOrEqual(shade.instanceMatrix.count);
+  });
+
   it("keeps the ground shadow off the parent when the seated child cheers", () => {
     const { near } = stage(), L = walkers(1), a = L._actors[0];
     const shade = near.root.getObjectByName("Shade below people");
@@ -293,6 +344,16 @@ describe("who is drawn", () => {
     near.adopt(L);
     expect(part).toBeGreaterThan(0);
     expect(part).toBeLessThan(shade.geometry.getAttribute("aDark").array[0]);
+  });
+
+  it("uses increasing smoothstep edges for seams and trim on every graphics driver", () => {
+    const { near } = stage();
+    const shader = { uniforms: {}, vertexShader: "", fragmentShader: "#include <common>" };
+    near.mesh.material.onBeforeCompile(shader);
+    // GLSL leaves the result undefined when the first edge meets or passes the second.
+    const pairs = [...shader.fragmentShader.matchAll(/smoothstep\(\s*(-?[\d.]+)\s*,\s*(-?[\d.]+)\s*,/g)];
+    expect(pairs.length).toBeGreaterThan(0);
+    for (const [expr, lo, hi] of pairs) expect(+lo, expr).toBeLessThan(+hi);
   });
 
   it("builds its small shaders while the game loads, before any file is there, and only once", () => {
