@@ -21,7 +21,7 @@ import circuit_quality as Q
 from check_apron import check_grid
 from circuit_build import generate_designer
 from pack_track import TRX1_MAGIC, pack
-from surface_map import SRF1_MAGIC, TYR1_MAGIC
+from surface_map import LIF1_MAGIC, SRF1_MAGIC, TYR1_MAGIC
 
 HERE = Path(__file__).resolve().parent
 SEEDS = list(range(941000, 941012))                       # twelve in a row: every character at least once
@@ -491,10 +491,13 @@ class DesignerCircuits(unittest.TestCase):
 
     @staticmethod
     def surface_at(blob, at):
-        """Where the surface chunk begins: behind the circuit's own data. The tyres' follows, and the file ends."""
-        surface, size = struct.unpack_from("<II", blob, at)
-        tyres, rest = struct.unpack_from("<II", blob, at + 8 + size)
-        return at if (surface, tyres) == (SRF1_MAGIC, TYR1_MAGIC) and at + 16 + size + rest == len(blob) else -1
+        """Where the surface chunk begins: behind the circuit's own data. The tyres' and their life's follow, and the file ends."""
+        seen, o = [], at
+        while o + 8 <= len(blob):
+            magic, size = struct.unpack_from("<II", blob, o)
+            seen.append(magic)
+            o += 8 + size
+        return at if seen == [SRF1_MAGIC, TYR1_MAGIC, LIF1_MAGIC] and o == len(blob) else -1
 
     def test_chunk(self):
         for seed, t in self.tracks.items():

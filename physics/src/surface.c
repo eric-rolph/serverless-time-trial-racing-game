@@ -416,7 +416,6 @@ static void sOuter( const SurfaceMap* m, float x, float z, SurfaceContact* out )
 
 void surface_contact( const Road* r, const RoadQuery* q, int wheel, float speed, float wetness, SurfaceContact* out )
 {
-	(void)wheel;
 	const SurfaceMap* m = r->surface;
 	if ( m == NULL )
 	{
@@ -432,10 +431,16 @@ void surface_contact( const Road* r, const RoadQuery* q, int wheel, float speed,
 	const RoadSample* b = &r->samples[next];
 	b3Vec3 ab = b3Sub( b->pos, a->pos );
 	float along = b3Dot( b3Sub( q->point, a->pos ), ab );
-	if ( along + along > b3Dot( ab, ab ) )
+	float whole = b3Dot( ab, ab );
+	if ( r->state != NULL && q->kind == ROAD_KIND_ASPHALT )
+	{
+		roadstate_under( r, q, i, next, whole > 0.0f ? along / whole : 0.0f, &out->cell );
+	}
+	if ( along + along > whole )
 	{
 		i = next;
 	}
+	out->sample = i;
 	const unsigned char* s = m->body + m->sample_off[i];
 	uint32_t bands = s[0];
 	float left = 0.01f * (float)sI16( s + 2 );
@@ -483,11 +488,11 @@ void surface_contact( const Road* r, const RoadQuery* q, int wheel, float speed,
 		}
 	}
 
-	// The state of the road on that ground, until the road state of package 6
-	// takes it over: the rubbered groove and the marbles of the driven line,
-	// and the water film of the session.
+	// The state of the road on that ground and the water film of the session.
+	// Without the grid of roadstate.c: the rubbered groove and the marbles of
+	// the driven line, as they always lie.
 	float groove = 0.0f, marbles = 0.0f;
-	if ( out->line > 0.0f && q->kind == ROAD_KIND_ASPHALT )
+	if ( r->state == NULL && out->line > 0.0f && q->kind == ROAD_KIND_ASPHALT )
 	{
 		road_line_terms( q, &groove, &marbles );
 	}
@@ -502,6 +507,17 @@ void surface_contact( const Road* r, const RoadQuery* q, int wheel, float speed,
 	}
 	g.rubber = 1.0f + 0.015f * groove * out->line;
 	g.loose_road = 0.035f * marbles * out->line;
+	if ( r->state != NULL )
+	{
+		// Rubber and dirt count on a surface that can carry them, and what
+		// sticks to the tyre on any hard one: in grass and gravel the soil
+		// itself sets the grip.
+		g.rubber = 1.0f + ( GRIP_RUBBER_MIN + ( GRIP_RUBBER_MAX - GRIP_RUBBER_MIN ) * out->cell.rubber - 1.0f ) * out->line;
+		g.loose_road = GRIP_LOOSE_FULL * out->cell.loose * out->line;
+		g.fine_road = GRIP_FINE_FULL * out->cell.fine * out->line;
+		g.loose_tyre = GRIP_LOOSE_FULL * roadstate_tyre( r, wheel, 0 ) * out->firm;
+		g.fine_tyre = GRIP_FINE_FULL * roadstate_tyre( r, wheel, 1 ) * out->firm;
+	}
 	g.wetness = wetness;
 	g.water = out->hard > 0.0f && q->kind == ROAD_KIND_ASPHALT ? out->hard * road_wet_film( q, speed, wetness ) : 0.0f;
 	out->rubber = g.rubber;

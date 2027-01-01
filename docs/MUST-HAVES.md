@@ -39,6 +39,8 @@ Everything here works in the browser unless it says otherwise.
 | --- | --- |
 | Up to seven rivals, following your pace or at a fixed level | Done |
 | Pit stops, safety car with a queue and a restart (virtual in short races), stewards | Done |
+| Race length up to a full Grand Prix, with pit rules the rivals keep as well | [Done](DRIVING-GUIDE.md#long-races-and-pit-rules). Penalties served in the pit lane, limited sets of tyres and intermediates are missing |
+| A long race that can be driven on after a closed tab | Done, on the player's device |
 | Season of six circuits | Done, on the player's device |
 | Rescue crews, and drivers who can be hurt | Done |
 | Races between players | [Hosted rooms for 2–8 drivers and direct duels](ONLINE.md) are unranked. Hosted rooms require approval. Direct duels use a one-time link. Both support locally generated QR codes. Offline LAN retains manual pairing. |

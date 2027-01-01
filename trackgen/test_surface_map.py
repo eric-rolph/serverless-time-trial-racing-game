@@ -254,12 +254,31 @@ class Files(unittest.TestCase):
             self.assertEqual(S.request(), {})
         finally:
             del os.environ["APEX_TRACK_VERSION"]
-        names = ["surface", "controls", "car2", "tyre2", "relief"]   # the living road is part of every new circuit
+        names = ["surface", "controls", "car2", "tyre2", "relief", "life", "road"]
         self.assertEqual(S.request(), {"surface": {"features": names}})            # every new circuit
         v3 = pack({**track, **S.request()})
         self.assertEqual(v3, S.upgrade(v2, S.feature_bits(names)))
         m = S.decode(S.read_track(v3)["chunks"][S.SRF1_MAGIC])
         self.assertEqual(len(m["stations"]), track["sample_count"])
+        self.assertAlmostEqual(m["session"]["rubber"], S.RUBBER_LEVEL, 2)           # the road every ranked lap starts on
+
+    def test_a_circuit_whose_tyres_have_a_life_says_how_long_they_last(self):
+        def laps(name):
+            r = S.read_track(S.upgrade(S.version2(name).read_bytes(), S.feature_bits(["life"]) | S.FEATURE_SURFACE))
+            self.assertEqual(list(r["chunks"])[-2:], [S.TYR1_MAGIC, S.LIF1_MAGIC])
+            fmt, hundredths, zero = struct.unpack("<HHI", r["chunks"][S.LIF1_MAGIC])
+            self.assertEqual((fmt, zero), (1, 0))
+            return hundredths / 100
+        # Stints of the guide in the kernel, C3, at 12 m/s2 and the factor of a race of ten laps: 23.9, 40.0 and 23.4
+        # laps to three quarters of the tread, and far over a hundred on the club circuit (tools/tyre-laps.mjs).
+        for name, kernel in (("gp", 23.9), ("rot-916936", 40.0), ("rot-916938", 23.4)):
+            self.assertLess(abs(laps(name) / kernel - 1), 0.15, name)
+        self.assertGreater(laps("club"), 100)
+        # Without the life the file says nothing, and a harder medium lasts longer.
+        self.assertNotIn(S.LIF1_MAGIC, S.read_track(S.upgrade(S.version2("gp").read_bytes(), S.feature_bits(["tyre2"]) | S.FEATURE_SURFACE))["chunks"])
+        track = S.read_track(S.version2("gp").read_bytes())["track"]
+        plan = S.plan(track)
+        self.assertAlmostEqual(S.medium_laps(track, plan, 2) / S.medium_laps(track, plan, 3), 1.25, 1)
 
 
 if __name__ == "__main__":

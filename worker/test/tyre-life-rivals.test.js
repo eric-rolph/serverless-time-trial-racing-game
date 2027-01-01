@@ -12,6 +12,7 @@ import { playerStopWindow } from "../public/js/pit-strategy.js";
 import { CAR, LIFE_TYRES, LIFE_WORN_THROUGH, tyresOf } from "../public/js/rival-pace.js";
 import { parseTrack } from "../public/js/track.js";
 import { raceLifeFactor } from "../public/js/tyre-life.js";
+import { mediumLaps } from "../public/js/surface-map.js";
 import { buildWorldLayout } from "../public/js/world-colliders.js";
 
 const wasm = new URL("../../assets/practice/ar01.wasm", import.meta.url);
@@ -64,6 +65,28 @@ describe("rivals and engineer on a circuit whose tyres have a life", () => {
       expect(window.end).toBeLessThan(real.apart);
     }
   }, 120_000);
+
+  // A circuit that says how long its medium lasts (the LIF1 chunk, trackgen/surface_map.py): the live guest.
+  it("wear by the circuit's own figure where its file has one", async () => {
+    const file = new Uint8Array(readFileSync(new URL("../../assets/tracks/rot-970009/track.bin", import.meta.url)));
+    const here = parseTrack(file.buffer.slice(0)), laps = 10, settings = { laps, gridSize: 4, skillMode: "club", level: 45, seed: 3, failures: false };
+    expect(mediumLaps(file)).toBeGreaterThan(10);
+    expect(mediumLaps(bytes)).toBe(0);
+    const r = new AIRaceManager(here, { pitLane: buildWorldLayout(file).pitLane });
+    r.setupRace(buildLocalFallbackGrid(settings), settings, { tyreLife: true });
+    expect(0.75 / (r._pitPath.lapLoad * r.tyres.M.wear)).toBeCloseTo(mediumLaps(file), 6);
+    for (const compound of ["S", "M", "H"]) {
+      const real = lasts(await stint({ wasm, file, laps: 8, compound: SLOT[compound], life: r.tyreWearRate, lateral: STEADY }));
+      const rival = 0.75 / (r.tyreWearRate * r._pitPath.lapLoad * r.tyres[compound].wear);
+      expect(rival / real.cliff, `${compound}: rival ${rival.toFixed(1)} laps, kernel ${real.cliff.toFixed(1)}`).toBeGreaterThan(0.82);
+      expect(rival / real.cliff).toBeLessThan(1.18);
+    }
+    // A slow circuit stretches every compound alike, and the grip stays.
+    const slow = tyresOf(true, 60, r.geom);
+    expect(slow.S.wear / slow.M.wear).toBeCloseTo(LIFE_TYRES.S.wear / LIFE_TYRES.M.wear, 9);
+    expect(slow.M.grip).toBe(LIFE_TYRES.M.grip);
+    expect(tyresOf(false, 60, r.geom)).toBe(CAR.compounds);
+  }, 60_000);
 
   it("brings a rival in whose tyre would be worn through within the lap, however short the race", () => {
     const r = race(5);

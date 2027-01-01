@@ -499,6 +499,10 @@ int32_t sim_load_track( sim_ptr_t ptr, uint32_t len )
 		{
 			return SIM_ERR_BAD_FEATURES; // the life of a tyre that is not there
 		}
+		if ( ( features & SIM_FEATURE_ROADSTATE ) != 0u && ( features & SIM_FEATURE_SURFACE ) == 0u )
+		{
+			return SIM_ERR_BAD_FEATURES; // the session levels and the materials stand in the map
+		}
 		if ( have_tyres && ( features & SIM_FEATURE_TYRE2 ) == 0u )
 		{
 			return SIM_ERR_BAD_FEATURES; // tyres named for a track that does not drive on them
@@ -1165,6 +1169,16 @@ uint32_t sim_step( int32_t steer, uint32_t throttle, uint32_t brake, uint32_t fl
 	crash_post_step( &sim->crash, &sink );
 	if ( ( sim->track.features & ( SIM_FEATURE_ROADSTATE | SIM_FEATURE_WATER ) ) != 0u )
 	{
+		for ( uint32_t i = 0; i < sim->impact_count; ++i )
+		{
+			// A hard hit leaves bits of both on the road around it.
+			const SimImpactEvent* hit = &sim->impacts[i];
+			if ( hit->approach_speed > 6.0f )
+			{
+				b3Vec3 at = { hit->world_pos[0], hit->world_pos[1], hit->world_pos[2] };
+				roadstate_debris( &sim->track.road, sim->nearest_idx, at, b3MinFloat( 0.9f, 0.04f * hit->approach_speed ) );
+			}
+		}
 		roadstate_step( &sim->track.road, sim->state.tick );
 	}
 
@@ -1587,6 +1601,59 @@ float sim_tire_texture( uint32_t wheel )
 	return relief_texture( &g_sim.track.road, w->road_hint, w->road_lateral );
 }
 
+int32_t sim_road_pass( uint32_t row, uint32_t rows, int32_t from_cm, int32_t to_cm, uint32_t work )
+{
+	if ( !g_sim.world_valid || !g_sim.track_valid || from_cm < -5000 || from_cm > 5000 || to_cm < -5000 || to_cm > 5000 )
+	{
+		return 0;
+	}
+	return roadstate_rival( &g_sim.track.road, row, rows, 0.01f * (float)from_cm, 0.01f * (float)to_cm,
+							(float)( work > 20000u ? 20000u : work ) );
+}
+
+sim_ptr_t sim_road_state_ptr( void )
+{
+	uint32_t rows = 0u;
+	return g_sim.track_valid ? (sim_ptr_t)(uintptr_t)roadstate_cells( &g_sim.track.road, &rows ) : 0;
+}
+
+uint32_t sim_road_state_rows( void )
+{
+	uint32_t rows = 0u;
+	if ( g_sim.track_valid )
+	{
+		(void)roadstate_cells( &g_sim.track.road, &rows );
+	}
+	return rows;
+}
+
+static uint64_t sRoadHash( void )
+{
+	return g_sim.track_valid ? roadstate_hash( FNV_OFFSET, &g_sim.track.road ) : 0u;
+}
+
+uint32_t sim_road_hash_lo( void )
+{
+	return (uint32_t)sRoadHash();
+}
+
+uint32_t sim_road_hash_hi( void )
+{
+	return (uint32_t)( sRoadHash() >> 32 );
+}
+
+float sim_tire_dirt( uint32_t wheel, uint32_t which )
+{
+	const WheelRuntime* w = sTelemetryWheel( wheel );
+	if ( w == NULL || !g_sim.track_valid || which > SIM_DIRT_ON_LOOSE )
+	{
+		return 0.0f;
+	}
+	return which == SIM_DIRT_LOOSE	? ( w->in_contact ? w->loose : 0.0f )
+		   : which == SIM_DIRT_FINE ? roadstate_tyre( &g_sim.track.road, (int)wheel, 1 )
+									: roadstate_tyre( &g_sim.track.road, (int)wheel, 0 );
+}
+
 uint32_t sim_tire_material( uint32_t wheel )
 {
 	const WheelRuntime* w = sTelemetryWheel( wheel );
@@ -1899,6 +1966,7 @@ void sim_pit_repair( void )
 		return;
 	}
 	vehicle_pit_service( &sim->vehicle );
+	roadstate_clean_tyres( &sim->track.road ); // a new set
 }
 
 void sim_set_pit_surface( uint32_t on_pit_asphalt )

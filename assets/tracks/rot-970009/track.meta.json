@@ -1,14 +1,16 @@
 {
-  "track_hash": "90c05fbad3b0eb7e",
+  "track_hash": "7a6c0a9438690aca",
   "seed": 970009,
-  "bytes": 2177924,
+  "bytes": 2177940,
   "sample_count": 1799,
   "length_m": 4501.716614,
   "version": 3,
   "features": [
     "car2",
     "controls",
+    "life",
     "relief",
+    "road",
     "surface",
     "tyre2"
   ],

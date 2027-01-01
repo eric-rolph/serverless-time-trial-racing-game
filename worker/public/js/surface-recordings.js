@@ -211,11 +211,12 @@ export class SurfaceRecordings {
 
   // Bits of shed rubber on the tarmac come off over a few revolutions.
   // They do not follow a car for several seconds after a trip over grass.
-  marbles(order, speed, wet, dt) {
+  // `loose`: what the kernel says lies under each tyre, on a circuit whose road changes; else the drawn marbles.
+  marbles(order, speed, wet, dt, loose = null) {
     const a = this.audio, keep = Math.exp(-dt * Math.max(2.4, speed / 7.5));
     for (let c = 0; c < 4; c++) {
       const load = a._cornerLoads[c];
-      const rubber = this.map.rubber[order?.[c] ?? c];
+      const rubber = loose ? clamp(1.25 * loose[order?.[c] ?? c]) : this.map.rubber[order?.[c] ?? c];
       const take = rubber * (.29 + .18*clamp(load) + .26*clamp(a._cornerSlips[c])) * (1-.7*wet);
       this.pickup[c] = load <= .03 || this.off[c] || a._kerbHit[c] ? 0 : Math.max(take, this.pickup[c] * keep);
     }

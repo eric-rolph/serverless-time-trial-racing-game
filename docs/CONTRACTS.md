@@ -133,6 +133,21 @@ sim_tire_texture(wheel: u32) -> f32       // ABI 1.16: how rough the ground unde
                                           // track with feature bit 4: 1 on bedded-in asphalt of middle age,
                                           // 0.55 on new asphalt, 1.55 on coarse, times the stretch's own
                                           // level; 0 off the road, in the air and without the bit. Output only
+sim_road_pass(row: u32, rows: u32, from_cm: i32, to_cm: i32, work: u32) -> i32
+                                          // ABI 1.17, feature bit 5: another car of a local race drove over
+                                          // `rows` rows (1..64, a row per centreline sample) from `row` on, its
+                                          // middle going from..to cm across the road (+ = left), the tyres of
+                                          // one side sliding `work` J/m into it together (at most 20000).
+                                          // Called between two steps and kept with its tick beside the race's
+                                          // inputs (worker/public/js/road-state.js, RoadPasses): the same
+                                          // inputs and calls give the same road. Never in a ranked lap. 1 = taken
+sim_road_state_ptr() -> ptr               // the grid: rows x 40 cells of 3 f32 (rubber, loose, fine, 0..1),
+sim_road_state_rows() -> u32              // a row from 3 m beyond the right edge to 3 m beyond the left. Valid
+                                          // until the next sim_load_track. 0 without the bit
+sim_road_hash_lo() -> u32                 // FNV-1a-64 over the grid (by 64-bit words) and the dirt on the four
+sim_road_hash_hi() -> u32                 // tyres; also part of the state hash of such a track
+sim_tire_dirt(wheel: u32, which: u32) -> f32 // 0 marbles under the tyre, 1 dust and mud on it, 2 marbles on it,
+                                          // 0..1. Output only
 sim_tire_life(wheel: u32, which: u32) -> f32 // ABI 1.15: what a stint has done to a tyre on a track with
                                           // feature bit 6, else 0. which 0..2: share of the tread worn off
                                           // the inner, middle and outer zone; 3..5 graining and 6..8
@@ -638,6 +653,17 @@ or out of range and a pressure outside 1.40 to 2.20 bar give `SIM_ERR_BAD_CHUNK`
 a `TYR1` in a file without feature bit 3 gives `SIM_ERR_BAD_FEATURES`
 (`physics/tests/test_tyre2.c`). The JavaScript readers skip the chunk.
 
+`LIF1` (0x3146494C) says how long the circuit's medium lasts (docs/DRIVING-NEXT.md
+question 60; written by `trackgen/surface_map.py` on a track with feature bit 6, read
+by `mediumLaps` in `worker/public/js/surface-map.js` for the rivals, the engineer and
+the pit window). The kernel skips it:
+
+```
+format     u16   1
+laps       u16   laps at real life to three quarters of the tread, in hundredths
+reserved   u32   0
+```
+
 `SRF1` (0x31465253) is the surface chunk:
 
 ```
@@ -655,8 +681,8 @@ positive to the left, unless said otherwise:
 session   16 bytes
   air      i16   air temperature, 0.1 °C
   road     i16   road temperature, 0.1 °C
-  rubber   u8    session level of rubber, 0..255
-  dust     u8    session level of dust, 0..255
+  rubber   u8    session level of rubber, 0..255, and
+  dust     u8    of dust: the road bit 5 starts from. Nothing reads them without it
   weather  u8    0 (a timeline is package 9's)
   reserved u8    0
   samples  u32   must equal the track's sample count
@@ -712,7 +738,7 @@ lane is exempt as before.
 | 2 | the car: heave element, energy rule, brake migration, the effect of brake migration, recovery and deployment mode (§2; docs/DRIVING-NEXT.md §11). Its own state is not hashed: like the store and the engine speed it follows from the inputs | yes |
 | 3 | the tyre: friction level and load law, inflation pressure, three tread zones and four layers, growth with speed, the compounds and minimum pressures the circuit names (`TYR1`), a puncture, brakes 1.18 times as strong (docs/DRIVING-NEXT.md §8). Its temperatures, the air left in each tyre and the two pressure settings are part of the state hash. With bit 2 the brake migration map is the one made for this tyre | yes |
 | 4 | the living road: unevenness by the material of each band and the two level bytes of each sample, the single things of the list, four kinds of kerb by the band's parameter, and the damping of the air under the floor, on the road only (docs/ROAD-SURFACE.md §8). Without a map (format 1) the road lies as plain asphalt of middle age. Nothing of it is state, so the hash has no block for it. Level bytes or things in a file without the bit are refused | yes |
-| 5 | road state: rubber, loose, fine | no |
+| 5 | the road that changes: a grid of rubber, marbles and dust that starts from the session levels of the map and the driven line, and changes with every tyre, and the dirt each tyre carries (docs/DRIVING-NEXT.md §9). Needs bit 1 with a map: without it the file is refused. A reset lays the road again. Grid and tyres are part of the state hash | yes |
 | 6 | the tyre's life: wear by zone, graining, blistering, flat spots by sliding power, a carcass that fails, one factor of tyre life for the session (`sim_set_wear`; docs/DRIVING-NEXT.md §8). Needs bit 3: without it the file is refused. With the factor at 0 the track drives tick for tick as without the bit (`physics/tests/test_tyre2_life.c`) | yes |
 | 7 | water on the road, rain tyres | no |
 | 8 | weather timeline, wind | no |
@@ -739,8 +765,8 @@ and version 3 is another file: the generator therefore writes a `TRX1` of
 `{"v":1,"biome":…}` into such a file, with the landscape its version 2 bytes
 had. The world beside the road is seeded by the file's hash as before, so a
 version 3 file has its own scenery, the same in the game and at the referee.
-No live circuit is version 3: the generator writes it only with
-`APEX_TRACK_VERSION=3`.
+The generator writes version 3 for every circuit since 30 December 2026, with
+bits 0 to 6 since this ABI; `APEX_TRACK_VERSION=2` makes an old one.
 
 ## 9. Versioning
 
@@ -755,3 +781,5 @@ ABI 1.15 adds feature bit 6 (the tyre's life) and `sim_tire_life`, additive: a
 track without the bit drives and hashes as before.
 ABI 1.16 adds feature bit 4 (the living road) and `sim_tire_texture`, additive
 in the same way (`tools/golden-laps.mjs`, also with `--as-v3`).
+ABI 1.17 adds feature bit 5 (the road that changes), `sim_road_*` and
+`sim_tire_dirt`, additive in the same way.
