@@ -947,7 +947,7 @@ function signingLook(a, v, other, out) {
   return true;
 }
 
-const PEN_GRIP = [.10, -.06, .85, 1.12, .51];
+const PEN_GRIP = [.10, -.06, 1.17, 1.12, 1.11];
 const signShoulder = new Float64Array(3), signWrist = new Float64Array(12);
 
 // From the forearm to a marker pinched between the thumb and index
@@ -956,10 +956,13 @@ function penFrame(a, f) {
   fTrans(f, 0, 0, .049, 0);
   fRotY(f, 0, a.cupWrist[2]);
   fRotZ(f, 0, a.cupWrist[3]);
-  fTrans(f, 0, .035, -.092, .012);
+  // All three skinned tiers meet at the same barrel location. Finish
+  // adjusting for the shorter simple fingers before the first tier.
+  const fit = Math.min(1, 2 * a.signFit);
+  fTrans(f, 0, .068, -.074 - .0475 * fit, .025 - .014 * fit);
   for (let i = 0; i < 9; i++) f[i] /= a.scale;
-  fRotX(f, 0, 1.12); fRotZ(f, 0, .19);
-  fTrans(f, 0, 0, -.075 - .044 * a.signFit, 0);
+  fRotX(f, 0, 1.095); fRotZ(f, 0, .34);
+  fTrans(f, 0, 0, -.106, 0);
 }
 
 function reachPage(a, page, side, x, y, z, w, twist, pen = false, rise = 0) {
@@ -1022,7 +1025,7 @@ function holdProgramme(a, v) {
     const angle = e.ink * 7.6 * Math.PI;
     a.cupWrist[2] = PEN_GRIP[0] + .09 * Math.sin(angle) * e.write + 1.42 * e.wave;
     a.cupWrist[3] = -PEN_GRIP[1] + .08 * Math.cos(angle) * e.write - .78 * e.wave;
-    a.cupWrist[4] |= 2;
+    a.cupWrist[4] |= 2 | 4; // Right palm and the marker pinch.
     const pad = mix(.027, .057 + .019 * a.skinGirth, a.signFit);
     reachPage(a, f, 1, .057, -.006 - pad * a.scale, .047, e.take, mix(.14, .52, e.read));
     reachPage(a, f, -1, e.px, e.py, e.pz, e.write, .85, true);
