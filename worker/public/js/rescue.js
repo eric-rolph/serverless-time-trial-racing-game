@@ -1044,8 +1044,8 @@ void main() {
     float y = 0.5 + 0.5 * vP.y, wob = 0.030 * sin( vP.x * 19.0 + sin( vP.y * 17.0 ) * 1.4 ) * ( 0.3 + y ), t = y + wob, s = 0.05 + 0.10 * y;
     float wheel = vTone.z * smoothstep( 0.20, 0.10, abs( q.x - 0.62 ) ) * ( 1.0 - smoothstep( 0.27 - s, 0.27 + s, t ) );
     float sill = 1.0 - smoothstep( 0.15 - s, 0.15 + s, t ), pane = smoothstep( 0.55 - s, 0.55 + s, t ) * ( 1.0 - smoothstep( 0.84 - s, 0.84 + s, t ) ) * ( 1.0 - smoothstep( 0.55, 0.85, q.x ) );
-    vec3 c = mix( vCol * uDay, vec3( 0.022 ) * uDay, max( max( sill, wheel ), 0.72 * pane ) );
-    float a = vTone.x * ( 1.0 - smoothstep( 0.80 - 0.25 * y, 1.0, q.x ) ) * smoothstep( 0.0, 0.03, y ) * ( 1.0 - 0.62 * y ) * ( 1.0 - smoothstep( 0.72, 1.0, y ) );
+    float grey = dot( vCol, vec3( 0.3, 0.6, 0.1 ) ); vec3 c = mix( mix( vec3( grey * 0.5 + 0.10 ), vCol, 0.55 ) * uDay, vec3( 0.05 ) * uDay, max( max( sill * 0.85, wheel ), 0.72 * pane ) ); // the film of water itself is grey
+    float side = 1.0 - smoothstep( 0.45 - 0.20 * y, 1.0, q.x ), a = vTone.x * side * side * smoothstep( 0.0, 0.03, y ) * ( 1.0 - 0.62 * y ) * ( 1.0 - smoothstep( 0.72, 1.0, y ) );
     if ( a < 0.004 ) discard;
     gl_FragColor = vec4( c, a ); return;
   }
@@ -4105,8 +4105,8 @@ void main() {
     const long = Math.min(d - near - 0.5, S.H * (d - near) / (h + S.H) * 1.1); nb = this._tracks(v, nb, m, tone); if (long < 0.4) return nb; // the mirrored roof lies so far before the car
     const e = m.elements, q = near + long / 2, x = v.x + ux * q, z = v.z + uz * q, g = this.ground(x, z), g0 = v.y, paint = PAINTS[v.kind]?.() ?? GREY, k = (1 - v.fade) * clamp((this.wet - 0.15) / 0.5, 0, 1) * (0.34 + 0.56 * d / (d + 3 * h)); // the flatter one looks at the water, the more it mirrors
     const wx = -uz * wide * 0.525, wz = ux * wide * 0.525, tilt = this.ground(x + wx, z + wz) - this.ground(x - wx, z - wz), fall = this.ground(v.x + ux * near, v.z + uz * near) - this.ground(v.x + ux * (near + long), v.z + uz * (near + long)); // it lies on the road, which leans and bends
-    e[0] = 2 * wx; e[1] = tilt || 0; e[2] = 2 * wz; e[3] = paint.r * 0.9; e[4] = 0; e[5] = 1; e[6] = 0; e[7] = paint.g * 0.9; e[8] = -ux * long; e[9] = fall || 0; e[10] = -uz * long; e[11] = paint.b * 0.9; e[12] = x; e[13] = (g === g ? g : g0) + 0.045; e[14] = z; e[15] = 1;
-    this.blobs.setMatrixAt(nb, m); tone[nb * 3] = 0.80 * k; tone[nb * 3 + 1] = 2; tone[nb * 3 + 2] = across; nb++;
+    e[0] = 2 * wx; e[1] = tilt || 0; e[2] = 2 * wz; e[3] = paint.r * 0.6; e[4] = 0; e[5] = 1; e[6] = 0; e[7] = paint.g * 0.6; e[8] = -ux * long; e[9] = fall || 0; e[10] = -uz * long; e[11] = paint.b * 0.6; e[12] = x; e[13] = (g === g ? g : g0) + 0.045; e[14] = z; e[15] = 1;
+    this.blobs.setMatrixAt(nb, m); tone[nb * 3] = 0.66 * k; tone[nb * 3 + 1] = 2; tone[nb * 3 + 2] = across; nb++;
     // lamps: two in front or two behind, and whatever flashes on the roof
     const M = v.body.elements, ahead = (dx * s + dz * c) > 0 ? 1 : -1, H = LAMPS[v.kind]?.head, lit = ahead > 0 ? v.lamps.x : v.lamps.y, face = Math.abs(ux * s + uz * c);
     if (H && lit > 0.05 && face > 0.25) for (const q of SIDES) nb = this._streak(M, q * H[0], H[1], ahead * H[2], 0.30, ahead > 0 ? 1.0 : 0.95, ahead > 0 ? 0.95 : 0.05, ahead > 0 ? 0.84 : 0.03, k * face * Math.min(1, lit * (ahead > 0 ? 1.0 : 0.9)), nb, m, tone);

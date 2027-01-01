@@ -177,7 +177,7 @@ describe("space around the rescue team", () => {
   }, 90_000);
 
   it.each([
-    [33, "gets in", 74],
+    [33, "gets in", 84],
     [115, "waves the marshals in", 17],
   ])("keeps the driver's arms clear in GP scene %i", async (n, action, seconds) => {
     const m = await loadModules();

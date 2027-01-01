@@ -113,7 +113,7 @@ export class CraneCrew {
   /** Everybody has stepped back, and the ropes are in the hands of those who hold them. */
   clear(sc) {
     const rd = this.rd, G = sc.rig, near = sc.readyT > 18 ? 0.24 : sc.readyT > 14 ? 0.45 : 0.75; /* in the end he presses himself against the lorry, and the car goes up past him */ sc.barring = -1; // at first it goes up by a hand only, straight, and the signal to go on is not given while anybody stands there
-    for (const c of rd.crew) if (c.phase > 1 && !c.sat && !(c.task === T_GUIDE && c.there && G.handsOn(c.arg)) && rd.space.beyond(sc.index, c.px, c.pz) < near) { sc.barring = c.id; return false; }
+    for (const c of rd.crew) if (c.phase > 1 && !c.sat && !(c.task === T_GUIDE && c.there && G.handsOn(c.arg) && (G.guides[c.arg].hold > 0.9 || sc.readyT > 6)) && rd.space.beyond(sc.index, c.px, c.pz) < near) { sc.barring = c.id; return false; }
     for (let k = 0; k < 2; k++) { const c = this.worker(sc, k + 2), s = G.guides[k].state; if (c && c.task !== T_WAIT && !(c.there && s === 2) && sc.readyT < (s === 1 ? 12 : 9)) return false; }
     return true;
   }
@@ -255,7 +255,7 @@ export class CraneCrew {
     G.anchor(k, T0); rd._look(c, 1, T0[0], T0[1] + 0.3, T0[2]);
     if (G.handsOn(k)) {
       G.handPlace(v, k, G2); const dx = G2[0] - c.px, dz = G2[1] - c.pz, d = Math.hypot(dx, dz), deck = sc.lift === L_LOWER, out = deck ? v.yaw - G.away(v) * Math.PI / 2 : (sc.loaded === 1 ? G.load.yaw : sc.yaw) - G.outer(v) * Math.PI / 2;
-      if (deck || sc.loaded === 1) { const nears = -(dx * Math.sin(out) + dz * Math.cos(out)) > 0.03; /* the tyre comes at him */ c.follows = d > (c.follows ? 0.03 : nears ? 0.05 : 0.13); let vx = 0, vz = 0; if (c.follows) { const u = clamp(d * (nears ? 5 : 2.2), 0.2, 1.5); vx = dx / d * u; vz = dz / d * u; if (rd.plan.hit(c.px + vx * 0.25, c.pz + vz * 0.25, 0.32)) vx = vz = 0; } rd._step(c, vx, vz, out, dt, true); c.x = c.px; c.z = c.pz; c.goal = out; } else rd._step(c, 0, 0, c.goal, dt, true);
+      if (deck || sc.loaded === 1 || d > 0.10 && d < 0.8 && g.hold < 0.5) { /* and before it goes up he takes the last half step to the tyre */ const nears = -(dx * Math.sin(out) + dz * Math.cos(out)) > 0.03; /* the tyre comes at him */ c.follows = d > (c.follows ? 0.03 : nears ? 0.05 : 0.13); let vx = 0, vz = 0; if (c.follows) { const u = clamp(d * (nears ? 5 : 2.2), 0.2, 1.5); vx = dx / d * u; vz = dz / d * u; if (rd.plan.hit(c.px + vx * 0.25, c.pz + vz * 0.25, 0.32)) vx = vz = 0; } rd._step(c, vx, vz, out, dt, true); c.x = c.px; c.z = c.pz; c.goal = out; } else rd._step(c, 0, 0, c.goal, dt, true);
       c.kind = "hips"; if (d < (G.guides[k].hold > 0.5 ? 0.34 : 0.26)) G.steady(c, k, v, dt); /* from further aside his arm would lie across the tyre */ else this._letOff(c, k, v, dt); return true;
     }
     if (g.state === 3) { g.hold = 0; rd._step(c, 0, 0, c.yaw, dt, true); c.x = c.px; c.z = c.pz; G.gather(c, k, dt); return true; }

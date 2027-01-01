@@ -20,7 +20,7 @@ describe("the lift", () => {
       const G = sc.rig, v = sc.vehicles[4]; if (order.at(-1) !== `${sc.lift}`) order.push(`${sc.lift}`); if (!v || !sc.lift) return;
       if (sc.signal) signals.add(sc.signal);
       if (sc.lift === 4 && !steps++) { // what hangs on the hook now
-        G.hook(v, hook); eye = Math.max(far(G.a.p, 0, hook), far(G.b.p, 33, hook)); expect(G.state).toBe(3); expect(G.guides.some((g) => g.state === 2)).toBe(true);
+        G.hook(v, hook); eye = Math.max(far(G.a.p, 0, hook), far(G.b.p, G.b.p.length - 3, hook)); expect(G.state).toBe(3); expect(G.guides.some((g) => g.state === 2)).toBe(true);
         for (const c of rd.crew) if (c.phase > 1) expect(rd.space.beyond(0, c.px, c.pz)).toBeGreaterThan(c.act === "STEADIES" ? 0.3 : 0.75); // only whoever has his hands on a tyre stands closer
       }
       if (sc.loaded === 1) {

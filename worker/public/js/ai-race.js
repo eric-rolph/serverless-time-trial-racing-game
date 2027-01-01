@@ -1776,6 +1776,16 @@ export class AIRaceManager {
 
   /** The stretches where a rescue crew works, and which lane is open there (closed-lane.js). */
   setClosures(list) { this._closed.set(list); }
+  /** Is everybody on that side of him (1 left, -1 right) standing too, and more than half a car further back? */
+  _leads(c, side) {
+    const total = this.geom.totalLen;
+    for (const o of this.cars) {
+      if (o === c || o.wreck === 3 || (o.lat - c.lat) * side < 0 || Math.abs(o.lat - c.lat) > 4) continue;
+      let d = (o.s - c.s) % total; if (d > total / 2) d -= total; else if (d < -total / 2) d += total;
+      if (d > -3.2 && d < 7 || d > -9 && d <= -3.2 && o.v > 1.5) return false;
+    }
+    return true;
+  }
 
   /** Rescue vehicles (pooled list of { active, x, z, halfL, halfW, yaw }) for the rivals to steer round. */
   setObstacles(list, dtSec = 0) {
@@ -3720,7 +3730,8 @@ export class AIRaceManager {
       c.targetLat = clamp(desiredLat, -edge, edge);
       // Where a rescue crew works only one lane is open
       const closed = this._closed;
-      if (closed.any && closed.look(c.s, c.lat, c.v, c.targetLat, halfW, maxLat, totalLen, obs.sideBlockedL, obs.sideBlockedR)) {
+      const first = closed.any && c.v < 5; // side by side before the one open lane and both wait: whoever is ahead by most of a car goes first
+      if (closed.any && closed.look(c.s, c.lat, c.v, c.targetLat, halfW, maxLat, totalLen, obs.sideBlockedL && !(first && this._leads(c, 1)), obs.sideBlockedR && !(first && this._leads(c, -1)))) {
         c.targetLat = closed.lat; onLine = false;
         obs.speedCap = Math.min(obs.speedCap, closed.cap);
         if (!closed.clear && closed.ahead > -2.6) obs.standDs = Math.min(obs.standDs, closed.ahead + 2.6);

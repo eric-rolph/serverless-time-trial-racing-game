@@ -34,7 +34,8 @@ export class ClosedLanes {
       if (miss < 0.35) continue;
       if (miss > LEAVE) this.clear = false;
       if (a + k.len < NOSE) continue; // his nose is past it
-      const go = miss < LEAVE ? 6 : a > STOP ? Math.max(2.8, Math.sqrt(2 * 5 * (a - STOP))) : clamp(0.9 * (a - NOSE - 2.2), a < -NOSE ? 2.5 : 0, 2.8); // in it already: on and out of it
+      const shut = k.free > 0 ? left : right;
+      const go = miss < LEAVE ? 6 : a > STOP ? Math.max(2.8, Math.sqrt(2 * 5 * (a - STOP))) : clamp(0.9 * (a - NOSE - 2.2), a < -NOSE ? 2.5 : shut ? 0 : a < 1.5 ? 2.5 : 1.4, 2.8); // a car turns in only while it rolls; in it already: on and out of it
       if (go < this.cap) this.cap = go;
     }
     return this.near;
