@@ -19,6 +19,8 @@ const GENESIS_CHAIN_HASH = "0".repeat(64);
 const MAX_RATE_WINDOW_ROWS = 4096;
 /** Who scores in the cup on a circuit: as many as in a race of the season. */
 const CUP_PLACES = 8;
+/** Everybody who shares the eighth time scores too. No more laps of one event than this are read. */
+const CUP_ROWS = 32;
 /** How many events back a rating looks for laps: two months when every circuit is one event. */
 const RATED_EVENTS = 24;
 /** A check that has given no answer after this long has died with its connection or its isolate. */
@@ -82,8 +84,9 @@ export interface LedgerClient {
     referenceMs?: number | null;
   }): Promise<{ ok: boolean; reason?: string; improved?: boolean; chainHead?: string } & Partial<Standing>>;
   topEntries(eventKey: string, limit?: number, offset?: number): Promise<{ entries: SealableLeaderboardEntry[]; total: number; chainHead: string }>;
-  /** Where a driver stands, by the first 16 digits of the public key. `place` is null without a published lap. */
-  placeOf(eventKey: string, player: string): Promise<{ total: number; place: (Standing & { ms: number }) | null }>;
+  /** Where a driver stands, by the first 16 digits of the public key. `place` is null without a published lap.
+   *  Equal times share the `rank`; `position` is the row in the standings, which tells the page. */
+  placeOf(eventKey: string, player: string): Promise<{ total: number; place: (Standing & { ms: number; position: number }) | null }>;
   /** The fastest verified laps of every event from period `from` to period `to`. */
   cupEvents(from: number, to: number): Promise<{ events: CupEvent[] }>;
   /** Verified laps of up to 96 drivers, by the first 16 digits of their keys, on the newest circuits. */
@@ -852,15 +855,24 @@ export class RefereeLedger {
         const eventKey = String(body.eventKey ?? ""), player = String(body.player ?? "");
         if (!/^[0-9a-f]{16}$/.test(player)) return jsonResp({ error: "invalid player" }, 400);
         const own = this.sql
-          .exec<{ ticks: number; ms: number }>(
-            "SELECT ticks, ms FROM leaderboard_entries WHERE event_key = ? AND pubkey >= ? AND pubkey < ? LIMIT 1",
+          .exec<{ ticks: number; ms: number; id: number }>(
+            "SELECT ticks, ms, rowid AS id FROM leaderboard_entries WHERE event_key = ? AND pubkey >= ? AND pubkey < ? LIMIT 1",
             eventKey,
             player,
             `${player}g`,
           )
           .toArray()[0];
         const { total, ...at } = this.standing(eventKey, own ? Number(own.ticks) : 0);
-        return jsonResp({ total, place: own ? { ...at, total, ms: Number(own.ms) } : null });
+        if (!own) return jsonResp({ total, place: null });
+        const level = this.sql
+          .exec<{ n: number }>(
+            "SELECT COUNT(*) AS n FROM leaderboard_entries WHERE event_key = ? AND ticks = ? AND rowid < ?",
+            eventKey,
+            Number(own.ticks),
+            Number(own.id),
+          )
+          .toArray()[0];
+        return jsonResp({ total, place: { ...at, total, ms: Number(own.ms), position: at.rank + Number(level?.n ?? 0) } });
       }
 
       case "/cup-events": {
@@ -878,9 +890,14 @@ export class RefereeLedger {
             period: Number(e.period),
             top: this.sql
               .exec<Record<string, SqlStorageValue>>(
-                "SELECT * FROM leaderboard_entries WHERE event_key = ? AND trust = 'verified' ORDER BY ticks ASC, rowid ASC LIMIT ?",
+                `SELECT * FROM leaderboard_entries WHERE event_key = ? AND trust = 'verified' AND ticks <= COALESCE(
+                   (SELECT ticks FROM leaderboard_entries WHERE event_key = ? AND trust = 'verified' ORDER BY ticks ASC LIMIT 1 OFFSET ?),
+                   9007199254740991)
+                 ORDER BY ticks ASC, rowid ASC LIMIT ?`,
                 e.event_key,
-                CUP_PLACES,
+                e.event_key,
+                CUP_PLACES - 1,
+                CUP_ROWS,
               )
               .toArray()
               .map((r) => this.withLabels(e.event_key, this.rowToEntry(r))),

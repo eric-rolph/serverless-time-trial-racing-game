@@ -30,6 +30,14 @@ describe("the place among all drivers", () => {
     expect(placeIn(entries, "k2", 50)).toEqual({ rank: 2, total: 50, slower: 47 });
     expect([placeIn(entries, "x"), placeIn(entries, null), placeIn([], "k1")].filter(Boolean)).toEqual([]);
   });
+  it("leaves the place to the ledger when drivers on the next page may have the same time", () => {
+    const entries = [1000, 2000, 3000, 3000].map((ms, i) => ({ ms, pubkey: `k${i}` }));
+    for (const own of ["k2", "k3"]) {
+      expect(placeIn(entries, own, 50)).toBeNull();
+      expect(placeIn(entries, own, 4)).toEqual({ rank: 3, total: 4, slower: 0 }); // everybody is shown
+    }
+    expect(placeIn(entries, "k1", 50)).toEqual({ rank: 2, total: 50, slower: 48 });
+  });
   it("reaches the result page with the referee's answer", () => {
     expect(refereeState("Accepted \u00b7 World rank #69 \u00b7 Faster than 83% of 412 drivers \u00b7 Gold \u00b7 Verified"))
       .toEqual({ state: "accepted", rank: 69, text: "World rank #69 \u00b7 Faster than 83% of 412 drivers \u00b7 Verified" });

@@ -8071,7 +8071,7 @@ async function refreshBoard(fresh = false) {
   // Stale results are never used by the referee for validation or a claim.
   const ownAt = placeIn(entries, myKeyHex, total);
   screens.board({ entries, total, ownAt, view: null, page: 1, house: boardHouse(), ownKey: myKeyHex, bestMs, offline: !!offline });
-  // Beyond the first hundred only the referee knows the place
+  // Beyond the first hundred, or level with its last, only the referee knows the place
   if (!ownAt && myKeyHex && total > entries.length && !offline && !snapshot) {
     lapApi.fetchPlace(myKeyHex.slice(0, 16)).then(({ event, place }) => {
       if (place && event === eventKey && boardEntries === entries) screens.board({ ownAt: place });
