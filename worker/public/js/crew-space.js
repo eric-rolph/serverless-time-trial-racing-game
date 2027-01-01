@@ -992,9 +992,9 @@ function cap(out, f, x0, y0, z0, x1, y1, z1, r) {
   out[o + 6] = r;
 }
 /** Hips of somebody standing at (x, y, z): the lower foot is on the ground. */
-function hips(P, x, y, z, yaw, s) {
+function hips(P, x, y, z, yaw, s, roll = 0) {
   F0.fill(0); F0[0] = F0[4] = F0[8] = s; F0[9] = x; F0[10] = y; F0[11] = z;
-  rotY(F0, yaw); if (P[16]) rotX(F0, P[16]);
+  rotY(F0, yaw); if (P[16]) rotX(F0, P[16]); if (roll) rotZ(F0, roll);
   const ca = Math.cos(P[17]), l = (THIGH * Math.cos(P[11]) + SHIN * Math.cos(P[11] - P[12])) * ca, r = (THIGH * Math.cos(P[13]) + SHIN * Math.cos(P[13] - P[14])) * ca;
   move(F0, 0, HIP_H + Math.max(l, r, 0.06) + P[15], 0);
 }
@@ -1113,8 +1113,8 @@ export function shoulderAt(P, side, x, y, z, yaw, s, out) {
  * Bend one arm (side +1 left, -1 right) of a pose so that its wrist comes to a point in the world. `twist` swings
  * the elbow out (0 straight down). Returns how much is missing if the point is out of reach [m].
  */
-export function armTo(P, side, x, y, z, yaw, s, tx, ty, tz, twist = 0.35, palm = false) {
-  hips(P, x, y, z, yaw, s); chest(P); move(F1, side * SH_X, SH_Y, 0);
+export function armTo(P, side, x, y, z, yaw, s, tx, ty, tz, twist = 0.35, palm = false, roll = 0) {
+  hips(P, x, y, z, yaw, s, roll); chest(P); move(F1, side * SH_X, SH_Y, 0);
   const i2 = 1 / (s * s), dx = tx - F1[9], dy = ty - F1[10], dz = tz - F1[11];
   let ax = (F1[0] * dx + F1[1] * dy + F1[2] * dz) * i2, ay = (F1[3] * dx + F1[4] * dy + F1[5] * dz) * i2, az = (F1[6] * dx + F1[7] * dy + F1[8] * dz) * i2;
   const d = Math.sqrt(ax * ax + ay * ay + az * az) || 1e-6, reach = UARM + FARM - 0.004, u = clamp(d, 0.16, reach);
@@ -1140,6 +1140,27 @@ export function armTo(P, side, x, y, z, yaw, s, tx, ty, tz, twist = 0.35, palm =
 /** The angles of one arm (side +1 left, -1 right) whose elbow and wrist are at these places of the world: armTo() backwards. */
 export function armFrom(P, side, x, y, z, yaw, s, ex, ey, ez, hx, hy, hz) {
   hips(P, x, y, z, yaw, s); chest(P); move(F1, side * SH_X, SH_Y, 0);
+  fitArm(P, side, s, ex, ey, ez, hx, hy, hz);
+}
+
+/** Reach from a seated pose. Project the elbow guide onto the circle
+ * of possible elbows, keeping a bent arm below the wheel as we lean. */
+export function braceArm(P, side, root, s, hx, hy, hz, guide) {
+  hips(P, root[0], root[1], root[2], root[3], s, root[4]); chest(P); move(F1, side * SH_X, SH_Y, 0);
+  const x = F1[9], y = F1[10], z = F1[11];
+  const len = Math.hypot(hx - x, hy - y, hz - z) || 1e-6;
+  const a = (hx - x) / len, b = (hy - y) / len, c = (hz - z) / len;
+  const u = guide[0] - x, v = guide[1] - y, w = guide[2] - z;
+  const dot = a * u + b * v + c * w;
+  const dx = u - dot * a, dy = v - dot * b, dz = w - dot * c;
+  const d = clamp(len / s, .16, UARM + FARM - .004);
+  const along = (UARM * UARM - FARM * FARM + d * d) / (2 * d);
+  const r = s * Math.sqrt(Math.max(0, UARM * UARM - along * along)) / (Math.hypot(dx, dy, dz) || 1e-6);
+  fitArm(P, side, s, x + s * along * a + r * dx, y + s * along * b + r * dy, z + s * along * c + r * dz,
+    x + s * d * a, y + s * d * b, z + s * d * c);
+}
+
+function fitArm(P, side, s, ex, ey, ez, hx, hy, hz) {
   const o = side > 0 ? 5 : 8, t = side > 0 ? 18 : 19, dx = ex - F1[9], dy = ey - F1[10], dz = ez - F1[11], l = (Math.sqrt(dx * dx + dy * dy + dz * dz) || 1e-6) * s;
   const ax = (F1[0] * dx + F1[1] * dy + F1[2] * dz) / l, ay = (F1[3] * dx + F1[4] * dy + F1[5] * dz) / l, az = (F1[6] * dx + F1[7] * dy + F1[8] * dz) / l;
   P[o] = Math.atan2(az, -ay); P[o + 1] = Math.asin(clamp(side * ax, -1, 1));

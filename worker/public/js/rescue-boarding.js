@@ -8,11 +8,11 @@
  *   const way = boardWay(kind, door, middle)     door 0 left front, 1 right front, 2 left rear, 3 right rear
  *   boardAt(way, body, yaw, door, t, scale, ground, P, out)   P: the 20 pose angles, out: x, y of the feet, z, heading, roll
  */
-import { armTo } from "./crew-space.js";
+import { armTo, braceArm } from "./crew-space.js";
 import { WAYS_IN } from "./rescue-boarding-in.js";
 
 const HIP_H = 0.05, THIGH = 0.40, SHIN = 0.45; // the skeleton of crowd-life.js
-const SB = 0, SR = 1, SY = 2, HP = 3, LR = 5, LA = 6, LE = 7, RR = 8, RA = 9, RE = 10, HL = 11, KL = 12, HR = 13, KR = 14, RP = 16, HA = 17;
+const SB = 0, SR = 1, SY = 2, HP = 3, HY = 4, LR = 5, LA = 6, LE = 7, RR = 8, RA = 9, RE = 10, HL = 11, KL = 12, HR = 13, KR = 14, RP = 16, HA = 17;
 /** One key: time, hips x y z, heading (0 forward, positive outward), lean, sway, head, legs apart, outer foot x y z, inner foot x y z, outer arm forward, out, elbow, inner arm the same. */
 export const KEY = 21;
 const NV = KEY - 1;
@@ -163,6 +163,7 @@ export function boardWay(kind, door, middle = false, inward = false) {
   return w;
 }
 
+const GUIDE = new Float64Array(3);
 const Q = new Float64Array(NV), G = new Float64Array(3), LEG = new Float64Array(3), HAND = new Float64Array(6), LOAD = new Float64Array(2);
 const ease = (u) => (u <= 0 ? 0 : u >= 1 ? 1 : u * u * (3 - 2 * u));
 /** How much of the weight each foot carries where it stands: comes and goes within a tenth of a second at both ends of its stand. */
@@ -323,4 +324,88 @@ export function boardBag(body, panel, door, t, elapsed, scale, P, root) {
     P[RT] = between(twist, P[RT], reach);
   }
   return t <= RELEASE;
+}
+
+// Once the case is hung, the near shoulder passes the post. Keep
+// the elbow below the hand as it moves from the hook to the pull.
+// A wrist-only solve can change sides twice over this short arc.
+function handFromHook(body, panel, t, scale, P, root) {
+  const blend = ease((2.32 - t) / .44) * ease((t - .21) / .29);
+  if (!blend) return;
+  const oldLift = P[RR], oldRoll = P[RA], oldBend = P[RE], oldTwist = P[RT];
+  const across = ease((2.23 - t) / 2.04), inward = ease((2.18 - t) / 1.52);
+  place(body.elements, null, between(-1.47, -.972, inward), .858, .271, 0);
+  GUIDE.set(G);
+  place(panel.elements, null, between(-.674, -.733, across), between(1.01, 1.037, across), between(.568, .807, across), 0);
+  const e = body.elements, around = 4 * across * (1 - across);
+  for (let q = 0; q < 3; q++) G[q] += around * (.066 * e[q] + .043 * e[4 + q] - .114 * e[8 + q]);
+  braceArm(P, -1, root, scale, G[0], G[1], G[2], GUIDE);
+  P[RR] = between(oldLift, P[RR], blend);
+  P[RA] = between(oldRoll, P[RA], blend);
+  P[RE] = between(oldBend, P[RE], blend);
+  P[RT] = between(oldTwist, P[RT], blend);
+}
+
+/** Lead a closing front door from its interior pull. The hip and the
+ * shoe contacts still follow the same return keys. t runs down to zero
+ * as the medic sits, then the real hinge is the only remaining clock. */
+export function pullDoor(body, panel, door, open, t, scale, P, root) {
+  const side = door ? -1 : 1;
+  P[HY] = side * .48 * ease((1.45 - t) / .69) * ease((open - .32) / .64);
+  // Clear the header before the outside shoulder follows the door.
+  // Keep the tuck through the lean even for the tallest medic.
+  const duck = ease((1.35 - t) / .30) * ease((t + .17) / .32) * ease(open / .8);
+  P[SB] += .23 * duck;
+  const brace = ease((1.13 - t) / .76);
+  if (!brace) {
+    if (door) handFromHook(body, panel, t, scale, P, root);
+    return;
+  }
+  const reach = ease((.98 - t) / .80) * ease(open / .35);
+  const lean = ease((1.16 - t) / .72) * ease(open / .94);
+  P[SB] = between(P[SB], .568 + .225 * duck, lean);
+  P[SR] = between(P[SR], -side * .41, lean);
+  P[SY] = between(P[SY], -side * .05, lean);
+  P[HP] = between(P[HP], -.37, lean) - .18 * duck;
+  // Inside hand on the wheel or the passenger's leg. Stay braced as
+  // the other arm draws the door in, then settle with the seat.
+  // The passenger rests on a thigh which rises with stature. The
+  // driver's rim stays at the same vehicle coordinates for every build.
+  const knee = Math.max(.939, .955 + .90 * (scale - 1));
+  // Follow the rising knee, then settle once the hand has support.
+  const clearKnee = ease(t / .107) * ease((.31 - t) / .17);
+  const x = door ? -.294 : .243, y = door ? knee - .052 + .031 * lean + .019 * clearKnee : 1.076, z = door ? .427 : .521;
+  const i = door ? LR : RR, j = door ? LT : RT;
+  const turn = P[i], roll = P[i + 1], bend = P[i + 2], twist = P[j];
+  // Bracing farther along the thigh keeps the elbow below the
+  // shoulder at full reach. Guide it behind the crook of the knee.
+  if (door) place(body.elements, null, -.27, .93, .08, 0);
+  else place(body.elements, null, .15, .884, .141, 0);
+  GUIDE.set(G);
+  place(body.elements, null, x, y, z, 0);
+  // Draw back behind the steering rim before curling the inside hand
+  // over it. The door hand also passes above and behind the dashboard.
+  const e = body.elements;
+  const withdraw = door ? 0 : .17 * ease((1.15 - t) / .20) * ease((t - .45) / .37);
+  const arc = 4 * reach * (1 - reach);
+  for (let q = 0; q < 3; q++) {
+    HAND[3 + q] += withdraw * (-e[8 + q] + .16 * e[4 + q] - .15 * e[q]);
+    HAND[q] += arc * (.14 * e[4 + q] - .18 * e[8 + q]);
+  }
+  braceArm(P, -side, root, scale, between(HAND[3], G[0], brace),
+    between(HAND[4], G[1], brace), between(HAND[5], G[2], brace), GUIDE);
+  const fold = ease((1.13 - t) / .19);
+  P[i] = between(turn, P[i], fold);
+  P[i + 1] = between(roll, P[i + 1], fold);
+  P[i + 2] = between(bend, P[i + 2], fold);
+  P[j] = between(twist, P[j], fold);
+  if (open < .35) {
+    place(body.elements, null, side * (door ? .55 : .59), door ? .962 : 1.08, door ? .321 : .49, 0);
+    HAND[0] = G[0]; HAND[1] = G[1]; HAND[2] = G[2];
+  }
+  place(panel.elements, null, side * .733, 1.037, .807, 0);
+  armTo(P, side, root[0], root[1], root[2], root[3], scale,
+    between(HAND[0], G[0], reach), between(HAND[1], G[1], reach),
+    between(HAND[2], G[2], reach), .28, true, root[4] * reach);
+  if (door) handFromHook(body, panel, t, scale, P, root);
 }

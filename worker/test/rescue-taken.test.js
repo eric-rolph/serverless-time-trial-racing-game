@@ -191,10 +191,66 @@ describe("what the hands do", () => {
         if (c.h <= 255 || c.veh?.kind !== "medicalCar" || c.door >= 2) continue;
         const actor = R.cl._actors[c.h & 255];
         if (c.phase === 4 && c.prop === "BAG" && !bags.has(c.h)) {
-          bags.set(c.h, { door: c.door, id: actor.propR, vehicle: c.veh, trip: c.veh.trip, held: 0, atHook: false, released: false, visible: 0, closing: 0, moving: 0, drift: 0, grip: new m.THREE.Vector3(), step: 0 });
+          bags.set(c.h, { door: c.door, id: actor.propR, vehicle: c.veh, trip: c.veh.trip, held: 0, atHook: false, released: false, pull: 0, ready: 0, gap: 0, rim: 0, tuck: 0, stepHead: 0, lastHead: null, curl: null, stepCurl: 0, visible: 0, closing: 0, moving: 0, drift: 0, grip: new m.THREE.Vector3(), step: 0 });
         }
         const bag = bags.get(c.h);
-        if (!bag || c.phase !== 5) continue;
+        if (!bag) continue;
+        // The glove must already be on the inside pull when the door
+        // leaves its stop, and stay with the moving leaf through mid-swing.
+        if (c.phase === 5 && c.wayI === 1 && c.t < 1.30) {
+          if (!R.cl.castHead(c.h, grip)) throw new Error("missing medic head");
+          position.fromArray(grip, 9);
+          if (bag.lastHead) bag.stepHead = Math.max(bag.stepHead, position.distanceTo(bag.lastHead));
+          else bag.lastHead = new m.THREE.Vector3();
+          bag.lastHead.copy(position);
+          bag.tuck++;
+        }
+        if (c.door && c.phase === 5 && c.wayI === 1 && c.t < 1.65) {
+          // On a slope the elbow used to turn inside out while the
+          // glove scarcely moved. Check the humerus, not the wrist.
+          const pitch = actor.fin[8], roll = actor.fin[9];
+          position.set(-Math.sin(roll), -Math.cos(roll) * Math.cos(pitch), Math.cos(roll) * Math.sin(pitch));
+          if (bag.upper) {
+            const turn = position.angleTo(bag.upper);
+            if (turn > .37) throw new Error("free upper arm flipped " + turn);
+          } else bag.upper = new m.THREE.Vector3();
+          bag.upper.copy(position);
+        }
+        // Watch the rendered finger joints, including the approach.
+        // A one-frame switch to GRIP can pass both wrist tests below.
+        if (bag.released && (c.phase === 5 && c.wayI === 1 && c.t < .9 || c.sat) && c.veh.doors[c.door] > .37) {
+          const curl = [actor.leftHand[2], actor.rightHand[2]];
+          if (bag.curl) for (let i = 0; i < 2; i++) bag.stepCurl = Math.max(bag.stepCurl, Math.abs(curl[i] - bag.curl[i]));
+          bag.curl = curl;
+        }
+        const ready = c.phase === 5 && c.wayI === 1 && c.t < .12;
+        if (bag.released && (ready || c.sat) && c.veh.doors[c.door] > .39) {
+          if (!R.cl.castHand(c.h, c.door ? "R" : "L", grip)) throw new Error("missing door hand");
+          position.fromArray(grip, 9).applyMatrix4(inv.copy(c.veh.bones[5 + c.door].matrixWorld).invert());
+          const dx = position.x - (c.door ? -.743 : .743);
+          const dz = Math.max(0, Math.abs(position.z - .783) - .061);
+          bag.gap = Math.max(bag.gap, Math.hypot(dx, position.y - 1.043, dz));
+          // An earlier solution reached both grips but swung the free
+          // elbow across the driver's eyes. Limit the arm's abduction.
+          if (Math.abs(actor.fin[c.door ? 6 : 9]) > .8) throw new Error("high elbow");
+          if (c.door) {
+            // A bent arm may be alongside the body yet point up behind
+            // the back. Project the upper arm into the car's up axis.
+            const f = actor.fr, up = c.veh.body.elements;
+            const pitch = actor.fin[5], roll = actor.fin[6];
+            const x = Math.sin(roll), y = -Math.cos(roll) * Math.cos(pitch), z = Math.cos(roll) * Math.sin(pitch);
+            let rise = 0;
+            for (let i = 0; i < 3; i++) rise += up[i + 4] * (x * f[24 + i] + y * f[27 + i] + z * f[30 + i]);
+            if (.28 * rise > .02) throw new Error("passenger elbow above shoulder " + .28 * rise);
+          } else {
+            if (!R.cl.castHand(c.h, "R", grip)) throw new Error("missing wheel hand");
+            position.fromArray(grip, 9).applyMatrix4(inv.copy(c.veh.body).invert());
+            bag.rim = Math.max(bag.rim, Math.hypot(position.x - .215, position.y - 1.08, position.z - .53));
+          }
+          if (ready) bag.ready++;
+          if (c.sat && c.veh.doors[c.door] < .98) bag.pull++;
+        }
+        if (c.phase !== 5) continue;
         // Do not let the unloaded arm fold backwards across the neck
         // while the knee passes the post.
         if (c.wayI === 1 && actor.fin[5] > 2.45) throw new Error("free elbow inverted");
@@ -220,6 +276,14 @@ describe("what the hands do", () => {
     for (const bag of bags.values()) {
       expect(bag.held).toBeGreaterThan(60);
       expect(bag.released).toBe(true);
+      expect(bag.ready).toBeGreaterThanOrEqual(2);
+      expect(bag.pull).toBeGreaterThanOrEqual(10);
+      expect(bag.gap).toBeLessThan(.05); // one glove radius
+      expect(bag.rim).toBeLessThan(.05);
+      expect(bag.stepCurl).toBeGreaterThan(.05);
+      expect(bag.stepCurl).toBeLessThan(.35);
+      expect(bag.tuck).toBeGreaterThan(30);
+      expect(bag.stepHead).toBeLessThan(.060); // no recoil at 30 Hz
       expect(bag.step).toBeLessThan(.075);
       expect(bag.visible).toBeGreaterThan(20);
       expect(bag.closing).toBeGreaterThan(0);
