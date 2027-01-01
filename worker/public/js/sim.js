@@ -307,6 +307,20 @@ export class Sim {
   // asphalt of middle age, 0 off the road, in the air and on every older circuit. For the fine channel of wheel, pad and
   // sound. Output only.
   tireTexture(i) { return this.e.sim_tire_texture?.(i) ?? 0; }
+  // On a circuit whose road changes (feature bit 5, docs/DRIVING-NEXT.md §9): 0 marbles and stones under the tyre, 1 dust
+  // and mud on it, 2 marbles on it, each 0..1; all 0 on every older circuit. Output only.
+  tireDirt(i, which) { return this.e.sim_tire_dirt?.(i, which) ?? 0; }
+  /** The grid of such a road: a row per centreline sample, 40 cells from right to left, each { rubber, loose, fine } as
+   *  f32 (road-state.js). A view of the kernel's memory, good until its next call; null on older circuits. */
+  roadState() {
+    const rows = this.e.sim_road_state_rows?.() ?? 0;
+    return rows ? new Float32Array(this.e.memory.buffer, this.e.sim_road_state_ptr(), rows * 120) : null;
+  }
+  roadHash() {
+    return this.e.sim_road_hash_lo ? (BigInt(this.e.sim_road_hash_hi() >>> 0) << 32n) | BigInt(this.e.sim_road_hash_lo() >>> 0) : 0n;
+  }
+  /** A rival of a local race drove over `rows` rows from `row` on, its middle from `from` to `to` cm across the road. */
+  roadPass(row, rows, from, to, work) { return this.e.sim_road_pass?.(row, rows, from, to, work) === 1; }
   tireCore(i) { return this.e.sim_tire_core?.(i) ?? null; }
   tireUtilization(i) { return this.e.sim_tire_utilization?.(i) ?? null; }
   tireGrip(i) { return this.e.sim_tire_grip?.(i) ?? null; }

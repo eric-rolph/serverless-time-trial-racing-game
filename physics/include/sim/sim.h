@@ -503,7 +503,7 @@ uint32_t sim_limits( uint32_t which );
 // with SIM_ERR_BAD_FEATURES, so a bit can never mean two things.
 #define SIM_FEATURE_READY                                                                                              \
 	( SIM_FEATURE_CONTROLS | SIM_FEATURE_SURFACE | SIM_FEATURE_CAR2 | SIM_FEATURE_TYRE2 | SIM_FEATURE_RELIEF |            \
-	  SIM_FEATURE_TYRELIFE )
+	  SIM_FEATURE_ROADSTATE | SIM_FEATURE_TYRELIFE )
 
 uint32_t sim_features( void ); // of the loaded track, 0 without one
 
@@ -584,6 +584,31 @@ float sim_tire_life( uint32_t wheel, uint32_t which );
 // channel of wheel, pad and sound, which the reports of a wheel cannot carry
 // as torque. Output only; it leaves the state hash alone.
 float sim_tire_texture( uint32_t wheel );
+
+// ABI 1.17 (additive): the road that changes (SIM_FEATURE_ROADSTATE;
+// docs/DRIVING-NEXT.md §9). Without the bit the calls answer 0.
+//
+// Another car of a local race drove over `rows` rows (1..64) of the grid from
+// `row` on (a row per centreline sample), its middle going from `from_cm` to
+// `to_cm` across the road (+ = left), the tyres of one side sliding `work`
+// joules per metre into it together. The host calls it between two steps and
+// keeps the calls with their tick beside the race's inputs, so that the same
+// inputs and calls give the same road again. Never in a ranked lap: the
+// referee has no such record. 1 = taken, 0 = refused.
+int32_t sim_road_pass( uint32_t row, uint32_t rows, int32_t from_cm, int32_t to_cm, uint32_t work );
+// The grid for the picture: rows × 40 cells of three f32 each (rubber, loose,
+// fine, 0..1), a row's cells from 3 m beyond the right edge to 3 m beyond the
+// left one. The address holds until the next sim_load_track. Read only.
+sim_ptr_t sim_road_state_ptr( void );
+uint32_t sim_road_state_rows( void );
+// FNV-1a over the grid and what the four tyres carry; also part of the state
+// hash of such a track.
+uint32_t sim_road_hash_lo( void );
+uint32_t sim_road_hash_hi( void );
+#define SIM_DIRT_LOOSE 0u	 // marbles and stones under the tyre, 0..1
+#define SIM_DIRT_FINE 1u	 // dust and mud on the tyre, 0..1 (1 costs 10 % of the grip)
+#define SIM_DIRT_ON_LOOSE 2u // marbles and stones on the tyre, 0..1 (1 costs 3.5 %)
+float sim_tire_dirt( uint32_t wheel, uint32_t which );
 
 // Where a control stands now (SIM_CTL_*). Output only.
 int32_t sim_control( uint32_t which );
