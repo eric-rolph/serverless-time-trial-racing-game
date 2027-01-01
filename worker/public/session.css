@@ -2604,6 +2604,8 @@ body.ai-race-mode #event { scroll-padding-block:clamp(44px,16vh,70px) }
 }
 /* Larger grids have room for the rules beside the car. */
 @media (min-width:821px) and (min-height:1200px) and (pointer:fine) {
+  body.ai-race-mode h1 { font-size:42px }
+  body.ai-race-mode #event:has(#rcKept:not([hidden])) #layout { display:none }
   #raceConfig { position:relative }
   .rcMore[open] .rcMoreBody { position:absolute; left:calc(100% + 10px); bottom:-1px; z-index:3; width:min(440px,42vw); padding:12px 14px; border:1px solid #ffffff26; border-radius:6px; background:#0a1322f5; box-shadow:0 14px 40px #000a }
   .rcMore[open] summary::after { transform:none }

@@ -5,7 +5,7 @@ import { storedTwin } from "../../tools/v3-twin.mjs";
 import { AIRaceManager, buildLocalFallbackGrid } from "../public/js/ai-race.js";
 import { ClubDriver } from "../public/js/club-driver.js";
 import { guidePace, speedPlan } from "../public/js/guide-lap.js";
-import { canKeep, gridOf, keepRace, RaceKeeper, resumeRace } from "../public/js/race-save.js";
+import { canKeep, gridOf, keepRace, RaceKeeper, resumeRace, wayOn } from "../public/js/race-save.js";
 import { RaceReport } from "../public/js/race-report.js";
 import { Sim } from "../public/js/sim.js";
 import { parseTrack } from "../public/js/track.js";
@@ -84,18 +84,36 @@ it("stores one packed copy for one circuit, and drops it even while it is being 
   try {
     const keeper = new RaceKeeper(), memory = Uint8Array.from({ length: 3_000_000 }, (_, i) => i % 251);
     const copy = () => ({ version: 2, page: { key: "a" }, race: { limitMs: Infinity }, memory });
-    expect(await keeper.look("a")).toBeNull();
+    expect(await keeper.look()).toBeNull();
     expect(await keeper.save(copy)).toBe(true);
-    expect(await keeper.look("b")).toBeNull(); // another circuit or another build
-    const kept = await keeper.look("a");
+    const kept = await keeper.look();
     expect(kept.packed.byteLength).toBeLessThan(200_000);
     const { memory: back, race } = await keeper.open(kept);
     expect(back).toEqual(memory);
     expect(race.limitMs).toBe(Infinity);
     void keeper.save(copy);
     await keeper.drop();
-    expect(await keeper.look("a")).toBeNull();
+    expect(await keeper.look()).toBeNull();
     globalThis.indexedDB = fakeIndexedDB({ room: 10 });
     expect(await keeper.save(copy)).toBe(false); // no room: the race goes on
   } finally { globalThis.indexedDB = was; }
+});
+
+it("finds the way back to the circuit a race was driven on, or says why there is none", () => {
+  const [a, b, old] = ["a", "b", "0"].map((c) => c.repeat(16)), sim = "5".repeat(16);
+  const kept = (key, more = {}) => ({ version: 2, wet: key.endsWith("-wet"), page: { key }, ...more });
+  const past = [{ id: a, name: "Raven Bluff", drivable: true }, { id: old, name: "Gone", drivable: false }];
+  const page = { key: `${b}-${sim}-w6`, today: b, past };
+  expect(wayOn(kept(`${b}-${sim}-w6`), page)).toEqual({ here: true });
+  expect(wayOn(kept(`${a}-${sim}-w6`), page)).toEqual({ go: `?archive=${a}`, circuit: "Raven Bluff" });
+  expect(wayOn(kept(`${a}-${sim}-w6-wet`), page).go).toBe(`?archive=${a}&surface=wet`);
+  // the old page itself drives on, and from there the circuit of today needs no archive
+  expect(wayOn(kept(`${a}-${sim}-w6`), { ...page, key: `${a}-${sim}-w6` })).toEqual({ here: true });
+  expect(wayOn(kept(`${b}-${sim}-w6`), { ...page, key: `${a}-${sim}-w6` }).go).toBe("");
+  expect(wayOn(kept(`${a}-${"6".repeat(16)}-w6`), page).why).toMatch(/physics/);
+  expect(wayOn(kept(`${b}-${"6".repeat(16)}-w6`), page).why).toMatch(/physics/); // the same circuit, another car
+  expect(wayOn(kept(`${a}-${sim}-w5`), page).why).toMatch(/barriers/);
+  expect(wayOn(kept(`${old}-${sim}-w6`), page).why).toMatch(/past circuits/);
+  expect(wayOn(kept(`${a}-${sim}-w6`), { ...page, past: [] }).why).toMatch(/past circuits/);
+  expect(wayOn(kept(`${b}-${sim}-w6`, { version: 1 }), page).why).toMatch(/earlier version/);
 });

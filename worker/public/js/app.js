@@ -96,7 +96,7 @@ import { WheelWork, wheelImpulse } from "./pit-work-timing.js";
 import { HostedServiceVisit, JACK_DROP_LEAD } from "./service-visit.js";
 import { playerPitRejoin, playerPitWindowSec, playerStopWindow } from "./pit-strategy.js";
 import { isLong, longTime } from "./race-length.js";
-import { canKeep, gridOf, keepRace, RaceKeeper, resumeRace } from "./race-save.js";
+import { canKeep, gridOf, keepRace, RaceKeeper, resumeRace, wayOn } from "./race-save.js";
 import { DutyRadio, firstChoice, fromShelf, laneWords, showDuty, showOwed, showSets, tyreTable, wheelPenalty } from "./race-pits-view.js";
 import { endHere, lineUp, placeCar } from "./race-restart.js";
 import { RestartPage, restartTyres } from "./race-restart-view.js";
@@ -5505,7 +5505,7 @@ const raceKeeper = new RaceKeeper();
 function keepLongRace() {
   if (!isLiveAiRace() || !isLong(aiRace.settings.laps) || carGivenUp || pitMgr.state !== "track" || !canKeep(aiRace)) return null;
   return raceKeeper.save(() => keepRace(aiRace, sim, raceReport, {
-    key: eventKey, place: aiRace.getStandings().find((r) => r.isPlayer)?.pos, ticks: ticks.length, lapStart: raceLapStartTicks, sectorTicks, mask: prevCpMask,
+    key: eventKey, circuit: track.ext?.name ?? "", road: track.trackEvoTex?.image.data, place: aiRace.getStandings().find((r) => r.isPlayer)?.pos, ticks: ticks.length, lapStart: raceLapStartTicks, sectorTicks, mask: prevCpMask,
     compound: _playerActiveCompound, next: pitMgr.nextCompound, duty: { ...dutyRadio.duty }, penalty: { ...dutyRadio.penalty }, timing: { ...raceTiming }, reaction: launchReactionMs, early: aiJumpStartFlagged,
   }));
 }
@@ -5514,14 +5514,21 @@ async function keepPausedRace() {
   if (!menu.open || frozen || !await keepLongRace()) return;
   if (menu.open && !frozen && !$("response").textContent) $("response").textContent = "Your race is saved. You can close this page and go on later.";
 }
+const keptWay = async (kept) => wayOn(kept, { key: eventKey, today: globalThis.apexCircuit?.trackHash ?? (pastCircuit ? "" : trackHashHex), past: await archive.index() });
 async function showKeptRace() {
-  const kept = await raceKeeper.look(eventKey);
+  const kept = await raceKeeper.look(), way = kept && await keptWay(kept);
   $("rcKept").hidden = !kept;
-  if (kept) $("rcKeptText").textContent = `Unfinished race: lap ${kept.race.playerLap} of ${kept.race.totalLaps}${kept.page.place ? `, P${kept.page.place}` : ""}`;
+  if (!kept) return;
+  const circuit = way.here ? "" : way.circuit || kept.page.circuit;
+  $("rcKeptText").textContent = `Unfinished race${circuit ? ` on ${circuit}` : ""}: lap ${kept.race.playerLap} of ${kept.race.totalLaps}${kept.page.place ? `, P${kept.page.place}` : ""}` +
+    (way.why ? `. It cannot go on. ${way.why}` : (way.here ? pastCircuit : way.go.includes("archive=")) ? ". It no longer counts for the season." : "");
+  $("rcKeptGo").hidden = Boolean(way.why);
 }
 $("rcKeptGo").onclick = async () => {
-  const kept = await raceKeeper.look(eventKey);
-  if (!kept || !await readyToStart()) return;
+  const kept = await raceKeeper.look(), way = kept && await keptWay(kept);
+  if (!kept || way.why) return showKeptRace();
+  if (!way.here) return location.assign(location.pathname + way.go);
+  if (!await readyToStart()) return;
   qualifyingForRace = false;
   try { await startAIRace({ kept: await raceKeeper.open(kept) }); } catch (e) { setStatus(`The race could not go on. ${e.message}`, "bad"); }
 };
@@ -5530,7 +5537,9 @@ void showKeptRace();
 /** Back to the saved moment, with the pause menu open: the player says when. */
 function putRaceBack(kept) {
   const { page } = kept;
+  track.readRoadState?.(sim.roadState(), true); // the road before the race: rubber shows from there on
   resumeRace(kept, aiRace, sim, raceReport);
+  track.restoreTrackEvolution?.(page.road);
   prev = sim.state(); curr = sim.state();
   ticks.length = page.ticks;
   raceLapStartTicks = page.lapStart;
@@ -5615,7 +5624,7 @@ async function startAIRace({ qualifyingLapMs = null, kept = null } = {}) {
   aiRace.setWet?.(wet);
   _touchedAt.fill(-1e9);
   _touchedBy = -1;
-  const setup = aiRace.setupRace(gridResp, kept?.settings ?? raceSetup(), { wet, grid: kept && gridOf(kept), qualifyingLapMs, playerTeamId: activeTeamLivery.id, playerBestMs: wet ? null : bestMs, referenceMs: house?.author ?? null, tyreLife: hasTyreLife(sim) });
+  const setup = aiRace.setupRace(gridResp, kept?.settings ?? raceSetup(), { wet, grid: kept && gridOf(kept), qualifyingLapMs, playerTeamId: activeTeamLivery.id, playerBestMs: wet ? null : bestMs, referenceMs: kept ? kept.referenceMs ?? null : house?.author ?? null, tyreLife: hasTyreLife(sim) });
   if (ranked) season.checkRotation(liveSeasonPeriod());
   const goalNotice = syncGoals(aiRace.cars, setup.playerGridPos);
   const firstSet = aiRace.playerCompound;
