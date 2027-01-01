@@ -3142,7 +3142,7 @@ export function buildWheel(opacity = 1, rimAccentHex = null, isRear = false, isR
 
   // Spin blur, random grain round the tyre, a scrubbed band, rubber crumbs on the shoulders,
   // graining above 108 C, lock-up flat spots and mud. No light is added here: rubber is black.
-  treadMat.customProgramCacheKey = () => "apex_tread_black_2026_v7";
+  treadMat.customProgramCacheKey = () => "apex_tread_black_2027_v8";
   treadMat.onBeforeCompile = (shader) => {
     shader.uniforms.uSpinBlur = spinBlur;
     shader.uniforms.uTireDirt = tireDirt;
@@ -3216,13 +3216,13 @@ export function buildWheel(opacity = 1, rimAccentHex = null, isRear = false, isR
               trSample.rgb = mix(trSample.rgb, trGrainCol, trGrainMask * 0.62);
             }
             // Rubber crumbs, 5 to 9 mm across, that stick to the shoulders after a few corners
-            float trMarbleDrive = clamp(max(uTireMarbles, uTireDirt * 0.42), 0.0, 1.0);
+            float trMarbleDrive = uTireMarbles;
             if (trMarbleDrive > 0.005) {
               float trCrumbAA = 1.0 - smoothstep(0.004, 0.022, trUvFoot);
               float trCrumbRaw = trPeriodicNoise(vec2(trTurn * 260.0, vMapUv.y * 40.0) + vec2(11.3, 27.9), 260.0) * 0.72
                 + trPeriodicNoise(vec2(trTurn * 520.0, vMapUv.y * 83.0) + vec2(3.7, 61.2), 520.0) * 0.28;
-              float trCrumbZone = smoothstep(0.46, 0.74, trLat + trWander * 0.20) * (0.55 + 0.45 * smoothstep(0.96, 0.80, trLat));
-              float trCut = mix(0.80, 0.57, trMarbleDrive * trCrumbZone);
+              float trCrumbZone = smoothstep(0.46, 0.74, trLat + trWander * 0.20) * (0.55 + 0.45 * (1.0 - smoothstep(0.80, 0.96, trLat)));
+              float trCut = mix(0.94, 0.56, sqrt(trMarbleDrive) * trCrumbZone);
               float trCrumb = smoothstep(trCut, trCut + 0.05, trCrumbRaw) * trCrumbZone;
               trMarbleMask = clamp(mix(trMarbleDrive * trCrumbZone * 0.22, trCrumb, trCrumbAA), 0.0, 0.92);
               // Loose rubber is drier and a shade lighter; the gap under each crumb is dark.
@@ -3247,15 +3247,18 @@ export function buildWheel(opacity = 1, rimAccentHex = null, isRear = false, isR
               float trSmear = trCircumFbm(trUWrap, vMapUv.y, 4.0, 22.0, vec2(1.0, 4.7));
               float trBlotch = trCircumFbm(trUWrap, vMapUv.y + (trSmear - 0.5) * 0.08, 6.0, 11.0, vec2(5.0, 17.3));
               float trClodRaw = trCircumFbm(trUWrap, vMapUv.y, 12.0, 26.0, vec2(9.0, 41.2));
-              float trClod = smoothstep(0.56, 0.84, trClodRaw);
+              // Islands of soil contract as the slick cleans, independently
+              // of rubber crumbs. Keep the pattern fixed to the wheel.
+              float trClodEdge = mix(0.80, 0.43, uTireDirt);
+              float trClod = smoothstep(trClodEdge, trClodEdge + 0.16, trClodRaw);
               float trGrassRaw = trCircumFbm(trUWrap, vMapUv.y, 16.0, 38.0, vec2(13.0, 63.8));
               float trGrass = smoothstep(0.68, 0.90, trGrassRaw) * smoothstep(0.14, 0.92, trLat);
               float trEdgeLoad = mix(0.58, 1.0, smoothstep(0.12, 0.82, trLat));
               float trBreakup = smoothstep(0.24, 0.78, trSmear * 0.55 + trBlotch * 0.45);
-              float trRawMask = mix(0.18, 0.64, trBreakup * trEdgeLoad) + trClod * 0.14 * (0.45 + 0.55 * trLat);
+              float trRawMask = mix(0.18, 0.64, trBreakup * trEdgeLoad) + trClod * 0.39 * (0.45 + 0.55 * trLat);
               trDirtMask = clamp(uTireDirt * trRawMask, 0.0, 0.68);
               vec3 trEarth = vec3(0.032, 0.022, 0.013);
-              vec3 trClodCol = vec3(0.052, 0.035, 0.020);
+              vec3 trClodCol = vec3(0.071, 0.046, 0.023);
               vec3 trGrassCol = vec3(0.018, 0.048, 0.012);
               vec3 trSoil = mix(trEarth, trClodCol, trClod * 0.80);
               trSoil = mix(trSoil, trGrassCol, trGrass * 0.62);

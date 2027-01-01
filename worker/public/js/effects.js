@@ -5678,7 +5678,7 @@ ${nearerToTheEye("0.05 + 0.05 * min(2.4, length(instanceMatrix[0].xyz))")}`);
     // The 50 ms particle budget is independent of time spent on a
     // surface. Match the live clock's 250 ms bound through a hitch.
     const elapsed = frozen ? 0 : Math.min(.25, Math.max(0, dtSec || 0) * (sim?.rate ?? 1));
-    this.pickup.begin(state, elapsed, wetness, onPit, recordedPickup);
+    this.pickup.begin(state, elapsed, wetness, onPit, recordedPickup, sim);
 
     const brakeStomp = !frozen && (brake - this._prevBrake) > 0.25 && speed > 6.5;
     for (let i = 0; i < 4; i++) {

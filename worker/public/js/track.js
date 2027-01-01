@@ -1393,6 +1393,19 @@ float apexWashboard = clamp( vRoadPhys.z, 0.0, 1.0 );
 float apexLatEdge   = abs( vRoadUv.y - 0.5 ) * 2.0;
 // LiveTrack real-time session evolution map (R=rubber, G=spatial dry line, B=off-line marbles, A=braking sheen)
 vec2 apexEvoUv      = vec2( fract( apexArcS / max( uTrackLength, 1.0 ) ), clamp( vRoadUv.y, 0.0, 1.0 ) );
+#ifdef APEX_ROAD_FINE
+  // Two layers share the same linear sampler. Clamp to cell centres
+  // across the width to avoid bleeding dust onto the other shoulder.
+  float halfRow = 1.0 / float( textureSize( uTrackEvoMap, 0 ).y );
+  apexEvoUv.y = 0.5 * clamp( apexEvoUv.y, halfRow, 1.0 - halfRow );
+  // RGB holds three samples along the lap and A repeats the next R.
+  float evoWidth = float( textureSize( uTrackEvoMap, 0 ).x );
+  float soilCell = apexEvoUv.x * evoWidth - 1.0 / 6.0;
+  vec2 soilUv = vec2( ( floor( soilCell ) + 0.5 ) / evoWidth, apexEvoUv.y + 0.5 );
+  vec4 fines = texture2D( uTrackEvoMap, soilUv );
+  vec4 weights = max( vec4( 0.0 ), 1.0 - abs( fract( soilCell ) * 3.0 - vec4( 0.0, 1.0, 2.0, 3.0 ) ) );
+  float apexSoil = dot( fines, weights );
+#endif
 vec4 apexEvo        = texture2D( uTrackEvoMap, apexEvoUv );
 float apexEvoRubber = apexEvo.r;
 float apexEvoDry    = apexEvo.g;
@@ -1558,6 +1571,18 @@ if ( uMoabDesert > 0.01 ) {
   apexSandDust = ( sandStreaks * ( 0.10 + 0.54 * edgeCreep ) * mix( 0.35, 1.0, sandRut ) + 0.20 * seam * apexMed.b ) * ( 1.0 - 0.9 * apexFilm ) * clamp( 1.5 - 0.5 * stoneTone, 0.35, 1.0 ) * uMoabDesert * ( 1.0 - apexEffWet * 0.92 );
   diffuseColor.rgb = mix( diffuseColor.rgb, mix( vec3( 0.32, 0.245, 0.165 ), vec3( 0.42, 0.33, 0.23 ), apexFine.g ), apexSandDust );
 }
+#ifdef APEX_ROAD_FINE
+  // Loose fines settle in the same pores as the surrounding asphalt.
+  // Dry soil breaks up into streaks. Soaked soil leaves a darker film.
+  float apexDustGrain = 0.44 * fibers.r + 0.35 * apexFine.g + 0.21 * apexMed.b;
+  float apexClods = smoothstep( 0.46, 0.68, apexDustGrain + 0.18 * apexSoil );
+  float apexSoilCover = clamp( apexSoil * ( 0.42 + 2.45 * apexClods ), 0.0, 1.0 );
+  float apexSilt = clamp( apexSoilCover * ( 1.05 + 0.72 * apexClods ), 0.0, 1.0 );
+  vec3 apexEarth = mix( vec3( 0.235, 0.157, 0.088 ), vec3( 0.37, 0.274, 0.165 ), uMoabDesert );
+  apexEarth *= ( 0.67 + 0.66 * apexDustGrain ) * ( 1.0 - 0.62 * apexEffWet );
+  diffuseColor.rgb = mix( diffuseColor.rgb, apexEarth, apexSoilCover );
+  apexSandDust = max( apexSandDust, apexSoilCover * ( 1.0 - apexEffWet ) );
+#endif
 
 // Traffic can streak the surface film. It cannot drain a basin or restore
 // grip to the polished groove (road_wet_grip subtracts 0.10 * wet * groove).
@@ -1644,6 +1669,10 @@ roughnessFactor = mix( mix( apexDryRough, apexWetRough, apexDamp ), 0.055, apexP
 roughnessFactor = mix( roughnessFactor, 0.76, smoothstep( 0.10, 0.62, apexSpatialDry ) );
 // Dynamic rear-diffuser wake & tire grooves visibly roughen and break standing water film directly behind car
 roughnessFactor = mix( roughnessFactor, 0.62, clamp( apexWakeClear * 0.68 + apexWakeTire * 0.30, 0.0, 0.94 ) );
+#ifdef APEX_ROAD_FINE
+  // Thin slurry softens the reflection, larger grains break it up.
+  roughnessFactor = mix( roughnessFactor, 0.82, apexSilt * apexEffWet * ( 1.0 - 0.73 * apexPuddle ) );
+#endif
 `;
 
 const ASPHALT_FRAG_NORMAL = /* glsl */ `
@@ -1745,6 +1774,9 @@ const ASPHALT_FRAG_CLEARCOAT_PHYS = /* glsl */ `
     float apexPuddleCoat = mix( 0.26, 1.0, smoothstep( 0.06, 0.78, apexPuddle ) );
     float apexWaterFilm = clamp( apexPuddleCoat * 0.90, 0.0, 1.0 ) * apexWetGate * ( 1.0 - apexWakeTire * 0.84 );
     apexWaterFilm *= ( 1.0 - smoothstep( 0.06, 0.48, apexSpatialDry ) * 0.96 );
+    #ifdef APEX_ROAD_FINE
+      apexWaterFilm *= 1.0 - apexSilt * ( 0.87 - 0.60 * apexPuddle );
+    #endif
     material.clearcoat = apexWaterFilm;
     float apexTargetCcR = mix( 0.26, 0.055, smoothstep( 0.06, 0.78, apexPuddle ) ) + apexWakeTire * 0.26 + smoothstep( 0.06, 0.48, apexSpatialDry ) * 0.42;
     float apexBaseCcR = clamp( apexTargetCcR + geometryRoughness * ( 1.0 - apexPuddleCoat * 0.85 ), 0.055, 1.0 );
@@ -1853,6 +1885,9 @@ if (apexEffWet > .01) {
   float waterFresnel = apexWaterFresnel;
   // Standing water: dark underfoot, a mirror further out. The film on the stones shines less and smears what it shows.
   float wetFilm = apexEffWet * (1.0 - clamp(apexWakeClear * 0.72 + apexWakeTire * 0.24, 0.0, 0.92)) * (1.0 - smoothstep(0.06, 0.48, apexSpatialDry) * 0.95);
+  #ifdef APEX_ROAD_FINE
+    wetFilm *= 1.0 - apexSilt * ( 0.87 - 0.60 * apexPuddle );
+  #endif
   // One calm sheet: thicker in some long wide places than in others, pressed out where the tyres run
   float filmThick = smoothstep(0.30, 0.70, texture2D(uPuddleMap, vec2(station * 0.0052, apexRoadLat * 0.034)).g * 0.7 + apexMacro.r * 0.3);
   apexFilmAlong = 0.62 + 0.38 * filmThick;
@@ -2602,7 +2637,7 @@ export function* buildTrackSections(track) {
   roadBookTex.generateMipmaps = false;
   roadBookTex.needsUpdate = true;
 
-  // ---- LiveTrack Real-Time Session Track Evolution Texture (512 × 32 RGBA8 = 64 KB VRAM, ~6m texels, zero GC)
+  // ---- LiveTrack evolution (64 KiB RGBA8 plus 64 KiB for soil on changing roads)
   //   R: Dynamic session rubber buildup (0 green -> 1 heavily rubbered satin racing groove)
   //   G: Local spatial wet-line drying / water displacement along real player + AI tire tracks
   //   B: Dynamic off-line granular rubber marble / clag pushed laterally outward in high-slip corners
@@ -2611,9 +2646,13 @@ export function* buildTrackSections(track) {
   const EVO_W_MASK = EVO_W - 1;
   const EVO_H = 32;
   const EVO_SIZE = EVO_W * EVO_H * 4;
-  const trackEvoData = new Uint8Array(EVO_SIZE);
+  // Only dynamic roads need the extra 64 KiB. Keep the public RGBA
+  // view intact and update both layers in the existing upload.
+  const evoPixels = new Uint8Array(changingRoad ? 2 * EVO_SIZE : EVO_SIZE);
+  const trackEvoData = evoPixels.subarray(0, EVO_SIZE);
+  const roadFine = changingRoad ? evoPixels.subarray(EVO_SIZE) : null;
   const trackEvoAccum = new Float32Array(EVO_SIZE);
-  const trackEvoTex = new THREE.DataTexture(trackEvoData, EVO_W, EVO_H, THREE.RGBAFormat);
+  const trackEvoTex = new THREE.DataTexture(evoPixels, EVO_W, changingRoad ? 2 * EVO_H : EVO_H, THREE.RGBAFormat);
   trackEvoTex.wrapS = THREE.RepeatWrapping;
   trackEvoTex.wrapT = THREE.ClampToEdgeWrapping;
   trackEvoTex.minFilter = THREE.LinearFilter;
@@ -2812,7 +2851,7 @@ export function* buildTrackSections(track) {
 
   const resetTrackEvolution = () => {
     trackEvoAccum.fill(0);
-    trackEvoData.fill(0);
+    evoPixels.fill(0);
     trackEvoTex.needsUpdate = true;
     evoDirty = false;
     evoHasWetOrMarble = false;
@@ -2832,7 +2871,7 @@ export function* buildTrackSections(track) {
     const first = anew || !roadFresh, from = first ? 0 : roadPart, step = first ? 1 : ROAD_PARTS;
     if (first) roadFresh = new Float32Array(EVO_W * EVO_H).fill(-1);
     roadPart = (roadPart + 1) % ROAD_PARTS;
-    paintRoad(grid, n, evoHalfW, roadFresh, trackEvoData, EVO_W, EVO_H, from, step);
+    paintRoad(grid, n, evoHalfW, roadFresh, trackEvoData, EVO_W, EVO_H, from, step, roadFine);
     if (anew) flushTrackEvolution(); else evoDirty = true;
   };
 
@@ -2919,7 +2958,8 @@ export function* buildTrackSections(track) {
     envMapIntensity: 0.52,
     side: THREE.DoubleSide,
   });
-  asphaltMat.customProgramCacheKey = () => "ApexAsphalt2026_v23";
+  if (changingRoad) asphaltMat.defines = { ...asphaltMat.defines, APEX_ROAD_FINE: 1 };
+  asphaltMat.customProgramCacheKey = () => "ApexAsphalt2027_v24";
   asphaltMat.onBeforeCompile = (shader) => {
     shader.vertexShader = shader.vertexShader
       .replace("#include <common>", `#include <common>\n${ASPHALT_VERT_PARS}`)

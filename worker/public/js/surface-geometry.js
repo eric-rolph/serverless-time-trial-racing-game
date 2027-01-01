@@ -2,6 +2,7 @@
 // side of the narrow shoulder between a raised kerb and a gravel trap.
 import { HUB_F, HUB_R, HUB_X } from "./car-size.js";
 import { wheelSurfaces } from "./acoustics.js";
+import { hasRoadState } from "./road-state.js";
 
 const clamp = n => Math.max(0, Math.min(1, n));
 const smooth = x => x*x*(3 - 2*x);
@@ -289,16 +290,25 @@ export class TirePickup {
     this.map.station = -1;
     this.coverage = null;
     this.recorded = false;
+    this.road = null;
     this.body = 0;
   }
 
-  begin(state, dt, wet = 0, onPit = false, recorded = null) {
+  begin(state, dt, wet = 0, onPit = false, recorded = null, sim = null) {
     // Restore visible material even while paused or seeking. Evaluate
     // current contacts for particles without accumulating wear twice.
     this.recorded = !!recorded;
+    this.road = !recorded && hasRoadState(sim) && typeof sim.tireDirt === "function" ? sim : null;
     if (recorded) {
       this.dirt.set(recorded.dirt);
       this.tread.set(recorded.tread);
+    } else if (this.road) {
+      // The kernel owns both deposits, even on a stationary or lifted
+      // wheel. A service or reset may have cleaned the tyre this tick.
+      for (let i = 0; i < 4; i++) {
+        this.dirt[i] = clamp(sim.tireDirt(i, 1) || 0);
+        this.tread[i] = clamp(sim.tireDirt(i, 2) || 0);
+      }
     }
     this.dt = dt;
     this.wet = wet;
@@ -320,6 +330,11 @@ export class TirePickup {
     const hard = this.pit || surface === 1 || (this.coverage && this.map.onMat?.[i]);
     const soil = this.soil[i] = hard ? 0 : Number.isFinite(off) ? off
       : surface == null ? Number(offTrack) : Number(surface === 2);
+    if (this.road) {
+      const fresh = this.pit || (surface != null && surface !== 0) ? 0 : clamp(this.road.tireDirt(i, 0) || 0);
+      this.body += fresh * .25;
+      return fresh;
+    }
     const amount = surface == null || surface === 0 ? this.coverage?.[i] ?? 0 : 0;
     if (this.recorded) return amount;
     const scrub = slip || 0;
