@@ -2,7 +2,7 @@
 // They are asked for as soon as this module is read, long before a world is built. Until a file is there its texture is
 // one plain pixel of the right shade, so nothing waits and nothing is ever black; without a browser it stays that way.
 import * as THREE from "../vendor/three.module.js";
-import { picture, sized } from "./loader.js";
+import { picture, sized, unpack } from "./loader.js";
 
 /** name: [shade until the file is there, colour (true) or data (false), anisotropy] */
 const FILES = {
@@ -46,12 +46,14 @@ export function tracksideTexture(name) {
   if (!image.data) { t.generateMipmaps = true; t.minFilter = THREE.LinearMipmapLinearFilter; t.needsUpdate = true; }
   shared.set(name, t);
   if (inBrowser && !image.data) {
-    coming.push(picture(`/textures/${name}.webp`, async (here, compact) => {
+    coming.push(picture(`/textures/${name}.webp`, async (here, compact, blob) => {
       const img = new Image();
       img.src = here;
       await img.decode();
       const image = compact ? img : await sized(img, true);
-      t.dispose(); t.image = image; t.flipY = image === img; t.needsUpdate = true;
+      if (image === img) await unpack(t, img, blob, true);
+      else { t.image = image; t.flipY = false; }
+      t.dispose(); t.needsUpdate = true;
     }).catch(() => { /* the plain shade stays */ }));
   }
   return t;

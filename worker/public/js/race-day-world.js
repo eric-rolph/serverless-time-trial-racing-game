@@ -13,7 +13,7 @@ import { carSheet } from "./trackside-tex.js";
 import { COLLIDER_KIND } from "./world-colliders.js";
 import { roadH } from "./kerb-profile.js";
 import { splitByMaterial } from "./mesh-split.js";
-import { createParkedVehicle, vehicleGeometry } from "./rescue-models.js";
+import { createParkedVehicle, takeVehicles, vehicleGeometry } from "./rescue-models.js";
 import { nearStage } from "./people-near.js";
 import { approachWindow, pickupWindow, walkRows } from "./concession-windows.js";
 import { BOOTHS, TRUCKS, RETAIL, RETAIL_CELLS, retailPrint, outfitBooth, truckGalley, truckOrder } from "./trackside-retail.js";
@@ -5973,7 +5973,8 @@ const hash01 = (n) => { const s = Math.sin(n * 127.1 + 311.7) * 43758.5453; retu
 
 /** Templates are cached: ten motorhomes of one kind are one set of triangles. */
 class TemplateStore {
-  constructor() { this.map = new Map(); }
+  /** map: templates that a worker has made already. Whatever is not among them is made here. */
+  constructor(map = new Map()) { this.map = map; }
   get(tag, w, h, d, variant, opt) {
     const M = VENUE_MODELS[tag];
     const key = [tag, w.toFixed(2), h.toFixed(2), d.toFixed(2), variant, opt.far ? 1 : 0, opt.flip ? 1 : 0, opt.deck ? opt.deck.toFixed(2) + opt.dz0.toFixed(1) + opt.dz1.toFixed(1) : "", opt.kind ? [opt.kind, opt.load, opt.bikes, opt.name, opt.trim, opt.tv ?? ""].join() : opt.look ?? "", tag === "pickup" || tag === "parked_car" ? (opt.seed | 0) % 6 : 0].join("|");
@@ -6538,14 +6539,18 @@ const LEANS = { paddling_pool: 0.12, rug: 0.35, beanbags: 0.2, tyres: 0.12, fire
 export const CAMP_KIT = { VenueKit, THREE, VENUE_MODELS, K_SOLID, K_CLOTH, K_GLOW, K_NIGHT, FLEET_TAGS, plain: { camp_chair: modelCampChair } };
 const CAMP_DUST = { moab: 0x9a6a48, alpine: 0x6a5c48, other: 0x5c4c38 };
 /** Build every venue. Returns the groups, the movables and the hooks the entry point hands out. */
-function buildVenues(layout, windUniform, U0, track) {
+/** In a worker: the models of everything that stands in the venues, by the key under which TemplateStore keeps them. */
+export const venueTemplates = (layout, track) => buildVenues(layout, null, null, track, new Map(), true);
+
+/** onlyModels: places everything, and gives back the models it takes instead of a world. */
+function buildVenues(layout, windUniform, U0, track, templates = new Map(), onlyModels = false) {
   const root = new THREE.Group();
   root.name = "Trackside venues";
   const sites = layout.raceDaySites || {}, given = layout.items || [];
   const gy = (x, z) => { const h = layout.groundHit ? layout.groundHit(x, z) : null, y = h ? h.point.y : layout.sampleGroundHeight(x, z); return Number.isFinite(y) ? y : 0; };
   const pad = sites.medicalBay ? medicalPad(layout, gy) : null;
   const roofed = given.concat(missingCanopies(layout, given, gy)), items = roofed.concat(campExtras(layout, roofed, gy));
-  const store = new TemplateStore(), solids = new Footprints(layout, items), wreck = new VenueWrecker(gy);
+  const store = new TemplateStore(templates), solids = new Footprints(layout, items), wreck = new VenueWrecker(gy);
   const venues = new Map(), movables = new Map(), objOf = new Map();
   const colliderOf = new Map();
   (layout.worldColliders || []).forEach((c, i) => colliderOf.set(c.id ?? i + 1, c));
@@ -6668,6 +6673,7 @@ function buildVenues(layout, windUniform, U0, track) {
   const farOf = (o) => (o.noFar || ["camp_chair", "cooler", "bin", "rope_post", "rug", "bike", "telly", "planter", "beanbags", "tyres", "firebowl", "log"].includes(o.tag) ? null : store.get(o.tag, o.w, o.h, o.d, o.variant, { ...o.opt, far: true }));
   const lampOf = (V) => (/^camp:\d+$/.test(V.key) ? 0.19 : /^fan:\d+$/.test(V.key) ? 0.20 : 0);
   const ctx = { store, farOf, lampOf };
+  if (onlyModels) { for (const o of objOf.values()) farOf(o); return store.map; }
 
   // ------------------------------------------------------------ people
   const figures = [personGeometry(false), personGeometry(true), personGeometry(2)], depthShared = new Map();
@@ -7419,7 +7425,9 @@ export function* buildRaceDaySections(layout, windUniform, carPosUniform, crowdC
     bind: shared?.bindCrowd || null, pars: shared?.crowdGLSL?.pars || LOCAL_CROWD_PARS,
     clearing: { value: new THREE.Vector2() }, wayA: { value: Array.from({ length: PATHS }, () => new THREE.Vector4()) }, wayB: { value: Array.from({ length: PATHS }, () => new THREE.Vector4()) },
   };
-  const world = buildVenues(layout, windUniform, peopleUniforms, track);
+  const made = shared?.models && (yield { wait: shared.models() });
+  if (made) takeVehicles(made.vehicles);
+  const world = buildVenues(layout, windUniform, peopleUniforms, track, made?.templates);
   const { pedestrians, rvCamps, fanZone, movables, campPeople } = world;
   root.add(pedestrians, world.root);
 

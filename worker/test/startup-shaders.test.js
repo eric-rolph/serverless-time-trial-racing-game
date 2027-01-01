@@ -119,3 +119,16 @@ it("reuses the browser's precomputed circuit and still plans once on the ordinar
     expect(build).toHaveBeenCalledWith(track, hash);
   } finally { people.mockRestore(); build.mockRestore(); }
 });
+
+it("leaves hidden scenery for later, except what the first picture shows", () => {
+  const renderer = driver(), calls = [];
+  renderer.compile.mockImplementation((root) => root.traverse((o) => { if (o.isMesh) calls.push(o.name); }));
+  const queue = startupQueue(renderer, new THREE.PerspectiveCamera(), new THREE.Scene(), { _sceneRT: "hdr", queuePrograms() {} }, () => true);
+  const mesh = (name, atOnce) => Object.assign(new THREE.Mesh(undefined, new THREE.MeshBasicMaterial({ userData: { atOnce } })), { name });
+  const scenery = new THREE.Group(), away = new THREE.Group();
+  away.visible = false;
+  away.add(mesh("spare wheel"), mesh("pit crew", true));
+  scenery.add(mesh("wall"), away);
+  queue.scenery(scenery);
+  expect(calls).toEqual(["wall", "pit crew"]);
+});

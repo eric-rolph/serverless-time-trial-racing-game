@@ -2,7 +2,7 @@
 import * as THREE from "../vendor/three.module.js";
 import { GLTFLoader } from "../vendor/GLTFLoader.js";
 import { loadLand, resetLand } from "./nature-hills.js";
-import { FOR_EXTRAS, LOW_PICTURES, get, picture, sized, sizedTexture, startFirst } from "./loader.js";
+import { FOR_EXTRAS, LOW_PICTURES, get, picture, sized, sizedTexture, startFirst, unpack } from "./loader.js";
 import { fetchPacked } from "./packed.js";
 import { loadSuitFolds } from "./suit-folds.js";
 
@@ -23,7 +23,10 @@ async function loadGLB(url) {
 async function loadTex(url, { srgb = true, repeat = false, anisotropy = 8, whole = false } = {}) {
   if (!texLoader) return null;
   try {
-    const tex = await picture(url, async (here, compact) => { const t = await texLoader.loadAsync(here); return whole || compact ? t : sizedTexture(t); });
+    const tex = await picture(url, async (here, compact, blob) => {
+      const t = await texLoader.loadAsync(here);
+      return whole ? t : LOW_PICTURES && !compact ? sizedTexture(t) : unpack(t, t.image, blob);
+    });
     tex.colorSpace = srgb ? THREE.SRGBColorSpace : THREE.NoColorSpace;
     tex.wrapS = tex.wrapT = repeat ? THREE.RepeatWrapping : THREE.ClampToEdgeWrapping;
     tex.anisotropy = anisotropy;
