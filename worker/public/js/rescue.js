@@ -24,7 +24,7 @@ import {
 } from "./rescue-models.js";
 import { LOOK } from "./fleet-look.js";
 import { WORLD_ATMO } from "./lighting.js";
-import { boardAt, boardWay } from "./rescue-boarding.js";
+import { boardAt, boardBag, boardWay, liftBag } from "./rescue-boarding.js";
 import { CrewThings } from "./rescue-things.js";
 import { CrewIdle } from "./crew-idle.js";
 import { sway } from "./crew-motion.js";
@@ -363,6 +363,7 @@ class Vehicle {
 
   clear() {
     this.state = V_IDLE; this.scene = null;
+    this.trip = (this.trip || 0) + 1; // cargo belongs to one trip even if the vehicle is immediately reused
     this.s = this.sA = this.sB = 0; this.n = 0; this.side = 1;
     this.v = 0; this.a = 0; this.hold = 0; this.t = 0; this.stopT = 0; this.gone = 0;
     this.x = this.y = this.z = 0; this.yaw = 0; this.steer = 0; this.spin = 0; this.yawRate = 0;
@@ -813,7 +814,7 @@ class Crew {
   constructor(id) { this.id = id; this.way = new Float64Array(24); this.P = new Float64Array(20); this.on = new Float64Array(6); this.clear(); }
   clear() {
     this.h = -1; this.phase = C_FREE; this.job = -1; this.scene = null; this.veh = null; this.door = 0; this.scale = 1;
-    this.act = ""; this.prop = ""; this.homeX = this.homeZ = 0;
+    this.act = ""; this.prop = ""; this.cabBag = false; this.homeX = this.homeZ = 0;
     // where they are, and where the road is from there
     this.px = this.py = this.pz = 0; this.yaw = this.face = 0; this.v = this.now = 0; this.moving = false; this.hint = -1; this.s = this.lat = this.vl = 0;
     // where they are going
@@ -1768,6 +1769,7 @@ void main() {
       if (v.state === V_IDLE) continue;
       v.update(dt);
       this._leaveMap(v, dt);
+      if (v.kind === "medicalCar") this.cast?.castRideBags?.(v);
       if (v.state === V_IDLE) continue;
       count++; if (v.state !== V_PARKED) moving++;
     }
@@ -2197,6 +2199,18 @@ void main() {
         doorFeet[o] = mix(F.at[i * 3], doorFeet[o], q); doorFeet[o + 1] = mix(F.at[i * 3 + 1], doorFeet[o + 1], q) + 0.12 * Math.sqrt(Math.sin(Math.PI * u)); doorFeet[o + 2] = mix(F.at[i * 3 + 2], doorFeet[o + 2], q); doorFeet[o + 3] += wrapPi(F.turn[i] - doorFeet[o + 3]) * (1 - q); doorFeet[o + 4] = 1 - 0.15 * smooth(Math.min(u, 1 - u) * 4);
       }
     }
+    if (c.phase === C_IN && c.cabBag) {
+      const elapsed = w.time - t + .45 - c.ofT, panel = v.bones[5 + c.door].matrixWorld;
+      const supported = boardBag(v.body, panel, c.door, t, elapsed, c.scale, c.P, O4);
+      if (c.prop === "BAG") {
+        const yaw = v.yaw + (c.door ? -1 : 1) * (Math.PI / 2 - DOOR_OPEN);
+        this.cast.castBagYaw?.(c.h, 0, yaw, smooth(elapsed / .85));
+      }
+      if (supported && c.prop === "BAG") {
+        if (this.cast.castStowBag?.(c.h, v, c.door)) c.prop = "";
+        else this._prop(c, "");
+      }
+    }
     this.cast.castPlace?.(c.h, O4[0], O4[1], O4[2], O4[3], O4[4], doorFeet);
     this.cast.castPose?.(c.h, c.P, 0);
     c.px = O4[0]; c.pz = O4[2]; c.yaw = c.face = O4[3]; c.act = "DOOR"; c.hold = -1; c.now = c.v = 0; c.moving = false;
@@ -2270,6 +2284,11 @@ void main() {
     const v = c.veh;
     return !!v && (c.px - v.x) ** 2 + (c.pz - v.z) ** 2 < 25 || this.unseen(c.px, c.pz, 1);
   }
+  _raiseKit(c, t) {
+    liftBag(c.P, c.door, wrapPi(c.yaw - c.veh.yaw), t);
+    this.cast.castBagYaw?.(c.h, -Math.PI / 2 * (1 - smooth((t - .205) / .38)));
+    this.cast.castPose?.(c.h, c.P, .20);
+  }
   _prop(c, name) {
     if (c.prop === name || this.things.change(c, name)) return;
     c.prop = name;
@@ -2283,7 +2302,7 @@ void main() {
     if (c.act === "SWEEP") this.cast.castProp?.(c.h, c.prop || null); // the broom was handed over
     c.act = name;
     if (name === "IDLE" && (c.prop === "EXTINGUISHER" || c.prop === "BAG" || c.phase === C_BACK && this.space.thing(c.px, c.pz, 0.5) < 0.5)) { // nobody folds the arms round one of those, or with an elbow at a door
-      const P = c.P; P.fill(0); P[0] = 0.02; P[1] = 0.05; P[4] = (c.id % 3 - 1) * 0.08; P[5] = 0.04 * (c.id % 2); P[6] = 0.06; P[7] = 0.22 + 0.08 * (c.id % 3); P[9] = 0.10; P[10] = 0.12;
+      const P = c.P; P.fill(0); P[0] = 0.02; P[1] = 0.05; P[4] = (c.id % 3 - 1) * 0.08; P[5] = 0.04 * (c.id % 2); P[6] = 0.06; P[7] = 0.22 + 0.08 * (c.id % 3); P[9] = c.phase === C_BACK && c.prop === "BAG" ? .25 : .10; P[10] = 0.12;
       this.cast.castPose?.(c.h, P, 0.35);
     }
   }
@@ -2609,7 +2628,10 @@ void main() {
     }
     else if (c.front) { P[0] = 0.05; P[5] = P[8] = 0.40; P[6] = -0.45; P[9] = -0.55; P[7] = P[10] = 1.35; }
     else { // from a walk to a run and back without a jump: how much of each
-      P[0] = 0.2 * r; P[1] = 0.05 * (1 - r); P[8] = 0.05 * r; P[9] = mix(0.10, 0.16, r); P[10] = mix(0.12, 0.55, r); 
+      // Keep the inside face of the case clear of the moving thigh.
+      const bag = c.phase === C_BACK && c.prop === "BAG" && c.veh.kind === "medicalCar";
+      P[0] = 0.2 * r; P[1] = 0.05 * (1 - r); P[8] = 0.05 * r;
+      P[9] = bag ? mix(.308, .26, r) : mix(.10, .16, r); P[10] = mix(.12, .55, r);
       if (O) { P[5] = g * (O[13] + O[5]); P[6] = g * (O[14] + 0.5 * O[6]); P[7] = mix(0.3, O[15] + O[7], g); P[18] = g * (O[16] + O[8]); }
       else { P[5] = g * mix(-0.32 * s, 0.2 - 0.75 * s, r); P[7] = mix(0.3, 1.3, r) - 0.18 * r * g * s; }
       if (c.tuckT > 0 && c.tuck > 0) { P[5] = 0; P[6] = -0.10; P[7] = 0.12; P[18] = 0; } // the right hand holds the load: no turn with it, the free arm hangs close and still
@@ -2749,6 +2771,7 @@ void main() {
           if (c.act !== "IDLE" && c.act !== "LOAD") this._act(c, "IDLE");
           this._drive(c, dt);
           if (!c.there) this._burden(c, dt);
+          if (c.prop === "BAG" && v.kind === "medicalCar" && c.door < 2) this.cast.castBagYaw?.(c.h, c.front ? 0 : -Math.PI / 2);
           if (c.t > 60 && this.unseen(c.px, c.pz, 1, 0.9) || c.t > 90) this._free(c, false);
           return;
         }
@@ -2756,12 +2779,17 @@ void main() {
         this._step(c, 0, 0, c.goal, dt, false);
         if (!c.first) { this._linger(c, sc, dt, this._focus(sc)); return; }
         if (c.act !== "IDLE") this._act(c, "IDLE");
+        if (c.prop === "BAG" && v.kind === "medicalCar" && c.door < 2) this._raiseKit(c, Math.max(0, (v.doors[c.door] - .04) * .485));
         if (!this._turnIs(c, C_IN)) return;
         if (v.doors[c.door] < 0.92) return;
         const mid = v.spec.L > 5.9 && this._another(c); // who comes first moves over for the next one
         if (mid) { let taken = false; for (const o of this.crew) if (o !== c && o.veh === v && o.mid && !o.under && !o.sat && (o.phase === C_SEAT || o.phase === C_OUT || o.phase === C_IN)) taken = true; if (taken) return; } // from the other side, at this moment
-        if (this.things.stow(c)) return;
-        c.phase = C_IN; c.t = c.stall = 0; c.free = true; c.wayI = 0; this._prop(c, "");
+        // Keep the same case in the same hand on the approach. The
+        // medic is still several steps outside when the door opens.
+        c.cabBag = v.kind === "medicalCar" && c.door < 2 && c.prop === "BAG";
+        if (!c.cabBag && this.things.stow(c)) return;
+        c.phase = C_IN; c.t = c.stall = 0; c.free = true; c.wayI = 0;
+        if (!c.cabBag) this._prop(c, "");
         c.mid = mid;
         for (const o of this.crew) if (o !== c && o.sat && o.veh === v && o.mid === c.mid && (mid || o.door === c.door)) this.cast.castDraw?.(o.h, false); // his seat, behind the glass
         return;
@@ -2882,7 +2910,8 @@ void main() {
       const h = O4[0], dx = W[4] - c.px, dz = W[5] - c.pz, d = Math.hypot(dx, dz);
       // Stop the idle arm swing before turning between the door and seat.
       // A little elbow flex keeps both hands beside the hips on either side.
-      if (!c.stall && c.act === "IDLE") {
+      if (c.cabBag) this._raiseKit(c, c.stall + .485);
+      else if (!c.stall && c.act === "IDLE") {
         const P = c.P;
         P.fill(0); P[5] = P[8] = 0.05; P[7] = P[10] = 0.20;
         this.cast.castPose?.(c.h, P, 0.22);

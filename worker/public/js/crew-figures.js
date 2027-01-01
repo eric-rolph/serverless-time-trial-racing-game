@@ -503,7 +503,7 @@ export class CrewFigures {
     this._f = new Float64Array(NB * 12); this._up = [0, 1, 0]; this._ground = [0, 0, 0]; this._face = [1, 1, 1];
     this._hand = [new Float64Array(5), new Float64Array(5)];
     this.rows = Array.from({ length: CAP }, () => ({ used: false, on: false, body: 0, step: 2, x: 0, y: 0, z: 0, seed: 0, blink: 2, look: 0, gx: 0, gy: 0, hl: new Float64Array(5), hr: new Float64Array(5), fresh: true, face: [1, 1, 1], back: [0, 0, 0, 0] }));
-    this.held = Array.from({ length: HELD }, () => ({ on: false, body: -1, step: 1, x: 0, y: 0, z: 0 }));
+    this.held = Array.from({ length: HELD }, () => ({ on: false, follow: null, body: -1, step: 1, x: 0, y: 0, z: 0 }));
     this.data = new Float32Array(WIDE * ROWS * 4); this._things = 0; this._shown = 0; this._m = new Float64Array(16); this._mike = mike(); this._close = new Float64Array(FEW);
     const T = this.boneTex = new THREE.DataTexture(this.data, WIDE, ROWS, THREE.RGBAFormat, THREE.FloatType);
     T.needsUpdate = true;
@@ -809,19 +809,34 @@ worldPosition = figHere;
   }
 
   /** What they carry: true when it is drawn here and the simple one should not be. */
-  thing(kind, m, o) {
+  thing(kind, m, o, follow = null) {
     if (!this.ready || this._things >= HELD) return false;
-    const i = this._things++, h = this.held[i], d = this.data; let w = (CAP + i) * WIDE * 4;
-    for (let c = 0; c < 3; c++) for (let k = 0; k < 4; k++) d[w++] = m[o + k * 4 + c];
+    const i = this._things++, h = this.held[i], d = this.data;
+    h.follow = follow;
     if (h.body !== kind) {
       const l = ((CAP + i) * WIDE + LOOK) * 4;
       h.body = kind; h.step = 1; d.fill(1, l, l + 12); d[l + 3] = d[l + 7] = d[l + 11] = 0;
       d[l + 7] = -1; d[l + 12] = d[l + 13] = d[l + 14] = 0; d[l + 15] = 0.25; d[l + 16] = BODIES + kind; d[l + 17] = -1; d[l + 18] = 0.37 * kind; d[l + 19] = 0;
     }
-    const z = kind === THING.STRETCHER ? -0.92 : 0; // it hangs far to one side of its place
-    h.x = m[o + 12] + m[o + 8] * z; h.y = m[o + 13] + m[o + 9] * z; h.z = m[o + 14] + m[o + 10] * z; h.on = true;
+    this._placeThing(i, m, o);
     this._dirty = true;
     return true;
+  }
+
+  /** Reposition an existing row after finish() and before its scheduled upload. */
+  moveThing(follow, m, o) {
+    for (let i = 0; i < this._shown; i++) if (this.held[i].follow === follow) {
+      this._placeThing(i, m, o);
+      return;
+    }
+  }
+
+  _placeThing(i, m, o) {
+    const h = this.held[i], d = this.data;
+    let w = (CAP + i) * WIDE * 4;
+    for (let c = 0; c < 3; c++) for (let k = 0; k < 4; k++) d[w++] = m[o + k * 4 + c];
+    const z = h.body === THING.STRETCHER ? -0.92 : 0; // it hangs far to one side of its place
+    h.x = m[o + 12] + m[o + 8] * z; h.y = m[o + 13] + m[o + 9] * z; h.z = m[o + 14] + m[o + 10] * z; h.on = true;
   }
 
   /** It goes where the bones of the hand have taken it since the last pose. */
