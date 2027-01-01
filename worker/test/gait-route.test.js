@@ -3,7 +3,7 @@ import { describe, expect, it } from "vitest";
 import * as THREE from "../public/vendor/three.module.js";
 import { CrowdLife } from "../public/js/crowd-life.js";
 import * as F from "../public/js/crew-figures.js";
-import { Feet, beyond } from "../../tools/gait_check.mjs";
+import { Feet, beyond, soles } from "../../tools/gait_check.mjs";
 
 const ground = () => 0;
 function walk(role, seed) {
@@ -25,6 +25,35 @@ function walk(role, seed) {
 }
 
 describe("walking a ground route", () => {
+  for (const [role, seed] of [[5, 17], [1, 17], [6, 281]]) {
+    it.each([24, 60, 120])(`starts role ${role} with the opposite arm at %i Hz`, hz => {
+      const { cl, a, ctx } = walk(role, seed);
+      const frames = new Float64Array(31 * 12), feet = new Float64Array(24);
+      const dt = 1 / hz;
+      for (let i = 0; i < hz / 2; i++) cl.update(dt, ctx);
+      cl._moveTo(a, 0, 0, 0, 1.96);
+      let span = 0, reach = 0, phase = 0, time = 0;
+      for (let i = 0; i < hz && time < .52; i++) {
+        cl.update(dt, ctx);
+        const g = a.tread;
+        if (!g.going) continue;
+        time += dt;
+        phase = Math.max(phase, Math.abs(g.advance));
+        // Compare the two wrists with the heel-to-toe midpoints on the
+        // first straight stride. Positive z points in the travel direction.
+        soles(F, a, feet, frames);
+        const stride = (feet[2] + feet[11] - feet[14] - feet[23]) / (2 * a.scale);
+        if (Math.abs(stride) <= span) continue;
+        span = Math.abs(stride);
+        reach = Math.sign(stride) * (frames[22 * 12 + 11] - frames[9 * 12 + 11]) / a.scale;
+      }
+      expect(phase).toBeLessThan(.15);
+      expect(span).toBeGreaterThan(.30);
+      expect(reach).toBeGreaterThan(.08);
+      cl.dispose();
+    });
+  }
+
   for (const [role, seed, angle, speed] of [[0, 5, 90, 1.55], [1, 39, -165, 1.55],
     [1, 116, 180, 2.2], [3, 39, 45, 1.05]]) {
     it.each([24, 30, 60, 120])(`walks a ${angle} degree turn at %i Hz`, hz => {
