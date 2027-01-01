@@ -133,16 +133,30 @@ describe("what the hands do", () => {
     // Crew clip 4. On this approach the bag used to cut across the
     // trailing edge of the door even before the first step into the cab.
     const R = rig("club", true);
-    let swinging = 0, entering = false;
+    let swinging = 0, entering = false, previous, largest = 0, samples = 0;
     const run = measure(R, 4, { seconds: 90, every: 1 / 30, each: () => {
       for (const c of R.rd.crew) {
         if (c.veh?.kind !== "medicalCar" || c.door !== 1 || c.prop !== "BAG") continue;
         if (c.there && c.phase === 4 && c.veh.doors[1] > .25 && c.veh.doors[1] < .90) swinging++;
         if (c.phase === 5) entering = true;
+        if (c.veh.doors[1] < .03 || !c.there && !entering || c.phase === 5 && c.wayI) continue;
+        // The shoulder turns towards the opening during the first step.
+        // The case should not catch up by spinning through the wrist.
+        const bag = R.cl._props[R.cl._actors[c.h & 255].propR];
+        const M = R.cl._propArr[bag.kind], i = bag.idx * 16;
+        const yaw = Math.atan2(M[i + 8], M[i + 10]);
+        if (previous != null) {
+          const diff = yaw - previous;
+          largest = Math.max(largest, Math.abs(Math.atan2(Math.sin(diff), Math.cos(diff))));
+          samples++;
+        }
+        previous = yaw;
       }
     } });
     expect(swinging).toBeGreaterThan(7);
     expect(entering).toBe(true);
+    expect(samples).toBeGreaterThan(24);
+    expect(largest).toBeLessThan(.14); // 8 degrees per 30 Hz frame
     expect(run.faults.filter(f => f.what === "bag")).toEqual([]);
   }, 60000);
 

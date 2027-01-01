@@ -213,7 +213,7 @@ const LT = 18, RT = 19, RELEASE = 2.40, SEATED = 1.23;
 const between = (a, b, u) => a + (b - a) * u;
 
 /** Start raising the case while the door opens. The boots still walk. */
-export function liftBag(P, door, yaw, t) {
+export function liftBag(P, door, yaw, t, approach = yaw) {
   const right = door & 1, u = ease(t / .885), arc = Math.sin(Math.PI * u);
   const turn = ease((-yaw - .80) / .54);
   P.fill(0);
@@ -224,7 +224,7 @@ export function liftBag(P, door, yaw, t) {
   P[RA] = between(.31, right ? -.145 : .06, u) + .158 * arc;
   P[RE] = between(.12, 1.34, u);
   P[RT] = .32 * u;
-  const facing = right ? ease((yaw - 1.05) / .17) : 0;
+  const facing = right ? ease((approach - 1.05) / .17) : 0;
   if (facing) {
     // On a square approach to the right door, swing the bag behind
     // the hip so that the edge of the door clears it. Turn the long
@@ -237,7 +237,7 @@ export function liftBag(P, door, yaw, t) {
     P[RA] -= .108 * turn * ease(t / .44);
     P[RE] += .29 * turn * ease(t / .40);
   }
-  return between(ease((t - .205) / .38), ease((t - .60) / .32), facing);
+  return between(ease((t - .205) / .38), ease((t - .265) / .76), facing);
 }
 
 /**
