@@ -1108,7 +1108,7 @@ export class AIRaceManager {
   }
 
   /** Prepare an AI grid (uses Cloudflare Workers AI response or fallback) and compute standing grid poses. */
-  setupRace(gridResponse, settings = {}, { wet = false, qualifyingLapMs = null, playerTeamId = DEFAULT_TEAM_ID, playerBestMs = null, referenceMs = null, tyreLife = false } = {}) {
+  setupRace(gridResponse, settings = {}, { wet = false, qualifyingLapMs = null, playerTeamId = DEFAULT_TEAM_ID, playerBestMs = null, referenceMs = null, tyreLife = false, grid = null } = {}) {
     this.settings = { ...DEFAULT_RACE_SETTINGS, ...settings };
     this.wet = !!wet;
     this.totalLaps = this.scheduledLaps = lapsOf(this.settings.laps, this.geom.totalLen);
@@ -1119,13 +1119,14 @@ export class AIRaceManager {
     this._planWet = this.wet;
     const seed = Number.isFinite(this.settings.seed) ? this.settings.seed : Math.floor(Math.random() * 4294967296);
     this._rand = seeded(seed);
+    this.settings.seed = seed;
     // Now and then an engine gives up in a longer race: whose and where is settled before the start
     const luck = seeded(seed ^ 0x5fa11);
     this._failCar = this.totalLaps >= FAIL_LAPS && this.settings.failures !== false && luck() < Math.min(0.5, 0.12 + 0.03 * this.totalLaps) ? Math.floor(luck() * 7) : -1;
     this._failAt = this.totalLaps * this.geom.totalLen * (0.2 + 0.45 * luck());
     for (let i = 0; i < LINE_COUNT; i++) this._lineSeq[i] = Math.imul(seed + i, 0x9e3779b1) >>> 24; // not the same words first in every race
     this.gridMeta = gridResponse ?? buildLocalFallbackGrid({ ...this.settings, playerTeamId: this.playerTeam.id, wet: this.wet });
-    const quali = qualifyingLapMs > 15_000 && this._qualiField?.key === this._fieldKey() ? this._qualiField : null;
+    const quali = grid ?? (qualifyingLapMs > 15_000 && this._qualiField?.key === this._fieldKey() ? this._qualiField : null);
     if (quali) this.basePace = quali.basePace;
     const rivals = quali?.rivals ?? this._field(this.gridMeta.rivals, qualifyingLapMs ?? playerBestMs, referenceMs);
     const totalCars = rivals.length + 1;
@@ -1141,6 +1142,7 @@ export class AIRaceManager {
     } else {
       this.playerGridSlot = Math.floor(this._rand() * totalCars);
     }
+    if (grid) this.playerGridSlot = grid.slot; // a race that is driven on (race-save.js)
 
     this.ensureFleetPool(rivals);
     for (const mesh of this._meshPool.values()) mesh.visible = false;
