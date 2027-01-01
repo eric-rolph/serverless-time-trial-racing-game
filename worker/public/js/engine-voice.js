@@ -84,6 +84,7 @@ export class EngineVoice {
     this.motor = 0; this.motorPh = 0; this.regen = 0; this.spinPh = 0; this.hp = [0, 0, 0, 0]; this.pre = 0;
     this.t15 = coef(0.015, rate); this.t30 = coef(0.030, rate); this.t4 = coef(0.004, rate); this.t100 = coef(0.1, rate); this.t400 = coef(0.4, rate); this.kHp = coef(1 / (TAU * 32), rate);
     this.ctl = 0; this.every = Math.max(1, Math.round(rate / 1500));
+    this.pullPeak = 0; this.pullDecay = coef(.28, rate / this.every);
     this.hold = { header: new Float64Array(6), collector: new Float64Array(2), tail: 40, cyc: 40 };
   }
 
@@ -148,7 +149,16 @@ export class EngineVoice {
       let twist = 0;
       if (this.lash > 0.01) { this.lashPh += (17 + 6 * rev) / r; twist = 0.012 * this.lash * sin(TAU * this.lashPh); }
       const cyc = cycleHz(rpm) * (1 + .67*this.wander + this.hunt * idle + twist + .012*this.blip) * this.dop;
-      if (--this.ctl <= 0) { this.ctl = this.every; this._control(cyc, open, rpm, redline); }
+      if (--this.ctl <= 0) {
+        this.ctl = this.every;
+        this._control(cyc, open, rpm, redline);
+        // A late selector can arrive once the crank is already turning
+        // at the new speed. Retain the recent peak only under road load.
+        if (upshift < .001) {
+          const pulling = gear > 0 && load > .5 && this.speed > 6 && pit < .05;
+          this.pullPeak = pulling ? rpm + Math.max(0, this.pullPeak - rpm) * (1 - this.pullDecay) : 0;
+        }
+      }
 
       // Who may not fire: at the limiter, in the pit lane and for a moment in every upshift
       if (rpm > redline - 80 && load > 0.25) { this.cutIn -= 1 / r; if (this.cutIn <= 0) { this.cutOn = !this.cutOn; this.cutIn = this.cutOn ? 0.030 + 0.012 * (0.5 + 0.5 * this.noise()) : 0.024 + 0.008 * (0.5 + 0.5 * this.noise()); } } else { this.cutOn = false; this.cutIn = 0; }
@@ -159,7 +169,8 @@ export class EngineVoice {
       else {
         this.cutAge+=1/r;
         if(upshift-this.lastUp>.2) {
-          this.cutRpm = rpm;
+          this.cutRpm = Math.max(rpm, this.pullPeak);
+          this.pullPeak = 0;
           this.catchGain = 1;
           this.takeup = 0;
           this.shiftCut=.034-.012*clamp((gear-1)/5,0,1);

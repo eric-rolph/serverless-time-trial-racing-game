@@ -83,7 +83,13 @@ class Wheel {
       this[layer] = voice = new FieldVoice(a.ctx, a.channels.road, cut,
         { loop: true, rate, offset, highpass: def.highpass ?? 45 });
     }
-    voice.place(t, level * def.level, owner.width * PAN[this.c], def.hz * tone, rate, level ? .021 : .006);
+    const pan = owner.width * PAN[this.c], hz = def.hz * tone;
+    // A brief lift mutes the recording without stopping it.
+    // Restore its gain on touchdown even at the previous load.
+    if (this.loaded && voice.lastPan === pan && voice.lastRate === rate &&
+        voice.lastHz === hz && voice.roadLevel === level) return true;
+    voice.roadLevel = level;
+    voice.place(t, level * def.level, pan, hz, rate, level ? .021 : .006);
     return true;
   }
 }
@@ -209,16 +215,22 @@ export class SurfaceRecordings {
     return true;
   }
 
-  // Bits of shed rubber on the tarmac come off over a few revolutions.
-  // They do not follow a car for several seconds after a trip over grass.
-  // `loose`: what the kernel says lies under each tyre, on a circuit whose road changes; else the drawn marbles.
-  marbles(order, speed, wet, dt, loose = null) {
-    const a = this.audio, keep = Math.exp(-dt * Math.max(2.4, speed / 7.5));
+  // A fresh strike comes from under the patch. Rubber already in the
+  // tread keeps shedding on clean asphalt over the kernel's rolling
+  // distance. Only use the short estimate for tracks without that data.
+  marbles(order, speed, wet, dt, road = null) {
+    const a = this.audio, keep = road ? 0 : Math.exp(-dt * Math.max(2.4, speed / 7.5));
     for (let c = 0; c < 4; c++) {
-      const load = a._cornerLoads[c];
-      const rubber = loose ? clamp(1.25 * loose[order?.[c] ?? c]) : this.map.rubber[order?.[c] ?? c];
-      const take = rubber * (.29 + .18*clamp(load) + .26*clamp(a._cornerSlips[c])) * (1-.7*wet);
-      this.pickup[c] = load <= .03 || this.off[c] || a._kerbHit[c] ? 0 : Math.max(take, this.pickup[c] * keep);
+      const load = a._cornerLoads[c], idx = order?.[c] ?? c;
+      if (load <= .03 || this.off[c] || this.kerb[c] || a._kerbHit[c]) {
+        this.pickup[c] = 0;
+        continue;
+      }
+      const under = road ? clamp(1.25 * road.loose[idx]) : this.map.rubber[idx];
+      const pressure = .29 + .18*clamp(load) + .26*clamp(a._cornerSlips[c]);
+      const carried = road?.carried?.[idx] ?? 0;
+      const strike = Math.max(under, .90 * carried) * pressure * (1 - .7 * wet);
+      this.pickup[c] = Math.max(strike, this.pickup[c] * keep);
     }
     const left = Math.max(this.pickup[0],this.pickup[2]), right = Math.max(this.pickup[1],this.pickup[3]);
     const amount = Math.max(left,right);
@@ -316,7 +328,7 @@ export class SurfaceRecordings {
       const mud = material === "grass" && cover > (w.water?.id === ROLL.mud.id ? .42 : .58);
       const water = mud ? .75*wet*cover : wet*(1-off);
       const spray = cockpit ? 1 : 1.28;
-      const spraying = w.roll("water", mud ? "mud" : "wet", this, t,
+      const spraying = (water || pool || w.water) && w.roll("water", mud ? "mud" : "wet", this, t,
         level * (water + 1.25*pool) * spray, rate, tone);
       this.spray[side] += spraying ? .24 : .5;
 

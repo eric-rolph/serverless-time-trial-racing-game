@@ -204,6 +204,7 @@ class CornerTire {
     const seedBase = 0x3190f12b ^ (cornerIdx * 0x9e3779b1);
     const det = [0.976, 1.028, 0.968, 1.032][cornerIdx];
     this.det = det;
+    this.dirt = 0;
 
     this.noise = new SRNoise(seedBase ^ 0x13, sampleRate);
     this.grainRng = new FastRng(seedBase ^ 0x37);
@@ -544,7 +545,9 @@ class CornerTire {
     const scrubEnv = fade(sl, 0.14, 0.72) * warn * loadScrubRise * (1 - 0.50 * fade(sl, 0.80, 1.04)) * (1 - 0.42 * lk) * (0.74 + 0.26 * spNorm);
     const choppyTex = (0.24 + 0.76 * this.grainEnv) * (0.46 + 0.54 * this.tearEnv) * treadPulse * (1 + 0.12 * ouG);
     const scrubLo = this.scrubLoF.stepUnitBP((pn * 0.86 + wn * 0.14) * choppyTex);
-    const scrubHi = this.scrubHiF.stepUnitBP((pn * 0.76 + wn * 0.24) * choppyTex);
+    // Fine dirt muffles the upper scrub. Leave the warning at the
+    // limit, lockup and carcass impacts on their own signal paths.
+    const scrubHi = this.scrubHiF.stepUnitBP((pn * 0.76 + wn * 0.24) * choppyTex) * (1 - .75 * this.dirt);
     // Keep low scrub behind the brakes while still rolling. As a slide
     // develops, yield the extra patch attack instead. Both cues start on time.
     const outScrub = (scrubLo * (this.isFront ? 1.12 : 1.54) * (1 - .68 * braking * (1 - slide))
@@ -615,7 +618,9 @@ class CornerTire {
     const residual = .25 * (1 - fade(sl, 1.5, 2.4));
     const texture = .54 + .70 * this.tearEnv + .27 * this.grainEnv;
     const strain = this.biteS * (1 - lk) * (.54 + .46 * spNorm) * (1 + .24 * wet);
-    const grains = strain * (texture + (residual - texture) * overlap) * (1 - .65 * offTrack);
+    // A dusted tyre rejoins through loose grains before the tackier
+    // centre of the slick reaches clean asphalt. Keep lock and brake cues.
+    const grains = strain * (texture + (residual - texture) * overlap) * (1 - .65 * offTrack) * (1 - .65 * this.dirt * (1 - braking));
     // Loaded rubber releases in short groups. Larger rear contact patches
     // let go more slowly, with a little variation in spacing and strength.
     if (this.biteS > .008) {
@@ -714,7 +719,7 @@ class CornerTire {
       outWetSlip = this.wetSlipF.stepUnitBP((wn * 0.75 + pn * 0.25) * (0.65 + 0.35 * this.grainEnv)) * wEnv * 0.26;
     }
 
-    const total = ((outScrub + outSing) * shudderMul + pull + outLock + outFlatSpot + outUnlockChirp + outWetSlip) * moveGate * loadGain;
+    const total = ((outScrub + outSing) * (1 - .76 * this.dirt * (1 - .36 * slide)) * shudderMul + pull + outLock + outFlatSpot + outUnlockChirp + outWetSlip) * moveGate * loadGain;
 
     const dcOut = total - this.dcX + this.dcR * this.dcY;
     this.dcX = total;
@@ -887,11 +892,15 @@ export class TiresRoadSynth {
     this.marbleBurstLeftR = 0;
     this.marbleSubTimerL = 0;
     this.marbleSubTimerR = 0;
-    this.marbleDec = Math.exp(-1 / (0.0024 * sr));
+    this.marbleDecL = this.marbleDecR = Math.exp(-1 / (0.0031 * sr));
     this.marbleHiL = new SVF(sr, 3250, 1.55);
     this.marbleHiR = new SVF(sr, 3550, 1.55);
     this.marbleMidL = new SVF(sr, 1180, 3.2);
     this.marbleMidR = new SVF(sr, 1280, 3.2);
+    // The first pellet of a cluster also kicks the floor. The smaller
+    // rebounds tick against the arch without repeating the low impact.
+    this.floorL = new SVF(sr, 365, 4);
+    this.floorR = new SVF(sr, 365, 4);
 
     // 5. OFF-TRACK GRASS / DIRT & LOOSE GRAVEL CRUNCH (granular stone crush + dry stone ticks — ZERO tin foil/bloops!)
     this.turfPhL = 0.2;
@@ -997,6 +1006,7 @@ export class TiresRoadSynth {
     this.kerbEdgeL.flush(); this.kerbEdgeR.flush();
     this.marbleHiL.flush(); this.marbleHiR.flush();
     this.marbleMidL.flush(); this.marbleMidR.flush();
+    this.floorL.flush(); this.floorR.flush();
     this.turfSubL.flush(); this.turfSubR.flush();
     this.turfMidL.flush(); this.turfMidR.flush();
     this.gravelCrunchL.flush(); this.gravelCrunchR.flush();
@@ -1170,6 +1180,10 @@ export class TiresRoadSynth {
         draftIn = get(p?.draft, i, 0, 0, 1);
         draftPanIn = get(p?.draftPan, i, 0, -1, 1);
         drsIn = get(p?.drs, i, 0, 0, 1);
+        this.fl.dirt = get(p?.dirtFL, i, 0, 0, 1);
+        this.fr.dirt = get(p?.dirtFR, i, 0, 0, 1);
+        this.rl.dirt = get(p?.dirtRL, i, 0, 0, 1);
+        this.rr.dirt = get(p?.dirtRR, i, 0, 0, 1);
         this.fl.contact(get(p?.flatFL, i, -1, -1, 1), get(p?.strikeFL, i, 0, 0, 65535));
         this.fr.contact(get(p?.flatFR, i, -1, -1, 1), get(p?.strikeFR, i, 0, 0, 65535));
         this.rl.contact(get(p?.flatRL, i, -1, -1, 1), get(p?.strikeRL, i, 0, 0, 65535));
@@ -1368,7 +1382,7 @@ export class TiresRoadSynth {
         // Brightening a louder gravel bed across the car can put the
         // strongest change in timbre on the opposite side of a split.
         const detail = Math.max(wet * .52, this.stonesL, this.stonesR, off * .25, Math.max(kerbL, kerbR) * .34);
-        const rubber = mbl * .86 * fade(sp, 18, 22);
+        const rubber = mbl * 1.67 * fade(sp, 18, 22);
         const dryCut = 5600 * Math.pow(1280 / 5600, cock);
         const depth = 3.2 * cock + .55 * (1 - cock);
         const hiL = Math.max(detail, rubber * (1 - Math.max(0, marblePan)));
@@ -1445,6 +1459,12 @@ export class TiresRoadSynth {
         const aR = (macroR * 0.78 * cockWarm * dryContactMul + cavR * 0.28 * (0.82 + 0.82 * cock) + grR * 0.48 * dryContactMul + fnR * 0.036) * loadR * brkLoad;
 
         const dryScale = speedPow * (1 - .48 * cock * pavement);
+        // Follow loaded contact, retaining the uneven pulse of aggregate
+        // as fine soil replaces the clear hiss on a bare tyre.
+        const dustL = .53 * this.fl.dirt * Math.min(1, lFL) + .47 * this.rl.dirt * Math.min(1, lRL);
+        const dustR = .53 * this.fr.dirt * Math.min(1, lFR) + .47 * this.rr.dirt * Math.min(1, lRR);
+        roadL += dustL * ((.40 + .63 * this.asphMicroEnvL) * macroL - .34 * grL) * dryScale * (1 - offL);
+        roadR += dustR * ((.40 + .63 * this.asphMicroEnvR) * macroR - .34 * grR) * dryScale * (1 - offR);
         roadL += (aL * 0.80 * (1 - 0.78 * offL) + aR * 0.20 * (1 - 0.78 * offR)) * dryScale;
         roadR += (aR * 0.80 * (1 - 0.78 * offR) + aL * 0.20 * (1 - 0.78 * offL)) * dryScale;
 
@@ -1653,6 +1673,7 @@ export class TiresRoadSynth {
       // ---------------------------------------------------------------------
       // 4. Off-line rubber hitting the floor on the side that picked it up
       // ---------------------------------------------------------------------
+      let kickL = 0, kickR = 0;
       const marbleActive = mbl > 0.12 && mblIn > 0 && sp > 18;
       if (marbleActive) {
         if (this.marbleQuiet > .35) {
@@ -1667,7 +1688,7 @@ export class TiresRoadSynth {
         // silence a side when both patches are off, even on a diagonal.
         const left = marblePan < 1 && (known ? sfFL < .35 || sfRL < .35 : offIn < .35);
         const right = marblePan > -1 && (known ? sfFR < .35 || sfRR < .35 : offIn < .35);
-        const mBurstRate = clamp((mbl - 0.10) * (2.8 + (sp - 16) * 0.16), 0, 8);
+        const mBurstRate = clamp((mbl - .07) * (5.6 + (sp - 16) * .26), 0, 10);
         if (left) this.marblePhL += mBurstRate * this.invRate * (1 - Math.max(0, marblePan));
         else this.marbleBurstLeftL = this.marbleSubTimerL = 0;
         if (right) this.marblePhR += mBurstRate * this.invRate * (1 + Math.min(0, marblePan));
@@ -1676,17 +1697,21 @@ export class TiresRoadSynth {
           this.marblePhL -= 0.42 + 1.16 * this.rubberL.rand01();
           const sz = this.rubberL.rand01();
           this.marbleEnvL = Math.max(this.marbleEnvL, 0.46 + 0.54 * sz * sz);
-          this.marbleHiL.tune(2450 + 3100 * this.rubberL.rand01(), 1.45 + 0.95 * this.rubberL.rand01());
-          this.marbleMidL.tune(820 + 980 * this.rubberL.rand01(), 1.2 + .7 * this.rubberL.rand01());
+          this.marbleDecL = Math.exp(-this.invRate / (.00155 + .0022 * sz));
+          this.floorL.tune(487 - 177 * sz, 2.5 + 2.1 * sz);
+          kickL = (2.3 + 7.6 * sz * sz) * srNorm;
+          this.marbleHiL.tune(3250 + 2700 * this.rubberL.rand01(), .68 + .95 * this.rubberL.rand01());
+          this.marbleMidL.tune(1010 + 1270 * this.rubberL.rand01(), 1.1 + 1.1 * this.rubberL.rand01());
           this.marbleBurstLeftL = (this.rubberL.rand01() * 3) | 0;
-          this.marbleSubTimerL = 0.009 + 0.015 * this.rubberL.rand01();
+          this.marbleSubTimerL = .014 + .031 * this.rubberL.rand01();
         }
         if (this.marbleBurstLeftL > 0) {
           this.marbleSubTimerL -= this.invRate;
           if (this.marbleSubTimerL <= 0) {
             this.marbleBurstLeftL--;
             const sz = this.rubberL.rand01();
-            this.marbleEnvL = Math.max(this.marbleEnvL, 0.38 + 0.62 * sz * sz);
+            this.marbleDecL = Math.exp(-this.invRate / (.0013 + .0015 * sz));
+            this.marbleEnvL = Math.max(this.marbleEnvL, .21 + .42 * sz * sz);
             this.marbleHiL.tune(2450 + 3100 * this.rubberL.rand01(), 1.45 + 0.95 * this.rubberL.rand01());
             this.marbleMidL.tune(820 + 980 * this.rubberL.rand01(), 1.2 + .7 * this.rubberL.rand01());
             this.marbleSubTimerL = this.marbleBurstLeftL > 0 ? (0.009 + 0.015 * this.rubberL.rand01()) : 0;
@@ -1696,17 +1721,21 @@ export class TiresRoadSynth {
           this.marblePhR -= 0.42 + 1.16 * this.rubberR.rand01();
           const sz = this.rubberR.rand01();
           this.marbleEnvR = Math.max(this.marbleEnvR, 0.46 + 0.54 * sz * sz);
-          this.marbleHiR.tune(2450 + 3100 * this.rubberR.rand01(), 1.45 + 0.95 * this.rubberR.rand01());
-          this.marbleMidR.tune(820 + 980 * this.rubberR.rand01(), 1.2 + .7 * this.rubberR.rand01());
+          this.marbleDecR = Math.exp(-this.invRate / (.00155 + .0022 * sz));
+          this.floorR.tune(487 - 177 * sz, 2.5 + 2.1 * sz);
+          kickR = (2.3 + 7.6 * sz * sz) * srNorm;
+          this.marbleHiR.tune(3250 + 2700 * this.rubberR.rand01(), .68 + .95 * this.rubberR.rand01());
+          this.marbleMidR.tune(1010 + 1270 * this.rubberR.rand01(), 1.1 + 1.1 * this.rubberR.rand01());
           this.marbleBurstLeftR = (this.rubberR.rand01() * 3) | 0;
-          this.marbleSubTimerR = 0.009 + 0.015 * this.rubberR.rand01();
+          this.marbleSubTimerR = .014 + .031 * this.rubberR.rand01();
         }
         if (this.marbleBurstLeftR > 0) {
           this.marbleSubTimerR -= this.invRate;
           if (this.marbleSubTimerR <= 0) {
             this.marbleBurstLeftR--;
             const sz = this.rubberR.rand01();
-            this.marbleEnvR = Math.max(this.marbleEnvR, 0.38 + 0.62 * sz * sz);
+            this.marbleDecR = Math.exp(-this.invRate / (.0013 + .0015 * sz));
+            this.marbleEnvR = Math.max(this.marbleEnvR, .21 + .42 * sz * sz);
             this.marbleHiR.tune(2450 + 3100 * this.rubberR.rand01(), 1.45 + 0.95 * this.rubberR.rand01());
             this.marbleMidR.tune(820 + 980 * this.rubberR.rand01(), 1.2 + .7 * this.rubberR.rand01());
             this.marbleSubTimerR = this.marbleBurstLeftR > 0 ? (0.009 + 0.015 * this.rubberR.rand01()) : 0;
@@ -1720,15 +1749,17 @@ export class TiresRoadSynth {
         this.marbleSubTimerR = 0;
       }
       if (this.marbleEnvL > 1e-5 || this.marbleEnvR > 1e-5) {
-        const mGain = (.92 + .32 * cock) * (.18 + .82 * mbl);
-        const mpL = (this.marbleHiL.stepUnitBP(wL * this.marbleEnvL) * 0.72
-          + this.marbleMidL.stepUnitBP((pL * 0.70 + wL * 0.30) * this.marbleEnvL) * 1.35) * mGain * (1 - Math.max(0, marblePan));
-        const mpR = (this.marbleHiR.stepUnitBP(wR * this.marbleEnvR) * 0.72
-          + this.marbleMidR.stepUnitBP((pR * 0.70 + wR * 0.30) * this.marbleEnvR) * 1.35) * mGain * (1 + Math.min(0, marblePan));
-        roadL += mpL * 0.89 + mpR * 0.11;
-        roadR += mpR * 0.89 + mpL * 0.11;
-        this.marbleEnvL *= this.marbleDec;
-        this.marbleEnvR *= this.marbleDec;
+        const mGain = (1.02 + 2.82 * cock) * (.38 + .62 * mbl);
+        const mpL = (this.marbleHiL.stepUnitBP(wL * this.marbleEnvL + .21 * kickL) * 1.59
+          + this.marbleMidL.stepUnitBP((pL * .35 + wL * .65) * this.marbleEnvL + .34 * kickL) * 1.89
+          + this.floorL.stepBP(kickL) * (.58 + .42 * cock)) * mGain * (1 - Math.max(0, marblePan));
+        const mpR = (this.marbleHiR.stepUnitBP(wR * this.marbleEnvR + .21 * kickR) * 1.59
+          + this.marbleMidR.stepUnitBP((pR * .35 + wR * .65) * this.marbleEnvR + .34 * kickR) * 1.89
+          + this.floorR.stepBP(kickR) * (.58 + .42 * cock)) * mGain * (1 + Math.min(0, marblePan));
+        roadL += mpL * .94 + mpR * .06;
+        roadR += mpR * .94 + mpL * .06;
+        this.marbleEnvL *= this.marbleDecL;
+        this.marbleEnvR *= this.marbleDecR;
       }
 
       // ---------------------------------------------------------------------
@@ -1982,6 +2013,8 @@ if (typeof registerProcessor === "function") {
         { name: "preLockFL", defaultValue: 0, minValue: 0, maxValue: 1, automationRate: "k-rate" },
         { name: "preLockFR", defaultValue: 0, minValue: 0, maxValue: 1, automationRate: "k-rate" },
         ...["preLockRL", "preLockRR", "biteFL", "biteFR", "biteRL", "biteRR"].map(name => ({ name, defaultValue: 0, minValue: 0, maxValue: 1, automationRate: "k-rate" })),
+        ...["dirtFL", "dirtFR", "dirtRL", "dirtRR"].map(name =>
+          ({ name, defaultValue: 0, minValue: 0, maxValue: 1, automationRate: "k-rate" })),
         ...["tempFL", "tempFR", "tempRL", "tempRR"].map(name => ({ name, defaultValue: 0, minValue: 0, maxValue: 140, automationRate: "k-rate" })),
         { name: "tempF", defaultValue: 80, minValue: 20, maxValue: 140, automationRate: "k-rate" },
         { name: "tempR", defaultValue: 80, minValue: 20, maxValue: 140, automationRate: "k-rate" },

@@ -2,6 +2,8 @@ import {Field} from "./sound-field.js";
 import {FieldVoice} from "./field-sound.js";
 import {materialOf} from "./surface-map.js";
 
+const STONE_FLOOR = .045;
+
 // Loaded after audio unlock. Native nodes work with or without the road worklet.
 // Low band, grain band, strength, grain share, repeating ridge pitch (m), loose share.
 const beds = {
@@ -82,21 +84,28 @@ function target(p, v, t, tau = .021) {
   p.setTargetAtTime(v, t, tau);
 }
 
-// A stone or drop borrows the continuous noise under that wheel or rain
-// bed. Each band keeps one independent envelope, including delayed taps.
-function tap(a, grain, band, dest, t, hz, peak, duration, q, delay = 0) {
-  if (!(peak > .0002)) return;
-  if (!grain?.live) return a.burst(hz, peak, duration, q, delay, dest);
+// Build the filter before the next stone if the browser has time.
+// Starting a tap never waits for an idle task.
+function tapPath(grain, band, dest, ctx, q) {
   const taps = grain.taps ??= [];
   let voice = taps[band];
   if (!voice) {
-    const gate = a.ctx.createGain(), filter = a.ctx.createBiquadFilter();
+    const gate = ctx.createGain(), filter = ctx.createBiquadFilter();
     gate.gain.value = 0;
     filter.type = "bandpass";
     filter.Q.value = q;
     grain.source.connect(gate).connect(filter).connect(dest);
     voice = taps[band] = {gate, filter, end: 0};
   }
+  return voice;
+}
+
+// A stone or drop borrows the continuous noise under that wheel or rain
+// bed. Each band keeps one independent envelope, including delayed taps.
+function tap(a, grain, band, dest, t, hz, peak, duration, q, delay = 0) {
+  if (!(peak > .0002)) return;
+  if (!grain?.live) return a.burst(hz, peak, duration, q, delay, dest);
+  const voice = tapPath(grain, band, dest, a.ctx, q);
   const level = voice.gate.gain, start = t + delay;
   if (start < voice.end) voice.filter.frequency.cancelScheduledValues(start);
   voice.filter.frequency.setValueAtTime(hz, start);
@@ -172,18 +181,21 @@ class Grain {
     target(this.ridge.depth, hz ? depth : 0, t, .009);
   }
   play(x, t, gain) {
-    if (!x.level || !gain) return this.quiet(t);
+    this.bed(t, x.pan, x.body, x.grit, x.level * gain, x.high);
+  }
+  bed(t, pan, body, grit, volume, top) {
+    if (!volume) return this.quiet(t);
     if (!this.started) {
       this.source.start(0, this.sourceOffset % (this.source.buffer.duration || 1));
       this.started = true;
     }
     this.live = true;
-    target(this.pan.pan, x.pan, t);
+    target(this.pan.pan, pan, t);
     const low = this.bands[0], high = this.bands[1];
-    target(low.hz, x.body, t);
-    target(high.hz, x.grit, t);
-    target(low.level, gain * x.level * (1 - .6 * x.high), t);
-    target(high.level, gain * x.level * x.high, t);
+    target(low.hz, body, t);
+    target(high.hz, grit, t);
+    target(low.level, volume * (1 - .6 * top), t);
+    target(high.level, volume * top, t);
   }
   release(t) {
     this.quiet(t);
@@ -305,8 +317,8 @@ export class Detail {
   refillRoad() {
     const a = this.a, ctx = a.ctx, road = a.channels.road;
     const spare = road._roadVoices?.[49];
-    if (!(spare?.length < 4) && (this.wheels[2].carried <= .045 || this.wheels[2].knock) &&
-        (this.wheels[3].carried <= .045 || this.wheels[3].knock)) return;
+    if (!this.pendingTaps && !(spare?.length < 4) && (this.wheels[2].carried <= STONE_FLOOR || this.wheels[2].knock) &&
+        (this.wheels[3].carried <= STONE_FLOOR || this.wheels[3].knock)) return;
     if (this.filling || ctx.startRendering || !globalThis.scheduler?.postTask ||
         globalThis.navigator?.connection?.saveData) return;
     this.filling = true;
@@ -314,9 +326,24 @@ export class Detail {
       this.filling = false;
       if (a.ctx !== ctx || a.channels?.road !== road || !a.audible || a.quality >= 2 || ctx.state === "closed") return;
       if (spare?.length < 4) spare.push(new FieldVoice(ctx,road,null,{highpass:49}));
+      // Fill one wheel per task. The first contact has already played.
+      if (this.pendingTaps) {
+        this.pendingTaps = false;
+        let prepared = false;
+        for (let c=0; c<4; ++c) {
+          const w = this.wheels[c], g = w.road;
+          if (!g?.live || w.carried <= STONE_FLOOR || (g.taps?.[1] && (c < 2 || g.taps[2]))) continue;
+          if (prepared) { this.pendingTaps = true; break; }
+          const dest = a.roadStereo[c%2];
+          tapPath(g,0,dest,ctx,2.3);
+          tapPath(g,1,dest,ctx,2);
+          if (c >= 2) tapPath(g,2,dest,ctx,3);
+          prepared = true;
+        }
+      }
       for (let c=2;c<4;c++) {
         const w = this.wheels[c];
-        if (w.carried > .045 && !w.knock && ctx.createOscillator) {
+        if (w.carried > STONE_FLOOR && !w.knock && ctx.createOscillator) {
           const source = ctx.createOscillator(), envelope = ctx.createGain();
           envelope.gain.value = 0;
           const dest = a.roadStereo[c%2];
@@ -346,6 +373,7 @@ export class Detail {
       w.held = false;
     }
     this.tick = null;
+    this.pendingTaps = false;
     this.stoneAt = 0;
     this.sky.reset(t);
     this.controls.clear();
@@ -441,12 +469,18 @@ export class Detail {
     if (b.level && rubble) {
       // The first loaded tyre strikes immediately. Offset simultaneous
       // pickups so four tyres never sound like a single amplified stone.
-      if (w.carried <= .045 && b.loose > .045) {
+      if (w.carried <= STONE_FLOOR && b.loose > STONE_FLOOR) {
+        this.pendingTaps = true;
         w.next = Math.max(t, this.stoneAt || 0);
         this.stoneAt = w.next + .017 / rate;
       }
       w.carried = Math.max(w.carried, b.loose);
-    } else w.carried *= Math.exp(-dt * (.76 + travel(x.speed) * .018));
+    } else if (w.carried) {
+      // Below the last audible pickup the steady road can settle again.
+      // An exponential alone would keep every wheel on the full path.
+      w.carried *= Math.exp(-dt * (.76 + travel(x.speed) * .018));
+      if (w.carried <= STONE_FLOOR) w.carried = 0;
+    }
     if (b.level && w.last && w.last !== m && (m === "sausageKerb" || m === "rampedKerb")) {
       const tall = m === "sausageKerb";
       const side = a.roadStereo[c%2];
@@ -460,8 +494,8 @@ export class Detail {
       if (c<2) a.knock(124, b.level * mix * .63, .047, a.roadStereo[c%2]);
       w.joint = t + 1 / (b.hz * rate);
     }
-    if (w.carried <= .045 && w.road?.taps) w.road.clearTaps();
-    if (b.level && w.carried > .045 && t >= w.next) {
+    if (w.carried <= STONE_FLOOR && w.road?.taps) w.road.clearTaps();
+    if (b.level && w.carried > STONE_FLOOR && t >= w.next) {
       w.seed = Math.imul(w.seed, 1664525) + 1013904223 >>> 0;
       const u = w.seed / 4294967296;
       const gain = (rubble ? .59 : .74) * mix * w.carried * (.4 + u) * unit(x.speed / 12);
@@ -481,7 +515,7 @@ export class Detail {
     }
     w.last = b.level ? m : null;
   }
-  drive(state, order, sim, extras, speed, wet, dt, rate, cockpit, tv, motorOnly = false) {
+  drive(state, order, sim, extras, speed, wet, dt, rate, cockpit, tv, motorOnly = false, deposits = null) {
     const a = this.a, g = a.surfaces, t = a.ctx.currentTime;
     if (!a.noiseBuf || !a.ctx.createStereoPanner) return;
     // Under sustained dropouts remove optional loops first. Preserve
@@ -560,11 +594,14 @@ export class Detail {
       x.rear = c >= 2;
       const silent = x.slip <= .34 && !x.bite && !x.preLock && !x.lock && !x.spin &&
         !x.wear && !x.graining && !x.blistering;
-      const ground = 1 - .8 * g.off[c];
+      // A layer of mud between the tyre and the asphalt takes the
+      // edge off the hiss. Keep lock and brake warnings intact.
+      const braking = Math.max(unit(x.preLock), unit(x.lock));
+      const dirt = deposits ? unit(deposits.dirt?.[i]) * (1 - Math.max(braking, unit(x.bite))) : 0;
+      const ground = (1 - .8 * g.off[c]) * (1 - .72 * dirt);
       const scuff = rolling * unit(x.load/1350) * balance * ground * (1-.49*x.wetness);
       // As a braked wheel picks up speed again, keep only the scrub left
       // by the previous deformation. Never extend lock or pre-lock cues.
-      const braking = Math.max(unit(x.preLock), unit(x.lock));
       if (!scuff || light || !this.field.buffers.contact) w.braking = 0;
       else if (w.braking > braking) {
         w.braking = Math.max(braking, w.braking * Math.exp(-dt*rate/.16));
@@ -585,8 +622,7 @@ export class Detail {
         const omega = rotors?.tick === state.tick ? rotors?.omega?.[i] : NaN;
         angular = Number.isFinite(omega) ? Math.abs(omega) : speed / .33 * ((a._cornerRolls?.[c] ?? 1) + .56*unit(x.spin));
         x.phase = w.phase = ((w.phase || 0) + dt * rate * angular) % (2*Math.PI);
-        // A settled patch on ordinary tarmac needs no new automation.
-        // Keep its loops alive, preserving the playheads. Every onset,
+        // The settled scrub keeps its playhead and gain. Every onset,
         // lift, material change or buffer arrival takes the full path.
         const settled = x.material === "freshAsphalt" && !w.carried && !x.looseness &&
           !x.recovery && !x.unwind && !x.lock && !x.spin && !x.wear && !x.graining && !x.blistering && x.slip <= .85 &&
@@ -595,18 +631,19 @@ export class Detail {
         // speed increments for at most one 60 Hz frame. Preserve all
         // wheel-load, slip, brake and camera changes without delay.
         const steadySpeed = w.speed === speed || (speed > 16 && Math.abs(speed-w.speed) < .2 && t-w.at < .021);
-        if (settled && w.held && steadySpeed && w.load === x.load && w.slip === x.slip &&
+        if (settled && w.held && w.dirt === dirt && steadySpeed && w.load === x.load && w.slip === x.slip &&
             w.temp === x.temperature && w.wet === x.wetness && w.rate === rate && w.mix === mix &&
             w.bite === x.bite && w.preLock === x.preLock && w.side === x.side) {
-          if (w.rolling) w.rolling.at = t;
+          // Rolling continues over new patches even at constant speed.
+          // Only the front axle carries this layer without wheelspin.
+          if (c < 2) this.field.rollingBed(c,x,t,rate,mix,unit(speed/75));
           if (w.scrubbing) w.scrubbing.at = t;
           continue;
         }
         this.field.contact(c,x,t,rate,mix,scuff);
         w.held = !!settled;
         if (settled) {
-          const bed = this.field.loops.get(c), rub = this.field.loops.get(c+4);
-          w.rolling = bed?.at === t ? bed : null;
+          const rub = this.field.loops.get(c+4);
           w.scrubbing = rub?.at === t ? rub : null;
           if (this.motion.voices.has(c) || this.motion.voices.has(c+4)) w.held = false;
           w.at = t;
@@ -614,6 +651,7 @@ export class Detail {
           w.load = x.load;
           w.slip = x.slip;
           w.temp = x.temperature;
+          w.dirt = dirt;
           w.wet = x.wetness;
           w.rate = rate;
           w.mix = mix;
@@ -669,9 +707,11 @@ export class Detail {
         patch.grit *= 1 + .18*Math.sin(w.ripple*1.2);
         patch.level *= 1 + .94*skid;
       }
+      patch.grit *= 1 - .44 * dirt;
+      patch.body *= 1 - .19 * dirt;
       w.tyre?.play(patch, t, (1-.3*x.lock) * ground * (tv ? .24 : cockpit ? 1 : .75));
     }
-    if (!light && (a.channels.road?._roadVoices || this.wheels[2].carried > .045 || this.wheels[3].carried > .045))
+    if (!light && (this.pendingTaps || a.channels.road?._roadVoices || this.wheels[2].carried > STONE_FLOOR || this.wheels[3].carried > STONE_FLOOR))
       this.refillRoad();
     this.field.finish(t);
   }
@@ -743,7 +783,7 @@ class Sky {
     }
     if (!level) return this.layers[i]?.quiet(t);
     const layer = this.layers[i] ??= new Grain(a.ctx, a.channels.road, a.noiseBuf, .25 + i * .72);
-    layer.play({body,grit,level,pan,high:.57}, t, 1);
+    layer.bed(t, pan, body, grit, level, .57);
   }
   frame(input, v, dt, rate, cabin, tv, mix) {
     const s = weather(input, this.state), a = this.a, t = a.ctx.currentTime;

@@ -260,6 +260,33 @@ describe("AR-01 sound", () => {
     expect(loop.mock.calls.find(v=>v[1]==="rest")[4]).toBeCloseTo(225/760);
   });
 
+  it.each([0, 4, 9])("cuts once across sparse replay samples with the gear event at frame %i", change => {
+    // A coarse source smears one RPM drop over both sides of a selector
+    // update. With a late update the predictive cut may have ended.
+    const pulses = [];
+    const up = new class extends Param {
+      setValueAtTime(v) {
+        if (!this.value && v > 0) pulses.push(state.tick);
+        super.setValueAtTime(v);
+      }
+    }();
+    sound.engine = { parameters: new Map([["upshift", up]]) };
+    sound.setScene("replay");
+    sound.setStill(false);
+    const shift = vi.spyOn(sound, "shiftCut");
+    state.speed = 49;
+    for (let i = -1; i < 20; i++) {
+      gear = i < change ? 3 : 4;
+      state.tick += 8;
+      sound.ctx.currentTime += .02;
+      const rpm = 7100 - Math.min(16, i + 1) * 96;
+      sound.update(state, .96, { ...sim, rpm: () => rpm }, 20, false, false, 0, "cockpit");
+    }
+    expect(shift).toHaveBeenCalledTimes(1);
+    expect(pulses).toHaveLength(1);
+    expect(up.value).toBe(0);
+  });
+
   it("releases an unfinished ignition cut when fast replay bypasses shift detection",()=>{
     const up=new Param();
     sound.engine={parameters:new Map([["upshift",up]])};
@@ -1533,6 +1560,53 @@ describe("Grip at each contact patch", () => {
 
 describe("Wheelbase and kerb contact", () => {
   const keys = ["FL", "FR", "RL", "RR"];
+  it.each([0, 1, 2, 3])("keeps fine dirt and carried rubber on loaded kernel wheel %i without a map", index => {
+    const rotors = new RotorTelemetry(), params = new Map();
+    sound.tiresRoadWorklet = { parameters: { get: k => params.get(k) ?? params.set(k, new Param()).get(k) } };
+    let feature = 32, channel = [0, .78, .61];
+    sim.features = () => feature;
+    sim.tireDirt = (wheel, which) => wheel === index ? channel[which] : 0;
+    const sample = (fresh = true, pitAsphalt = false) => {
+      state.tick++;
+      sound.ctx.currentTime += 1 / 60;
+      if (fresh) rotors.observe(state, sim, { brake: 0 }, 1 / 400);
+      sound.update(state, .25, sim, 1000/60, false, false, 0, "cockpit", 0, null, 1, null, 0, null, { rotors, pitAsphalt });
+      return keys.map(k => params.get("dirt" + k)?.value);
+    };
+    const clean = [0, 0, 0, 0], side = index % 2 ? -1 : 1;
+    const first = sample();
+    expect(first[index ^ 1]).toBeCloseTo(.78);
+    expect(first.filter(Boolean)).toHaveLength(1);
+    expect(params.get("marble").value).toBeGreaterThan(.12);
+    expect(params.get("marblePan").value).toBe(side);
+    channel = [.8, 0, 0]; // rubber on the road can be heard on clean tyres
+    expect(sample()).toEqual(clean);
+    expect(params.get("marble").value).toBeGreaterThan(.12);
+    channel = [0, .32, .14];
+    expect(sample()[index ^ 1]).toBeCloseTo(.32);
+    state.wheels[index].contact = false;
+    expect(sample()).toEqual(clean);
+    expect(params.get("marble").value).toBe(0);
+    state.wheels[index].contact = true;
+    expect(sample(true, true)).toEqual(clean);
+    expect(params.get("marble").value).toBe(0);
+    expect(sample()[index ^ 1]).toBeCloseTo(.32);
+    expect(sample(false)).toEqual(clean); // old telemetry does not follow a seek
+    channel = [.8, 4, Infinity];
+    expect(sample()[index ^ 1]).toBe(1);
+    rotors.service();
+    expect(rotors.looseKnown).toBe(false);
+    for (const v of [rotors.loose, rotors.carried, rotors.dirt]) expect(Array.from(v)).toEqual(clean);
+    sim.tireDirt = undefined;
+    expect(sample()).toEqual(clean); // unpacked track with no road API
+    expect(rotors.looseKnown).toBe(false);
+    rotors.reset();
+    expect(rotors.looseKnown).toBe(false);
+    feature = 0;
+    expect(sample()).toEqual(clean);
+    expect(rotors.looseKnown).toBe(false);
+  });
+
   it.each([0, 1, 2, 3])("uses kernel corner %i only when it is carrying load", index => {
     const params = new Map();
     sound.tiresRoadWorklet = { parameters: { get: k => params.get(k) ?? params.set(k, new Param()).get(k) } };
@@ -1953,6 +2027,22 @@ describe("tyre worklet recovery after a failed startup request", () => {
 });
 
 describe("AR-01 TiresRoadSynth physical DSP & EngineAudio wiring", () => {
+  it("takes the edge off only the dirty contact without changing a free tyre", () => {
+    function scrub(dirt, slip = .58) {
+      const tr = new TiresRoadSynth(48000);
+      const out = Array.from({length: 4}, () => new Float32Array(16000));
+      tr.render(...out, tiresRoadParams({slipFL: [slip], dirtFL: [dirt], cockpit: [1]}));
+      return out[0].subarray(4000);
+    }
+    const clean = scrub(0), dull = scrub(1), half = scrub(.5);
+    const edge = v => hfRatio(v, 48000, 820);
+    expect(edge(dull)).toBeLessThan(.95 * edge(clean));
+    expect(edge(half)).toBeLessThan(edge(clean));
+    expect(edge(half)).toBeGreaterThan(edge(dull));
+    const scrubIdle = scrub(0,0);
+    expect(scrub(1,0).every((v,i) => v === scrubIdle[i])).toBe(true);
+  });
+
   it("wires ar01-tires-road AudioWorklet with 2 stereo outputs, gates fallbacks to 0, and falls back cleanly on error", async () => {
     const modules = [];
     const connections = [];
@@ -1961,7 +2051,8 @@ describe("AR-01 TiresRoadSynth physical DSP & EngineAudio wiring", () => {
       "speed", "slipFL", "slipFR", "slipRL", "slipRR", "loadFL", "loadFR", "loadRL", "loadRR",
       "lockFL", "lockFR", "lockRL", "lockRR", "preLockFL", "preLockFR", "tempF", "tempR",
       "kerbL", "kerbR", "bumpL", "bumpR", "offTrack", "wetness", "brake", "cockpit", "camWind", "yaw", "doppler",
-      "dCompFL", "dCompFR", "dCompRL", "dCompRR", "marble",
+      "dCompFL", "dCompFR", "dCompRL", "dCompRR", "marble", "marblePan",
+      "dirtFL", "dirtFR", "dirtRL", "dirtRR",
     ];
     class FakeWorkletNode {
       constructor(_, name, opts) {
@@ -2249,6 +2340,7 @@ describe("AR-01 TiresRoadSynth physical DSP & EngineAudio wiring", () => {
     }
 
     const trBounds = {
+      dirtFL: [0, 1, 0], dirtFR: [0, 1, 0], dirtRL: [0, 1, 0], dirtRR: [0, 1, 0],
       speed: [0, 150, 0], slipFL: [0, 4, 0], slipFR: [0, 4, 0], slipRL: [0, 4, 0], slipRR: [0, 4, 0],
       loadFL: [0, 1.5, 1], loadFR: [0, 1.5, 1], loadRL: [0, 1.5, 1], loadRR: [0, 1.5, 1],
       lockFL: [0, 1, 0], lockFR: [0, 1, 0], lockRL: [0, 1, 0], lockRR: [0, 1, 0],

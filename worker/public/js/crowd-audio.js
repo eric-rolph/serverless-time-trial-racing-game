@@ -1575,10 +1575,20 @@ export class CrowdPlaces {
 
   _move(s, t, jump) {
     const q = s.pan;
+    // The listener can move past a stand while its nearest point
+    // stays fixed. Leave a glide running until its destination moves.
+    const dx = s.x !== s.lastX, dy = s.y !== s.lastY, dz = s.z !== s.lastZ;
+    if (!jump && !dx && !dy && !dz) return;
+    s.lastX = s.x; s.lastY = s.y; s.lastZ = s.z;
     if (!q.positionX) { q.setPosition(s.x, s.y, s.z); return; }
-    if (jump) { q.positionX.cancelScheduledValues(t); q.positionY.cancelScheduledValues(t); q.positionZ.cancelScheduledValues(t);
-      q.positionX.setValueAtTime(s.x, t); q.positionY.setValueAtTime(s.y, t); q.positionZ.setValueAtTime(s.z, t); return; }
-    q.positionX.setTargetAtTime(s.x, t, 0.03); q.positionY.setTargetAtTime(s.y, t, 0.03); q.positionZ.setTargetAtTime(s.z, t, 0.03);
+    if (jump) {
+      q.positionX.cancelScheduledValues(t); q.positionY.cancelScheduledValues(t); q.positionZ.cancelScheduledValues(t);
+      q.positionX.setValueAtTime(s.x, t); q.positionY.setValueAtTime(s.y, t); q.positionZ.setValueAtTime(s.z, t);
+      return;
+    }
+    if (dx) q.positionX.setTargetAtTime(s.x, t, 0.03);
+    if (dy) q.positionY.setTargetAtTime(s.y, t, 0.03);
+    if (dz) q.positionZ.setTargetAtTime(s.z, t, 0.03);
   }
 
   /**
