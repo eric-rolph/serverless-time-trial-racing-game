@@ -36,6 +36,22 @@ describe("which picture a computer can draw", () => {
     expect(new AutoLevel(store, "card A|1280x720").level).toBe("high");
   });
 
+  it("climbs back after a busy hour, and asks for more patience when that fails", () => {
+    const calm = () => drive(new Judge(60), 16.7, 5, 1, 24), busy = () => drive(new Judge(60), 30, 6, 1);
+    const store = memory(), auto = new AutoLevel(store, "card A");
+    expect(auto.next(busy())).toBe("medium");
+    expect([auto.next(calm()), auto.next(calm())]).toEqual(["medium", "high"]);
+    expect(auto.next(busy())).toBe("medium"); // it was no busy hour: the computer is too slow for it
+    expect([1, 2, 3].map(() => new AutoLevel(store, "card A").next(calm()))).toEqual(["medium", "medium", "medium"]);
+    expect(new AutoLevel(store, "card A").next(calm())).toBe("high");
+  });
+  it("does not climb where a telephone starts low, nor with a card that has no room", () => {
+    const phone = new AutoLevel(memory(), "phone", "low"), full = new AutoLevel(memory(), "card B");
+    expect([1, 2, 3].map(() => phone.next(drive(new Judge(60), 16.7, 5, 1, 24)))).toEqual(["low", "low", "low"]);
+    full.next(drive(new Judge(60), 30, 6, 1));
+    expect([1, 2, 3].map(() => full.next(drive(new Judge(60), 16.7, 13, 1, 24)))).toEqual(["medium", "medium", "medium"]);
+  });
+
   it("takes a step back that gained nothing, and does not try it again", () => {
     const store = memory(), auto = new AutoLevel(store, "slow screen");
     expect(auto.next(drive(new Judge(60), 33.3, 6, 1))).toBe("medium");

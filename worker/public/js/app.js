@@ -8905,7 +8905,7 @@ const _carTelParams = {
 };
 const _postFxParams = {
   exposure: 1, capture: false, focusDistance: 10, aperture: 0,
-  bloomStrength: 0.4, bloomThreshold: 1.05, speedNorm: 0, shutter: 1, panning: false, wetness: 0, timeSec: 0, cockpit: false,
+  bloomStrength: 0.4, bloomThreshold: 1.05, speedNorm: 0, shutter: 1, panning: false, lensTurns: false, wetness: 0, timeSec: 0, cockpit: false,
   latG: 0, dtSec: 0.016, cameraCut: false, heatPlume0: _heatPlume0, heatPlume1: _heatPlume1, heatPlume1Shear: -1, seat: new THREE.Vector4(),
 };
 const _audioExtras = {
@@ -11001,6 +11001,7 @@ function drawRaceReplayFrame(now, dtMs) {
     _postFxParams.aperture = Math.min(tvAp, tvBlur(camera.fov, _postFxParams.focusDistance));
     _postFxParams.shutter = tvShutter();
     _postFxParams.panning = cameraMode === "tv" && lighting.darkness < 0.5;
+    _postFxParams.lensTurns = cameraMode === "tv" || cameraMode === "drone";
     _postFxParams.telephotoChroma = tvCh;
     _postFxParams.bloomStrength = lighting.bloomStrength ?? 0.40;
     _postFxParams.bloomThreshold = lighting.bloomThreshold ?? 1.05;
@@ -12830,6 +12831,7 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
     const inChase = started && !photo.active && cameraMode === "chase";
     _postFxParams.shutter = inChase ? chaseAmount : started && !photo.active ? tvShutter() : 1;
     _postFxParams.panning = started && !photo.active && cameraMode === "tv" && lighting.darkness < 0.5;
+    _postFxParams.lensTurns = cameraMode === "tv" || cameraMode === "drone";
     const filmed = started && !photo.active && cameraMode === "tv" ? _tvTel.speed : curr.speed; // the camera pans with a rival while the own car stands
     _postFxParams.speedNorm = (!started || filmed < 1.0)
       ? 0
