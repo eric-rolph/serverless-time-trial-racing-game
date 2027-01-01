@@ -11,7 +11,7 @@ import { airCutoff, RivalField, RIVAL_HEAR_M } from "./rival-loops.js";
 import { Combustion, GEAR_RATIOS, gearTeeth } from "./combustion.js";
 import { BrakeSynth } from "./brakes.js";
 import { CrowdCheerSynth, CrowdPlaces, crowdPlaces } from "./crowd-audio.js";
-import { crashStruct, IncidentAudio } from "./crash-audio.js";
+import { crashStruct, IncidentAudio } from "./incident-audio.js";
 import { buildAcoustics, EchoField, wheelSurfaces } from "./acoustics.js";
 import { Breeze, roadBounce } from "./sound-math.js";
 import { ContactAudio, travelSlip } from "./wheel-contact.js";
