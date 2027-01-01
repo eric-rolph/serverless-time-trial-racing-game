@@ -52,13 +52,16 @@ export type SessionClaim =
   | { state: "checking" }
   | { state: "used" };
 
+/** A time among the published times of one event: its place, how many drivers there are, and how many are slower. */
+export interface Standing { rank: number; total: number; slower: number }
+
 export interface LedgerClient {
   getOrCreateSecret(): Promise<string>;
   rateLimit(bucket: string, limit: number, windowMs: number, nowMs?: number): Promise<{ allowed: boolean; remaining: number; retryAfterMs: number }>;
   consumeSession(sid: string, pubkey: string, ttlMs: number, nowMs?: number): Promise<boolean>;
   consumeNonce(nonce: string, kind: string, ttlMs: number, nowMs?: number): Promise<boolean>;
   checkLogHash(eventKey: string, logSha256: string, pubkey: string): Promise<{ duplicateOfOther: boolean; ownerPubkey?: string }>;
-  recordLap(eventKey: string, entry: SealableLeaderboardEntry & { mac: string }, nowMs?: number): Promise<{ improved: boolean; rank: number; chainHead: string }>;
+  recordLap(eventKey: string, entry: SealableLeaderboardEntry & { mac: string }, nowMs?: number): Promise<{ improved: boolean; chainHead: string } & Standing>;
   stageUnclaimed(record: StagedUnclaimedRecord, nowMs?: number): Promise<{ staged: boolean; projectedRank: number; qualifies: boolean; active: StagedUnclaimedRecord }>;
   getUnclaimed(eventKey: string, pubkey: string, nowMs?: number): Promise<StagedUnclaimedRecord | null>;
   consumeUnclaimedAndPromote(args: {
@@ -67,8 +70,10 @@ export interface LedgerClient {
     claimId: string;
     sealedEntry: SealableLeaderboardEntry & { mac: string };
     nowMs?: number;
-  }): Promise<{ ok: boolean; reason?: string; improved?: boolean; rank?: number; chainHead?: string }>;
-  topEntries(eventKey: string, limit?: number): Promise<{ entries: SealableLeaderboardEntry[]; chainHead: string }>;
+  }): Promise<{ ok: boolean; reason?: string; improved?: boolean; chainHead?: string } & Partial<Standing>>;
+  topEntries(eventKey: string, limit?: number, offset?: number): Promise<{ entries: SealableLeaderboardEntry[]; total: number; chainHead: string }>;
+  /** Where a driver stands, by the first 16 digits of the public key. `place` is null without a published lap. */
+  placeOf(eventKey: string, player: string): Promise<{ total: number; place: (Standing & { ms: number }) | null }>;
   auditChain(eventKey: string, limit?: number): Promise<{ count: number; head: string; verified: boolean }>;
   reserveAiBudget(day: string, costNeurons: number, softCap: number): Promise<{ allowed: boolean; usedNeurons: number; calls: number }>;
   getAiBudget(day: string): Promise<{ usedNeurons: number; calls: number }>;
@@ -241,6 +246,19 @@ export class RefereeLedger {
       )
       .toArray();
     return (rows[0]?.cnt ?? 0) + 1;
+  }
+
+  /** Reads one index row for each driver of the event, so it is for a posted lap or somebody's own place, not for a list. */
+  private standing(eventKey: string, ticks: number): Standing {
+    const r = this.sql
+      .exec<{ total: number; faster: number | null; slower: number | null }>(
+        "SELECT COUNT(*) AS total, SUM(ticks < ?) AS faster, SUM(ticks > ?) AS slower FROM leaderboard_entries WHERE event_key = ?",
+        ticks,
+        ticks,
+        eventKey,
+      )
+      .toArray()[0];
+    return { rank: Number(r?.faster ?? 0) + 1, total: Number(r?.total ?? 0), slower: Number(r?.slower ?? 0) };
   }
 
   private keepLabels(eventKey: string, lap: { logSha256?: string; input?: string; assist?: string }): void {
@@ -560,11 +578,9 @@ export class RefereeLedger {
             chainHash,
             nowMs,
           );
-          const rank = this.computeRank(eventKey, entry.ticks);
-          return jsonResp({ improved: true, rank, chainHead: chainHash });
+          return jsonResp({ improved: true, ...this.standing(eventKey, entry.ticks), chainHead: chainHash });
         }
-        const rank = this.computeRank(eventKey, prevTicks);
-        return jsonResp({ improved: false, rank, chainHead: this.latestChainHash(eventKey) });
+        return jsonResp({ improved: false, ...this.standing(eventKey, prevTicks), chainHead: this.latestChainHash(eventKey) });
       }
 
       case "/stage-unclaimed": {
@@ -761,24 +777,45 @@ export class RefereeLedger {
             nowMs,
           );
         }
-        const rank = this.computeRank(eventKey, Math.min(prevTicks, sealedEntry.ticks));
-        return jsonResp({ ok: true, improved, rank, chainHead });
+        return jsonResp({ ok: true, improved, ...this.standing(eventKey, Math.min(prevTicks, sealedEntry.ticks)), chainHead });
       }
 
       case "/top": {
         const eventKey = String(body.eventKey ?? "");
         const limit = Math.max(1, Math.min(500, Number(body.limit ?? 100)));
+        const offset = Math.max(0, Math.min(1_000_000, Math.floor(Number(body.offset ?? 0)) || 0));
+        // Equal times keep the order of the index, so that no page repeats or leaves out a driver
         const rows = this.sql
           .exec<Record<string, SqlStorageValue>>(
-            "SELECT * FROM leaderboard_entries WHERE event_key = ? ORDER BY ticks ASC LIMIT ?",
+            "SELECT * FROM leaderboard_entries WHERE event_key = ? ORDER BY ticks ASC, rowid ASC LIMIT ? OFFSET ?",
             eventKey,
             limit,
+            offset,
           )
+          .toArray();
+        const count = this.sql
+          .exec<{ total: number }>("SELECT COUNT(*) AS total FROM leaderboard_entries WHERE event_key = ?", eventKey)
           .toArray();
         return jsonResp({
           entries: rows.map((r) => this.withLabels(eventKey, this.rowToEntry(r))),
+          total: Number(count[0]?.total ?? 0),
           chainHead: this.latestChainHash(eventKey),
         });
+      }
+
+      case "/place": {
+        const eventKey = String(body.eventKey ?? ""), player = String(body.player ?? "");
+        if (!/^[0-9a-f]{16}$/.test(player)) return jsonResp({ error: "invalid player" }, 400);
+        const own = this.sql
+          .exec<{ ticks: number; ms: number }>(
+            "SELECT ticks, ms FROM leaderboard_entries WHERE event_key = ? AND pubkey >= ? AND pubkey < ? LIMIT 1",
+            eventKey,
+            player,
+            `${player}g`,
+          )
+          .toArray()[0];
+        const { total, ...at } = this.standing(eventKey, own ? Number(own.ticks) : 0);
+        return jsonResp({ total, place: own ? { ...at, total, ms: Number(own.ms) } : null });
       }
 
       case "/audit": {
@@ -921,8 +958,11 @@ export function createLedgerClient(ns?: DurableObjectNamespace): VerdictLedger |
     consumeUnclaimedAndPromote(args) {
       return call("/claim-name", args);
     },
-    topEntries(eventKey, limit = 100) {
-      return call("/top", { eventKey, limit });
+    topEntries(eventKey, limit = 100, offset = 0) {
+      return call("/top", { eventKey, limit, offset });
+    },
+    placeOf(eventKey, player) {
+      return call("/place", { eventKey, player });
     },
     auditChain(eventKey, limit = 200) {
       return call("/audit", { eventKey, limit });

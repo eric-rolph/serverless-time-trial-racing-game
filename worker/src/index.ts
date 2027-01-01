@@ -153,6 +153,9 @@ const SESSION_USED_TTL_MS = LATE_LAP_MS + 300_000;
 const CHECK_FAILED = { type: "result", status: "rejected", reason: "check_failed" };
 /** A circuit without house laps is asked for again after this long, in case the files were only late. */
 const HOUSE_RETRY_MS = 60_000;
+/** Drivers on a page of the standings, and how far the pages go. */
+const BOARD_PAGE = 100;
+const MAX_BOARD_PAGES = 50;
 
 const SECURITY_HEADERS: Record<string, string> = {
   "x-content-type-options": "nosniff",
@@ -364,27 +367,32 @@ export function createRefereeHandler(assets: RefereeAssets): ExportedHandler<Env
     masterSecret: Uint8Array,
     evKey: string,
     limit = 100,
-  ): Promise<{ entries: LeaderboardEntry[]; chainHead: string | null }> {
+  ): Promise<{ entries: LeaderboardEntry[]; total: number; chainHead: string | null }> {
     const kvEntries = await topEntries(env.LEADERBOARD, evKey, limit, {
       secret: masterSecret,
       allowUnsealedLegacy: true,
     });
     if (!ledger) {
-      return { entries: kvEntries, chainHead: null };
+      return { entries: kvEntries, total: kvEntries.length, chainHead: null };
     }
-    const { entries: doEntries, chainHead } = await ledger.topEntries(evKey, limit);
+    const { entries: doEntries, total, chainHead } = await ledger.topEntries(evKey, limit);
+    // The ledger's order comes first: among equal times the next page goes on with it
     const merged = new Map<string, LeaderboardEntry>();
+    for (const e of await sealedOnly(masterSecret, evKey, doEntries)) merged.set(e.pubkey, e);
     for (const e of kvEntries) {
-      merged.set(e.pubkey, e);
-    }
-    for (const e of doEntries) {
-      const check = await verifyLeaderboardEntry(masterSecret, evKey, e, { allowUnsealedLegacy: false });
-      if (!check.valid) continue;
       const cur = merged.get(e.pubkey);
-      if (!cur || e.ticks <= cur.ticks) merged.set(e.pubkey, e);
+      if (!cur || e.ticks < cur.ticks) merged.set(e.pubkey, e);
     }
     const sorted = [...merged.values()].sort((a, b) => a.ticks - b.ticks).slice(0, limit);
-    return { entries: sorted, chainHead };
+    return { entries: sorted, total: Math.max(Number(total) || 0, sorted.length), chainHead };
+  }
+
+  async function sealedOnly(masterSecret: Uint8Array, evKey: string, entries: LeaderboardEntry[]): Promise<LeaderboardEntry[]> {
+    const valid: LeaderboardEntry[] = [];
+    for (const e of entries) {
+      if ((await verifyLeaderboardEntry(masterSecret, evKey, e, { allowUnsealedLegacy: false })).valid) valid.push(e);
+    }
+    return valid;
   }
 
   let zippedTrack: Promise<ArrayBuffer> | null = null;
@@ -988,10 +996,12 @@ export function createRefereeHandler(assets: RefereeAssets): ExportedHandler<Env
 
     let improved: boolean;
     let rank: number;
+    let among: { total?: number; slower?: number } = {};
     if (ledger) {
       const res = await ledger.recordLap(evKey, sealedEntry);
       improved = res.improved;
       rank = res.rank;
+      among = { total: res.total, slower: res.slower };
       if (improved) {
         await recordLap(env.LEADERBOARD, evKey, sealedEntry, masterSecret).catch(() => {});
         invalidateLeaderboardEventCache(evKey);
@@ -1014,6 +1024,7 @@ export function createRefereeHandler(assets: RefereeAssets): ExportedHandler<Env
       status: "accepted",
       lapTimeMs: ticksToMs(lapTicks),
       rank,
+      ...among,
       trust,
       entryMac: sealedEntry.mac,
     };
@@ -1188,6 +1199,7 @@ export function createRefereeHandler(assets: RefereeAssets): ExportedHandler<Env
     let improved = false;
     let rank = 1;
     let chainHead: string | null = null;
+    let among: { total?: number; slower?: number } = {};
     if (ledger) {
       const prom = await ledger.consumeUnclaimedAndPromote({
         eventKey: activeEvKey,
@@ -1201,6 +1213,7 @@ export function createRefereeHandler(assets: RefereeAssets): ExportedHandler<Env
       }
       improved = !!prom.improved;
       rank = prom.rank ?? 1;
+      among = { total: prom.total, slower: prom.slower };
       chainHead = prom.chainHead ?? null;
       await deleteUnclaimedKV(env.LEADERBOARD, activeEvKey, pubkeyHex).catch(() => {});
       if (improved) {
@@ -1235,6 +1248,7 @@ export function createRefereeHandler(assets: RefereeAssets): ExportedHandler<Env
         status: "claimed",
         improved,
         rank,
+        ...among,
         lapTimeMs: stored.ms,
         name: cleanName,
         trust: stored.trust,
@@ -1435,12 +1449,16 @@ export function createRefereeHandler(assets: RefereeAssets): ExportedHandler<Env
           if (track !== trackHashHex) return json({
             error: "track_mismatch", live: { track: trackHashHex, sim: simHashHex }, rotation: currentRotationInfo(),
           }, 409, { "cache-control": "no-store" });
-          const evKey = eventKey(track);
+          const evKey = eventKey(track), page = Number(url.searchParams.get("page") ?? 1);
+          if (!Number.isInteger(page) || page < 1 || page > MAX_BOARD_PAGES) return json({ error: "bad page" }, 400);
           const board = await boards.read(url.origin, track, evKey, async () => {
             const ledger = createLedgerClient(env.REFEREE_LEDGER);
             const secret = await resolveSessionSecret(env.LEADERBOARD, env.SESSION_SECRET, ledger);
-            return loadVerifiedStandings(env, ledger, secret, evKey, 100);
-          });
+            if (page === 1) return loadVerifiedStandings(env, ledger, secret, evKey, BOARD_PAGE);
+            if (!ledger) return { entries: [], total: 0, chainHead: null };
+            const more = await ledger.topEntries(evKey, BOARD_PAGE, (page - 1) * BOARD_PAGE);
+            return { ...more, entries: await sealedOnly(secret, evKey, more.entries) };
+          }, page);
           if (!board) return json({ error: "standings_unavailable" }, 503, {
             "retry-after": String(BOARD_RETRY_S), "cache-control": "no-store",
           });
@@ -1460,6 +1478,16 @@ export function createRefereeHandler(assets: RefereeAssets): ExportedHandler<Env
             if (request.headers.get("if-none-match") === etag) return new Response(null, { status: 304, headers });
           }
           return new Response(request.method === "HEAD" ? null : JSON.stringify(board), { headers });
+        }
+
+        // Somebody's own place, for a driver who is not on the page of the standings that is open
+        case "/api/place": {
+          if (request.method !== "GET") return json({ error: "GET only" }, 405);
+          const player = url.searchParams.get("player") ?? "", evKey = eventKey(trackHashHex);
+          if (!/^[0-9a-f]{16}$/.test(player)) return json({ error: "bad player" }, 400);
+          const ledger = createLedgerClient(env.REFEREE_LEDGER);
+          if (!ledger) return json({ error: "standings_unavailable" }, 503, { "cache-control": "no-store" });
+          return json({ event: evKey, ...(await ledger.placeOf(evKey, player)) }, 200, { "cache-control": "private, max-age=30" });
         }
 
         case "/api/ai/status": {

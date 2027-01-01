@@ -44,6 +44,7 @@ import {
   fmtMs,
 } from "./lap.js";
 import * as lapApi from "./lap.js";
+import { placeIn, worldRank } from "./next-goal.js";
 import { archive } from "./archive.js";
 import { houseLaps, medalFor } from "./house-laps.js";
 import { outbox } from "./outbox.js";
@@ -7970,6 +7971,7 @@ $("hapticsGain")?.addEventListener("input", () => syncForceSettings());
 // ---------------------------------------------------------------- leaderboard
 // The whole list stays in memory; next-goal.js draws it, session.js decides what goes with it.
 let boardEntries = [];
+let boardShown = { from: 0, entries: boardEntries }; // the page that is open: a hundred drivers, the first hundred as a rule
 const boardFeed = new BoardFeed(eventKey, {
   live: async fresh => {
     const data = await fetchLeaderboardPayload({ fresh, track: trackHashHex });
@@ -8003,7 +8005,7 @@ const sanitizeName = (s) => String(s).replace(/[<>&"']/g, "");
 
 syncArmedBoardRow = () => {
   for (const li of $("entries").querySelectorAll("li[data-i]")) {
-    const entry = boardEntries[Number(li.dataset.i)];
+    const entry = boardShown.entries[Number(li.dataset.i)];
     li.classList.toggle("armed", Boolean(entry && sessionGhost && sessionGhostPubkey && entry.pubkey === sessionGhostPubkey));
   }
 };
@@ -8063,15 +8065,23 @@ async function refreshBoard(fresh = false) {
   clearTimeout(boardWait);
   $("boardLive").disabled = $("boardRetry").disabled = true;
   const payload = await boardFeed.read(fresh);
-  const { entries, offline, snapshot, stale, generatedAtMs } = payload;
+  const { entries, offline, snapshot, stale, generatedAtMs } = payload, total = Math.max(payload.total ?? 0, entries.length);
   boardEntries = entries;
+  boardShown = { from: 0, entries };
   if (!offline && !snapshot) {
     serverRotationSeed = payload.rotation?.seed ?? null;
     updateResetLabel();
   }
   if (myKeyHex === null) myKeyHex = await myPubkeyHex().catch(() => null);
   // Stale results are never used by the referee for validation or a claim.
-  screens.board({ entries, house: boardHouse(), ownKey: myKeyHex, bestMs, offline: !!offline });
+  const ownAt = placeIn(entries, myKeyHex, total);
+  screens.board({ entries, total, ownAt, view: null, page: 1, house: boardHouse(), ownKey: myKeyHex, bestMs, offline: !!offline });
+  // Beyond the first hundred only the referee knows the place
+  if (!ownAt && myKeyHex && total > entries.length && !offline && !snapshot) {
+    lapApi.fetchPlace(myKeyHex.slice(0, 16)).then(({ event, place }) => {
+      if (place && event === eventKey && boardEntries === entries) screens.board({ ownAt: place });
+    }).catch(() => { /* the standings are there without it */ });
+  }
   const stamp = generatedAtMs ? new Date(generatedAtMs).toLocaleString([], { dateStyle: "short", timeStyle: "short" }) : "";
   boardNote.textContent = offline ? (stamp ? "Last available times · " + stamp : "")
     : snapshot || stale ? "Snapshot · " + stamp : "";
@@ -8089,19 +8099,39 @@ async function refreshBoard(fresh = false) {
   _infoBoardState.boardEntries = entries;
   ambience?.userData?.updateInfoBoards?.(_infoBoardState, true);
 }
+/** Another hundred drivers. Everything else goes on with the first hundred: the next rival, the ghost, the info boards. */
+async function openBoardPage(page) {
+  const bar = $("boardBar"), first = boardEntries;
+  bar.inert = true;
+  try {
+    if (page > 1) {
+      const data = await fetchLeaderboardPayload({ track: trackHashHex, page });
+      rotation.see(data);
+      if (!boardFeed.valid(data)) throw new Error("Different event");
+      if (boardEntries !== first) return; // refreshed meanwhile
+      if (!data.entries.length) return refreshBoard(true); // fewer drivers than the first page said
+      boardShown = { from: (page - 1) * 100, entries: data.entries };
+      screens.board({ view: boardShown, page, total: data.total });
+    } else {
+      boardShown = { from: 0, entries: boardEntries };
+      screens.board({ view: null, page: 1 });
+    }
+    $("entries").scrollTop = $("board").scrollTop = 0;
+  } catch { boardNote.textContent = "These drivers could not be loaded. Try again."; }
+  finally { bar.inert = false; }
+}
 // Row races that ghost; secondary Watch button opens it in the replay viewer.
 $("entries").addEventListener("click", (e) => {
   const li = e.target.closest("li[data-i]");
   if (!li) return;
-  const idx = Number(li.dataset.i);
-  const entry = boardEntries[idx];
+  const idx = Number(li.dataset.i), entry = boardShown.entries[idx], rank = boardShown.from + idx + 1;
   if (!entry) return;
   audio.start();
   if (!e.target.closest("button.watchEntry")) screens.picked(true);
   if (e.target.closest("button.watchEntry")) {
-    watch("rival", 0, { rival: { entry, rank: idx + 1 } });
+    watch("rival", 0, { rival: { entry, rank } });
   } else {
-    raceReplay(entry, idx + 1);
+    raceReplay(entry, rank);
   }
 });
 
@@ -8398,7 +8428,7 @@ async function performDeferredClaim(rawName, statusEl = null) {
     storageSet("sttr-name", $("name").value);
     if ($("claimPrompt")) $("claimPrompt").hidden = true;
     if ($("boardClaimBox")) $("boardClaimBox").hidden = true;
-    const msg = `Posted to standings as ${res.name} · World rank #${res.rank}${res.trust === "verified" ? " · Verified" : ""}`;
+    const msg = `Posted to standings as ${res.name} · ${worldRank(res)}${res.trust === "verified" ? " · Verified" : ""}`;
     if (statusEl) {
       statusEl.textContent = msg;
       statusEl.className = "ok";
@@ -8470,6 +8500,7 @@ screens.install({
   armed: () => sessionGhostPubkey,
   restart: restartSession,
   reload: () => refreshBoard(true),
+  boardPage: openBoardPage,
   guide: () => watch("guide"),
   turns: () => watch("guide", 0, { pick: true }),
   practise: aids ? (index) => { audio.start(); void practiceCornerByIndex(index); } : null,
@@ -8508,7 +8539,7 @@ if (ranked) {
     if (result.status === "unclaimed" && result.claimId && result.claimMac && result.eventKey) keepUnclaimed(lap, result);
     if (!lap.earlier && lap.facts.run === runId) return; // the result page tells it
     const time = lap.facts.ms ? ` of ${fmtMs(lap.facts.ms)}` : "";
-    setStatus(result.status === "accepted" ? `Your lap${time} has arrived: world rank #${result.rank}.`
+    setStatus(result.status === "accepted" ? `Your lap${time} has arrived. ${worldRank(result)}.`
       : result.status === "unclaimed" ? `Your lap${time} has arrived. Enter a driver name to post it.`
         : `Your lap${time} was not accepted. ${formatRejection(result.reason, result.detail, "")}`, result.status === "rejected" ? "bad" : "ok");
   });
@@ -8791,7 +8822,7 @@ async function onLapComplete() {
       } else if (submissionProof?.sessionToken) {
         trustTag = " · Verified";
       }
-      report(`Accepted · World rank #${result.rank}${tier ? " · " + tier : ""}${trustTag}`,
+      report(`Accepted · ${worldRank(result)}${tier ? " · " + tier : ""}${trustTag}`,
         result.trust === "flagged" ? "warn" : "ok", trustTitle);
       screens.ranked(result.rank);
       if (result.rank === 1 && result.trust !== "flagged") {

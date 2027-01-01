@@ -2655,6 +2655,7 @@ body.practice-page :is(#event,#vehicle,#drive,#howTo) { display:none!important }
 #entries li.armed { padding-left:10px; background:#59e1d633 }
 #entries li.armed .race { background:var(--accent); color:#07141c; border-color:transparent }
 #ghostHelp { margin:8px 0 0; font-size:14px }
+#boardPlace { margin:8px 0 0; font-size:16px; font-weight:600; color:var(--accent) } #boardPlace:empty { display:none }
 #boardBar { display:flex; flex-wrap:wrap; gap:8px; margin-top:10px }
 #boardBar button { min-height:38px; padding:4px 14px; font-size:15px; border:var(--rule); border-radius:4px; background:#ffffff0d; color:#e8eff8 }
 #board .claimBox { margin:10px 0 0 }

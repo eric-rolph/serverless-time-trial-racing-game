@@ -67,11 +67,12 @@ function createBudgetLedger(initialUsed = 0): LedgerClient {
     consumeSession: async () => true,
     consumeNonce: async () => true,
     checkLogHash: async () => ({ duplicateOfOther: false }),
-    recordLap: async () => ({ improved: true, rank: 1, chainHead: "0".repeat(64) }),
+    recordLap: async () => ({ improved: true, rank: 1, total: 1, slower: 0, chainHead: "0".repeat(64) }),
     stageUnclaimed: async (r) => ({ staged: true, projectedRank: 1, qualifies: true, active: r }),
     getUnclaimed: async () => null,
     consumeUnclaimedAndPromote: async () => ({ ok: true }),
-    topEntries: async () => ({ entries: [], chainHead: "0".repeat(64) }),
+    topEntries: async () => ({ entries: [], total: 0, chainHead: "0".repeat(64) }),
+    placeOf: async () => ({ total: 0, place: null }),
     auditChain: async () => ({ count: 0, head: "0".repeat(64), verified: true }),
     reserveAiBudget: async (_day, cost, softCap) => {
       if (used + cost > softCap) return { allowed: false, usedNeurons: used, calls };

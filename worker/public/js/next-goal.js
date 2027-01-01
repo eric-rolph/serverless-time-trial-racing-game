@@ -118,6 +118,31 @@ export function standingLine(place, goal) {
   return parts.join(" \u00b7 ");
 }
 
+// With fewer drivers than this a percentage says less than the plain place.
+const MANY = 20;
+/** `at`: { rank, total, slower } from the referee. The share of all drivers who are slower in whole per cent, or null. */
+function share({ rank, total, slower }) {
+  const percent = Math.floor(100 * slower / total);
+  return total >= MANY && rank > 1 && percent >= 1 ? percent : null;
+}
+/** "World rank #69 · Faster than 83% of 412 drivers", or "World rank #3 of 7". */
+export function worldRank(at) {
+  const percent = share(at);
+  return `World rank #${at.rank}${percent !== null ? ` \u00b7 Faster than ${percent}% of ${at.total} drivers` : at.total > 1 ? ` of ${at.total}` : ""}`;
+}
+/** The same for the head of the standings. */
+export function placeLine(total, at = null) {
+  if (!at) return total > 1 ? `${total} drivers have posted a lap.` : "";
+  const percent = share(at);
+  return percent !== null ? `You are P${at.rank}, faster than ${percent}% of ${at.total} drivers.`
+    : at.total > 1 ? `You are P${at.rank} of ${at.total} drivers.` : "Your lap is the only one so far.";
+}
+/** Your place from a list that holds everybody, or null when the lap is not in it. */
+export function placeIn(entries, ownKey, total = entries.length) {
+  const own = ownKey && entries.find((e) => e.pubkey === ownKey);
+  return own ? { rank: 1 + entries.filter((e) => e.ms < own.ms).length, total, slower: total - entries.filter((e) => e.ms <= own.ms).length } : null;
+}
+
 /** Which ghost to drive against. An earlier choice always wins. */
 export const GHOST_CHOICES = Object.freeze([
   ["next", "Next rival"], ["best", "My best"], ["first", "First place"], ["off", "Off"],
@@ -142,12 +167,15 @@ const act = (cls, text, label) => { const b = document.createElement("button"); 
 
 /**
  * The standings as a list: people with their place, house laps between them, your own lap where it belongs.
- * A row carries data-i, its place in `entries`. Names are inserted as text.
+ * A row carries data-i, its place in `entries`. Names are inserted as text. `from`: how many drivers come before
+ * these entries, `total`: how many there are. Laps that belong between other pages are left to those.
  */
-export function drawBoard(list, { entries, house, ownKey, bestMs, armedKey = null, offline = false } = {}) {
+export function drawBoard(list, { entries, house, ownKey, bestMs, armedKey = null, offline = false, from = 0, total = 0 } = {}) {
   const own = ownKey ? (entries ?? []).find((e) => e.pubkey === ownKey) : null;
   const mine = own ? own.ms : Number.isFinite(bestMs) && bestMs > 0 ? bestMs : null;
-  const rows = boardRows(entries, house), out = [];
+  const last = total > from + (entries?.length ?? 0) ? entries?.at(-1)?.ms ?? 0 : Infinity, first = from > 0 ? entries?.[0]?.ms ?? Infinity : 0;
+  const here = (ms) => ms >= first && ms <= last;
+  const rows = boardRows(entries, house).filter((r) => !r.house || here(r.ms)), out = [];
   const line = (text) => { const li = document.createElement("li"); li.className = "sub"; li.textContent = text; return li; };
   if (offline) out.push(line(mine === null ? "No connection. Your own times stay on this device." : `No connection. Your own times are still here: best ${fmtMs(mine)}.`));
   else if (!rows.some((r) => !r.house)) {
@@ -165,7 +193,7 @@ export function drawBoard(list, { entries, house, ownKey, bestMs, armedKey = nul
     li.append(cell("rank", "\u2013"), (() => { const d = cell("driver", ""); d.append(cell("driverName", "You"), cell("badge", "Not posted")); return d; })(), cell("t", fmtMs(mine)));
     return li;
   };
-  let placed = Boolean(own) || mine === null || offline;
+  let placed = Boolean(own) || mine === null || offline || !here(mine);
   for (const r of rows) {
     if (!placed && r.ms > mine) { out.push(you()); placed = true; }
     const li = document.createElement("li"), driver = cell("driver", ""), acts = cell("rowActs", "");
@@ -182,7 +210,7 @@ export function drawBoard(list, { entries, house, ownKey, bestMs, armedKey = nul
       li.dataset.i = r.index;
       if (trust) driver.append(cell(`badge ${r.entry.trust}`, trust[0], trust[1]));
       acts.append(act("watchEntry", "Watch", `Watch the lap of ${r.name}`), act("race", "Race", `Race against ${r.name}`));
-      li.append(cell("rank", String(r.rank)), driver, cell("t", fmtMs(r.ms)), gap(r.ms), acts);
+      li.append(cell("rank", String(from + r.rank)), driver, cell("t", fmtMs(r.ms)), gap(r.ms), acts);
     }
     out.push(li);
   }

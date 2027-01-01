@@ -14,10 +14,10 @@ const signed = (ms) => `${ms > 0 ? "+" : ms < 0 ? "\u2212" : "\u00b1"}${(Math.ab
 export function refereeState(message) {
   const text = String(message ?? "").trim();
   if (/^(Referee \u00b7|Validating|Saving practice)/.test(text)) return { state: "checking", text: "Checking your lap\u2026" };
-  let m = /^(?:Accepted|Posted to standings as (.+?)) \u00b7 World rank #(\d+)(.*)$/.exec(text);
+  let m = /^(?:Accepted|Posted to standings as (.+?)) \u00b7 World rank #(\d+)( of \d+)?(.*)$/.exec(text);
   if (m) {
-    const review = /Flagged for review/.test(m[3]);
-    return { state: "accepted", rank: Number(m[2]), text: `World rank #${m[2]}${m[1] ? ` as ${m[1]}` : ""}${review ? " \u00b7 Under review" : /Verified/.test(m[3]) ? " \u00b7 Verified" : ""}` };
+    const rest = m[4], review = /Flagged for review/.test(rest), among = /Faster than \d+% of \d+ drivers/.exec(rest)?.[0];
+    return { state: "accepted", rank: Number(m[2]), text: `World rank #${m[2]}${m[3] ?? ""}${m[1] ? ` as ${m[1]}` : ""}${among ? ` \u00b7 ${among}` : ""}${review ? " \u00b7 Under review" : /Verified/.test(rest) ? " \u00b7 Verified" : ""}` };
   }
   m = /projected #(\d+)/.exec(text);
   if (/^Verified qualifying lap/.test(text)) {
