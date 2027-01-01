@@ -136,7 +136,10 @@ function prepare(rows, hands = false) {
       while (b < n - 1 && !(stands[b] >> k & 1)) b++;
       const mid = T[i] + (T[i + 1] - T[i]) * (rows[i][y] - inside) / (rows[i][y] - rows[i + 1][y]);
       const span = Math.min(.34, T[b] - T[a]);
-      pivot[k] = { start: Math.max(T[a], Math.min(mid - span / 2, T[b] - span)), span };
+      // Lead with the inside toe. It must already point forward when
+      // it passes the lower corner of the dashboard on the way in.
+      const start = mid - (k ? .2 : .5) * span;
+      pivot[k] = { start: Math.max(T[a], Math.min(start, T[b] - span)), span };
       break;
     }
   }
