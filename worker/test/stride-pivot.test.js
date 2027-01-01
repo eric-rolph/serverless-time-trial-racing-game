@@ -3,10 +3,17 @@
 import { describe, expect, it } from "vitest";
 import * as THREE from "../public/vendor/three.module.js";
 import { CrowdLife } from "../public/js/crowd-life.js";
+import { Gait } from "../public/js/gait.js";
 import * as F from "../public/js/crew-figures.js";
 import { Feet, beyond, soles } from "../../tools/gait_check.mjs";
 
-const ground = () => 0;
+const level = () => 0;
+function lip(height, center, halfWidth, skew = 0) {
+  return (x, z) => {
+    const t = Math.max(0, Math.min(1, (z - center + skew * x + halfWidth) / (2 * halfWidth)));
+    return height * t * t * (3 - 2 * t);
+  };
+}
 
 // A side view can make boots look crossed when one is ahead of the
 // other. Compare both shin and sole axes in three dimensions. The ray
@@ -25,7 +32,30 @@ function separation(buffer, i, j, side) {
 }
 
 describe("braking and pushing off around a tight corner", () => {
-  for (const [role, seed, hz, degrees, pace, jitter, length = 4] of [
+  it("samples the toe only when committing a route step on curved ground", () => {
+    const g = new Gait(), edge = lip(.057, .1, .16);
+    g.clock(0, 0, 0, 1, 1 / 60);
+    g.walkRoute = true;
+    function samples(ground) {
+      let count = 0;
+      g.YT[0] = ground(0, 0);
+      g._slope(0, { under(x, z) { count++; return ground(x, z); } });
+      return count;
+    }
+    g.U[0] = .8; g.SET[0] = 1;
+    expect(samples(edge)).toBe(4);
+    g.U[0] = .95; g.SET[0] = 2;
+    expect(samples(level)).toBe(4);
+    expect(samples((x, z) => .15 * z + .05 * x)).toBe(4);
+    expect(samples((x, z) => z > 0 ? .045 : 0)).toBe(4);
+    expect(samples(edge)).toBe(5);
+    g.held = true;
+    expect(samples(edge)).toBe(4);
+    g.held = false; g.walkRoute = false;
+    expect(samples(edge)).toBe(4);
+  });
+
+  for (const [role, seed, hz, degrees, pace, jitter, length = 4, ground = level] of [
     [0, 33, 20, 152, 2.94],
     [1, 33, 20, -179, 2.94],
     [3, 1031, 21, 179, 3.2],
@@ -39,8 +69,14 @@ describe("braking and pushing off around a tight corner", () => {
     [0, 35, 60, 168, 2.94, [16, 20, 43, 17, 25, 67, 12], 1.25],
     [6, 35, 90, -172, 2.94, [11, 8, 9, 16, 12, 11, 16, 34, 17]],
     [0, 35, 90, -172, 2.94, [11, 8, 9, 16, 12, 11, 16, 34, 17], 1.25],
+    // Walk onto the lip, turn back and roll off it. The heel and
+    // ball can still be on the slope after the toe reaches level ground.
+    [0, 43, 21, -176, 1.53, null, 4, lip(.057, -.94, .16)],
+    [6, 2487, 90, -163, 1.63, null, 4, lip(.045, -.86, .125, .27)],
+    [3, 6981, 30, 168, 1.63, [16, 20, 43, 17, 25, 67, 12], 4, lip(.045, -.86, .125, .27)],
+    [2, 603, 144, 168, 1.15, [11, 8, 9, 16, 12, 11, 16, 34, 17], 4.15, lip(.06, -.48, .165)],
   ]) {
-    it(`keeps role ${role} stepping through ${degrees} degrees with ${jitter ? "uneven" : hz + " Hz"} updates`, () => {
+    it(`keeps role ${role} stepping through ${degrees} degrees${ground === level ? "" : " over a lip"} with ${jitter ? "uneven" : hz + " Hz"} updates`, () => {
       const cl = new CrowdLife({
         scene: new THREE.Scene(), THREE, seed, applyWorldAtmosphere: null,
         ambience: { userData: { sampleGroundHeight: ground } }, layout: null, track: null,
@@ -53,12 +89,12 @@ describe("braking and pushing off around a tight corner", () => {
         camPos: new THREE.Vector3(0, 1.6, 10), camFwd: new THREE.Vector3(0, 0, -1),
         caution: false, flagMode: 0, paused: false, rivals: null,
       };
-      const a = cl._actors[cl._spawn(role, 0, 0, -length, 0, null)], feet = new Feet();
+      const a = cl._actors[cl._spawn(role, 0, ground(0, -length), -length, 0, null)], feet = new Feet();
       a.faceMode = 0; a.busy = true;
       for (let i = 0; i < hz / 2; i++) cl.update(1 / hz, ctx);
       const angle = degrees * Math.PI / 180, x = length * Math.sin(angle), z = length * Math.cos(angle);
-      cl._moveTo(a, 0, 0, 0, pace);
-      cl._queue(a, x, 0, z);
+      cl._moveTo(a, 0, ground(0, 0), 0, pace);
+      cl._queue(a, x, ground(x, z), z);
       const frames = new Float64Array(31 * 12), points = new Float64Array(24);
       let shins = Infinity, boots = Infinity, stance = Infinity, knee = 0;
       let steps = 0, slide = 0, gap = 0, sink = 0, distance = 0, speed = 0, bad = 0;
@@ -110,7 +146,7 @@ describe("braking and pushing off around a tight corner", () => {
       expect(cruise).toBeGreaterThan(length < 2 ? .05 : 1);
       expect(Math.abs(contact - duty) / cruise).toBeLessThan(.075);
       expect(bad).toBe(0);
-      expect(sink).toBeGreaterThan(-.002);
+      expect(sink).toBeGreaterThan(ground === level ? -.002 : -.0085);
       expect(slide).toBeLessThan(.015);
       expect(gap).toBeLessThan(length < 2 ? .020 : .012);
       expect(distance).toBeLessThan(.5);
