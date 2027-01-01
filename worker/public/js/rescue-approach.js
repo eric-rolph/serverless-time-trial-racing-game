@@ -104,6 +104,7 @@ export class Approach {
     if (!sc.hasCar || sc.safe && r.stands || sc.posed && !sc.kept) return NaN;
     if (c.job === M3 && (r.stands || r.away(c.px, c.pz))) return NaN; // the flag stays up
     if (sc.burning || sc.damp > 0) { if (!r.moving && r.stillT > 0.6) return NaN; return this._clear(c, sc); } // flames do not wait for wedges
+    { const f = this._first(sc); if (f) r.reach = Math.max(0, Math.hypot(f.px - r.x, f.pz - r.z) - 1.5) / 2.6 + 0.8; }
     if (r.slow && !sc.beyond && c === this._first(sc)) { rd._sp = 2.6; rd._arg = this._lower(sc); return T_WEDGE; }
     if (r.rolls || sc.beyond) return sc.beyond && !r.moving ? NaN : this._clear(c, sc);
     if (c !== this._first(sc)) return this._clear(c, sc);

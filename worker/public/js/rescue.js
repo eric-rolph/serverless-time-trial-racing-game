@@ -1553,7 +1553,7 @@ void main() {
     for (const s of this.scenes) if (s.on && s.hasCar && s.still.moving) { // short of a car that rolls, and of where it will roll to
       const r = s.still; let near = 1e3;
       for (let k = 0; k < 2; k++) { this.plan.locate(k ? r.endX() : r.x, k ? r.endZ() : r.z); const d = this.plan.gap(v.s, this.plan.s); if (d > -hl) near = Math.min(near, d); }
-      if (near < 90) room = Math.min(room, Math.max(0, near - hl - 10));
+      if (near < 90) room = Math.min(room, Math.max(0, near - hl - 15));
     }
     const cars = room;
     // Barred by a car that does not move: stop here and walk the rest (the crane has to get closer, so it waits)
