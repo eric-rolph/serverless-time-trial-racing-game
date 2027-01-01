@@ -2148,6 +2148,27 @@ export function halfTextures(root, on) {
   return bytes;
 }
 
+/** The sky as the reflections see it. */
+const skyMapMaterial = (uniforms) => new THREE.ShaderMaterial({
+  uniforms, defines: { BAKE_ENV: 1, STEPS: 7 }, vertexShader: DOME_VERT, fragmentShader: DOME_FRAG, side: THREE.BackSide, depthWrite: false,
+});
+let skyMapAsked = null; // kept, or the program would go with it
+/** The very first picture waits for this program. Asked for before all others it is there in time. */
+export function askForSkyMap(renderer, target) {
+  if (!target) return;
+  const was = renderer.getRenderTarget(), tone = renderer.toneMapping;
+  skyMapAsked = new THREE.Mesh(new THREE.BufferGeometry(), skyMapMaterial({}));
+  try {
+    renderer.toneMapping = THREE.NoToneMapping;
+    renderer.setRenderTarget(target);
+    renderer.compile(skyMapAsked, new THREE.PerspectiveCamera(), new THREE.Scene());
+  } catch { /* then the first picture asks for it */
+  } finally {
+    renderer.setRenderTarget(was);
+    renderer.toneMapping = tone;
+  }
+}
+
 export class Lighting {
   /**
    * @param {THREE.Scene} scene
@@ -2452,14 +2473,7 @@ export class Lighting {
       this._envScene = new THREE.Scene();
       const envSphere = new THREE.Mesh(
         new THREE.SphereGeometry(20, 32, 18),
-        new THREE.ShaderMaterial({
-          uniforms: this.domeUniforms,
-          defines: { BAKE_ENV: 1, STEPS: 7 },
-          vertexShader: DOME_VERT,
-          fragmentShader: DOME_FRAG,
-          side: THREE.BackSide,
-          depthWrite: false,
-        }),
+        skyMapMaterial(this.domeUniforms),
       );
       this._envScene.add(envSphere);
       this._pmremBgKeep = new THREE.Mesh(

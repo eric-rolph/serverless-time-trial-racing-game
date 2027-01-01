@@ -213,6 +213,7 @@ export class PitFigures {
   _material(atmosphere) {
     const T = this.#T, U = this.uniforms, m = new T.MeshStandardMaterial({ color: 0xffffff, roughness: 1, metalness: 0 });
     m.name = "ApexPitFigure";
+    m.userData.atOnce = true; // hidden until the first picture is drawn, and that one waits for it
     m.onBeforeCompile = (s) => {
       atmosphere?.(s, { cloudShadows: true, dualCascade: true, aerialPerspective: true, cloudStrength: 0.6, wetSurface: true, wetDarken: 0.42, wetRoughMin: 0.42, wetSplashH: 0.9 });
       Object.assign(s.uniforms, U);

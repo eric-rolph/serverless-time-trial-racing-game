@@ -74,6 +74,19 @@ export async function sizedTexture(t, flip = t.flipY) {
   return t;
 }
 
+/** Gives a texture its picture with the pixels unpacked beside the game, not in the middle of the first draw. Once they are
+ *  on the card the file takes their place again: it is small, and all that new graphics need after the old ones were lost. */
+export async function unpack(t, image, blob, flip = t.flipY) {
+  let pixels = null;
+  if (typeof createImageBitmap === "function") {
+    try { pixels = await createImageBitmap(blob, { premultiplyAlpha: "none", colorSpaceConversion: "none", imageOrientation: flip ? "flipY" : "none" }); } catch { /* then at the first draw */ }
+  }
+  t.image = pixels ?? image;
+  t.flipY = pixels ? false : flip;
+  if (pixels) t.onUpdate = () => { t.onUpdate = null; t.image = image; t.flipY = flip; pixels.close(); };
+  return t;
+}
+
 let upload = null, staged = Promise.resolve();
 export function stageSceneryWith(send) { upload = send; }
 /** Upload a complete set after all of its files decode. One missing image

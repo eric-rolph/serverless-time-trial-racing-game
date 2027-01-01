@@ -80,8 +80,32 @@ export function releaseVehicleBuilders() { _kits.clear(); }
  * distance. plain: for materials that know neither the atlas nor glass one can see through.
  */
 export function vehicleGeometry(kind, { skinned = false, far = false, plain = false } = {}) {
-  const k = kindOf(kind);
+  const k = kindOf(kind), key = `${k} ${skinned} ${far} ${plain}`, ready = ahead.get(key);
+  if (ready) { ahead.delete(key); return unpackGeometry(ready); } // every caller gets one of its own
   return k ? kitOf(k, far).geometry({ skinned, plain: plain || far, without: skinned ? null : SPECS[k].tools, skip: skinned ? 0 : CODE.RIDER }) : null;
+}
+
+const ahead = new Map(); // what a worker has made already
+const LOOKS = [{ skinned: true }, {}]; // the fleet of the rescue crews, and the same vehicles parked
+/** In a worker: every vehicle the circuit starts with, as plain arrays. */
+export function packVehicles() {
+  return Object.keys(SPECS).flatMap((k) => LOOKS.map(({ skinned = false }) => {
+    const g = vehicleGeometry(k, { skinned }), { min, max } = g.boundingBox, { center, radius } = g.boundingSphere;
+    return [`${k} ${skinned} false false`, {
+      attributes: Object.entries(g.attributes).map(([name, a]) => [name, a.array, a.itemSize, a.normalized]), index: g.index.array,
+      box: [min.toArray(), max.toArray()], ball: [center.toArray(), radius],
+    }];
+  }));
+}
+/** On the page: vehicleGeometry() hands these out instead of building them. */
+export function takeVehicles(list) { for (const [key, g] of list) ahead.set(key, g); }
+function unpackGeometry(g) {
+  const geo = new THREE.BufferGeometry();
+  for (const [name, array, size, normalized] of g.attributes) geo.setAttribute(name, new THREE.BufferAttribute(array, size, normalized));
+  geo.setIndex(new THREE.BufferAttribute(g.index, 1));
+  geo.boundingBox = new THREE.Box3(new THREE.Vector3(...g.box[0]), new THREE.Vector3(...g.box[1]));
+  geo.boundingSphere = new THREE.Sphere(new THREE.Vector3(...g.ball[0]), g.ball[1]);
+  return geo;
 }
 
 /** Rest pivot of each bone, in vehicle space. */
