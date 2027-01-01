@@ -119,6 +119,18 @@ describe("the cup", () => {
     await get("/api/cup");
     expect(ledger.calls.length).toBeGreaterThan(asked);
   });
+  it("lets everybody score who shares the eighth time, and reads a bounded number of laps", async () => {
+    now = START * ROTATION_PERIOD_MS + 60_000;
+    const { client, get, post, ledger } = referee();
+    const ms = [80_000, 80_100, 80_200, 80_300, 80_400, 80_500, 80_600, 81_000, 81_000, 81_000, 82_000];
+    for (const [i, t] of ms.entries()) await post(event, i.toString(16), t, START);
+    const { table } = cupView((await get("/api/cup")).body);
+    expect(table.map((r: any) => r.points)).toEqual([25, 18, 15, 12, 10, 8, 6, 4, 4, 4]);
+    expect(table.slice(7).map((r: any) => [r.pos, r.name])).toEqual([[8, "Driver 7"], [8, "Driver 8"], [8, "Driver 9"]]);
+    const copy = ledger.db.prepare("INSERT INTO leaderboard_entries SELECT event_key, ?, ticks, ms, name, state_hash, log_sha256, trust, flags_json, fp, submitted_at, mac FROM leaderboard_entries WHERE pubkey = ?");
+    for (let i = 0; i < 100; i++) copy.run(i.toString(16).padStart(64, "e"), key("8"));
+    expect((await client.cupEvents(START, START)).events[0].top).toHaveLength(32);
+  });
   it("answers on an empty ledger", async () => {
     now = START * ROTATION_PERIOD_MS + 1000;
     const { get } = referee();

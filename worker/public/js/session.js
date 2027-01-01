@@ -4,7 +4,7 @@ import { turnNote } from "./corner-names.js";
 import { cornerPractice, stationMetres } from "./corner-practice.js";
 import { DT_MS, Sim } from "./sim.js";
 import { resultView } from "./result-view.js";
-import { medalTimes, medalOf, nextGoal, goalLine, ghostPlan, drawBoard, placeLine } from "./next-goal.js";
+import { medalTimes, medalOf, nextGoal, goalLine, ghostPlan, drawBoard, pageOf, placeLine } from "./next-goal.js";
 import { Career, ACHIEVEMENTS, packOutline } from "./career.js";
 import { firstSteps, device, keyLine, coarse } from "./first-steps.js";
 import { challenge } from "./challenge.js";
@@ -862,9 +862,9 @@ export const screens = {
     $("ghostChoice").addEventListener("ghostchoice", () => { picked = false; this.armGhost(); });
     const showMe = (behavior) => $("entries").querySelector(".you,.mine")?.scrollIntoView({ block: "center", behavior });
     $("boardMe").onclick = async () => {
-      const { ownAt } = this.data, size = 100;
+      const { ownAt } = this.data;
       if ($("entries").querySelector(".you,.mine") || !ownAt) return showMe("smooth");
-      await app.boardPage?.(Math.ceil(ownAt.rank / size));
+      await app.boardPage?.(pageOf(ownAt));
       showMe("auto");
     };
     $("boardPrev").onclick = () => app.boardPage?.(this.data.page - 1);
