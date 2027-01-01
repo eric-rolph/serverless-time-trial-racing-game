@@ -392,13 +392,18 @@ void nearVertex(out vec3 oPos, out vec3 oNrm) {
       mat2 bend = mat2(c, s, -s, c);
       l.yz = bend * (l.yz + vec2(0.241, 0.0)) - vec2(0.241, 0.0);
       ln.yz = bend * ln.yz;
-    } else if (nCurl > 2.5 && nFrom == 1 && k == 6 && nBone.x == 6.0 && arm >= 1.95 && body == ${BODY.man}) {
-      // The grip was fitted in the forearm frame. Blend out sleeve
-      // width at the cuff so the pads stay on the fixed-size barrel.
-      int at = int(65535.0 * nUv.z + 0.5);
-      ivec2 cell = ivec2(at % ${BODY_TEXELS}, at / ${BODY_TEXELS});
-      l = texelFetch(uBodies, cell, 0).xyz + (l - bindHand) * (1.0 - smoothstep(0.245, 0.300, -bindHand.y));
-      ln = texelFetch(uBodies, cell + ivec2(1, 0), 0).xyz;
+    } else if (nCurl > 2.5 && nFrom == 1 && k == 6 && nBone.x == 6.0 && arm >= 1.95) {
+      if (body == ${BODY.child}) {
+        // Only the two closer skins have a thumb to open over the edge.
+        if (nEx.z != 1.0) l.xy += (nCurl - 3.0) * (65535.0 * nUv.zw - 32768.0) * 0.000002;
+      } else if (body == ${BODY.man}) {
+        // The grip was fitted in the forearm frame. Blend out sleeve
+        // width at the cuff so the pads stay on the fixed-size barrel.
+        int at = int(65535.0 * nUv.z + 0.5);
+        ivec2 cell = ivec2(at % ${BODY_TEXELS}, at / ${BODY_TEXELS});
+        l = texelFetch(uBodies, cell, 0).xyz + (l - bindHand) * (1.0 - smoothstep(0.245, 0.300, -bindHand.y));
+        ln = texelFetch(uBodies, cell + ivec2(1, 0), 0).xyz;
+      }
     } else if (nFrom == 1 && k == 6 && nCurl < 0.0 && nBone.x == 6.0 && arm > 1.91) {
       // The face coordinate is unused on hand vertices.
       float offset = (65535.0 * nUv.w - 32768.0) * 0.000002;
@@ -921,6 +926,21 @@ function fitOpenPalm(from, count, bind, pos, bone, ex, uv, lod, body) {
     if (bone[j] !== 6 || arm <= 1.91) continue;
     const local = n => bind[9 + n] + 2 * (bind[3 * n] * pos[j] + bind[3 * n + 1] * pos[j + 1] + bind[3 * n + 2] * pos[j + 2]) / 32767;
     const x = local(0), length = -local(1), z = local(2);
+    if (body === BODY.child) {
+      // The right thumb presses on the upper face. Uncurl the four
+      // fingertips beneath it. Keep the web behind the edge as it opens.
+      const ridge = x + .62 * z - .84 * Math.max(0, length - .366);
+      let thumb = ramp(-.010, .018, z) * ramp(.002, .058, ridge);
+      thumb += (ramp(.037, .049, ridge) - thumb) * ramp(.316, .352, length);
+      const lift = thumb * (.023 * ramp(.245, .330, length) - .0035 * ramp(.335, .354, length));
+      const flat = .024 * ramp(.34, .42, length) + .004 * ramp(.285, .31, length) * (1 - ramp(.34, .41, length));
+      const move = ramp(-.01, .017, z) * (.009 * ramp(.25, .315, length) * (1 - ramp(.329, .365, length))
+        - .006 * thumb * ramp(.322, .354, length));
+      // These two face coordinates are unused on the child's hand.
+      uv[j + 2] = 32768 + Math.round((lift - (1 - thumb) * flat) * 500000);
+      uv[j + 3] = 32768 + Math.round(move * 500000);
+      continue;
+    }
     if (body !== BODY.man) {
       // The spectator hands differ in width, thumb length and cuff height.
       // Bring the ridge at the knuckles up and straighten the bent fingers.
@@ -1027,7 +1047,7 @@ export function readPeople(buffer) {
           if ((bone[j] === 4 || bone[j] === 6) && ex[j + 1] > 152 && !ex[j]) ex[j + 2] = 1;
         }
       }
-      if (body !== BODY.child) fitOpenPalm(from, l.n, s.bind[6], pos, bone, ex, uv, lod, body);
+      if (body !== BODY.child || lod < 2) fitOpenPalm(from, l.n, s.bind[6], pos, bone, ex, uv, lod, body);
       if (body === BODY.man) fitMarkerGrip(from, l.n, s.bind[6], pos, nrm, bone, ex, uv, lod, grip);
       for (let i = 0; i < tri.length; i++) idx[w++] = tri[i] + from;
       from += l.n;
@@ -1360,9 +1380,11 @@ export function createNearPeople({ atmosphere, crowdVertex, uniforms: crowd, poo
     // The finger shader takes the sine of the bend at the knuckle.
     // Clear it on reuse, including callers with a fixed open hand.
     // Grip occupies 0..1. Negative values open the pit-wall slap,
-    // 1..2 brings spectator palms together, 3 pinches the marker.
+    // 1..2 brings spectator palms together, 3 pinches the marker
+    // and 3..4 opens the child's thumb over the programme.
     pose[o + 3] = side && wrist?.[5] ? -wrist[5] : hand ? Math.sin(Math.min(1.45, Math.max(0, hand[2]))) : 0;
     if (side && (wrist?.[4] & 4)) pose[o + 3] = 3;
+    if (side && (wrist?.[4] & 8)) pose[o + 3] = 3 + wrist[5];
     // The coarse spectator skin bends across the cuff, then turns
     // the palm. The detailed skin measures roll the opposite way.
     // Cup and tray grips already have a solved wrist of their own.
