@@ -392,8 +392,8 @@ describe("who is drawn", () => {
   });
 
   it("keeps each walking hand's own finger bend on the close model and clears it on reuse", () => {
-    const { near, cam } = stage();
-    near.use(file(), {});
+    const { near, cam } = stage(), model = file();
+    near.use(model, {});
     near.choose(cam, 12, 1, 1);
     const shader = { uniforms: {}, vertexShader: "#include <batching_pars_vertex>", fragmentShader: "" };
     near.mesh.material.onBeforeCompile(shader);
@@ -420,6 +420,26 @@ describe("who is drawn", () => {
     nearStage.current.adopt(L);
     expect(pose[4 * 12 + 11]).toBeCloseTo(4.12);
     expect(pose[6 * 12 + 11]).toBeCloseTo(0.55);
+    a.cupWrist[4] = 1 | 2 | 4;
+    L._bodyArr = walkers(1)._bodyArr;
+    nearStage.current.adopt(L);
+    expect(pose[4 * 12 + 3]).toBeCloseTo(Math.sin(0.24));
+    expect(pose[6 * 12 + 3]).toBe(3);
+    expect(pose[6 * 12 + 11]).toBeCloseTo(4.55);
+    expect(shader.vertexShader).toContain("nCurl > 2.5 && nFrom == 1 && k == 6");
+    // Each grip point and normal share a row in the existing table.
+    const { data, width } = shader.uniforms.uBodies.value.image;
+    expect(data).toBe(model.poses);
+    let next = model.frames.length / 4;
+    for (const vertex of new Set(model.idx.subarray(0, model.ranges[3].start))) {
+      const i = vertex * 4;
+      if (model.bone[i] !== 6 || model.ex[i + 1] / 80 < 1.95) continue;
+      const address = model.uv[i + 2];
+      expect(address).toBeGreaterThanOrEqual(model.frames.length / 4);
+      expect(address % width).toBeLessThan(width - 1);
+      next = Math.max(next, address + 2);
+    }
+    expect(data.length).toBe(Math.ceil(next / width) * width * 4);
     const B = walkers(1);
     B._actors[0].gen++;
     nearStage.current.adopt(B);
