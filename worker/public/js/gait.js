@@ -355,6 +355,29 @@ export class Gait {
           const blocked = across * smooth(.48, .95, reach) * smooth(0, .12, clear / s - .38);
           oz += blocked * Math.max(0, Math.min(.40 * s, toeZ + (.12 - HEEL * alongNew) * s) - oz);
         }
+        // At a slow reversal the outside boot can go around the
+        // supporting heel. Reaching both out and ahead would leave a
+        // straight leg far beyond the hips as they turn to leave.
+        if (pivot && this.going && g * this.w < -1.3 && fore > 0 && this.acc < 0) {
+          const braking = pivot * smooth(0, 1.65, -this.acc) * (1 - smooth(.75, 1.55, end / s));
+          const tuck = braking * smooth(.13, .4, this.U[i]) * smooth(1.3, 3.35, spin) * smooth(0, .06, fore / s);
+          const behind = tuck * smooth(.63, .83, reach) * smooth(-.10, -.03, side / s);
+          const room = tuck * (1 - smooth(.17, .235, clear / s));
+          const heel = fore + s * Math.min(HEEL * alongOld, TOE * alongOld);
+          const back = heel - s * (.12 + Math.max(HEEL * alongNew, TOE * alongNew));
+          ox = mix(ox, g * clamp(.23 * s + side, .23 * s, .27 * s), behind);
+          oz = mix(oz, clamp(back, (HEEL - TOE) * s, -.135 * s), behind);
+          // If the old sole leaves room, step close under the hip.
+          ox = mix(ox, g * Math.max(clear, .13 * s), room);
+          oz = mix(oz, .015 * s, room);
+        }
+        // On the way out, narrow the inside step when its partner
+        // is planted well to the side or trailing far behind.
+        if (g * this.w > 1.3 && this.acc > 0) {
+          const wide = Math.max(-side, -fore * .45) / s;
+          const recover = smooth(1.3, 3.35, spin) * smooth(.18, .27, wide) * smooth(0, 2.5, this.acc);
+          ox -= g * Math.max(0, g * ox - .13 * s) * recover;
+        }
       }
     }
     if (spin > 1) {
@@ -590,9 +613,16 @@ export class Gait {
           const dx = this.X[j] - this.x, dz = this.Z[j] - this.z;
           if (this.going) {
             const lat = Math.abs(dx * this.vz - dz * this.vx) / (this.v * s);
-            const far = -(dx * this.vx + dz * this.vz) / (this.v * s) - .47 * Math.min(1.1, this.v / s * duty * 2 / this.cad);
+            const trail = -(dx * this.vx + dz * this.vz) / (this.v * s);
+            const far = trail - .47 * Math.min(1.1, this.v / s * duty * 2 / this.cad);
             const walking = this.walkRoute ? 1 - smooth(.28, .56, this.run) : this.run < .5 ? 1 : 0;
             hurry += 2 * smooth(.20, .42, lat) + 2 * smooth(.05, .22, far) * walking;
+            // An accelerating turn can strand the trailing knee at
+            // full reach. Bring the inside heel down a little sooner.
+            if (this.walkRoute && this.acc > 1.3 && (i ? -this.w : this.w) > 1.3) {
+              const burst = smooth(1.3, 4.4, this.acc) * smooth(1.3, 3.2, Math.abs(this.w));
+              hurry += 2.25 * burst * smooth(.04, .26, trail);
+            }
           }
           hurry += smooth(.6, 1.1, Math.abs(wrap(this.W[j] - this.yaw)));
         }
