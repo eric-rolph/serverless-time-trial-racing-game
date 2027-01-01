@@ -14087,6 +14087,8 @@ async function prewarmScene() {
 }
 /** The dashboard in all its states, behind the loading picture. It runs beside the building of the shaders. */
 async function rehearseDashboard() {
+  const towHidden = towBarEl?.hidden;
+  const towTransform = towFillEl?.style.transform;
   try {
     // Pre-warm Chrome Skia Graphite (Dawn) 2D HUD compositor pipelines while #splash covers
     // the viewport (z-index: 20, opacity: 0.999 to prevent Viz occlusion culling) so
@@ -14174,6 +14176,11 @@ async function rehearseDashboard() {
         hudArcFillEl.setAttribute("class", "arcFill");
       }
       if (hudArcTowEl) hudArcTowEl.style.strokeDashoffset = "35";
+      // Draw the clipped gradient and glow behind the splash before the first slipstream.
+      if (towBarEl && towFillEl) {
+        towFillEl.style.transform = "scaleX(0.07)";
+        towBarEl.hidden = false;
+      }
       if (hudArcDrsEl) hudArcDrsEl.style.strokeDashoffset = "0";
       flankLeftEl?.classList.add("amber");
       flankRightEl?.classList.add("crit");
@@ -14327,6 +14334,10 @@ async function rehearseDashboard() {
     sttrFault ??= err;
   } finally {
     if (typeof document !== "undefined") {
+      if (towBarEl && towFillEl) {
+        towBarEl.hidden = towHidden;
+        towFillEl.style.transform = towTransform;
+      }
       document.body.classList.remove("racing");
       startGantryWrapEl?.classList.remove("faded");
       syncStartGantry(0, false, false);
