@@ -1,6 +1,9 @@
 import { describe, expect, it } from "vitest";
+import { readFileSync } from "node:fs";
+import { gunzipSync } from "node:zlib";
 import * as THREE from "../public/vendor/three.module.js";
 import { CrowdLife } from "../public/js/crowd-life.js";
+import { readPeople } from "../public/js/people-near.js";
 
 const V = THREE.Vector3;
 const joint = (a, j) => new V().fromArray(a.fr, j + 9);
@@ -39,6 +42,66 @@ function support(a, left, inverse, close) {
 }
 
 describe("Signing a race programme", () => {
+  it("pinches the marker with three pads and keeps the shorter skin on the barrel", () => {
+    const bin = gunzipSync(readFileSync(new URL("../public/models/people.bin", import.meta.url)));
+    const mesh = readPeople(bin.buffer.slice(bin.byteOffset, bin.byteOffset + bin.length));
+    const bind = new THREE.Matrix4().set(...mesh.frames.subarray(6 * 12, 7 * 12), 0, 0, 0, 1);
+    const { cl, driver, kid, pen, matrix, tick, ink } = autograph(137, .065);
+    try {
+      tick(180);
+      for (const level of [0, 1, 2]) {
+        driver.coarseHand = level === 2;
+        for (let j = 0; j < 15; j++) {
+          driver.skinBody = 0; driver.skinGirth = .16;
+          tick();
+        }
+        expect(ink()).toBeGreaterThan(0);
+        expect(ink()).toBeLessThan(1);
+        const w = driver.cupWrist;
+        expect(w[4] & 6).toBe(6);
+        expect(kid.cupWrist[4] & 4).toBe(0);
+        // Pose the packed hand in the actual marker's frame, including
+        // the cuff pivot, wrist and palm offset used by nearVertex.
+        const arm = new THREE.Matrix4().makeBasis(...[60, 63, 66].map(i => new V().fromArray(driver.fr, i)));
+        const toPen = matrix(pen).invert().multiply(arm.setPosition(joint(driver, 60)))
+          .multiply(new THREE.Matrix4().makeTranslation(0, .049, 0))
+          .multiply(new THREE.Matrix4().makeRotationY(w[2])).multiply(new THREE.Matrix4().makeRotationZ(w[3]))
+          .multiply(new THREE.Matrix4().makeTranslation(-.010, .241, 0));
+        const { start, count } = mesh.ranges[level], points = [], pads = [];
+        let ring = 0, little = 0;
+        for (const i of new Set(mesh.idx.subarray(start, start + count))) {
+          const j = i * 4;
+          if (mesh.bone[j] !== 6 || mesh.ex[j + 1] < 176) continue;
+          const rest = new V().fromArray(mesh.pos, j).multiplyScalar(2 / 32767).applyMatrix4(bind);
+          if (rest.y > -.30) continue;
+          const p = new V().fromArray(mesh.poses, 4 * mesh.uv[j + 2]);
+          if (rest.y < -.4 && rest.z < -.05) little = Math.max(little, p.y - rest.y);
+          else if (rest.y < -.4 && rest.z < -.032) ring = Math.max(ring, p.y - rest.y);
+          points[i] = { rest, pen: p.applyMatrix4(toPen) };
+        }
+        // Project skin triangles perpendicular to the barrel. Checking
+        // only the tips can miss a shaft cutting through the knuckles.
+        const origin = new V(), triangle = new THREE.Triangle();
+        for (let j = start; j < start + count; j += 3) {
+          const face = [points[mesh.idx[j]], points[mesh.idx[j + 1]], points[mesh.idx[j + 2]]];
+          if (face.some(p => !p)) continue;
+          if (face.every(p => p.pen.y < .014) || face.every(p => p.pen.y > .146)) continue;
+          const mid = triangle.set(...face.map(p => p.rest)).getMidpoint(new V());
+          const near = triangle.set(...face.map(p => p.pen.clone().setY(0))).closestPointToPoint(origin, new V());
+          const id = level === 2 || mid.z > .018 ? 0 : mid.z > -.007 ? 1 : 2;
+          if (!pads[id] || near.lengthSq() < pads[id].lengthSq()) pads[id] = near;
+        }
+        expect(pads.length).toBe(level === 2 ? 1 : 3);
+        for (const p of pads) expect(Math.abs(p.length() - .008)).toBeLessThan(.0012);
+        if (level < 2) {
+          expect(pads[0].angleTo(pads[1])).toBeGreaterThan(2.3);
+          expect(pads[1].angleTo(pads[2])).toBeGreaterThan(1.2);
+          expect(Math.min(ring, little)).toBeGreaterThan(.05);
+        }
+      }
+    } finally { cl.dispose(); }
+  });
+
   it.each([[137, 0, 60, false], [141, -.064, 120, false], [552, .096, 24, false],
     [141, -.064, 120, true], [552, .096, 24, true]])(
     "shares both grips, writes, waves and lands once, seed %i grade %f at %i Hz close=%s", (seed, grade, hz, close) => {
