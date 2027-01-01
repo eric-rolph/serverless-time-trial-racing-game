@@ -64,6 +64,8 @@ pub struct Track {
     pub spawn_yaw: f32,
     /// Static collision props (TRK1 v2; empty for v1).
     pub props: Vec<TrackProp>,
+    /// What else is solid beside the road (live.rs); empty until `add_solids`.
+    pub solids: Vec<TrackProp>,
     /// FNV-1a-64 of the exact track.bin bytes (LAPLOG track_hash).
     pub hash: u64,
 }
@@ -138,6 +140,27 @@ impl<'a> Cursor<'a> {
 }
 
 impl Track {
+    /// Take over the packed world objects, so that whatever stops the car is also drawn. Those that
+    /// repeat a prop of the file are left out.
+    pub fn add_solids(&mut self, packed: &[u8]) {
+        let f = |r: &[u8], at: usize| f32::from_le_bytes(r[at..at + 4].try_into().unwrap());
+        let f3 = |r: &[u8], at: usize| [f(r, at), f(r, at + 4), f(r, at + 8)];
+        for r in packed.chunks_exact(48) {
+            let solid = TrackProp {
+                kind: u16::from_le_bytes([r[4], r[5]]),
+                pos: f3(r, 8),
+                yaw: f(r, 20),
+                half: f3(r, 24),
+            };
+            let drawn = |p: &TrackProp| {
+                p.kind == solid.kind && (0..3).all(|i| (p.pos[i] - solid.pos[i]).abs() < 0.3)
+            };
+            if !self.props.iter().any(drawn) {
+                self.solids.push(solid);
+            }
+        }
+    }
+
     pub fn parse(bytes: &[u8]) -> Result<Track, TrackError> {
         if bytes.len() < 28 {
             return Err(TrackError::TooShort);
@@ -256,6 +279,7 @@ impl Track {
             spawn_pos_index,
             spawn_yaw,
             props,
+            solids: Vec::new(),
             hash: fnv1a64(bytes),
         })
     }

@@ -115,6 +115,8 @@ The referee also registers the solid objects beside the road, and a lap that
 touches one only matches when the client has the same. They come out of 5,000
 lines of JavaScript (`world-colliders.js`) that nobody should write twice, so
 `worker/build.mjs` publishes the packed list as `/native/<track hash>.world`.
+The renderer draws each of them as a plain box of its size, so nothing that
+stops the car is invisible.
 
 `sttr-client` alone races on the live circuit. Circuit, kernel and objects are
 fetched at every start, checked against the hashes the server names and kept in

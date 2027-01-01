@@ -248,7 +248,7 @@ fn cmd_race(args: RaceArgs) -> Result<()> {
     if args.no_submit {
         submit_to = None;
     }
-    let track = Track::parse(&track_bytes).map_err(|e| anyhow::anyhow!("bad track: {e}"))?;
+    let mut track = Track::parse(&track_bytes).map_err(|e| anyhow::anyhow!("bad track: {e}"))?;
     println!(
         "track: hash {:016x}, {} centerline samples, {} checkpoints, {} terrain tris, {} props",
         track.hash,
@@ -262,6 +262,7 @@ fn cmd_race(args: RaceArgs) -> Result<()> {
     sim.load_track(&track_bytes)?;
     if let Some(world) = &world {
         println!("solid objects: {}", sim.register_world(world)?);
+        track.add_solids(world);
     }
     sim.reset()?;
     println!("sim.wasm loaded from '{}'", sim_path.display());
