@@ -224,3 +224,16 @@ describe("the recording for the CSV file", () => {
     for (let i = 1; i < max; i += 997) expect(rows[i * stride]).toBe(rows[(i - 1) * stride] + 1);
   });
 });
+
+it("does not disqualify a rival who changes his tyres on the way to the flag, after the player has finished", () => {
+  const r = race({ laps: "full", pitRules: "gp" }), c = r.cars[0];
+  r.goGreen();
+  for (const other of r.cars.slice(1)) other.retired = true;
+  c.kinds = S;
+  // His stop and his last metres, which are driven in the background
+  r.stepPhysics = () => { c.kinds = S | M; c.compound = "M"; c.pitStops = 1; c.finished = true; c.finishTimeMs = 5_900_000; r.raceElapsedMs += 20; };
+  r._driveHome();
+  expect(c.kinds).toBe(S); // the car on the screen stays as it was
+  const row = r.getStandings().find((x) => x.id === c.profile.id);
+  expect([row.pitStops, row.compound, row.ruling || ""]).toEqual([1, "M", ""]);
+});

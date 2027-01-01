@@ -2699,13 +2699,13 @@ export class AIRaceManager {
     this.sessionSectorBestsMs.set(bests);
     const rows = [];
     for (let i = 0; i < this.cars.length; i++) {
-      const c = this.cars[i], { finished, finishTimeMs, lapsDone, bestLapMs, lastLapMs, pitStops, compound } = c;
+      const c = this.cars[i], { finished, finishTimeMs, lapsDone, bestLapMs, lastLapMs, pitStops, compound, kinds } = c;
       Object.assign(c, before[i], { mesh: c.mesh, finishTimeMs, lapsDone, bestLapMs, lastLapMs });
       if (finished && !before[i].finished) {
         c.finished = true;
         // The parked model still wears its old tyres. Its classification
         // includes work completed on the way to the timing line.
-        c.finishService = { pitStops, compound };
+        c.finishService = { pitStops, compound, kinds };
         rows.push(c.profile.id);
       }
     }
@@ -5185,7 +5185,7 @@ export class AIRaceManager {
       row.sectorStates[1] = c.sectorStates[1];
       row.sectorStates[2] = c.sectorStates[2];
       row.sets = c.sets;
-      this._judge(row, c.kinds, row.pitStops);
+      this._judge(row, c.finishService?.kinds ?? c.kinds, row.pitStops);
       rows.push(row);
     }
 

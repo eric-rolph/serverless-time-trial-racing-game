@@ -2568,10 +2568,13 @@ body:has(#howTo:not([hidden])) #vehicle { bottom:calc(var(--dock) + 78px) }
   body.ai-race-mode #liveryPicker { width:min(440px,42vw) } body.ai-race-mode .lvSwatches { flex-wrap:nowrap; gap:6px } body.ai-race-mode .lvSwatch { flex:1 1 0; width:auto; min-width:0; height:32px }
 }
 
+/* The settings of a long race need the height that a taller screen would give to the name of the circuit. */
+@media (min-width:821px) and (min-height:900px) { body.ai-race-mode h1 { font-size:min(4.4vw,72px) } }
+
 /* Leave the next row in view as the controller moves through the grid.
    Otherwise a fixed footer button can be closer than the next race setting. */
 body.ai-race-mode #event { scroll-padding-block:clamp(44px,16vh,70px) }
-@media (min-width:821px) and (min-height:561px) and (max-height:799px) and (pointer:fine) {
+@media (min-width:821px) and (min-height:561px) and (max-height:1199px) and (pointer:fine) {
   #event { margin-left:-4px; padding:4px 8px 8px 4px; overflow:auto; scrollbar-width:thin; overscroll-behavior:contain }
   body.ai-race-mode #event { width:min(536px,50vw) }
   body.ai-race-mode #event :is(#raceConfig,#liveryPicker,#paintRow) { width:100%; max-width:none }
@@ -2585,7 +2588,7 @@ body.ai-race-mode #event { scroll-padding-block:clamp(44px,16vh,70px) }
   body.ai-race-mode #raceConfig { gap:4px; margin-top:6px; padding-block:6px }
 }
 /* Larger grids have room for the rules beside the car. */
-@media (min-width:821px) and (min-height:800px) and (pointer:fine) {
+@media (min-width:821px) and (min-height:1200px) and (pointer:fine) {
   #raceConfig { position:relative }
   .rcMore[open] .rcMoreBody { position:absolute; left:calc(100% + 10px); bottom:-1px; z-index:3; width:min(440px,42vw); padding:12px 14px; border:1px solid #ffffff26; border-radius:6px; background:#0a1322f5; box-shadow:0 14px 40px #000a }
   .rcMore[open] summary::after { transform:none }
