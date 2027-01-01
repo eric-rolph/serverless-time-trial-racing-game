@@ -2942,6 +2942,7 @@ void vehicle_update( b3WorldId world, Vehicle* v, const Road* road, float steer,
 					w->outside = c->surface.limit;
 					w->surface = surface_old_kind( &c->surface );
 					w->material = c->surface.material | ( c->surface.param << 8 );
+					w->loose = c->surface.cell.loose * c->surface.line;
 					if ( ( features & SIM_FEATURE_RELIEF ) != 0u && c->surface.material == SURFACE_MAT_KERB && !v->in_pit_lane )
 					{
 						w->material = SURFACE_MAT_KERB | ( relief_kerb_kind( c->surface.param, rq.over ) << 8 );
@@ -3739,7 +3740,10 @@ void vehicle_update( b3WorldId world, Vehicle* v, const Road* road, float steer,
 			}
 			if ( ( features & ( SIM_FEATURE_ROADSTATE | SIM_FEATURE_WATER ) ) != 0u && rolling && c->have_query )
 			{
-				roadstate_pass( road, &c->query, v, i, c->fz, c->slide_sum * inv_n );
+				if ( !v->in_pit_lane )
+				{
+					roadstate_pass( road, &c->query, &c->surface, i, c->ground_speed, c->slide_sum * inv_n, v->wheels[i].t_surf );
+				}
 			}
 		}
 	}

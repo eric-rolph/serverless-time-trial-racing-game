@@ -25,7 +25,8 @@ function driverFinished(row, carGivenUp) {
 /** Preserve the order. An empty car can coast over the line after the driver leaves. */
 export function raceResultRows(standings, carGivenUp, leftAtPlayerFlag = false) {
   return standings.map(r => r.isPlayer && (leftAtPlayerFlag || !driverFinished(r, carGivenUp))
-    ? { ...r, finished: false, retired: true } : { ...r });
+    ? { ...r, finished: false, retired: true, disqualified: false, ruling: "" }
+    : r.disqualified ? { ...r, finished: false, retired: true } : { ...r }); // no points and no places won
 }
 
 export function careerRaceResult(row, grid, carGivenUp = false) {

@@ -20,6 +20,8 @@ export class RotorTelemetry {
     this.power=new Float64Array(4);
     this.angle = new Float64Array(4);
     this.omega = new Float64Array(4);
+    this.loose = new Float32Array(4); // marbles under each tyre, from a road that changes (sim.tireDirt)
+    this.looseKnown = false;
     this.loaded = new Uint8Array(4);
     this.lockTime = new Float32Array(4);
     this.frontRun = new Uint16Array(2);
@@ -31,6 +33,7 @@ export class RotorTelemetry {
     this.tick = -1;
     this.angle.fill(NaN);
     this.omega.fill(NaN);
+    this.loose.fill(0);
     this.loaded.fill(0);
     this.clearLocks();
     this.celsius.fill(temp);
@@ -76,6 +79,7 @@ export class RotorTelemetry {
       const x = q[0], y = q[1], z = q[2], w = q[3];
       along = 2*v[0]*(x*z+y*w) + 2*v[1]*(y*z-x*w) + v[2]*(1-2*(x*x+y*y));
     }
+    if (this.looseKnown = ((sim?.features?.() ?? 0) & 32) !== 0) for (let i = 0; i < 4; i++) this.loose[i] = sim.tireDirt(i, 0);
     const missing = ((sim?.partFlags?.() ?? 0) >>> 10) & 15;
     let supported = 0;
     for (let i = 0; i < 4; i++) {
