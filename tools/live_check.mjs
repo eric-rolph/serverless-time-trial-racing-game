@@ -251,6 +251,7 @@ try {
     await page.evaluate(stopDrawing);
     const { ticks, attempt } = await lap(page, faults);
     // The lap driven again for MoTeC: a file of its own format with every channel in it
+    if (await page.evaluate(() => !document.querySelector("#exportMotec").checkVisibility())) await page.click("#moreToggle"); // on a small screen
     const [file] = await Promise.all([page.waitForEvent("download", { timeout: 60_000 }), page.click("#exportMotec", { timeout: 10_000 })]);
     const bytes = readFileSync(await file.path()), channels = bytes.readUInt32LE(86), samples = bytes.readUInt32LE(13384 + 12);
     if (!file.suggestedFilename().endsWith(".ld") || bytes.readUInt32LE(0) !== 0x40 || channels < 60 || Math.abs(samples - ticks / 2) > 2) throw new Error(`the lap for MoTeC is wrong: ${channels} channels, ${samples} samples for ${ticks} ticks`);
