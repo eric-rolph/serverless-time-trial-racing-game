@@ -105,7 +105,7 @@ export class LiftRig {
   }
   /** How far the fingers of that hand, as it is drawn, are off the tyre or in it: learnt from picture to picture, and the place they go to moves by it. */
   _onto(c, side, o, dt) {
-    const S = this.rd.space, F = c.palm ??= new Float64Array(2), k = side === "L" ? 0 : 1, N = Q4; if (c.t < dt * 1.5) F[k] = 0;
+    const S = this.rd.space, F = c.palm ??= new Float64Array(2), k = side === "L" ? 0 : 1, N = Q4; if (!this.guides[c.arg] || this.guides[c.arg].hold < 0.2) F[k] = 0.03; /* they come to it from outside */
     if (c.t > 0.5 && this.guides[c.arg]?.hold > 0.9 && this.rd.cast.castHand?.(c.h, side, H) && Math.hypot(H[9] - c.px, H[11] - c.pz) < 1.3) {
       const d = S.surface(this.sc.index, H[9] - H[3] * 0.085, H[10] - H[4] * 0.085, H[11] - H[5] * 0.085, N);
       if (Math.abs(d) < 0.3) F[k] = clamp(F[k] + clamp(0.018 - d, -0.1, 0.1) * (1 - Math.exp(-dt / 0.15)), this.sc.loaded === 1 && this.sc.lift < 6 ? -0.03 : -0.10, 0.12); // a tyre that rises away from the hands is not followed with the arms

@@ -3545,7 +3545,7 @@ void main() {
     } else if (r < 0.44 && !this._onAir(sc)) { this._act(c, "RADIO"); c.idle = Math.min(c.idle, 6); }
     else if (r < 0.56 && !full && !host) { const a = Math.atan2(f.x - c.px, f.z - c.pz); if (S.free(c.id, c.px, c.pz, a, "point", 0, true)) { c.goal = a; c.kind = "point"; this._act(c, "POINT"); c.idle = 2.4; } else this._act(c, "IDLE"); }
     else if (r < 0.64) { this.idle.rest(c); c.eyes = 0; this._look(c, 2); } // up the road
-    else if (r < 0.72 && wide(c.goal) && S.thing(c.px, c.pz, 0.52) > 0.5) { c.kind = "talk"; this._akimbo(c, full); }
+    else if (r < 0.72 && wide(c.goal) && S.thing(c.px, c.pz, 0.52) > 0.5 && !this.plan.hit(c.px, c.pz, 0.5)) { c.kind = "talk"; this._akimbo(c, full); }
     else if (r < 0.80 && !host && c.task === T_WAIT) { this._act(c, "IDLE"); c.roam = true; }
     else if (r < 0.88) this.idle.begin(c);
     else this.idle.rest(c);

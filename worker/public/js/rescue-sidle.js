@@ -14,6 +14,7 @@ export class Sidle {
     const { space: S, plan: P } = this.rd, r = S.thing(x, z, 0.4), SLIM = c.slim || BODY;
     if (r < SLIM - 0.005 && r < S.thing(c.px, c.pz, 0.4) + 0.001 || P.hit(x, z, SLIM - 0.04) && !P.hit(c.px, c.pz, SLIM - 0.04)) return false;
     for (const o of this.rd.crew) if (o !== c && o.phase > 1 && !o.sat) { const a = Math.hypot(o.px - x, o.pz - z); if (a < 0.5 && a < Math.hypot(o.px - c.px, o.pz - c.pz)) return false; }
+    const D = c.scene.drv; if (D?.out) { const a = Math.hypot(D.x - x, D.z - z); if (a < 0.62 && a < Math.hypot(D.x - c.px, D.z - c.pz)) return false; } // nor the driver, who may sit there
     return true;
   }
   step(c, dt) {
