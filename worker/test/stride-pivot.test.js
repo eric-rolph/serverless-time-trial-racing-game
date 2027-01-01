@@ -63,7 +63,7 @@ describe("braking and pushing off around a tight corner", () => {
       const hz = 60, dt = 1 / hz;
       const { cl, ctx, a, feet } = startRoute(role, seed, hz, degrees, pace, 4, level);
       const recovering = [false, false];
-      let peak = 0, knee = 0, grounded = 0, moving = false;
+      let peak = 0, knee = 0, grounded = 0, heel = 0, moving = false;
       try {
         for (let i = 0; i < (8/pace + 3) * hz; i++) {
           cl.update(dt, ctx);
@@ -79,11 +79,16 @@ describe("braking and pushing off around a tight corner", () => {
             if (!recovering[side]) continue;
             peak = Math.max(peak, side ? feet.right : feet.left);
             knee = Math.max(knee, g.leg[6*side + 3]);
+            heel = Math.max(heel, g.P[side]);
             grounded = Math.max(grounded, feet.low);
           }
         }
         expect(peak).toBeGreaterThan(.008);
         expect(peak).toBeLessThan(clearance);
+        // The engineer draws the trailing boot forward. The heel
+        // should roll up, even though the toe hardly leaves the ground.
+        if (role === 8) expect(heel).toBeGreaterThan(.14);
+        expect(heel).toBeLessThan(.25);
         expect(knee).toBeLessThan(.90);
         expect(grounded).toBeLessThan(.008);
       } finally { cl.dispose(); }

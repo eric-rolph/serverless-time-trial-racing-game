@@ -431,7 +431,15 @@ export class Gait {
       const edge = final ? .28 : this.walkRoute ? .16 : .20;
       const low = (this.walkRoute ? .023 : .014) * smooth(0, edge, Math.min(u, 1 - u));
       this.C[i] = mix(low, .055 * up, reach);
-      const pitch = mix(this.P0[i], land * .3, smooth(0, .8, u));
+      let pitch = mix(this.P0[i], land * .3, smooth(0, .8, u));
+      // Peel the heel off the ground as a trailing shoe comes
+      // forward. Keep the sole level on a backward or sideways step.
+      if (final) {
+        const w = this.W0[i];
+        const forward = ((this.XT[i] - this.X0[i]) * Math.sin(w)
+          + (this.ZT[i] - this.Z0[i]) * Math.cos(w)) / this.s;
+        pitch += .19 * smooth(.10, .25, forward) * smooth(0, .34, u) * (1 - smooth(.34, .85, u));
+      }
       return mix(pitch, a, reach);
     }
     this.C[i] = up * mix((this.going ? 0.030 : 0.036) + 0.026 * Math.min(1, l) + 0.02 * this.heavy * Math.min(1, l) + (this.FLAT[i] ? 0 : 0.055), 0.07 + 0.10 * smooth(2.2, 4.6, this.v), r); // from the knees it has farther to go
