@@ -817,7 +817,7 @@ class Crew {
     // where they are, and where the road is from there
     this.px = this.py = this.pz = 0; this.yaw = this.face = 0; this.v = this.now = 0; this.moving = false; this.hint = -1; this.s = this.lat = this.vl = 0;
     // where they are going
-    this.x = this.z = this.goal = 0; this.rest = 0; this.restOf = -1; this.tuck = 0; this.speed = 1.5; this.near = false; this.gait = 0; this.leg = 1; this.ax = this.az = 0; this.first = this.lined = this.mid = this.sat = this.under = false; this.turns = this.lost = this.barsT = this.swap = this.aside = this.asideT = this.spin = this.spinT = 0; this.front = false; this.there = false; this.free = false; this.back = 0; this.heat = false;
+    this.x = this.z = this.goal = 0; this.rest = 0; this.restOf = -1; this.tuck = 0; this.speed = 1.5; this.near = false; this.gait = 0; this.leg = 1; this.ax = this.az = 0; this.plantTurn = false; this.first = this.lined = this.mid = this.sat = this.under = false; this.turns = this.lost = this.barsT = this.swap = this.aside = this.asideT = this.spin = this.spinT = 0; this.front = false; this.there = false; this.free = false; this.back = 0; this.heat = false;
     this.waited = 0; this.homing = 0; this.ringed = false; this.stoop = 0; this.stoopHow = 0; this.stoopFor = ""; this.stoopYaw = 0;
     this.wayN = this.wayI = 0; this.plan = 0; this.stall = 0; this.mx = this.mz = this.my = 0; this.tries = 0; this.halt = 0; this.ofx = this.ofz = this.ofy = this.ofT = 0; this.squeeze = 0; this.sqx = this.sqz = 0; this.sidle = this.sidleT = this.side = 0; this.jamT = 0; this.jx = this.jz = 0;
     // what they are doing
@@ -2475,7 +2475,21 @@ void main() {
       for (let n = 0; n < 5 && u > 0.4 && !S.safe(c.id, sx * u, sz * u, u / (2 * SOFT) + 0.10); n++) u *= 0.7;
       if (u < top) v = Math.max(0.35, u);
     }
-    if (tightly && !c.free) v = Math.min(v, 0.9); // no hurry beside open doors
+    if (tightly && !c.free) {
+      // After stepping aside with the bag, plant before changing feet.
+      // Build speed along the new path only. Carrying the old sideways
+      // velocity here could push the bag into an open door.
+      v = Math.min(v, 0.9);
+      const along = c.mvx * Math.sin(dir) + c.mvz * Math.cos(dir);
+      if (v >= 0.2 && along < -0.1) {
+        c.plantTurn = true;
+        v = 0;
+      } else if (c.plantTurn) {
+        const next = Math.max(0.2, along + HARD * Math.min(dt, 0.05));
+        c.plantTurn = next < v;
+        v = Math.min(v, next);
+      }
+    } else c.plantTurn = false;
     if (v > 0) {
       vx = Math.sin(dir) * v; vz = Math.cos(dir) * v;
       const clear = !this._toLoad(c, vx, vz) && (c.free ? S.mates(c.id, vx, vz, dt)
