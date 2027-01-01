@@ -33,6 +33,18 @@ The 16 original names in listening order are freshAsphalt, oldAsphalt, coarseAsp
 
 Keep signed slipAngle in radians, slipRatio dimensionless, compression in m, wheel spin angle in radians, speed in m/s and tick at 400 Hz. Positive travelling ratio drives spin, negative ratio under braking drives pre-lock. Use `extras.tireLoad[i]` in N or `sim.tireLoad(i)`, else spring compression. Use explicit zero load, `contact:false` or the same-tick unloaded rotor mask for lift. Existing `sim.tireFlat(i)` 0–1 and wheel spin drive the once-per-turn thump. Explicit zero clears it. Keep the existing marble map. Do not substitute a timed thump for a missing rotation sample. ABS flags, pressure and per-corner bite remain independent of tread damage.
 
+## Dirt and loose rubber at the wheel
+
+On a changing road (feature bit 32), `RotorTelemetry.observe` samples `sim.tireDirt(i, channel)` alongside each wheel's rotation at the accepted simulation tick. Use the simulation index. Pass that sample through `extras.rotors`. A stale tick, reset, service or missing API invalidates the road reading. The fallback uses mapped rubber where available, then the lateral estimate. Do not replay a fresh strike from a stopped car at the garage.
+
+| Channel | Measurement, 0 to 1 | Effect |
+|---|---|---|
+| 0 | Loose material under the contact | Excites short, irregular strikes on the loaded side. |
+| 1 | Earth carried in the tread | Softens high scrub and road texture. Independent lock, flat spot and release signals remain available. |
+| 2 | Rubber or stones carried by the wheel | Keeps material shedding on the way back to the line. |
+
+The audio corner order is FL, FR, RL, RR. Use `driverWheelIndices(state)` to map from simulation order exactly once when wheel positions are available. Keep the given order in captures without positions. On-road bursts require a loaded contact, a speed over 18 m/s and a marble signal over 0.12. Wetness reduces the signal. Off-road contacts and kerbs have their own voices. The tyre worklet accepts `dirtFL`, `dirtFR`, `dirtRL` and `dirtRR` at control rate, default 0. Time to clean comes from the road and tyre model. See [listen and measure](SOUND-ROAD.md) for the two road conditions.
+
 ## Weather and placement
 
 `weather(state, out?)` accepts rain and retained waterDepth independently, both normalized 0–1. No implicit millimetre conversion. Drizzle above zero, steady at .23, heavy at .58, cloudburst at .86. In the live call each omitted value falls back to the positional wetness argument. Wind magnitude in m/s saturates at 30, direction in car-relative radians with zero ahead and positive to the right. No wind by default. Optional spray 0–1 falls back to draftLevel with draftPan −1…1. Optional stands 0–1 falls back to proximity and pan from `updateCrowd`. Use a new non-null flash ID per strike and stormDistance in metres, nonnegative, for propagation at 343 m/s. The six pending slots advance on playback time. Missing distance or ID gives no thunder. The old road processor still shares some spray and rain texture with water depth. The additional drops and wind are independent.
