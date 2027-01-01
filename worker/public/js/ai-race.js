@@ -4629,6 +4629,7 @@ export class AIRaceManager {
       return [`${ahead.code} pulled away by ${(-won).toFixed(1)}. The gap is ${gap.toFixed(1)}.`, `You lost ${(-won).toFixed(1)} to ${ahead.code} on that lap.`,
         `${ahead.code} is ${gap.toFixed(1)} ahead now, ${(-won).toFixed(1)} more than before.`, `That lap was ${(-won).toFixed(1)} slower than ${ahead.code}.`][v];
     }
+    if (this.totalLaps > 20 && lap % 5) return ""; // nothing new: in a long race that is not worth a call every lap
     if (i === 0) {
       if (!(back < 60)) return "";
       return [`You lead by ${back.toFixed(1)}. ${left} ${left === 1 ? "lap" : "laps"} to go.`, `${back.toFixed(1)} to ${behind.code} behind you. Keep it tidy.`,
