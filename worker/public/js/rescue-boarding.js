@@ -123,7 +123,24 @@ function prepare(rows, hands = false) {
   // which foot stands (on the ground, the step, the floor of the cab) between one key and the next: the outer one 1, the inner one 2
   const stands = new Uint8Array(n);
   if (hands) for (let i = 0; i < n - 1; i++) for (let k = 0; k < 2; k++) { const o = 8 + k * 3; let d = 0; for (let q = 0; q < 3; q++) d += Math.abs(V[i * NV + o + q] - V[(i + 1) * NV + o + q]); if (d < 1e-6) stands[i] |= 1 << k; }
-  return { n, T, V, M, hands, stands, inside: Math.min(rows[0][10], rows[0][13]) - 0.12, time: T[n - 1], x: V[(n - 1) * NV], z: V[(n - 1) * NV + 2], turn: V[(n - 1) * NV + 3] };
+  // Turn each boot while it clears the sill. Keep both ends of the
+  // turn in the free swing so a shoe on a step keeps its heading.
+  const inside = Math.min(rows[0][10], rows[0][13]) - .12;
+  const pivot = [];
+  if (hands) for (let k = 0; k < 2; k++) {
+    const y = 10 + 3 * k;
+    for (let i = 0; i < n - 1; i++) {
+      if (rows[i][y] <= inside || rows[i + 1][y] > inside) continue;
+      let a = i, b = i + 1;
+      while (a > 0 && !(stands[a - 1] >> k & 1)) a--;
+      while (b < n - 1 && !(stands[b] >> k & 1)) b++;
+      const mid = T[i] + (T[i + 1] - T[i]) * (rows[i][y] - inside) / (rows[i][y] - rows[i + 1][y]);
+      const span = Math.min(.34, T[b] - T[a]);
+      pivot[k] = { start: Math.max(T[a], Math.min(mid - span / 2, T[b] - span)), span };
+      break;
+    }
+  }
+  return { n, T, V, M, hands, stands, pivot, time: T[n - 1], x: V[(n - 1) * NV], z: V[(n - 1) * NV + 2], turn: V[(n - 1) * NV + 3] };
 }
 export const makeWay = prepare;
 
@@ -193,7 +210,9 @@ export function boardAt(w, body, yaw, door, t, scale, ground, P, out, contacts =
       // turn. Pass the world contact to the same two-link solver as walking.
       const j = left ? 0 : 5, u = w.hands ? Math.max(LOAD[k] * (Q[o + 1] > 0.1 ? 0.85 : 1) /* a step carries him, but it is not the road */, 1 - Q[o + 1] / 0.15, 0.85 * Math.min(1, Math.max(0, t - (w.slid || 0)) / 0.3)) /* and in the air it goes where it is meant to go */ : Math.max(0, 1 - Q[o + 1] / 0.15);
       contacts[j] = G[0]; contacts[j + 1] = G[1]; contacts[j + 2] = G[2];
-      contacts[j + 3] = yaw + (w.hands && Q[o + 1] > w.inside ? 0 : g * w.turn) + (left ? 0.10 : -0.10);
+      const pivot = w.pivot[k];
+      const turn = pivot ? ease((t - pivot.start) / pivot.span) : 1;
+      contacts[j + 3] = yaw + g * w.turn * turn + (left ? 0.10 : -0.10);
       contacts[j + 4] = u * u * (3 - 2 * u);
     }
     const dx = G[0] - x, dy = G[1] - y, dz = G[2] - z;
