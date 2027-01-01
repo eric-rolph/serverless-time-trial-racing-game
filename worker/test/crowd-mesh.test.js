@@ -593,13 +593,17 @@ describe("crowd-mesh", () => {
     expect(crowd.smashArea(9999, 0, 9999, 4)).toBe(0);
   });
 
-  it("uses two programs, legal smoothsteps, and gives other modules the same rules", () => {
-    const { crowd } = world(), keys = new Set(), sources = new Set();
+  it("shares one lit program at all distances, uses legal smoothsteps and gives other modules the same rules", () => {
+    const { crowd } = world(), keys = new Set(), sources = new Set(), kinds = new Set(), lit = new Set();
     crowd.group.traverse((o) => {
       if (!o.isMesh || !o.geometry.attributes.aPart) return;
       keys.add(o.material.customProgramCacheKey());
       const sh = compile(o.material);
       sources.add(sh.vertexShader); sources.add(sh.fragmentShader);
+      if (sh.uniforms.uCrowdKind) {
+        kinds.add(sh.uniforms.uCrowdKind.value);
+        lit.add(JSON.stringify([o.material.defines, sh.vertexShader, sh.fragmentShader]));
+      }
       if (!/^Crowd shadows/.test(o.name)) for (const u of ["uWindTime", "uCrowdFlagPhase", "uCrowdCheer", "uCrowdCars", "uCrowdClear", "uCrowdZone", "uCrowdLod", "uCrowdAtlas"]) expect(sh.uniforms[u], u).toBeDefined();
       // Every uniform a program declares has a value
       for (const m of sh.vertexShader.matchAll(/uniform \w+ (uCrowd\w+|uWind\w+|uFlag\w+)/g)) expect(sh.uniforms[m[1]], m[1]).toBeDefined();
@@ -607,7 +611,10 @@ describe("crowd-mesh", () => {
       expect(sh.uniforms.uCrowdClear).toBe(crowd.uniforms.clear);
       expect(o.castShadow).toBe(false);
     });
-    expect(keys.size).toBe(2 + 1); // and the small one for shadows on open ground
+    expect(kinds).toEqual(new Set([0, 1, 2, 3]));
+    expect(lit.size).toBe(1);
+    expect(crowd.slow).toHaveLength(1);
+    expect(keys.size).toBe(2); // plus the small one for shadows on open ground
     for (const src of sources) for (const m of src.matchAll(/smoothstep\(\s*(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)\s*,/g)) expect(Number(m[1])).toBeLessThan(Number(m[2]));
     const other = { uniforms: {} };
     crowd.bind(other);
