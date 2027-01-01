@@ -289,7 +289,9 @@ describe("who is drawn", () => {
     const planted = dark[1], other = dark[2];
     a.fr[82] += .046;
     near.adopt(L);
-    expect(dark[1]).toBeLessThan(planted);
+    // As the foot leaves the ground its penumbra should no longer
+    // read as a second dark footprint on the road.
+    expect(dark[1]).toBeLessThan(.25 * planted);
     expect(dark[1]).toBeGreaterThan(0);
     expect(dark[2]).toBe(other);
     a.fr[82] += .11;

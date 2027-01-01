@@ -1228,15 +1228,19 @@ export function createNearPeople({ atmosphere, crowdVertex, uniforms: crowd, poo
     const tilt = Math.max(-1, Math.min(1, -rise / (.36 * scale)));
     const offset = .056 + .09 * tilt;
     const x = bx + offset * fx, z = bz + offset * fz;
-    const w = (.097 + .022 * ramp(.01, .08, gap)) * scale / span;
-    const h = (.195 - .085 * Math.abs(tilt)) * scale / span;
+    const edge = Math.abs(tilt);
+    const w = (.097 - .022 * edge + .014 * ramp(.01, .08, gap)) * scale / span;
+    const h = (.195 - .091 * edge) * scale / span;
     const m = shade.instanceMatrix.array, k = 16 * n;
     m[k] = w * fz; m[k + 1] = w * (fz * gx - fx * gz); m[k + 2] = -w * fx;
     m[k + 4] = 0; m[k + 5] = 1; m[k + 6] = 0;
     m[k + 8] = h * fx; m[k + 9] = h * (fx * gx + fz * gz); m[k + 10] = h * fz;
     m[k + 12] = x; m[k + 13] = a.y + .005 + (x - a.x) * gx + (z - a.z) * gz;
     m[k + 14] = z; m[k + 15] = 1;
-    dark.array[n] = .57 * strength * ramp(-.045, -.015, gap) * (1 - ramp(.002, .085, gap));
+    // Let a lifted boot lose its contact core faster than its outline.
+    // A single planted heel occludes less light than the whole sole.
+    const cover = 1 - ramp(.002, .085, gap);
+    dark.array[n] = (.57 - .16 * edge) * strength * ramp(-.045, -.015, gap) * cover * cover;
     return 1;
   }
   function shadeBelow(L) {
