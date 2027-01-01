@@ -5,7 +5,7 @@ import { hasTyreLife, rankedWear } from "./tyre-life.js";
 import * as THREE from "../vendor/three.module.js";
 import { cornerPractice, prepareCorner, primeCornerRetry, checkAttempt, cornerPlan, TurnRecords, stationMetres } from "./corner-practice.js";
 import { REJECTION_DETAIL_MAP, FLAG_LABELS, claimProblem, formatRejection } from "./rejection.js";
-import { prepareRecording } from "./replay-job.js";
+import { motecLap, prepareRecording } from "./replay-job.js";
 import { opportunities, reviewControls, orbitDrag, photoControls } from "./review-controls.js";
 import { DistanceTrace, lapGraph } from "./trace.js";
 import { describeTrack, practiceOption, sessionPreferences, debrief, turnSelector, cornerDebrief, distanceLabel, loadingCircuit, screens, hud, brakingZones, untilText, place as venueNow } from "./session.js";
@@ -5645,7 +5645,7 @@ function showMenu(reason = "Paused", message = "") {
   holdSession();
   document.body.classList.remove("cleanView");
   $("resume").hidden = frozen && !carGivenUp || Boolean(after.out.end); // the crew works on: one can go back to watching them
-  $("watchLast").hidden = true;
+  $("watchLast").hidden = $("exportMotec").hidden = true;
   if (watchRaceReplayEl) watchRaceReplayEl.hidden = true;
   $("advanceTurn").hidden = true;
   $("openTurns").hidden = !!balanceTest || !aids || (!drill && !frozen && !invalid);
@@ -7086,6 +7086,28 @@ $("watchGuide").hidden = $("pickTurn").hidden = !localServer; // the Practice pa
 $("studyCircuit").onclick = $("watchGuide").onclick = () => watch("guide");
 $("watchBest").onclick = $("watchRecord").onclick = () => watch("best");
 $("watchLast").onclick = () => watch("last");
+$("exportMotec").onclick = async ({ currentTarget: button }) => {
+  const log = lastLog, name = button.textContent, circuit = $("trackName").textContent.trim();
+  if (!log || button.disabled) return;
+  button.disabled = true;
+  button.textContent = "Driving the lap again…";
+  try {
+    const bytes = await motecLap({ module: Sim.module, trackBuffer: trackBuf, practice: true, wet, log, facts: {
+      vehicle: "AR-01", venue: circuit, session: wet ? "Time trial, wet" : "Time trial", comment: "Apex lap, driven again by the referee's physics", date: new Date(),
+    } });
+    const a = document.createElement("a"), url = URL.createObjectURL(new Blob([bytes], { type: "application/octet-stream" }));
+    a.href = url;
+    a.download = `apex-${trackHashHex.slice(0, 8)}${trialFilename()}.ld`;
+    document.body.append(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    button.textContent = name;
+  } catch {
+    button.textContent = "This lap could not be saved";
+    setTimeout(() => { button.textContent = name; }, 4000);
+  } finally { button.disabled = false; }
+};
 
 // Dedicated practice sessions never submit, save a PB or change sector records.
 $("practiceTurn").hidden = !aids;
@@ -8425,7 +8447,7 @@ async function onLapComplete() {
       counts: clean,
       wet,
     });
-    $("watchLast").hidden = false;
+    $("watchLast").hidden = $("exportMotec").hidden = false;
     $("result").append(lapGraph(lapTrace, ghost?.graph, against ?? "Previous best",
       guide, track.checkpoints, speedUnit.textContent));
     if (guide?.turns?.length) {
