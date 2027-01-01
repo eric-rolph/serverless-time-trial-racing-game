@@ -1411,7 +1411,7 @@ function poseHeldWrecks() {
   // In a race the others drive on: the view leaves the empty seat and watches the crews
   if (out && !carGivenUp && !frozen && isLiveAiRace()) giveUpCar(false);
   if (mine?.active && !mine.removed && rescue.applyWreckPose?.(car)) {
-    for (const w of wheelMeshes) rescue.applyWreckPose(w);
+    for (const w of wheelMeshes) rescue.applyWreckPose(w, true);
     updateShadow(wheelMeshes, true, lighting.wetness, mine.lift || 0); // on the ground under it, and gone when it hangs high
   }
   if (!isLiveAiRace()) return;

@@ -21,10 +21,10 @@ describe("the lift", () => {
       if (sc.signal) signals.add(sc.signal);
       if (sc.lift === 4 && !steps++) { // what hangs on the hook now
         G.hook(v, hook); eye = Math.max(far(G.a.p, 0, hook), far(G.b.p, 33, hook)); expect(G.state).toBe(3); expect(G.guides.some((g) => g.state === 2)).toBe(true);
-        for (const c of rd.crew) if (c.phase > 1) expect(rd.space.beyond(0, c.px, c.pz)).toBeGreaterThan(0.75);
+        for (const c of rd.crew) if (c.phase > 1) expect(rd.space.beyond(0, c.px, c.pz)).toBeGreaterThan(c.act === "STEADIES" ? 0.3 : 0.75); // only whoever has his hands on a tyre stands closer
       }
       if (sc.loaded === 1) {
-        for (const c of rd.crew) if (c.phase > 1) low = Math.min(low, rd.space.beyond(0, c.px, c.pz)); // nobody under it
+        for (const c of rd.crew) if (c.phase > 1) low = Math.min(low, rd.space.beyond(0, c.px, c.pz) + (c.task === 19 ? 0.2 : 0)); // nobody under it; the two with their hands on its tyres may be 30 cm from it
         for (const h of G.load.help) if (h.on) { pull = Math.max(pull, h.f); hands++; }
         const p = G.load.p; if (last) jump = Math.max(jump, Math.hypot(p[0] - last[0], p[1] - last[1], p[2] - last[2]) / dt); last = [p[0], p[1], p[2]]; taut = Math.max(taut, G.load.tension); stretch = Math.max(stretch, G.a.stretch, G.b.stretch);
       }
@@ -50,7 +50,7 @@ describe("the lift", () => {
   }, 120000);
 
   it("lifts nothing when nobody comes to hang it on the hook, and does not wait for ever", async () => {
-    let up = false; const { rd, result } = await lift("gp", 7, (rd, sc) => { if (sc.lift) sc.slotFail[0] = 9; up ||= sc.loaded > 0; });
+    let up = false; const { rd, result } = await lift("gp", 7, (rd, sc) => { if (!rd.crane.nobody) { rd.crane.nobody = true; const fill = rd.crane._fill.bind(rd.crane); rd.crane._fill = (q) => { fill(q); q.slots[0] = q.slots[1] = -1; }; } up ||= sc.loaded > 0; });
     expect(up).toBe(false); expect(result.hung).toBe(false); rd.dispose();
   }, 120000);
 
