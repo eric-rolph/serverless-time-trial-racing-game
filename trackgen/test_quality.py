@@ -42,6 +42,12 @@ def stadium_oval_lap():
 
 
 class Quality(unittest.TestCase):
+    def test_a_guest_counts_for_the_days_it_was_on(self):
+        files = [Path(f"rot-{n}/track.bin") for n in (916939, 970009, 916937, 916941, 916938, 916940)]
+        names = lambda count: [f.parent.name[4:] for f in Q.latest(files, count, "916939 970009\r\n")]
+        self.assertEqual(names(3), ["916941", "916940", "970009"])
+        self.assertEqual(names(9), ["916941", "916940", "970009", "916939", "916938", "916937"])
+
     def test_the_line_is_quicker_than_the_middle_of_the_road(self):
         for q, room in ((stadium_oval()[0], 5.0), (Q.read_bin(TRACKS / "rot-916937" / "track.bin")[0], 4.5)):
             q = q[:len(q) // 2 * 2:2]

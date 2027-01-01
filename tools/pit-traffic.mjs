@@ -2,6 +2,7 @@
 // only the geometry checks. No browser, recording, account or network.
 import assert from "node:assert/strict";
 import { readdirSync, readFileSync } from "node:fs";
+import { periodOf } from "./archive_circuit.mjs";
 
 const args = process.argv.slice(2), json = args.includes("--json");
 const priorGrid = args.includes("--prior-grid");
@@ -205,9 +206,12 @@ if (args.includes("--self-test")) {
   // rotation. The same revision must test the same track on a later date.
   const circuits = ["club", "gp", "rot-916937"];
   if (args.includes("--all")) {
+    // By the days a circuit was on: a guest has a higher number than every circuit after it.
+    const turn = name => periodOf(Number(name.slice(4)));
     const latest = readdirSync(new URL("../assets/tracks/", import.meta.url), { withFileTypes: true })
-      .filter(d => d.isDirectory() && /^rot-\d{6}$/.test(d.name)).map(d => d.name).sort().at(-1);
-    assert.ok(latest > circuits.at(-1), "Missing new circuit for the pit checks");
+      .filter(d => d.isDirectory() && /^rot-\d{6}$/.test(d.name))
+      .map(d => d.name).sort((a, b) => turn(a) - turn(b)).at(-1);
+    assert.ok(turn(latest) > turn(circuits.at(-1)), "Missing new circuit for the pit checks");
     circuits.push(latest);
   }
   const cases = priorGrid ? ["club", "gp"].flatMap(name =>
