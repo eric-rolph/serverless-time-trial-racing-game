@@ -235,7 +235,7 @@ uniform float uCrowdWet;
 uniform float uCrowdNight;
 varying vec4 vNA;        // texture coordinate, place along the arm and the leg
 varying vec4 vNB;        // place on the body at rest, and how far the skin faces forward
-varying vec4 vNK;        // part, design, face, edge of the hair
+varying vec4 vNK;        // part, design, face, shoulder weight or edge
 varying vec4 vNF;        // short trousers, long sleeves, raglan, apron
 varying vec4 vNS;        // seed, wet coat, hair style, hat style
 varying vec4 vNShirt;    // and light that reaches this height
@@ -348,7 +348,7 @@ void nearVertex(out vec3 oPos, out vec3 oNrm) {
 
   // Everything is weighed relative to the head: far from the origin of the world the smallest rounding of a weight would show.
   vec3 pos = vec3(0.0), nrm = vec3(0.0), o, here;
-  float sum = 0.0;
+  float sum = 0.0, shoulder = 0.0;
   mat3 M;
   nearBone(2, row, here, M);
   if (nBone.x == 2.0 && nEx.z > 253.0) {
@@ -375,6 +375,18 @@ void nearVertex(out vec3 oPos, out vec3 oNrm) {
     else if (k > 6 && k != 9 && k != 12) l.xz *= 1.0 + girth * 0.35;
     vec3 ln = vec3(dot(b0.xyz, n), dot(b1.xyz, n), dot(b2.xyz, n));
     if (k == 2 && (kind == 0 || kind == 9) && nFrom != 2 && nCurl > 0.001) moveJaw(nCurl, iN.y, nUv.zw, l, ln);
+    // When the arm lifts overhead the arm and chest move in
+    // opposite directions. Carry the fabric between them around
+    // the shoulder. Use the same arc on both sides of each seam.
+    if (kind == 0 && (k == 3 || k == 5)) {
+      shoulder = w[i];
+      if (w[i] < 0.999 && arm < 0.84) {
+        float lift = smoothstep(-0.40 * iP.z, 0.86 * iP.z, -M[1].y);
+        float arc = 1.22 * (1.0 - w[i]) * lift * (1.0 - smoothstep(0.109, 0.26, length(l)));
+        float phase = 0.5 - w[i];
+        l.yz += arc * ((0.21 + 1.29 * phase) * l.yz + (1.0 + 0.46 * phase) * vec2(-l.z, l.y));
+      }
+    }
     vec3 bindNormal = ln;
     // The gesture wrist stores palm contact above the normal grip range.
     // The negative right-hand channel belongs to the pit wall.
@@ -593,7 +605,7 @@ void nearVertex(out vec3 oPos, out vec3 oNrm) {
   vec2 cell = nUv.xy * vec2(4.0, 2.0), in_ = fract(cell);
   vNFace = vec4(nUv.z, nUv.w * 2.0 - 0.5, in_.x < 0.8 ? (floor(cell) + vec2(in_.x * 1.25, in_.y)) * vec2(0.25, 0.5) : vec2(-1.0));
   vNSure = nEx.w / 255.0;
-  vNK = vec4(nEx.x, mod(iD.z, 16.0), iN.y, edge);
+  vNK = vec4(nEx.x, mod(iD.z, 16.0), iN.y, kind == 0 ? shoulder : edge);
   vNF = vec4(nHas(fl, ${F.SHORTS}), sleeves, nHas(fl, ${F.RAGLAN}), nHas(fl, ${F.APRON}));
   vNS = vec4(seed, coat, iN.z, iN.w);
   vNShirt = vec4(mix(nUnpack(iC.x), oil, coat), ao);
@@ -647,6 +659,7 @@ vec3 nearShirt(float shade) {
   vec3 body = mix(mix(vNShirt.rgb, vNTrim.rgb, m.g), vec3(0.80), m.b) * m.r;
   vec3 arm = vNF.z > 0.5 ? vNTrim.rgb : vNShirt.rgb;
   if (abs(uTrunk.w - ${BODY.jacket}.0) < 0.1 && k > 8.5) body = vNTrim.rgb;
+  sleeve = max(sleeve, smoothstep(0.41, 0.54, vNK.w));
   vec3 c = mix(body, arm, sleeve) * shade;
   c *= 1.0 - 0.22 * (1.0 - smoothstep(0.0, 0.0022, abs(seam))) * step(uCut.z - 0.02, vNB.y) * step(0.5, vNF.z);
   if (vNF.w > 0.5 && vNB.z > uTrunk.y) {
@@ -856,7 +869,7 @@ function fitSleeves(s, lod, tri, from, pos, bone, wt, ex) {
     for (let k = v; k < v + 4; k++) if (bone[k] >= 3 && bone[k] <= 6) share[i] += wt[k];
     // Anchor the fabric over the ribs, tapering up to the shoulder seam.
     const chest = 1 - ramp(s.sh[0] - .07, s.sh[0] + .04, Math.abs(pos[v] * scale));
-    share[i] *= 1 - (lod ? .60 : .85) * chest * ramp(-.012, .11, s.sh[1] - pos[v + 1] * scale);
+    share[i] *= 1 - .90 * chest * ramp(-.012, .11, s.sh[1] - pos[v + 1] * scale);
   }
   const weight = new Float32Array(tri.length);
   for (let j = 0; j < tri.length; j++) {
@@ -868,7 +881,9 @@ function fitSleeves(s, lod, tri, from, pos, bone, wt, ex) {
     total[a] += w; total[b] += w;
   }
   // The plain mesh has longer edges, so it needs fewer passes.
-  for (let pass = 0; pass < (lod ? 4 : 16); pass++) {
+  // The coarsest model has very few vertices between sleeve and
+  // chest. Give it time to spread a discontinuity across that gap.
+  for (let pass = 0; pass < (lod === 1 ? 8 : 16); pass++) {
     sum.fill(0);
     for (let j = 0; j < tri.length; j++) {
       if (!weight[j]) continue;
@@ -1039,8 +1054,8 @@ export function readPeople(buffer) {
     s.lods.forEach((l, lod) => {
       const { rows, cols, g } = gridOf(lod), start = w, tri = at(Uint16Array, l.idx);
       pos.set(at(Int16Array, l.pos), from * 4); nrm.set(at(Int8Array, l.nrm), from * 4); uv.set(at(Uint16Array, l.uv), from * 4); bone.set(at(Uint8Array, l.bone), from * 4); wt.set(at(Uint8Array, l.wt), from * 4); ex.set(at(Uint8Array, l.ex), from * 4);
-      if (lod < 2) fitSleeves(s, lod, tri, from, pos, bone, wt, ex);
-      else {
+      fitSleeves(s, lod, tri, from, pos, bone, wt, ex);
+      if (lod === 2) {
         // These hands have lost the ridge at the knuckles. The leg
         // coordinate is unused on the hand, so mark only those vertices.
         for (let j = from * 4; j < (from + l.n) * 4; j += 4) {
