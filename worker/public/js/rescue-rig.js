@@ -281,8 +281,9 @@ export class LiftRig {
   guide(c, k, dt, moving) {
     const g = this.guides[k], h = this.load.help[k], f = this.live && h.on ? h.f : 12; this.anchor(k, A3); g.who = c.id;
     const dx = A3[0] - c.px, dz = A3[2] - c.pz, d = Math.hypot(dx, dz) || 1, s = Math.sin(c.yaw), n = Math.cos(c.yaw), ux = dx / d, uz = dz / d, pull = clamp(f / 250, 0, 1), work = 0.03 * Math.sin(this.rd.time * 1.3 + k * 2), up = clamp((A3[1] - c.py - 1.0) / d, -0.5, 0.9);
-    const lead = -1; // the right hand goes ahead: the one that has had the end since the knot
-    set(T0, c.px + ux * (0.47 + work) + n * 0.03 * lead, c.py + (1.10 + 0.34 * up) * c.scale, c.pz + uz * (0.47 + work) - s * 0.03 * lead); set(T1, c.px + ux * 0.20 - n * 0.10 * lead, c.py + (0.98 + 0.10 * up) * c.scale, c.pz + uz * 0.20 + s * 0.10 * lead);
+    const lead = -1, out = Math.min(0.47, Math.max(0.17, d - 0.95)); // the right hand goes ahead: the one that has had the end since the knot; drawn in when the nose with its wing swings past close by
+    set(T0, c.px + ux * (out + work) + n * 0.03 * lead, c.py + (1.10 + 0.34 * up) * c.scale, c.pz + uz * (out + work) - s * 0.03 * lead); set(T1, c.px + ux * 0.20 - n * 0.10 * lead, c.py + (0.98 + 0.10 * up) * c.scale, c.pz + uz * 0.20 + s * 0.10 * lead);
+    if (this.sc.loaded === 1) for (let i = 0; i < 2; i++) { const o = i ? T1 : T0, far = this.rd.space.surface(this.sc.index, o[0], o[1], o[2], Q4); if (far < 0.16) { const b = Math.min(0.34, 0.16 - far); o[0] -= ux * b; o[2] -= uz * b; } } // a wing that swings through there
     const P = c.P; P.fill(0); P[0] = mix(0.03, -0.17, pull); P[2] = -0.24 * lead; P[3] = 0.02 + 0.10 * pull; const kn = moving ? 0.06 : 0.12 + 0.24 * pull; P[11] = kn + (lead > 0 ? 0.20 * pull : 0); P[13] = kn + (lead < 0 ? 0.20 * pull : 0); P[12] = 1.7 * kn; P[14] = 1.7 * kn;
     armTo(P, lead, c.px, c.py, c.pz, c.yaw, c.scale, T0[0], T0[1], T0[2], 0.35); armTo(P, -lead, c.px, c.py, c.pz, c.yaw, c.scale, T1[0], T1[1], T1[2], 0.35);
     this.rd.cast.castPose?.(c.h, P, moving ? 0.12 : 0.16); this._fingers(c, "GRIP"); c.act = "ROPE"; c.hold = -1; g.x = T0[0]; g.y = T0[1]; g.z = T0[2]; g.tx = T1[0]; g.ty = T1[1]; g.tz = T1[2]; g.seen = this.rd.time;
