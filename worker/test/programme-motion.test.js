@@ -42,6 +42,33 @@ function support(a, left, inverse, close) {
 }
 
 describe("Signing a race programme", () => {
+  it.each([20, 24, 60, 120])("brings up the phone before the pass and cushions the landing at %i Hz", hz => {
+    const { cl, v, book, kid, tick, matrix } = autograph(137, .04, hz);
+    const parent = cl._actors[v.a[2]], phone = cl._props[parent.propR];
+    let prev, high, low, peak = 0, near, far, first;
+    try {
+      for (let i = 0; i < 9 * hz; i++) {
+        tick();
+        const p = at(matrix(phone));
+        if (prev) peak = Math.max(peak, p.distanceTo(prev) * hz);
+        prev = p;
+        if (i === 0) first = p.y;
+        if (i === Math.floor(hz / 4)) low = p.y;
+        if (i === hz) high = p.y;
+        if (v.phase === 3 && kid.hop >= 0) {
+          const n = new V().setFromMatrixColumn(matrix(book), 1);
+          if (kid.spring < -.07 && !near) near = n;
+          if (kid.clearance > .06 && !far) far = n;
+        }
+      }
+      expect(peak).toBeLessThan(2.6);
+      expect(low - first).toBeLessThan(.27);
+      expect(high - first).toBeGreaterThan(.65);
+      expect(near.angleTo(far)).toBeGreaterThan(.08);
+      expect(near.angleTo(far)).toBeLessThan(.23);
+    } finally { cl.dispose(); }
+  });
+
   it("pinches the marker with three pads and keeps the shorter skin on the barrel", () => {
     const bin = gunzipSync(readFileSync(new URL("../public/models/people.bin", import.meta.url)));
     const mesh = readPeople(bin.buffer.slice(bin.byteOffset, bin.byteOffset + bin.length));

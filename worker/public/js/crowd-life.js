@@ -883,7 +883,11 @@ function signingBeat(v, d, kid) {
   fInit(f, 0, 1, mix(kid.x + c * x + s * z, d.x - c * .37 + s * .036, read),
     mix(y, d.y + 1.105 * d.scale, read), mix(kid.z - s * x + c * z, d.z + s * .37 + c * .036, read));
   fRotY(f, 0, v.yaw);
-  fRotZ(f, 0, mix(mix(.16 + .08 * tuck, -.04, raise), -.21, read));
+  // Once the driver lets go, the book rocks on the child's palm.
+  // Follow the previous leg compression so the wrist trails the push.
+  const rock = tuck * kid.spring;
+  fRotZ(f, 0, mix(mix(.16 + .08 * tuck, -.04, raise), -.21, read) + .79 * rock);
+  if (rock) fRotX(f, 0, -.29 * rock);
   a.ink = phase === 0 ? 0 : phase === 1 ? smooth01((t - 1.30) / 1.95) : 1;
   signature(a, a.ink);
   a.py = .011 + .069 * (1 - smooth01((t - 1.07) / .23) + smooth01((t - 3.25) / .28));
@@ -8867,7 +8871,15 @@ export class CrowdLife {
       }
       case A_PHONE:
         tg[RR] = 1.5; tg[RE] = 1.05; tg[RT] = 0.35; tg[LR] = 0.2; tg[LE] = 0.5; tg[SB] = -0.02;
-        if (phone && scene?.type === V_AUTOGRAPH) { tg[RR] -= .23; tg[RE] -= .08; }
+        if (phone && scene?.type === V_AUTOGRAPH) {
+          // Bring the phone up from the pocket. Bend the elbow first
+          // and extend the forearm again when the page is in frame.
+          const age = scene.total;
+          const lift = smooth01((age - .04) / .56);
+          tg[RR] = mix(.06, 1.27, lift);
+          tg[RE] = .18 + 1.09 * smooth01(age / .49) - .30 * smooth01((age - .43) / .26);
+          tg[RT] *= lift;
+        }
         osc[RR] = 0.02 * Math.sin(t * 1.7);
         break;
       case A_PHONE_LOW:
