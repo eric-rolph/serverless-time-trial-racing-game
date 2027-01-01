@@ -780,7 +780,15 @@ export class Gait {
           const stretch = Math.hypot(this.X[j] - this.x, this.Z[j] - this.z) / this.s;
           this.C[i] *= 1 - .89 * smooth(.44, .68, stretch) * smooth(.52, .78, u);
         }
-        this.C[i] = Math.max(this.C[i], .017 * smooth(.03, .18, 1 - u));
+        // On a descent the heel passes the upper edge before it
+        // reaches its landing. Keep it clear until the last part of
+        // the swing, even when one long frame spans the whole lip.
+        let floor = .017 * smooth(.03, .18, 1 - u);
+        const down = this.Y0[i] - this.YT[i];
+        if (u < .9 && down > .01 * this.s) {
+          floor += .004 * smooth(.01, .04, down / this.s) * smooth(.10, .18, 1 - u);
+        }
+        this.C[i] = Math.max(this.C[i], floor);
       }
       const k = ease(u < 0.7 ? 18 : 26, dt); this._lies(i, this.W[i]); this.TILT[i] += (this.TT[i] - this.TILT[i]) * k; this.SIDE[i] += (this.ST[i] - this.SIDE[i]) * k;
       // The toe can cross a rising kerb while the ankle is still on

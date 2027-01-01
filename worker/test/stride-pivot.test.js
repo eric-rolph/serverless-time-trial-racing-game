@@ -31,6 +31,28 @@ function separation(buffer, i, j, side) {
   return b.distanceTo(nearest);
 }
 
+function startRoute(role, seed, hz, degrees, pace, length, ground) {
+  const cl = new CrowdLife({
+    scene: new THREE.Scene(), THREE, seed, applyWorldAtmosphere: null,
+    ambience: { userData: { sampleGroundHeight: ground } }, layout: null, track: null,
+  });
+  cl.externalCamps = true;
+  cl._dirTimer = cl._pitCd = 1e9;
+  cl._figWait = 99;
+  const ctx = {
+    carPos: new THREE.Vector3(999, 0, 0), carSpeed: 0,
+    camPos: new THREE.Vector3(0, 1.6, 10), camFwd: new THREE.Vector3(0, 0, -1),
+    caution: false, flagMode: 0, paused: false, rivals: null,
+  };
+  const a = cl._actors[cl._spawn(role, 0, ground(0, -length), -length, 0, null)], feet = new Feet();
+  a.faceMode = 0; a.busy = true;
+  for (let i = 0; i < hz / 2; i++) cl.update(1 / hz, ctx);
+  const angle = degrees * Math.PI / 180, x = length * Math.sin(angle), z = length * Math.cos(angle);
+  cl._moveTo(a, 0, ground(0, 0), 0, pace);
+  cl._queue(a, x, ground(x, z), z);
+  return { cl, ctx, a, feet, x, z };
+}
+
 describe("braking and pushing off around a tight corner", () => {
   it("samples the toe only when committing a route step on curved ground", () => {
     const g = new Gait(), edge = lip(.057, .1, .16);
@@ -82,24 +104,7 @@ describe("braking and pushing off around a tight corner", () => {
     [2, 603, 144, 168, 1.15, [11, 8, 9, 16, 12, 11, 16, 34, 17], 4.15, lip(.06, -.48, .165)],
   ]) {
     it(`keeps role ${role} stepping through ${degrees} degrees${ground === level ? "" : " over a lip"} with ${jitter ? "uneven" : hz + " Hz"} updates`, () => {
-      const cl = new CrowdLife({
-        scene: new THREE.Scene(), THREE, seed, applyWorldAtmosphere: null,
-        ambience: { userData: { sampleGroundHeight: ground } }, layout: null, track: null,
-      });
-      cl.externalCamps = true;
-      cl._dirTimer = cl._pitCd = 1e9;
-      cl._figWait = 99;
-      const ctx = {
-        carPos: new THREE.Vector3(999, 0, 0), carSpeed: 0,
-        camPos: new THREE.Vector3(0, 1.6, 10), camFwd: new THREE.Vector3(0, 0, -1),
-        caution: false, flagMode: 0, paused: false, rivals: null,
-      };
-      const a = cl._actors[cl._spawn(role, 0, ground(0, -length), -length, 0, null)], feet = new Feet();
-      a.faceMode = 0; a.busy = true;
-      for (let i = 0; i < hz / 2; i++) cl.update(1 / hz, ctx);
-      const angle = degrees * Math.PI / 180, x = length * Math.sin(angle), z = length * Math.cos(angle);
-      cl._moveTo(a, 0, ground(0, 0), 0, pace);
-      cl._queue(a, x, ground(x, z), z);
+      const { cl, ctx, a, feet, x, z } = startRoute(role, seed, hz, degrees, pace, length, ground);
       const frames = new Float64Array(31 * 12), points = new Float64Array(24);
       const hip = 14 * 12 + 9, ankle = 17 * 12 + 9, other = 13 * 12;
       let shins = Infinity, boots = Infinity, stance = Infinity, knee = 0;
@@ -178,6 +183,35 @@ describe("braking and pushing off around a tight corner", () => {
       expect(boots).toBeGreaterThan(.09);
       expect(width).toBeLessThan(.67);
       expect(reach).toBeLessThan(.36);
+    });
+  }
+
+  // A long frame on the way down can move a heel over the lip
+  // after it has started dragging across the higher ground.
+  for (const [role, seed, degrees, pace, length, ground] of [
+    [0, 96710, -172, 1.8, 1.5, lip(.057, -.94, .16)],
+    [3, 99359, 172, 2.2, 4, lip(.045, -.86, .125, .27)],
+  ]) {
+    it(`keeps the heel clear on a descent at ${pace} m/s with uneven frames`, () => {
+      const { cl, ctx, a, feet } = startRoute(role, seed, 120, degrees, pace, length, ground);
+      const ms = [16, 20, 43, 17, 25, 67, 12];
+      let slide = 0, gap = 0, sink = 0, steps = 0;
+      const plant = e => {
+        if (e && e.time > .06) { steps++; slide = Math.max(slide, e.slide); }
+      };
+      for (let i = 0, t = 0; t < 2 * length / pace + 3; i++) {
+        const dt = ms[(i + seed) % ms.length] / 1000;
+        cl.update(dt, ctx); t += dt;
+        feet.look(F, a, ground, dt, plant);
+        if (a.tread.run < .35) gap = Math.max(gap, feet.low);
+        sink = Math.min(sink, feet.low);
+      }
+      feet.on.forEach(plant);
+      cl.dispose();
+      expect(steps).toBeGreaterThan(8);
+      expect(slide).toBeLessThan(.015);
+      expect(gap).toBeLessThan(.012);
+      expect(sink).toBeGreaterThan(-.0085);
     });
   }
 });
