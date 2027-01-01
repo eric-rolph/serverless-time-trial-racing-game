@@ -13,7 +13,7 @@ const fail = (what) => { throw new Error(`${DAMAGED} (${what}).`); };
 const within = (v, low, high, what) => { if (!(typeof v === "number" && v >= low && v <= high)) fail(what); return v; }; // false for NaN too
 const whole = (v, low, high, what) => { if (!Number.isInteger(v)) fail(what); return within(v, low, high, what); };
 /** Letters, digits and plain marks: nothing that is code in a page, and nothing that turns text round. */
-const NAME = /^[\p{L}\p{M}\p{N}][\p{L}\p{M}\p{N} .,'’()!?+\-–]*$/u;
+const NAME = /^[\p{L}\p{N}][\p{L}\p{M}\p{N}_ .,'’()!?+\-–]*$/u;
 const title = (v, most, what) => { if (typeof v !== "string" || v.length > most || !NAME.test(v)) fail(what); };
 
 /** An object with these fields and no others. A field is a check, or [check] when it may be missing. */

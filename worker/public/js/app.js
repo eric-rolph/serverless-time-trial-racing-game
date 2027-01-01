@@ -5518,14 +5518,14 @@ async function keepPausedRace() {
   if (!menu.open || frozen || !await keepLongRace()) return;
   if (menu.open && !frozen && !$("response").textContent) $("response").textContent = "Your race is saved. You can close this page and go on later.";
 }
-const keptWay = async (kept) => wayOn(kept, { key: eventKey, today: globalThis.apexCircuit?.trackHash ?? (pastCircuit ? "" : trackHashHex), past: await archive.index() });
+const keptWay = async (kept) => wayOn(kept, { key: eventKey, today: globalThis.apexCircuit?.trackHash ?? (pastCircuit ? "" : trackHashHex), past: await archive.index(), own: await ownCircuits.list() });
 async function showKeptRace() {
   const kept = await raceKeeper.look(), way = kept && await keptWay(kept);
   $("rcKept").hidden = !kept;
   if (!kept) return;
   const circuit = way.here ? "" : way.circuit || kept.page.circuit;
   $("rcKeptText").textContent = `Unfinished race${circuit ? ` on ${circuit}` : ""}: lap ${kept.race.playerLap} of ${kept.race.totalLaps}${kept.page.place ? `, P${kept.page.place}` : ""}` +
-    (way.why ? `. It cannot go on. ${way.why}` : (way.here ? pastCircuit : way.go.includes("archive=")) ? ". It no longer counts for the season." : "");
+    (way.why ? `. It cannot go on. ${way.why}` : (way.here ? pastCircuit : /(archive|own)=/.test(way.go)) ? ". It no longer counts for the season." : "");
   $("rcKeptGo").hidden = Boolean(way.why);
 }
 $("rcKeptGo").onclick = async () => {

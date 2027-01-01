@@ -38,6 +38,7 @@ describe("a circuit file", () => {
   it("that is whole becomes a track, and its bytes are a copy", () => {
     const track = readOwnCircuit(good);
     expect([track.S, track.ext.name]).toEqual([S, ext().name]);
+    for (const name of ["My_circuit", "Col d'Or", "Åre 2"]) expect(readOwnCircuit(described(JSON.stringify({ ...ext(), name }))).ext.name).toBe(name); // what the builder lets through
     expect(track.bytes).toEqual(good);
     expect(track.bytes.buffer).not.toBe(good.buffer);
     expect(readOwnCircuit(described(JSON.stringify(ext()))).S).toBe(S); // the helper of these tests changes nothing by itself
