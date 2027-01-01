@@ -124,6 +124,9 @@ export function medicalCar(M, S) {
       M.flat().box(s * .775, .904, .462, .134, .018, .048, C.steel, { ch: .004 });
       M.box(s * .714, .933, .462, .024, .074, .059, C.plantYellow, { ch: .005 });
       M.box(s * .825, .916, .462, .026, .064, .121, C.ink, { ch: .005 });
+      // Interior pull ahead of the bag and just below the glazing.
+      for (const z of [.703, .863]) M.box(s * .805, 1.043, z, .136, .045, .039, C.dashTop, { ch: .007 });
+      M.box(s * .743, 1.043, .783, .035, .035, .188, C.ink, { ch: .011 });
     }));
     // luggage floor behind the bench: bags and oxygen
     M.flat().sheet([0, 0.80, -1.70], [1, 0, 0], [0, 0, -1], 1.70, 1.24, C.carpet); M.quad([-0.86, 0.40, -1.10], [0.86, 0.40, -1.10], [0.86, 0.82, -1.08], [-0.86, 0.82, -1.08], C.carpet); bag(M, 0.40, 0.81, -1.55, 0.54, 0.31, 0.40, C.bagRed); bag(M, -0.22, 0.81, -1.50, 0.50, 0.30, 0.36, C.bagGreen); bag(M, 0.30, 0.81, -1.98, 0.62, 0.22, 0.30, C.bagBlue); bottle(M, -0.66, 0.885, -1.70, 0.52); bottle(M, -0.50, 0.885, -1.94, 0.40, 0.055);

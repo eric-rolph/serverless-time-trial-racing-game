@@ -24,7 +24,7 @@ import {
 } from "./rescue-models.js";
 import { LOOK } from "./fleet-look.js";
 import { WORLD_ATMO } from "./lighting.js";
-import { boardAt, boardBag, boardWay, liftBag } from "./rescue-boarding.js";
+import { boardAt, boardBag, boardWay, liftBag, pullDoor } from "./rescue-boarding.js";
 import { CrewThings } from "./rescue-things.js";
 import { CrewIdle } from "./crew-idle.js";
 import { sway } from "./crew-motion.js";
@@ -814,7 +814,7 @@ class Crew {
   constructor(id) { this.id = id; this.way = new Float64Array(24); this.P = new Float64Array(20); this.on = new Float64Array(6); this.clear(); }
   clear() {
     this.h = -1; this.phase = C_FREE; this.job = -1; this.scene = null; this.veh = null; this.door = 0; this.scale = 1;
-    this.act = ""; this.prop = ""; this.cabBag = false; this.homeX = this.homeZ = 0;
+    this.act = ""; this.prop = ""; this.cabBag = false; this.cabGrip = 0; this.homeX = this.homeZ = 0;
     // where they are, and where the road is from there
     this.px = this.py = this.pz = 0; this.yaw = this.face = 0; this.v = this.now = 0; this.moving = false; this.hint = -1; this.s = this.lat = this.vl = 0;
     // where they are going
@@ -2188,7 +2188,7 @@ void main() {
   }
   /** Where they are on the way out of their seat, t seconds after they moved. */
   _sit(c, t = 0) {
-    const v = c.veh, w = boardWay(v.kind, c.door, c.mid, c.phase === C_IN);
+    const v = c.veh, w = boardWay(v.kind, c.door, c.mid, c.phase === C_IN || c.sat && c.cabBag);
     if (!w) return 0;
     boardAt(w, v.body, v.yaw, c.door, t, c.scale, this.ground, c.P, O4, doorFeet);
     this._feetIn(c, t > 0 || !c.mid && !c.sat ? 0 : 1);
@@ -2209,6 +2209,18 @@ void main() {
       if (supported && c.prop === "BAG") {
         if (this.cast.castStowBag?.(c.h, v, c.door)) c.prop = "";
         else this._prop(c, "");
+      }
+    }
+    if (c.cabBag && (c.phase === C_IN || c.sat)) {
+      const open = v.doors[c.door];
+      pullDoor(v.body, v.bones[5 + c.door].matrixWorld, c.door, open, t, c.scale, c.P, O4);
+      // The driver braces on the wheel. Both occupants release the
+      // pull before the latch closes. The fingers have their own easing.
+      const grip = t < .22 && open > .41 ? 2 : t < .60 ? 1 : 0;
+      if (grip !== c.cabGrip) {
+        c.cabGrip = grip;
+        const outer = grip === 2 ? "GRIP" : null;
+        this.cast.castHands?.(c.h, c.door ? null : outer, c.door ? outer : grip ? "GRIP" : null);
       }
     }
     this.cast.castPlace?.(c.h, O4[0], O4[1], O4[2], O4[3], O4[4], doorFeet);
