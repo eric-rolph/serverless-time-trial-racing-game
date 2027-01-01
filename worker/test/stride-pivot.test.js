@@ -101,6 +101,9 @@ describe("braking and pushing off around a tight corner", () => {
     [0, 43, 21, -176, 1.53, null, 2.25],
     [0, 212, 25, -179, 1.39],
     [0, 93, 25, -179, .95],
+    // The supporting leg can reach maximum extension right at the
+    // fastest part of its partner's swing on the way out of a turn.
+    [6, 106372, 20, -179, 2.2, null, 3.25],
     // Begin with both feet planted on the curved edge before the
     // spectator has a route. The trailing toe still has to roll over it.
     [8, 109423, 48, 179, .9, null, 1.25, lip(.057, -.94, .16)],

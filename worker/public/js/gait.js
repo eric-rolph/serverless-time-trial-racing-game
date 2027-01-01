@@ -407,8 +407,8 @@ export class Gait {
   }
 
   /** How far the heel is raised in the step that is `u` old (and how high the lowest point of the sole is, in C). */
-  _through(i, u) {
-    const l = clamp(Math.hypot(this.XT[i] - this.X0[i], this.ZT[i] - this.Z0[i]) / this.s / 0.75, 0, 1.6), r = this.run * (this.going ? 1 : 0), b = this.back;
+  _through(i, u, span) {
+    const l = clamp(span / 0.75, 0, 1.6), r = this.run * (this.going ? 1 : 0), b = this.back;
     const peak = mix(mix(0.22 + 0.78 * Math.min(1, l), 0.25, b), 0.95 + 0.35 * smooth(2.4, 4.6, this.v), r), land = this._strike(i, l);
     // Let the heel pass lower through the shorter arc of a pivot.
     // If already high at toe-off, let it unwind by up to 20 degrees
@@ -763,7 +763,16 @@ export class Gait {
   _pitch(i, dt, ground) {
     const u = this.U[i];
     if (u >= 0) {
-      const r = this.going ? this.run : 0, e = along(clamp((u - mix(0.03, 0, r)) / mix(0.90, 0.985, r), 0, 1), mix(0.26, 0.13, r), mix(0.30, 0.18, r)), g = i ? -1 : 1, out = g * 0.014 * Math.sin(Math.PI * u) * Math.sin(Math.PI * u) * this.s, c = Math.cos(this.yaw), n = Math.sin(this.yaw);
+      const span = Math.hypot(this.XT[i] - this.X0[i], this.ZT[i] - this.Z0[i]);
+      let r = this.going ? this.run : 0;
+      // A stretched support can shorten the remaining swing in one
+      // update. Use more of the flight for travel, as in a run, while
+      // keeping the same heel strike and the same push-off.
+      if (this.walkRoute && this.going && u > .4 && span > 7.6 * this.DUR[i]) {
+        r = mix(r, 1, smooth(.4, .7, u) * smooth(7.6, 9.4, span / this.DUR[i]));
+      }
+      const e = along(clamp((u - mix(0.03, 0, r)) / mix(0.90, 0.985, r), 0, 1), mix(0.26, 0.13, r), mix(0.30, 0.18, r));
+      const g = i ? -1 : 1, out = g * 0.014 * Math.sin(Math.PI * u) * Math.sin(Math.PI * u) * this.s, c = Math.cos(this.yaw), n = Math.sin(this.yaw);
       // A straight swing between clear footprints can still pass
       // through the other shin. Guide the free boot around the hip,
       // fading back to its landing before the heel takes weight.
@@ -780,7 +789,7 @@ export class Gait {
       const low = ground.under(this.X[i], this.Z[i]); this.Y[i] = Math.max(mix(this.Y0[i], this.YT[i], this.YT[i] > this.Y0[i] ? smooth(0, 0.6, u) : e), Math.min(low, Math.max(this.Y0[i], this.YT[i]) + 0.12)); // over what lies between
       const turn = this.WT[i] - this.W0[i];
       this.W[i] = this.W0[i] + (this.walkRoute ? turn : wrap(turn)) * smooth(0.05, 0.9, u);
-      this.P[i] = this._through(i, u);
+      this.P[i] = this._through(i, u, span / this.s);
       if (this.walkRoute && u > .5 && this.going) {
         // Transfer the load sooner if the supporting leg is at the
         // end of its reach. Keep the sole clear during the transfer.
