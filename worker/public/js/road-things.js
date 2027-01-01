@@ -12,7 +12,8 @@
 //
 // roadThings() needs nothing but arrays, so that Node can test it; roadThingsMesh() makes the picture.
 
-import { thingCovers } from "./surface-map.js";
+import { KERB_KAPPA } from "./kerb-profile.js";
+import { MATERIAL_ID, surfaceAt, thingCovers } from "./surface-map.js";
 
 const CROWN = 0.025, LIFT = 0.012; // the road's crown (kerb-profile.js, roadH) and how far a mark lies above the road
 
@@ -213,6 +214,35 @@ export class ThingWatch {
     }
     return out;
   }
+}
+
+const KERB_WIDE = 1.1; // m
+/**
+ * The kind of kerb a wheel is over, numbered like haptics.js, kerbUnder(): 0 none, 1 flat paint, 2 teeth, 3 rumble strip,
+ * 4 sausage. From the place alone, so that a recorded lap, which has no kernel, knows it as well as a driven one.
+ * `i`: a station near the wheel, `kappa`: smoothedCurvature() of the track, for a circuit without a surface map.
+ */
+export function kerbBelow(track, map, kappa, pos, i) {
+  const n = track.S;
+  let lateral = 0;
+  for (let turn = 0; ; turn++) {
+    i = ((i % n) + n) % n;
+    const c = track.center[i], t = track.tangent[i], next = track.center[(i + 1) % n], up = track.up[i];
+    const dx = pos[0] - c[0], dy = pos[1] - c[1], dz = pos[2] - c[2], along = dx * t[0] + dy * t[1] + dz * t[2];
+    const gap = Math.hypot(next[0] - c[0], next[1] - c[1], next[2] - c[2]);
+    if (turn < 3 && along > gap) { i++; continue; }
+    if (turn < 3 && along < 0) { i--; continue; }
+    const sx = up[1] * t[2] - up[2] * t[1], sy = up[2] * t[0] - up[0] * t[2], sz = up[0] * t[1] - up[1] * t[0];
+    lateral = (dx * sx + dy * sy + dz * sz) / (Math.hypot(sx, sy, sz) || 1);
+    break;
+  }
+  if (map?.stations?.length === n) {
+    const band = surfaceAt(map, i, lateral);
+    return band?.material === MATERIAL_ID.kerb ? 1 + band.param : 0;
+  }
+  const beyond = Math.abs(lateral) - track.width[i] / 2;
+  if (!(beyond > 0 && beyond < KERB_WIDE)) return 0;
+  return Math.abs(kappa[i]) > KERB_KAPPA ? 2 : track.painted?.[i * 2 + (lateral > 0 ? 0 : 1)] === 1 ? 1 : 0;
 }
 
 /**

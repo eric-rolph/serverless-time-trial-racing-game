@@ -58,6 +58,7 @@
 <link rel="modulepreload" href="js/street-city.js">
 <link rel="modulepreload" href="js/crowd-mesh.js">
 <link rel="modulepreload" href="js/onboard-motion.js">
+<link rel="modulepreload" href="js/seat-body.js">
 <link rel="modulepreload" href="js/presentation.js">
 <link rel="modulepreload" href="js/ar01-mesh.js">
 <link rel="modulepreload" href="vendor/GLTFLoader.js">
@@ -924,6 +925,12 @@
       <div class="row"><label for="lightPick">Light and weather<small>A look only: the road stays as dry or as wet as it is</small></label><select id="lightPick"></select></div>
       <div class="row"><label for="units">Units</label><select id="units"><option value="km/h">km/h</option><option value="mph">mph</option></select><span class="sub" id="conditionNote"></span></div>
       <div class="row"><label for="injuries">Serious injuries<small>After a very hard crash</small></label><select id="injuries"><option value="shown">Shown</option><option value="hidden">Not shown</option></select></div>
+      <h3>In the driver's seat</h3>
+      <div id="seatFeel" class="choice" role="group" aria-label="How the driver's seat feels">
+        <button type="button" data-seat="calm">Calm<small>The view stays still. Good if games make you queasy</small></button>
+        <button type="button" data-seat="natural">Natural<small>What a driver notices: load, road, kerbs, wind</small></button>
+        <button type="button" data-seat="raw">Raw<small>More of it, and a horizon that moves. Not for a queasy stomach</small></button>
+      </div>
       <details class="moreRows" data-tab="display"><summary>More</summary>
         <h3>Picture</h3>
         <div class="row"><label for="resolution">Resolution<small>Lower is faster</small></label><input id="resolution" type="range" min="50" max="150" step="10" value="100"><output id="scaleText">100%</output></div>
@@ -944,8 +951,9 @@
         <div class="row"><label for="haloMode">Halo in front of you <kbd>H</kbd></label>
           <select id="haloMode"><option value="hidden" selected>Hidden</option><option value="ghosted">See-through</option><option value="solid">Solid</option></select></div>
         <div class="row"><label for="virtualWheel">Steering wheel and hands<small>Hide them if a real wheel is in front of you</small></label><input type="checkbox" id="virtualWheel" checked></div>
-        <div class="row"><label for="horizonLock">Steady horizon<small>Less tilt over kerbs and bumps</small></label><input type="range" id="horizonLock" min="0" max="100" step="5" value="65"><output id="horizonText">65%</output></div>
-        <div class="row"><label for="headMotion">Head movement</label><input type="range" id="headMotion" min="0" max="100" step="5" value="65"><output id="headMotionText">65%</output></div>
+        <div class="row"><label for="horizonLock">Steady horizon<small>Less tilt over kerbs and bumps</small></label><input type="range" id="horizonLock" min="0" max="100" step="5" value="80"><output id="horizonText">80%</output></div>
+        <div class="row"><label for="headMotion">Movement in the seat<small>Braking, corners, road and kerbs, by a few millimetres</small></label><input type="range" id="headMotion" min="0" max="100" step="5" value="65"><output id="headMotionText">65%</output></div>
+        <div class="row"><label for="visorEdge">Visor<small>Its soft edge, dust and drops on it</small></label><input type="checkbox" id="visorEdge" checked></div>
         <div class="row"><label for="seatY">Seat height <kbd>Alt+↑↓</kbd></label><input id="seatY" type="range" min="-55" max="65" step="5" value="0"><output id="seatYVal">0 mm</output></div>
         <div class="row"><label for="seatZ">Seat forward or back <kbd>Alt+←→</kbd></label><input id="seatZ" type="range" min="-95" max="95" step="5" value="0"><output id="seatZVal">0 mm</output></div>
         <div class="row"><label for="seatPitch">Look up or down <kbd>Alt+[ ]</kbd></label><input id="seatPitch" type="range" min="-5.7" max="5.7" step="0.5" value="0"><output id="seatPitchVal">0.0°</output><button id="resetSeatErgo" type="button">Reset</button></div>

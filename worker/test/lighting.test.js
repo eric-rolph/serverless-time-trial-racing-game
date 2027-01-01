@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as THREE from "../public/vendor/three.module.js";
 import { Lighting, applyWorldAtmosphere, WORLD_ATMO } from "../public/js/lighting.js";
 import { PostProcessPipeline } from "../public/js/postprocess.js";
+import { edgeMaterial } from "../public/js/trackside-edge.js";
 
 // Keep this independent of GPU support on CI. Use real three.js transforms
 // and stub just the small radial texture painted during initialization.
@@ -207,6 +208,19 @@ describe("circuit lighting", () => {
     expect(dark.night).toBe(1);
     expect(dark.midday).toBe(0);
     expect(dark.wet).toBeLessThan(0.5);
+  });
+
+  it("never takes the dusty white line at the edge of the road for sand", () => {
+    for (const biome of ["moab", "alpine"]) {
+      const mat = edgeMaterial(biome, () => {});
+      const shader = { vertexShader: THREE.ShaderLib.standard.vertexShader, fragmentShader: THREE.ShaderLib.standard.fragmentShader, uniforms: {} };
+      mat.onBeforeCompile(shader);
+      const at = (text) => { const i = shader.fragmentShader.indexOf(text); expect(i, text).toBeGreaterThan(0); return i; };
+      // The line is known before the lamps ask for it, and they ask before they take light from sand
+      expect(at("float eLine = ")).toBeLessThan(at("#define LAMP_PAINT eLine"));
+      expect(at("#define LAMP_PAINT eLine")).toBeLessThan(at("float atmoClSand = "));
+      expect(at("atmoClSand *= 1.0 - LAMP_PAINT;")).toBeLessThan(at("atmoClIrr *= 1.0 - uNightDarken"));
+    }
   });
 
   it("bakes wide pools ahead of the panels, leaves the dark behind them, and lights road and cars from the same map", () => {

@@ -319,9 +319,17 @@ While you drive, commands go out on their own timer rather than with each pictur
 
 For a cockpit or helmet view on one flat screen, open **Setup → Display → More**. Use full screen and sit with your eyes level with the centre of the display. **Screen shape** uses the screen dimensions reported by your browser. If these are wrong, choose the matching ratio. Enter the diagonal in inches and your eye distance in centimetres under **True field of view**, then select **Apply**.
 
-This sets the vertical angle to the nearest degree and turns on **Calibrated view**. A 27-inch 16:9 display at 65 cm gives 29°. The camera keeps that angle through braking, shifts and acceleration. You can still adjust seat tilt and head movement. Narrow angles may put the mirrors or wheel outside your view. Press `V` for the overhead mirror.
+This sets the vertical angle to the nearest degree and turns on **Calibrated view**. A 27-inch 16:9 display at 65 cm gives 29°. The camera keeps that angle through braking, shifts and acceleration. You can still adjust seat tilt and the movement in the seat. Narrow angles may put the mirrors or wheel outside your view. Press `V` for the overhead mirror.
 
 The slider supports 10° to 85°. The calculator shows measurements outside this range and leaves your settings alone. Reapply after changing screens or moving your seat. For speed-dependent zoom again, turn off both **Calibrated view** and **Calm camera**.
+
+**Setup → Display → In the driver's seat** decides how much of the drive you feel in the cockpit:
+
+- **Calm** keeps your head still in the car and the horizon level, and the cockpit hardly rocks. Choose it if games make you queasy.
+- **Natural** is the default. The road and the horizon stay steady while your body moves in the car by a few millimetres: forward into the belts under braking, aside in corners, back on the gas. In a fast left-right the cockpit stays nearly still: you see about a quarter of what the car leans on its springs, because a driver strapped into it does not notice that. In slow bends you look a little towards the exit; above 160 km/h the view does not turn at all. Kerbs knock from the side your wheels are on, and getting onto one jolts the steering wheel. On a fast straight the steering wheel trembles slightly, and it goes quiet over a crest.
+- **Raw** gives you harder knocks and more load, and a view that rocks with the car. It does not turn further into bends, but the horizon moves more: go back to **Natural** if it makes you queasy.
+
+Each one only sets **Steady horizon**, **Movement in the seat** and **Visor** under **More → Cockpit**, where you can still change them one by one. **Natural** and **Raw** also turn off **Calm camera**. A dirty visor is cleaned on the next straight, or at once with `O`. The forces in a real wheel do not change.
 
 **Setup → Display** has four steps: **Low**, **Medium**, **High** and **Automatic**. Automatic finds out whether the graphics card or the processor holds the game back, changes the resolution or the detail to match, and remembers the answer for this computer.
 
