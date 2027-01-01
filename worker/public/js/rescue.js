@@ -1050,7 +1050,7 @@ void main() {
     gl_FragColor = vec4( c, a ); return;
   }
   float box = ( 1.0 - smoothstep( 0.62, 1.0, q.x ) ) * ( 1.0 - smoothstep( 0.80, 1.0, q.y ) );
-  float r = length( vP ) + 0.16 * sin( atan( vP.y, vP.x ) * 5.0 + vTone.z * 9.0 ) * vTone.y;
+  float ang = atan( vP.y, vP.x ), r = length( vP ) + ( 0.07 * sin( ang * 3.0 + vTone.z * 9.0 ) + 0.05 * sin( ang * 7.0 + vTone.z * 23.0 ) + 0.05 * sin( vP.x * 9.0 + 4.0 * sin( vP.y * 5.0 ) ) ) * vTone.y;
   float patchy = ( 1.0 - smoothstep( 0.35, 0.95, r ) );
   float a = mix( box, patchy, vTone.y ) * vTone.x;
   if ( vTone.y < 0.5 ) { a *= 0.45 + 0.55 * smoothstep( 1.0, 0.55, max( q.x, q.y ) ); vec2 w = vec2( ( q.x - 0.62 ) * 5.5, ( abs( vP.y + vCol.x ) - vTone.z ) * 9.0 ); a = max( a, vTone.x * 1.75 * exp( - dot( w, w ) ) ); } // where the tyres stand there is no light at all
