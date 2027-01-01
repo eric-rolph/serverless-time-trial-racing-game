@@ -21,6 +21,7 @@ const HIP_H = 0.05, HIP_X = 0.09, THIGH = 0.40, SHIN = 0.45, SHANK = 0.36; // as
 const ANKLE = 0.097;                                    // height of the ankle over a flat sole
 const ANKLE_MIN = -0.62;                                // boot flex against the shin, radians
 const HEEL = -0.055, BALL = 0.115, TOE = 0.190, TIP = 0.0145; // along the sole from below the ankle; how far the toe cap stands off the ground
+const TIGHT_STEP = 1, FINAL_STEP = 2; // Low clearance beside equipment or on coming to rest
 const SPRING = Math.atan2(TIP, TOE - BALL);             // from here on a rolling foot stands on its toes
 const LONGEST = Math.sqrt(THIGH * THIGH + SHANK * SHANK + 2 * THIGH * SHANK * Math.cos(0.12)); // no knee is ever quite straight
 const FREE_HIP = 1.1;                                   // both thighs higher than this: they sit, and the pose keeps the legs
@@ -59,7 +60,7 @@ export class Gait {
     this.X = pair(); this.Y = pair(); this.Z = pair(); this.W = pair();       // where each foot stands: place on the ground and direction
     this.P = pair(); this.TILT = pair(); this.SIDE = pair();                  // heel raised; slope of the ground along and across the foot
     this.U = new Float64Array([-1, -1]);                                      // how far a step has come, -1: the foot stands
-    this.shuffle = [false, false];
+    this.shuffle = [0, 0];
     this.X0 = pair(); this.Y0 = pair(); this.Z0 = pair(); this.W0 = pair(); this.P0 = pair(); this.LIE0 = pair();
     this.XT = pair(); this.YT = pair(); this.ZT = pair(); this.WT = pair();
     this.DUR = pair(); this.LONG = pair(); this.AGE = pair(); this.DUE = pair(); this.SET = pair(); this.C = pair(); this.NEED = pair(); this.NEW = pair();
@@ -92,7 +93,7 @@ export class Gait {
     this.openKnee = 0;
     this.doorDrop = 0;
     this.sill = null;
-    this.shuffle.fill(false);
+    this.shuffle.fill(0);
     this.NEED.fill(0);
     this.contacts.fill(0); this.entry.fill(0); this.entryTime = 0;
     this.on = false; this.n = 0; this.v = this.vx = this.vz = this.w = this.acc = 0; this.ph = some(this.seed, 7); this.advance = this.stairs = 0; this.going = false;
@@ -273,7 +274,7 @@ export class Gait {
   _lift(i, dur) {
     // A speed change can switch the next step between a walk and a
     // shuffle. Keep this boot on its chosen arc until it lands.
-    this.shuffle[i] = (this.close || this.leans) && (!this.going || this.run < 0.5);
+    this.shuffle[i] = (this.close || this.leans) && (!this.going || this.run < 0.5) ? TIGHT_STEP : 0;
     this.U[i] = 0; this.DUR[i] = dur; this.X0[i] = this.X[i]; this.Y0[i] = this.Y[i]; this.Z0[i] = this.Z[i]; this.W0[i] = this.W[i]; this.P0[i] = this.P[i]; this.LIE0[i] = this.LIE[i]; this.SET[i] = 0; this.DUE[i] = 0;
     this.XT[i] = this.X[i]; this.ZT[i] = this.Z[i]; this.YT[i] = this.Y[i]; this.WT[i] = this.W[i]; this.NEW[i] = 1;
   }
@@ -425,8 +426,13 @@ export class Gait {
     if (this.shuffle[i]) {
       // Clear the ground before sliding the boot forward and stay low
       // until its horizontal travel is nearly over.
-      this.C[i] = (this.walkRoute ? .023 : .014) * smooth(0, this.walkRoute ? .16 : .20, Math.min(u, 1 - u));
-      return mix(this.P0[i], land * 0.3, smooth(0, 0.8, u));
+      const final = this.shuffle[i] === FINAL_STEP;
+      const reach = final ? smooth(.25, .50, span) : 0;
+      const edge = final ? .28 : this.walkRoute ? .16 : .20;
+      const low = (this.walkRoute ? .023 : .014) * smooth(0, edge, Math.min(u, 1 - u));
+      this.C[i] = mix(low, .055 * up, reach);
+      const pitch = mix(this.P0[i], land * .3, smooth(0, .8, u));
+      return mix(pitch, a, reach);
     }
     this.C[i] = up * mix((this.going ? 0.030 : 0.036) + 0.026 * Math.min(1, l) + 0.02 * this.heavy * Math.min(1, l) + (this.FLAT[i] ? 0 : 0.055), 0.07 + 0.10 * smooth(2.2, 4.6, this.v), r); // from the knees it has farther to go
     return a;
@@ -756,10 +762,12 @@ export class Gait {
     if (this.leans && this.FLAT[i]) { this._lift(i, 0.22); this._aim(i, y, ground); this.calm = 0; return; } // short quick steps: his knees must not get in front of him
     this._lift(i, this.FLAT[i] ? clamp(0.34 + 0.05 * this._rand() - 0.04 * Math.abs(this.w), 0.24, 0.40) : 0.58);
     this._aim(i, y, ground);
-    // The small placement after coming to rest needs little lift.
+    // The root has stopped. Give the closing boot just enough height
+    // to pass the supporting foot. Choose once so a restart cannot
+    // switch a boot already in flight back to a marching stride.
     if (this.walkRoute && this.settle > 0 && this.FLAT[i] && this.HF[i] &&
-        Math.abs(this.w) < .8 && Math.hypot(this.XT[i] - this.X[i], this.ZT[i] - this.Z[i]) < .21 * s) {
-      this.shuffle[i] = true;
+        Math.abs(this.w) < .8 && Math.hypot(this.XT[i] - this.X[i], this.ZT[i] - this.Z[i]) < .50 * s) {
+      this.shuffle[i] = FINAL_STEP;
     }
     this.calm = this.DUR[i] + (Math.abs(this.w) > 0.8 ? 0.02 : 0.06 + 0.10 * this._rand());
   }
@@ -775,7 +783,11 @@ export class Gait {
       if (this.walkRoute && this.going && u > .4 && span > 7.6 * this.DUR[i]) {
         r = mix(r, 1, smooth(.4, .7, u) * smooth(7.6, 9.4, span / this.DUR[i]));
       }
-      const e = along(clamp((u - mix(0.03, 0, r)) / mix(0.90, 0.985, r), 0, 1), mix(0.26, 0.13, r), mix(0.30, 0.18, r));
+      // Let the boot clear the ground before travelling, and finish
+      // travelling while the heel is still above the ground.
+      const e = this.shuffle[i] === FINAL_STEP
+        ? smooth(.10, .865, u)
+        : along(clamp((u - mix(0.03, 0, r)) / mix(0.90, 0.985, r), 0, 1), mix(0.26, 0.13, r), mix(0.30, 0.18, r));
       const g = i ? -1 : 1, out = g * 0.014 * Math.sin(Math.PI * u) * Math.sin(Math.PI * u) * this.s, c = Math.cos(this.yaw), n = Math.sin(this.yaw);
       // A straight swing between clear footprints can still pass
       // through the other shin. Guide the free boot around the hip,
@@ -1014,10 +1026,14 @@ export class Gait {
       // trailing behind the hip. A hard reach limit leaves the knee
       // straight until the target comes back inside the arc, then
       // bends it in one frame. Taper the reach only off the ground.
-      if (this.U[i] > 0 && !this.held && !this.flight && !this.leans && !this.shuffle[i] && lie < .001) {
+      if (this.U[i] > 0 && !this.held && !this.flight && !this.leans && this.shuffle[i] !== TIGHT_STEP && lie < .001) {
         const u = this.U[i], margin = LONGEST - D;
         let flex;
-        if (this.walkRoute) {
+        if (this.shuffle[i] === FINAL_STEP) {
+          // Near full extension a few millimetres of toe lift can
+          // unlock a straight knee in a single frame.
+          flex = .009 * smooth(0, .16, u) * (1 - smooth(.24, .46, u));
+        } else if (this.walkRoute) {
           // As the sole comes down, release the artificial bend.
           // A runner can keep the knee folded later into the swing.
           const running = smooth(.32, .70, this.run);
