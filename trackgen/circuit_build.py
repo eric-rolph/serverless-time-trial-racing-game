@@ -778,12 +778,14 @@ def lay(cand, seed, variant, name, biome, salt=0):
     return c, land, corners, m, round(points, 3), parts
 
 
-def build(laid, cand, seed, variant, name, biome, salt=0):
-    c, land, corners, drive, points, parts = laid; C = D.CHARACTERS[name]
+def build(laid, cand, seed, variant, name, biome, salt=0, names=True, waive=(), character=None):
+    """`waive`, `names` and `character` are for circuits drawn by hand (circuit_import.py): gates that only ask for
+    variety, no invented corner names, and limits of their own."""
+    c, land, corners, drive, points, parts = laid; C = character or D.CHARACTERS[name]
     c["passing"] = [q for q in c["passing"] if _braking_point(q, corners, land.n)]
     rng = D.stream(seed, variant, 4, cand["try"], salt); places = Places(land, c, corners, rng)
     places.add()
-    if len(places.banks) < 5 or len(places.pads) < 6:
+    if "banks" not in waive and (len(places.banks) < 5 or len(places.pads) < 6):
         return None, [f"places {len(places.banks)}/{len(places.pads)}"], {}
     for p in places.pads:
         land.narrow(p["i"], (p["side"] + 1) // 2, p["len"], p["front"] - Level.MARGIN - .3)
@@ -795,15 +797,17 @@ def build(laid, cand, seed, variant, name, biome, salt=0):
     bad, info = gates(land, c, C, m, places, props, rays)
     if barriers.holes:
         bad.append(f"crowd_holes={barriers.holes}")
+    bad = [x for x in bad if x.split("=")[0] not in waive]
     if bad:
         return None, bad, info
-    D.name_corners(corners, drive, seed, variant, name, biome)
+    if names:
+        D.name_corners(corners, drive, seed, variant, name, biome)
     return dict(c=c, land=land, corners=corners, places=places, m=m, props=props, drive=drive, points=points, parts=parts), [], info
 
 
-def export(b, seed, variant, name, biome, info, attempt):
+def export(b, seed, variant, name, biome, info, attempt, title=None):
     c, land, m = b["c"], b["land"], b["m"]; n = land.n; pos, tan = m["pos"], m["tan"]; pl = b["places"]
-    title = D.name_for(seed, variant, name, biome); N = len(m["grid"].verts)
+    title = title or D.name_for(seed, variant, name, biome); N = len(m["grid"].verts)
     corners = [{k: v for k, v in o.items() if k != "tag"} for o in b["corners"]]
     zones = []
     for a, k, *_ in c["passing"]:

@@ -137,6 +137,14 @@ def kerbs(plan_, g):
             for s in range(i + third, j - third):
                 out[s][1 - inside] = KERB_SAUSAGE
         i = j
+    for x in plan_.get("asked", []):                         # a circuit drawn by hand names the kerb of a tight corner
+        if x["kind"] in ("ramped", "sausage"):
+            j = [(x["i0"] + s) % n for s in range(x["n"]) if raised[(x["i0"] + s) % n]]
+            turn = sum(float(kappa[s]) for s in j); third = len(j) // 3
+            for s in j:
+                out[s][1 if turn > 0 else 0] = None
+            for s in j[third:len(j) - third] if x["kind"] == "sausage" else []:
+                out[s][1 if turn > 0 else 0] = KERB_SAUSAGE
     return [tuple(x) for x in out]
 
 
