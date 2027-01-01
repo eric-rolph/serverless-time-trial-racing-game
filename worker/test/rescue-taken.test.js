@@ -26,40 +26,71 @@ function atBarrier(rd, i) {
 }
 /** The player's car stands there on its wheels and the crews are called. each(sc, t) in every frame while they work. */
 function rescue(R, i, p, each = null, kind = {}) {
-  const rd = R.rd, note = rd.notify; let loaded = 0, taken = false;
+  const rd = R.rd, note = rd.notify; let taken = false, departed = false, removed = false;
   rd.notify = (k, d) => {
     if (k === "wreck") { d.pos.set(p.x, rd.ground(p.x, p.z) + 0.31, p.z); d.quat.setFromAxisAngle(new m.THREE.Vector3(0, 1, 0), p.yaw); R.ctx.carPos.copy(d.pos); R.ctx.carQuat.copy(d.quat); R.ctx.camPos.set(p.x - Math.sin(p.road) * 9, d.pos.y + 3, p.z - Math.cos(p.road) * 9); }
     return note.call(rd, k, d);
   };
   try {
-    const r = measure(R, i, { kind: { ...crashKind(1), pose: "on wheels", level: 2, fire: false, worldFire: false, two: false, player: true, fps: 30, lost: 0, ...kind }, every: 9, each: (t) => { const sc = rd.scenes[0]; if (!sc.on) return; loaded = Math.max(loaded, sc.loaded); if (sc.loaded === 2) taken = true; each?.(sc, t); } });
-    return { taken, clear: r.clear };
+    const r = measure(R, i, { kind: { ...crashKind(1), pose: "on wheels", level: 2, fire: false, worldFire: false, two: false, player: true, fps: 30, lost: 0, ...kind }, every: 9, each: (t) => {
+      // The scene may clear in the same frame as the truck. The
+      // player's wreck pose retains the removal after that point.
+      if (departed && rd.wreckPose[0].removed) removed = true;
+      const sc = rd.scenes[0];
+      if (!sc.on) return;
+      if (sc.loaded === 2) {
+        taken = true;
+        if (sc.vehicles.some(v => v?.kind === "craneFlatbed" && v.state === 3 && v.burden)) departed = true;
+      }
+      each?.(sc, t);
+    } });
+    return { taken, departed, removed, clear: r.clear };
   } finally { rd.notify = note; }
 }
 
 describe("the car goes up on the truck", () => {
   it.each(CIRCUITS)("standing lengthwise on the open road, %s", (name) => {
     const R = rig(name), left = []; R.race = false;
-    [[1.5, 0], [-3, 0.2], [1.5, 0.4], [-3, 0], [1.5, 0.2], [-3, 0.4]].forEach(([lat, turn], n) => { const r = rescue(R, n, onRoad(R.rd, n, lat, turn)); if (!r.taken) left.push([lat, turn, n]); expect(r.clear).toBeLessThan(330); });
+    [[1.5, 0], [-3, 0.2], [1.5, 0.4], [-3, 0], [1.5, 0.2], [-3, 0.4]].forEach(([lat, turn], n) => { const r = rescue(R, n, onRoad(R.rd, n, lat, turn)); if (!(r.taken && r.departed && r.removed)) left.push([lat, turn, n]); expect(r.clear).toBeLessThan(330); });
     expect(left).toEqual([]);
   }, 180_000);
 
   // 40 places on three circuits, with and without a race, are more than a test should take (they are run by hand); this is every seventh of them
   it.each(CIRCUITS)("with its nose, its tail or its flank at the barrier, %s", (name) => {
     const R = rig(name), left = [], ways = new Set();
-    for (const [k, i] of [0, 7, 14, 23, 30, 37].entries()) { R.race = k % 2 === 1; const p = atBarrier(R.rd, i), r = rescue(R, i, p); ways.add(p.way); if (!r.taken) left.push([p.way, i, R.race]); expect(r.clear, `${p.way} ${i}`).toBeLessThan(330); }
+    for (const [k, i] of [0, 7, 14, 23, 30, 37].entries()) { R.race = k % 2 === 1; const p = atBarrier(R.rd, i), r = rescue(R, i, p); ways.add(p.way); if (!(r.taken && r.departed && r.removed)) left.push([p.way, i, R.race]); expect(r.clear, `${p.way} ${i}`).toBeLessThan(330); }
     R.race = false; expect(ways.size).toBe(3); expect(left).toEqual([]);
   }, 240_000);
 
   it("gets in by his own door, facing the cab until he is over the sill", () => {
     const R = rig("rot-916939"), doors = new Map(), worst = { a: 0 };
+    const returning = new Map();
     rescue(R, 0, onRoad(R.rd, 0, 3, 0.4), () => {
-      for (const c of R.rd.crew) if (c.phase === 5 && c.veh && !c.mid) {
+      for (const c of R.rd.crew) {
+        if (c.h <= 255 || !c.veh) continue;
+        if (c.phase === 4 && !returning.has(c.h)) {
+          returning.set(c.h, { vehicle: c.veh, door: c.door, who: c.job, seen: 0, seated: false });
+        }
+        const rider = returning.get(c.h);
+        if (rider && c.phase === 1 && c.sat) rider.seated = true;
+        if (c.phase !== 5) continue;
+        if (!rider || c.veh !== rider.vehicle || c.door !== rider.door) throw new Error("wrong door for " + c.job);
         const v = c.veh, side = c.door & 1 ? -1 : 1, dx = c.px - v.x, dz = c.pz - v.z, beside = (dx * Math.cos(v.yaw) - dz * Math.sin(v.yaw)) * side, face = Math.acos(Math.min(1, Math.max(-1, -Math.sin(c.yaw - v.yaw) * side))) * 180 / Math.PI;
         if (v.kind === "craneFlatbed") doors.set(c.job, c.door);
-        if (c.t > 0.25 && c.t < 0.9 && beside > v.spec.W / 2 + 0.25 && face > worst.a) Object.assign(worst, { a: face, who: c.job, kind: v.kind, t: c.t });
+        // Boarding counts down from the duration of the movement.
+        // The last second is already inside. Inspect the whole entry
+        // while the hips are still outside the sill.
+        if (c.wayI === 1 && beside > v.spec.W / 2 + 0.25) {
+          rider.seen++;
+          if (face > worst.a) Object.assign(worst, { a: face, who: c.job, kind: v.kind, t: c.t });
+        }
       }
     });
+    expect(returning.size).toBe(8);
+    for (const { who, seen, seated } of returning.values()) {
+      expect(seen, "exterior samples for " + who).toBeGreaterThan(0);
+      expect(seated, "returned to the cab " + who).toBe(true);
+    }
     expect(worst.a, JSON.stringify(worst)).toBeLessThan(60);
     expect([...doors.values()].sort()).toEqual([0, 1]); // the two of the crane truck
   }, 60_000);
