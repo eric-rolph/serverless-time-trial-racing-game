@@ -696,6 +696,7 @@ export class EngineAudio {
     this._teeth = gearTeeth();
     this._ratios = GEAR_RATIOS;
     this._air = new Breeze(7);
+    this._cutTail = false;
     this._cutAt = this._cutGear = 0; this._cutting = false; // see _hearShift()
     this._field = new RivalField(); // the other cars
     this.trackside = new TracksideRecordings(this);
@@ -819,6 +820,7 @@ export class EngineAudio {
     this.brakePopAfter = 0;
     this.lastPopIntensity = 0;
     this._lastRpm = this._blip = this._gripAt = 0;
+    this._cutTail = false;
     if (this._cutting) this._releaseCut(this.ctx.currentTime);
     this._exhaustPopAfter = 0;
     this._gridRpm = 900;
@@ -4505,6 +4507,7 @@ export class EngineAudio {
     const drive = (Math.abs(finite(state.speed)) * (throttle > 0.3 ? 1.03 : 1) * 9.5493) / WHEEL_M; // under power the tyres creep by 3 %
     const held = (g) => clamp(drive * this._ratios[g], 900, 15000);
     if (!(gear >= 1) || !(last > 0) || drive < 60) {
+      this._cutTail = false;
       if (this._cutting) this._releaseCut(t);
       this._blip = 0;
       return rpm;
@@ -4513,14 +4516,26 @@ export class EngineAudio {
     // quickly as a shift. When crank and selected pair still agree to
     // one rpm, the tyres explain the change. NaN keeps the replay estimate.
     const coupled = Math.abs(pairRpm - rpm) <= 1;
+    // One fall in shaft speed may span both sides of the gear event
+    // on a sparse replay. Do not keep cutting as that fall continues.
+    const upGear = this.prevGear > 0 && gear > this.prevGear;
+    if (rise > -40 || throttle < .3) this._cutTail = false;
+    if (upGear) {
+      // A predictive cut can time out just before the selector arrives.
+      // The paddle and dogs still sound once, without another spark cut.
+      if (this._cutTail && this._cutGear === this.prevGear && t - this._cutAt < .22)
+        this._gripAt = t;
+      this._cutTail = true;
+    }
     if (this._cutting) {
       if (gear !== this._cutGear || throttle < 0.3 || rise > -40 || t - this._cutAt > 0.12) { // a wheel that finds grip again also slows the engine, for one frame
         this._cutting = false;
         if (gear > this._cutGear) this._gripAt = t;
         else this._releaseCut(t);
       }
-    } else if (!coupled && gear < this._ratios.length - 1 && throttle > 0.5 && rpm > 3500 && rise < -58 && last < 1.07 * held(gear) && !(t - this._gripAt < 0.35)) {
+    } else if (!this._cutTail && !coupled && gear < this._ratios.length - 1 && throttle > 0.5 && rpm > 3500 && rise < -58 && last < 1.07 * held(gear) && !(t - this._gripAt < 0.35)) {
       const up = this.engine?.parameters?.get?.("upshift");
+      this._cutTail = true;
       this._cutting = true; this._cutGear = gear; this._cutAt = t;
       if (up) { hold(up, t); setParamAt(up, 1, t, 0, 1); }
     }
@@ -4719,6 +4734,7 @@ export class EngineAudio {
     const detect = playbackRate <= 1.5 && !idle && !allowRevOnGrid;
     if (!detect) {
       this._lastRpm = this._blip = this._gripAt = 0;
+      this._cutTail = false;
       if (this._cutting) this._releaseCut(t);
     }
     const turning = detect ? this._hearShift(state, rpm, gear, throttle, dtSec, t, measuredPairHz * 60) : rpm;

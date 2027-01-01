@@ -260,6 +260,33 @@ describe("AR-01 sound", () => {
     expect(loop.mock.calls.find(v=>v[1]==="rest")[4]).toBeCloseTo(225/760);
   });
 
+  it.each([0, 4, 9])("cuts once across sparse replay samples with the gear event at frame %i", change => {
+    // A coarse source smears one RPM drop over both sides of a selector
+    // update. With a late update the predictive cut may have ended.
+    const pulses = [];
+    const up = new class extends Param {
+      setValueAtTime(v) {
+        if (!this.value && v > 0) pulses.push(state.tick);
+        super.setValueAtTime(v);
+      }
+    }();
+    sound.engine = { parameters: new Map([["upshift", up]]) };
+    sound.setScene("replay");
+    sound.setStill(false);
+    const shift = vi.spyOn(sound, "shiftCut");
+    state.speed = 49;
+    for (let i = -1; i < 20; i++) {
+      gear = i < change ? 3 : 4;
+      state.tick += 8;
+      sound.ctx.currentTime += .02;
+      const rpm = 7100 - Math.min(16, i + 1) * 96;
+      sound.update(state, .96, { ...sim, rpm: () => rpm }, 20, false, false, 0, "cockpit");
+    }
+    expect(shift).toHaveBeenCalledTimes(1);
+    expect(pulses).toHaveLength(1);
+    expect(up.value).toBe(0);
+  });
+
   it("releases an unfinished ignition cut when fast replay bypasses shift detection",()=>{
     const up=new Param();
     sound.engine={parameters:new Map([["upshift",up]])};
