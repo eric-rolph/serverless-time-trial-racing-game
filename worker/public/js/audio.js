@@ -4939,6 +4939,12 @@ export class EngineAudio {
     const camIndBase = cockpit ? .63 : tcam ? .61 : bumper ? .53 : tv ? (.25 - .08 * tvRecede) : .23;
     // Support the gap before the recorded high-load layer spins up.
     // At closed throttle a coasting car keeps its normal overrun mix.
+    // At walking speed the body and the first reflections remain
+    // audible under throttle taps. Fade them into the moving mix.
+    const stationary = cockpit && this._voice ? 1 - fade(speed, 1, 7) : 0;
+    const tapHeat = stationary * (this.detail?.field?.blipHeat || 0);
+    const nearIdle = stationary * (1 - fade(crank, 3620, 5200));
+    const ringing = stationary * fade(crank, 3640, 5230) * (.55 + .92*opening + .34*tapHeat);
     const idleBoost = 1 - fade(rpm, 1020, 1720 + (cockpit && this.engine ? 1600 * load : 0));
     target(this.drive, Math.max(0.2, 0.42 + 0.34 * load + 0.12 * rev + 0.22 * overrun + 0.12 * idleBoost + camDriveOff), t);
     if (this.pipeBodyFreq && this.pipeBodyGain) {
@@ -4953,13 +4959,13 @@ export class EngineAudio {
     // The loops that stand in for the engine are even in level: idle and overrun need less help, full load more
     const loop = !this.engine, pipeOverrun = loop ? overrun * 0.22 : cockpit ? .64*overrun : overrun, pipeIdle = idleBoost * (loop ? .17 : cockpit ? .38 : 1);
     const pull = loop ? 1 + 0.9 * load : 1;
-    target(this.pipeLevel, (0.145 + 0.205 * load + 0.056 * rev + 0.58 * pipeOverrun + 0.40 * pipeIdle) * pull * camPipeMul * misfireMul * (1-.43*shock), t);
+    target(this.pipeLevel, (0.145 + 0.205 * load + 0.056 * rev + 0.58 * pipeOverrun + 0.40 * pipeIdle + stationary * (.11 + .12 * opening + .07 * tapHeat)) * pull * camPipeMul * misfireMul * (1-.43*shock), t);
     target(this.runner, clamp((560 + 140 * load) * pitch, 40, nyq), t);
     target(this.airboxLowFreq, clampHz((142 + 18 * load) * pitch, 65, 580, nyq), t, 0.03);
     target(this.induction, camIndBase * (load * (0.45 + rev) * pull + (cockpit && !loop ? .24*idleBoost + .83*overrun : 0)) * (0.65 + 0.35 * misfireMul) * (1-.84*shock), t, cockpit && overrun > .25 && !shock ? .14 : .035);
     // Camera-voiced Output 2 (`aux`): sits organically beneath the soaring V6 roar & straight-cut gearbox whine!
     if (this.auxLevel) {
-      const camAuxMul = cockpit ? .53 : tcam ? .30 : bumper ? .22 : tv ? (.21 + .13 * front - .08 * tvRecede) : .20;
+      const camAuxMul = cockpit ? .53 - .19 * nearIdle : tcam ? .30 : bumper ? .22 : tv ? (.21 + .13 * front - .08 * tvRecede) : .20;
       target(this.auxLevel, camAuxMul * (0.75 + 0.25 * misfireMul), t, 0.03);
     }
     // Keep limiter + depth === 1; sine-wave AM chop runs ONLY in fallback-loop mode
@@ -4988,7 +4994,7 @@ export class EngineAudio {
     // return. Match the receding tail, keeping direct level and delay intact.
     if (this.echo && this._profile && hasTvGeom && this._light < 2) this.echo.pass(this._profile, state.pos, eye, extras?.camRight, 2.28, t);
     else if (this.echo && this._profile) {
-      const p = this._pose, vx = finite(state.linVel?.[0]), vz = finite(state.linVel?.[2]), level = tv || this._light > 1 || (idle && !allowRevOnGrid) ? 0 : cockpit ? .72 : tcam ? 0.8 : 1;
+      const p = this._pose, vx = finite(state.linVel?.[0]), vz = finite(state.linVel?.[2]), level = tv || this._light > 1 || (idle && !allowRevOnGrid) ? 0 : cockpit ? .72 + 2.12 * stationary + 2.76 * ringing : tcam ? 0.8 : 1;
       proxTop = Math.max(proxTop, 0.8 * this.echo.update(this._profile, state.pos, p.set ? p.fx : vx, p.set ? p.fz : vz, level, t));
       closed = this.echo.closed;
     }
@@ -5008,7 +5014,7 @@ export class EngineAudio {
           const tap = taps[i];
           const sideProx = (tap.pan < 0 ? proxL : proxR) * wallGainScale;
           const topProx = proxTop * wallGainScale;
-          const lvl = tap.baseLevel * (1 + (cockpit ? 2.58 : 0.35) * sideProx + 0.25 * topProx);
+          const lvl = tap.baseLevel * (1 + .40 * stationary + .86 * ringing + (cockpit ? 2.58 : 0.35) * sideProx + 0.25 * topProx);
           target(tap.gain, lvl, t, 0.04);
         }
         const slapTaps = this.wallRefl.slapTaps;
@@ -5038,7 +5044,7 @@ export class EngineAudio {
       const trackSend = tv
         ? (0.045 + 0.13 * Math.pow(distNorm, 0.72)) // the space answers 13 dB louder than it is asked: at 100 m the echo comes close to the car itself, no more
         : closed > 0.3 ? 0 // between hard walls that room has taken over: never three at once
-        : (cockpit ? 0.032 : tcam ? 0.053 : bumper ? 0.052 : 0.061) * (this._profile ? 1 - closed : 1 + 0.55 * wallMax);
+        : (cockpit ? .032 + .024 * stationary + .034 * ringing : tcam ? 0.053 : bumper ? 0.052 : 0.061) * (this._profile ? 1 - closed : 1 + 0.55 * wallMax);
       if (cockSend > 0.02 && this._light < 2) this.cockBranch.wake(t);
       if (this._light < 2 && trackSend > 0) this.trackBranch.wake(t);
       target(this.spaces.cockGain, cockSend, t, 0.06);
@@ -5047,7 +5053,7 @@ export class EngineAudio {
     if (this.circuitAir) {
       // Whisper-quiet outdoor raceway breeze on grid / pit lane; ducks cleanly at racing speed
       const calm = 1 - fade(speed, 6, 26);
-      const ambLvl = (cockpit ? .021 : .008) * calm;
+      const ambLvl = (cockpit ? .021 - .012 * nearIdle : .008) * calm;
       if (ambLvl > 1e-4) this.airBranch.wake(t);
       target(this.circuitAir.level, ambLvl, t, 0.18);
       if (ambLvl) target(this.circuitAir.freq, clampHz(260 + 80 * Math.sin(t * 0.45), 180, 420, nyq), t, 0.25);
@@ -5613,8 +5619,12 @@ export class EngineAudio {
     const kerbLVal = Math.max(hit[0], hit[2]), kerbRVal = Math.max(hit[1], hit[3]);
     const rolling = !idle && !pit && (mapped || under || loose || wet || kerbLVal || kerbRVal);
     ground.update(rolling ? state : null, order, rotors, speed, wet, pitchAll, t);
-    if (!idle && !pit && !this._classified) this.detail?.drive(state, order, sim, extras, speed, wet, dtSec, playbackRate, cockpit, tv);
-    else if (this.detail?.tick != null) this.detail.clear();
+    // Grid and pit share the turning engine but neither should fire a
+    // kerb, loose material or tread recording under the stationary car.
+    const motorOnly = pit || idle;
+    if (!this._classified && (!motorOnly || cockpit && (allowRevOnGrid || !idle))) {
+      this.detail?.drive(state, order, sim, extras, speed, wet, dtSec, playbackRate, cockpit, tv, motorOnly);
+    } else if (this.detail?.motorOnly || this.detail?.tick != null) this.detail.clear();
     if (roadVoices) {
       const spray = wet * moving * (.04 + .22 * speedNorm) * (cockpit ? .24 : .78);
       target(this.spray.level, spray * .5 * (ground.spray[0]+ground.spray[1]), t, .08);

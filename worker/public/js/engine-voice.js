@@ -79,7 +79,7 @@ export class EngineVoice {
     this.open = 0; this.rev = 900; this.boost = 0; this.heat = 0.4; this.wander = 0; this.wanderTo = 0; this.wanderIn = 0; this.blip = 0; this.dop = 1; this.spin = 0; this.lash = 0; this.lashPh = 0; this.brake = 0; this.speed = 0;
     this.recentLoad = 0;
     this.residual = 0;
-    this.bankPressure = 0;
+    this.bankPressure = this.casePull = 0;
     this.takeup = 0; this.catchGain = 1; this.cutRpm = 0; this.charge = 1; this.cutOn = false; this.cutIn = 0; this.unburnt = 0; this.pitPh = 0; this.shiftCut = 0; this.cutAge=0; this.lastUp = 0; this.lastBlip = 0; this.lastGear = -1; this.surge = 0; this.surgePh = 0; this.ventOpen=false; this.clunkEnv = 0;
     this.motor = 0; this.motorPh = 0; this.regen = 0; this.spinPh = 0; this.hp = [0, 0, 0, 0]; this.pre = 0;
     this.t15 = coef(0.015, rate); this.t30 = coef(0.030, rate); this.t4 = coef(0.004, rate); this.t100 = coef(0.1, rate); this.t400 = coef(0.4, rate); this.kHp = coef(1 / (TAU * 32), rate);
@@ -192,7 +192,10 @@ export class EngineVoice {
           // Unequal scavenging persists across neighbouring firings.
           // Change the relative bank strength in slowly varying runs,
           // never the angle, spark count or measured engine speed.
-          if (!k) this.bankPressure += .085*(luck-this.bankPressure);
+          if (!k) {
+            this.bankPressure += .085*(luck-this.bankPressure);
+            this.casePull += .19*(luck-this.casePull);
+          }
           let s;
           if (dead) { s = 0.05; this.unburnt = Math.min(this.shiftCut > 0 ? (.98-.079*gear)*load : 2, this.unburnt + 0.35 * load); }
           else {
@@ -297,6 +300,18 @@ export class EngineVoice {
         out += smooth(.54,.92,rpm/redline)*(a-b)*((.72 + .54*this.recentLoad)*smooth(.15,1,release) + .95*this.lash);
       // The turning crank still shakes the case behind the driver's seat.
       out += this.rock * release * rev * (.32 + 1.24*this.recentLoad);
+      if (rpm < 5550 && redline >= 10000 && !this.even) {
+        // Rotating loads on the crankcase and alternating cam drives.
+        // Keep phase through the throttle transient. The engine has
+        // six firing strokes in one 720-degree cycle.
+        const turn = TAU*this.phase, pull = this.casePull;
+        const crank = sin(turn*2);
+        const torsion = sin(turn*4 + .64*pull);
+        const cam = sin(turn*5 + .7);
+        const turnLoad = 1 - smooth(3660,5550,rpm);
+        const strain = turnLoad*(1 + .56*this.recentLoad - .39*open)*(.134+.185*pull+.083*this.bankPressure);
+        out = out*(1-.23*turnLoad) + strain*(crank + .83*torsion + .46*cam);
+      }
       this.mouth.step(out); out = this.mouth.lp; // the open end of a pipe lets the highest notes go to the sides
 
       // The bodywork: four delays that feed each other, dull and short
@@ -367,7 +382,7 @@ export class EngineVoice {
       if (this.clunkEnv > 1e-3) { this.clunkEnv *= 1 - 1 / (0.012 * r); small += (this.clunk.step(wA) * 2.2 + this.clack.step(wB) * 1.2) * this.clunkEnv; }
       // Valves and gears of the camshafts: quiet metallic ticks, only to be made out while the engine idles. Each is a knock
       // that rings, not a burst of noise: dozens of those a second run together into static.
-      const knock = this.tap - this.tapWas; this.tapWas = this.tap; this.tap *= 1 - 1 / (0.0004 * r); small += this.valves.step(knock) * (0.03 + 0.15 * idle);
+      const knock = this.tap - this.tapWas; this.tapWas = this.tap; this.tap *= 1 - 1 / (0.0004 * r); small += this.valves.step(knock) * (.03 + .042 * idle);
       const measured=at(x.deploy,i,-1), recovered=at(x.recover,i,-1);
       const deploy=measured>=0?Math.min(1,measured):open*smooth(8,25,this.speed)*(1-.8*smooth(68,82,this.speed));
       const harvest=recovered>=0?Math.min(1,recovered):Math.max(this.brake,.45*back)*smooth(10,26,this.speed);

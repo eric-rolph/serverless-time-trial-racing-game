@@ -155,6 +155,73 @@ describe("AR-01 sound", () => {
     expect(step(0)).toBeCloseTo(.8);
   });
 
+  it.each(["grid", "pit"])("keeps the motor running without wheel loops in the %s", place => {
+    sound.detail = new Detail(sound);
+    sound.setStill(false);
+    sound.setScene(place === "grid" ? "grid" : "drive");
+    const d = sound.detail, grid = place === "grid";
+    const warm = vi.spyOn(d.motion, "warm").mockImplementation(() => {});
+    const contact = vi.spyOn(d.field, "contact");
+    const motor = vi.spyOn(d.field, "motor");
+    d.field.buffers.contact = {};
+    d.field.wait.contact = true;
+    gear = 1;
+    sim.rpm = () => 900;
+    state.speed = 0;
+    const tick = (camera, gas = 0) => {
+      state.tick += 8;
+      sound.ctx.currentTime += .02;
+      sound.update(state, gas, sim, 20, grid, false, 0, camera, 0, null, 1, null, 0, null,
+        { allowRevOnGrid: grid, gridRpm: 900, pitAsphalt: !grid });
+    };
+    tick("cockpit");
+    const mount = d.field.loops.get("mount"), pipe = d.field.loops.get("rest");
+    expect(mount.tone.value).toBeLessThan(900);
+    expect(mount.level.value).toBeGreaterThan(0);
+    expect(pipe.level.value).toBeGreaterThan(0);
+    tick("cockpit", .18);
+    tick("cockpit");
+    expect(d.field.loops.get("mount")).toBe(mount);
+    expect(d.field.loops.get("rest")).toBe(pipe);
+    expect(motor).toHaveBeenCalledTimes(3);
+    expect(warm).not.toHaveBeenCalled();
+    expect(contact).not.toHaveBeenCalled();
+    tick("chase");
+    expect(motor).toHaveBeenCalledTimes(3);
+    expect(d.tick).toBeNull();
+    expect(d.field.heat).toBe(0);
+    expect(d.field.loops.size).toBe(0);
+    tick("cockpit");
+    expect(d.field.loops.get("rest")).not.toBe(pipe);
+    expect(d.field.loops.get("rest").level.value).toBeGreaterThan(0);
+  });
+
+  it("clears road sounds once at pit entry and resumes them on exit", () => {
+    sound.detail = new Detail(sound);
+    sound.setStill(false);
+    sound.setScene("drive");
+    const d = sound.detail;
+    d.field.buffers.contact = {};
+    d.field.wait.contact = true;
+    vi.spyOn(d.motion, "warm").mockImplementation(() => {});
+    const clear = vi.spyOn(d, "clear"), crowd = vi.spyOn(d.field, "crowd");
+    const tick = pitAsphalt => {
+      state.tick += 8;
+      sound.ctx.currentTime += .02;
+      sound.update(state, .3, sim, 20, false, false, 0, "cockpit", 0, null, 1, null, 0, null, { pitAsphalt });
+    };
+    tick(false);
+    clear.mockClear();
+    expect(crowd).toHaveBeenCalledOnce();
+    for (let i = 0; i < 6; i++) tick(true);
+    expect(crowd).toHaveBeenCalledOnce();
+    expect(clear).toHaveBeenCalledOnce();
+    expect(d.tick).toBe(state.tick);
+    tick(false);
+    expect(crowd).toHaveBeenCalledTimes(2);
+    expect(clear).toHaveBeenCalledOnce();
+  });
+
   it("hears the breathing motor at zero pedal only at cockpit idle with a worklet", () => {
     const crank = new Param(), load = new Param();
     const at = (rpm, camera) => {

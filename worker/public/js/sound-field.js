@@ -86,10 +86,10 @@ export class Field {
     p.pan.value = p.pan._field = pan;
     g.gain.value = 0;
     let body;
-    if (name === "rasp" && ctx.createBiquadFilter) {
+    if ((name === "rasp" || name === "mount") && ctx.createBiquadFilter) {
       body = ctx.createBiquadFilter();
       body.type = "lowpass";
-      body.frequency.value = 1850;
+      body.frequency.value = name === "mount" ? 690 : 1850;
       body.Q.value = .63;
       src.connect(body).connect(g);
     } else src.connect(g);
@@ -178,7 +178,7 @@ export class Field {
       this.blipTail = this.blipPeak;
       this.blipPeak = 0;
     } else if (this.blipTail) {
-      this.blipTail *= Math.exp(-dt/(.052+.145*this.blipHeat));
+      this.blipTail *= Math.exp(-dt/(.058+.117*this.blipHeat));
       if (this.blipTail < .001) this.blipTail = 0;
     }
     this.tapOpen = load > .05;
@@ -291,17 +291,19 @@ export class Field {
       const bark = this.blipPeak*(1-.92*this.blipHeat);
       const tail = this.blipTail;
       const still = unit((3100-rpm/rate)/1540);
-      // Chassis microphone. This lighter rattle has a different
-      // duration and follows the crank less closely than the pipe.
-      // A short stationary blip leaves the tub vibrating as the
-      // pipe settles. Keep the same source and crank clock through it.
-      const settling = unit(coast*3)*unit(1-a._prevSpeed/8);
-      const mount = still*unit(1-a._prevSpeed/8)*(1-.33*load+.82*settling);
-      if (mount) this.loop("mount","mount",t,(1.5075+(5+7*this.blipHeat)*tail+1.8*bark)*idle*mount,
-        .71*rate+.29*(a.noteTarget == null ? rpm/900 : note/3600),.31,a.channels.gears,.073);
-      this.loop("rest","rest",t,idle*still*(4.61-2.92*unit(a._prevSpeed/12))*
-        (1-.51*load-.42*settling+2.24*bark+(.64+1.18*this.blipHeat)*tail),
-        (a.noteTarget == null ? rpm/760 : note/3040),0,a.channels.exhaust,bark>.03 ? .016+.03*this.blipHeat : .073);
+      // The contact microphone hears the chassis, not the gas
+      // leaving the pipe. The lowest case mode follows the mounting
+      // stiffness rather than the exact pitch bend on every release.
+      const speed = unit(a._prevSpeed/8);
+      const structure = still*(1-speed);
+      const close = idle*(.61+.39*speed);
+      const torque = unit(.4*load + bark + .17*tail);
+      if (structure) this.loop("mount","mount",t,
+        1.5075*close*structure*(1+.62*torque),
+        .94*rate+.06*(a.noteTarget == null ? rpm/900 : note/3600),.24,a.channels.gears,.053);
+      this.loop("rest","rest",t,close*still*(4.61-2.92*unit(a._prevSpeed/12))*
+        (1-.35*load+1.36*bark+(.11+.42*this.blipHeat)*tail),
+        (a.noteTarget == null ? rpm/760 : note/3040),0,a.channels.exhaust,bark>.03 ? .018+.031*this.blipHeat : .054);
     } else {
       this.resetBlip();
     }
