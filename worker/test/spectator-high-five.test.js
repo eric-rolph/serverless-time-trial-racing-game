@@ -11,7 +11,9 @@ const V = THREE.Vector3;
 function friends(seed, hz, site, grade = 0) {
   const sampleGroundHeight = x => grade * x, layout = { sampleGroundHeight, worldColliders: [] };
   const userData = { sampleGroundHeight, layout };
-  if (site === "bank") {
+  if (site === "zone") {
+    userData.raceDaySites = { fanZones: [{ pos: [0, 0, 0], right: [1, 0, 0], fwdOut: [0, 0, 1] }] };
+  } else if (site === "bank") {
     userData.banks = [{ id: 0, idx: 0, side: 1, base: [0, 0, -3], th: [1, 0, 0], sh: [0, 0, -1],
       out: 1, L: 40, depth: 12, rise: 4, rows: 9 }];
   } else {
@@ -22,6 +24,7 @@ function friends(seed, hz, site, grade = 0) {
   cl.externalCamps = cl.externalRescue = true;
   cl._dirTimer = cl._pitCd = cl._figWait = 1e6;
   if (site === "aisle") cl._anchors = cl._anchors.filter(a => a.kind === 1);
+  if (site === "top") cl._anchors = cl._anchors.filter(a => a.kind === 4);
   expect(cl.triggerVignette("celebrate", new V(0, 0, site === "bank" ? -16.8 : 0))).toBe(true);
   const scene = cl._vigs.find(v => v.active);
   expect(scene.k).toBe(2);
@@ -47,8 +50,10 @@ function palm(a) {
   const x = v(0).multiplyScalar(Math.cos(roll)).addScaledVector(v(6), -Math.sin(roll));
   const n = x.clone().multiplyScalar(Math.cos(bend)).addScaledVector(v(3), Math.sin(bend));
   const y = v(3).multiplyScalar(Math.cos(bend)).addScaledVector(x, -Math.sin(bend));
-  const p = v(9).addScaledVector(v(3), .05).addScaledVector(y, -.05).addScaledVector(n, .035 + .01342 * a.skinGirth);
-  return { p, n: n.normalize(), roll };
+  const wrist = v(9).addScaledVector(v(3), .05);
+  const p = wrist.clone().addScaledVector(y, -.05).addScaledVector(n, .035 + .01342 * a.skinGirth);
+  const tip = wrist.clone().addScaledVector(y, -.17).addScaledVector(n, .019);
+  return { p, n: n.normalize(), roll, wrist, tip };
 }
 
 describe("friends celebrating in the crowd", () => {
@@ -96,7 +101,65 @@ describe("friends celebrating in the crowd", () => {
       cl.dispose();
     });
 
-  it.each([[76, 30], [55, 30], [9, 120]])("clears the next step and handholds, seed %i at %i Hz", (seed, hz) => {
+  it.each([[1, 60, "zone"], [20, 120, "front"], [10, 24, "aisle"], [2, 30, "top"]])(
+    "clears the shirt and drinks throughout the turn, seed %i at %i Hz on %s", (seed, hz, site) => {
+      const { cl, pair, tick } = friends(seed, hz, site);
+      const cups = pair.filter(a => a.propL >= 0).map(a => cl._props[a.propL]);
+      if (site === "zone") expect(cups).toHaveLength(2);
+      let torso = Infinity, drink = Infinity, speed = 0;
+      const previous = [];
+      for (let i = 0; i < 5.5 * hz; i++) {
+        tick(i);
+        for (const [id, a] of pair.entries()) {
+          const elbow = point(a, 60, 0, .29, 0), { wrist, tip } = palm(a);
+          if (previous[id]) speed = Math.max(speed, previous[id].distanceTo(elbow) * hz);
+          previous[id] = elbow;
+          // Transform the full forearm and hand into the turning rib cage.
+          // The ellipse includes room for the sleeve around the bone.
+          const origin = new V().fromArray(a.fr, 33);
+          const axis = j => new V().fromArray(a.fr, j).divideScalar(a.scale * a.scale);
+          const X = axis(24), Y = axis(27), Z = axis(30);
+          for (const [u, v] of [[elbow, wrist], [wrist, tip]]) for (let k = 0; k <= 8; k++) {
+            const p = u.clone().lerp(v, k / 8);
+            for (const cup of cups) {
+              const dy = Math.max(0, cup.y - p.y, p.y - cup.y - .14);
+              drink = Math.min(drink, Math.hypot(p.x - cup.x, dy, p.z - cup.z));
+            }
+            p.sub(origin);
+            if (p.dot(Y) >= -.07 && p.dot(Y) < .395)
+              torso = Math.min(torso, Math.hypot(p.dot(X) / .24, (p.dot(Z) - .015) / .20));
+          }
+        }
+      }
+      expect(torso).toBeGreaterThan(1);
+      if (cups.length) expect(drink).toBeGreaterThan(.085);
+      expect(speed).toBeLessThan(5);
+      cl.dispose();
+    });
+
+  it("moves through contact, yields on planted feet and relaxes the leading fingers first", () => {
+    const { cl, pair: [a, b], tick } = friends(1, 60, "zone");
+    const axis = new V(b.x - a.x, 0, b.z - a.z).normalize();
+    const midpoint = () => palm(a).p.lerp(palm(b).p, .5).dot(axis);
+    const soles = () => [72, 84].map(o => point(b, o, 0, -.08, 0));
+    for (let i = 0; i <= 104; i++) tick(i);
+    const start = midpoint(), feet = soles(), hip = b.fr[22];
+    for (let i = 105; i <= 108; i++) {
+      tick(i);
+      expect(palm(a).p.distanceTo(palm(b).p)).toBeLessThan(.008);
+    }
+    expect(midpoint() - start).toBeGreaterThan(.005);
+    for (let i = 109; i <= 118; i++) tick(i);
+    expect(hip - b.fr[22]).toBeGreaterThan(.008);
+    expect(b.cupWrist[5] - a.cupWrist[5]).toBeGreaterThan(.12);
+    for (const [id, p] of soles().entries()) expect(p.distanceTo(feet[id])).toBeLessThan(.01);
+    for (let i = 119; i <= 216; i++) tick(i);
+    const reach = actor => (palm(actor).p.y - actor.y) / actor.scale;
+    expect(reach(a) - reach(b)).toBeGreaterThan(.12);
+    cl.dispose();
+  });
+
+  it.each([[76, 30], [55, 30], [9, 120], [79, 60]])("clears the next step and handholds, seed %i at %i Hz", (seed, hz) => {
     const { cl, pair, tick, scene } = friends(seed, hz, "aisle");
     const z = scene.row * 1.06;
     let margin = Infinity, rail = Infinity, shoes = Infinity;
@@ -126,17 +189,21 @@ describe("friends celebrating in the crowd", () => {
     cl.dispose();
   });
 
-  it("withdraws a solved wrist when the partner leaves at contact", () => {
+  it.each([106, 118])("withdraws without reopening when the partner leaves at tick %i", tickLeft => {
     const { cl, pair: [a, b], tick } = friends(14, 60, "bank");
-    for (let i = 0; i <= 106; i++) tick(i);
-    expect(a.cupWrist[5]).toBeCloseTo(1, 5);
+    for (let i = 0; i <= tickLeft; i++) tick(i);
+    let spread = a.cupWrist[5];
+    if (tickLeft === 106) expect(spread).toBeCloseTo(1, 5);
+    else expect(spread).toBeGreaterThan(.3);
     cl._freeActor(b);
     let prior = palm(a).p, step = 0;
-    for (let i = 107; i <= 125; i++) {
+    for (let i = tickLeft + 1; i <= tickLeft + 19; i++) {
       tick(i);
       const p = palm(a).p;
       step = Math.max(step, p.distanceTo(prior));
       prior = p;
+      expect(a.cupWrist[5]).toBeLessThanOrEqual(spread);
+      spread = a.cupWrist[5];
     }
     expect(a.active).toBe(true);
     expect(a.cupWrist[5]).toBe(0);
