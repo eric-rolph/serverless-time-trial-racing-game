@@ -915,6 +915,9 @@ if ( uNightLampStrength > 0.004 ) {
   float atmoClTop = max( material.diffuseColor.r, 1e-3 ), atmoClTone = ( atmoClTop - material.diffuseColor.b ) / atmoClTop;
   float atmoClSand = smoothstep( 0.12, 0.26, atmoClTone ) * ( 1.0 - smoothstep( 0.62, 0.80, atmoClTone ) ) * smoothstep( 0.10, 0.24, atmoClTop )
     * smoothstep( 0.0, 0.08, ( atmoClTop - material.diffuseColor.g ) / atmoClTop ); // grass is greener than red
+  #ifdef LAMP_PAINT
+    atmoClSand *= 1.0 - LAMP_PAINT; // the white line says where it is, however much dust lies on it
+  #endif
   atmoClIrr *= 1.0 - uNightDarken * max( 0.16 * smoothstep( 0.35, 0.75, dot( material.diffuseColor, vec3( 0.333 ) ) ), 0.76 * atmoClSand * smoothstep( 0.15, 0.55, atmoClTop ) );
   material.diffuseColor = mix( material.diffuseColor, vec3( 1.05, 1.0, 0.88 ) * dot( material.diffuseColor, vec3( 0.2126, 0.7152, 0.0722 ) ), 0.60 * atmoClSand * uNightDarken );
 

@@ -16,7 +16,7 @@ export function edgeMaterial(biome, wetMarking, town = false) {
     color: 0xffffff, map: tracksideTexture("edge"), roughness: 0.80, metalness: 0, envMapIntensity: 0.5,
     transparent: true, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -2,
   });
-  mat.customProgramCacheKey = () => `TracksideEdge_9_${biome === "moab" ? "d" : "m"}${town ? "t" : ""}`;
+  mat.customProgramCacheKey = () => `TracksideEdge_10_${biome === "moab" ? "d" : "m"}${town ? "t" : ""}`;
   mat.onBeforeCompile = (shader) => {
     shader.uniforms.uEdgeNoise = { value: tracksideTexture("zinc") };
     shader.vertexShader = shader.vertexShader
@@ -43,6 +43,8 @@ varying vec3 vBow; // station, bow of the curve between two stations (m x 4), ke
         // No two stretches alike: the line is fresher here and thinner there, the grass comes closer or stays away
         // The line is painted over for every race, but the wear of the last one shows through: cracks, chips and grey tyre strokes
         float eLine = smoothstep(-0.345, -0.330, eOut) * (1.0 - smoothstep(-0.150, -0.135, eOut)), eRubbed = 0.30 + 0.55 * smoothstep(0.30, 0.66, eBig.b * 0.75 + eMid.b * 0.25);
+        // Paint with a film of dust has the colour of pale sand: the lamps of lighting.js would take its light away in rags
+        #define LAMP_PAINT eLine
         diffuseColor = mix(diffuseColor, vec4(mix(vec3(0.80, 0.80, 0.78), vec3(0.34), 0.36 * eRubbed) * (0.92 + 0.08 * eTex.g), 0.96), eLine * (0.62 - 0.50 * eRubbed));
         // The soil thins out in patches of two metres, half a metre and a hand, and is gone before the ribbon ends
         vec2 eAt = vAtmoWorldPos.xz; float eWide = eSpots(eAt * 0.53 + 7.3), eHand = eSpots(eAt * 11.0) * (1.0 - smoothstep(0.35, 1.0, max(fwidth(eAt.x), fwidth(eAt.y)) * 11.0)), eRag = 0.46 * eWide + 0.36 * eSpots(eAt * 2.3) + 0.24 * eHand;
