@@ -1197,7 +1197,9 @@ export function createNearPeople({ atmosphere, crowdVertex, uniforms: crowd, poo
   cast.onAfterRender = () => { cast._multiDrawCount = casting; };
   root.add(cast);
   // Where a body is close to the ground the light does not get under it: without this, whoever lies or kneels seems to float.
-  const shadeCapacity = SHADE_MAX + 320;
+  // Save room for the existing body shadows and stand contacts even
+  // if a whole group of walkers comes close to the lens.
+  const shoeCapacity = 64, shadeCapacity = SHADE_MAX + shoeCapacity + 320;
   let actorShades = 0;
   const shade = new THREE.InstancedMesh(new THREE.PlaneGeometry(2, 2).rotateX(-Math.PI / 2), shadeMaterial(own.uPoseCrowd), shadeCapacity);
   const dark = new THREE.InstancedBufferAttribute(new Float32Array(shadeCapacity), 1);
@@ -1210,10 +1212,37 @@ export function createNearPeople({ atmosphere, crowdVertex, uniforms: crowd, poo
   shade.userData.skipShadowCast = shade.userData.skipProbe = true;
   root.add(shade);
   const lie = new Float64Array(512 * 4).fill(NaN); // where each of them was when the slope below him was measured, and the slope
+  // Project the actual ankle frame onto the same plane as the body
+  // shadow. Follow the heel or ball when the other end of the boot lifts.
+  // These share the existing instanced draw and require no ground queries.
+  function shadeFoot(a, o, gx, gz, strength, n) {
+    const f = a.fr, scale = a.scale || 1;
+    const fx = f[o + 6], fy = f[o + 7], fz = f[o + 8];
+    const span = Math.sqrt(fx * fx + fz * fz);
+    if (!(span > .5 * scale)) return 0;
+    const bx = f[o + 9] - .097 * f[o + 3], by = f[o + 10] - .097 * f[o + 4], bz = f[o + 11] - .097 * f[o + 5];
+    const rise = fy - gx * fx - gz * fz;
+    const base = by - a.y - (bx - a.x) * gx - (bz - a.z) * gz;
+    const gap = (base + Math.min(-.055 * rise, .115 * rise, .190 * rise + .0145 * f[o + 4])) / scale;
+    if (!(gap < .085 && gap > -.045)) return 0;
+    const tilt = Math.max(-1, Math.min(1, -rise / (.36 * scale)));
+    const offset = .056 + .09 * tilt;
+    const x = bx + offset * fx, z = bz + offset * fz;
+    const w = (.097 + .022 * ramp(.01, .08, gap)) * scale / span;
+    const h = (.195 - .085 * Math.abs(tilt)) * scale / span;
+    const m = shade.instanceMatrix.array, k = 16 * n;
+    m[k] = w * fz; m[k + 1] = w * (fz * gx - fx * gz); m[k + 2] = -w * fx;
+    m[k + 4] = 0; m[k + 5] = 1; m[k + 6] = 0;
+    m[k + 8] = h * fx; m[k + 9] = h * (fx * gx + fz * gz); m[k + 10] = h * fz;
+    m[k + 12] = x; m[k + 13] = a.y + .005 + (x - a.x) * gx + (z - a.z) * gz;
+    m[k + 14] = z; m[k + 15] = 1;
+    dark.array[n] = .57 * strength * ramp(-.045, -.015, gap) * (1 - ramp(.002, .085, gap));
+    return 1;
+  }
   function shadeBelow(L) {
     const A = L._actors, M = shade.instanceMatrix.array;
-    let n = 0;
-    for (let q = 0; q < A.length && n < SHADE_MAX; q++) {
+    let n = 0, shoes = 0;
+    for (let q = 0; q < A.length && n - shoes < SHADE_MAX; q++) {
       const a = A[q], f = a.fr;
       if (!a.active || !a.shown || a.ghost || a.zeroed || !a.posed || !a.onScreen || a.act === RIDING || a.attachTo >= 0) continue;
       // A cheer temporarily replaces the riding pose. Only bring the contact
@@ -1239,6 +1268,15 @@ export function createNearPeople({ atmosphere, crowdVertex, uniforms: crowd, poo
       M[k] = uz * w; M[k + 1] = (uz * gx - ux * gz) * w; M[k + 2] = -ux * w; M[k + 4] = 0; M[k + 5] = 1; M[k + 6] = 0; M[k + 8] = ux * h; M[k + 9] = (ux * gx + uz * gz) * h; M[k + 10] = uz * h;
       M[k + 12] = mx; M[k + 13] = a.y + 0.02 + (mx - a.x) * gx + (mz - a.z) * gz; M[k + 14] = mz; M[k + 15] = 1;
       dark.array[n++] = contact * (0.36 + 0.36 * low);
+      if (shoes + 2 <= shoeCapacity && a.tread?.walkRoute && !a.tread.flight && !a.setDown && f.length >= 96) {
+        const fade = 1 - ramp(9 * 9, 15 * 15, ex * ex + ey * ey + ez * ez);
+        if (fade > 0) {
+          const left = shadeFoot(a, 72, gx, gz, fade, n);
+          const right = shadeFoot(a, 84, gx, gz, fade, n + left);
+          n += left + right;
+          shoes += left + right;
+        }
+      }
     }
     actorShades = shade.count = n; shade.visible = n > 0;
     if (n) shade.instanceMatrix.needsUpdate = dark.needsUpdate = true;
