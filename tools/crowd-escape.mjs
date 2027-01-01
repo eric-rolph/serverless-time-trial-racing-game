@@ -4,7 +4,8 @@
 // Run with node tools/crowd-escape.mjs in the GPU queue. Add --middle to
 // inspect the smaller hands in the next rows. --landmarks records the
 // fine skin contacts for tools/stand-hands.py. --guests checks fresh
-// poses without re-fitting the skin. No external requests.
+// poses without re-fitting the skin. --footing checks seated and standing
+// shoe contact separately. No external requests.
 import { readFile } from "node:fs/promises";
 import { gunzipSync } from "node:zlib";
 import { chromium } from "playwright";
@@ -16,6 +17,7 @@ try {
   await page.route("**/*", async route => {
     const path = new URL(route.request().url()).pathname;
     if (path === "/") return route.fulfill({ contentType: "text/html", body: "<canvas></canvas>" });
+    if (path === "/footing.js") return route.fulfill({ contentType: "application/javascript", body: await readFile(new URL("./stand-footing.mjs", import.meta.url)) });
     if (path === "/gestures.js") return route.fulfill({ contentType: "application/javascript", body: await readFile(new URL("./stand-gestures.mjs", import.meta.url)) });
     if (path === "/faces.js") return route.fulfill({ contentType: "application/javascript", body: await readFile(new URL("./stand-faces.mjs", import.meta.url)) });
     if (path === "/visibility.js") return route.fulfill({ contentType: "application/javascript", body: await readFile(new URL("./stand-visibility.mjs", import.meta.url)) });
@@ -29,7 +31,7 @@ try {
     await route.fulfill({ contentType: "application/javascript", body });
   });
   await page.goto("http://localhost/");
-  const report = await page.evaluate(async ({ lod, fit, guests }) => {
+  const report = await page.evaluate(async ({ lod, fit, guests, feet }) => {
     const { CROWD_VERTEX, CROWD_GLSL } = await import("/js/crowd-mesh.js");
     const { PEOPLE_GLSL, poseTexture, CLIP_AT } = await import("/js/race-day-world.js");
     const gl = document.querySelector("canvas").getContext("webgl2");
@@ -102,6 +104,10 @@ void main() { gl_Position = vec4(0.0); ${main} }`));
         gl.bindBufferBase(gl.TRANSFORM_FEEDBACK_BUFFER, 0, output);
       }
       return { uniform, set, sample, activate, program: p };
+    }
+    if (feet) {
+      const { footing } = await import("/footing.js");
+      return { footing: footing(probe, CROWD_VERTEX) };
     }
     function spread(list) {
       const v = list.slice().sort((a,b) => a-b);
@@ -186,9 +192,21 @@ void main() { gl_Position = vec4(0.0); ${main} }`));
     const visibility = await checkStandView(probe, CROWD_VERTEX);
     return { perScene: n, faces, phones, gestures, visibility, reactions, stand: { start: spread(starts), peak: spread(peaks), spacing, drift, clearance },
       trackside: { start: spread(delays), peak: spread(pace), peakJump, endpoint }, reverse };
-  }, { lod: process.argv.includes("--middle") ? 1 : 0, fit: process.argv.includes("--landmarks"), guests: process.argv.includes("--guests") });
+  }, { feet: process.argv.includes("--footing"), lod: process.argv.includes("--middle") ? 1 : 0, fit: process.argv.includes("--landmarks"), guests: process.argv.includes("--guests") });
   console.log(JSON.stringify(report, null, 2));
-  if (!process.argv.includes("--observe")) {
+  if (report.footing && !process.argv.includes("--observe")) {
+    for (const pass of report.footing) {
+      const { adults, children } = pass;
+      if (pass.wave) assert(adults.rose === adults.n, "the row still gets up to join the wave");
+      assert(adults.lost === 0, "an adult keeps both heels and toes down through the wave");
+      for (const group of [adults, children]) {
+        assert(group.stood === group.n, "even short spectators transfer their weight off the seat");
+        assert(group.gapMm < 4, "both soles take weight before the body comes up");
+        assert(group.slideMm < 2 && group.depthMm < 2, "keep weight on the same patch of tread");
+        assert(group.hipSpeed < 2.7 && group.kneeSpeed < 3.2 && group.shoeSpeed < 1.5, "spread the rise across the whole beat");
+      }
+    }
+  } else if (!process.argv.includes("--observe")) {
     const { stand, trackside, gestures: g } = report;
     const { laps } = g;
     assert(laps.measured > 1000 && laps.fewest > 55 && laps.medianMm < 4 && laps.p95Mm < 9 &&
