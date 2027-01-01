@@ -235,10 +235,28 @@ export class Gait {
     const b = ground.under(x + s * 0.13 * k, z + c * 0.13 * k), h = ground.under(x - s * 0.05 * k, z - c * 0.05 * k), l = ground.under(x + c * 0.05 * k, z - s * 0.05 * k), r = ground.under(x - c * 0.05 * k, z + s * 0.05 * k);
     let up = (b - h) / (0.18 * k), over = (l - r) / (0.10 * k);
     if (Math.abs(up) > 0.75) up = 0; if (Math.abs(over) > 0.5) over = 0; // more than that is an edge, not a slope
-    this.GX[i] = up * s + over * c; this.GZ[i] = up * c - over * s; this._lies(i, w);
     // Boarding supplies the road contact in world space. The surrounding
     // samples inherit the pelvis height over the step, so use their tilt only.
-    if (up && !this.held) Y[i] = (Y[i] + h + (b - h) * 0.05 / 0.18) * 0.5;
+    if (up && !this.held) {
+      const climb = (b - h) * 0.05 / 0.18;
+      Y[i] = (Y[i] + h + climb) * 0.5;
+      // On a rounded lip the heel-to-ball plane can pass under
+      // the toe at push-off. Probe once at the final footprint.
+      // Skip planes and sharp steps using the midsole samples.
+      const bend = Math.abs(h + climb - (l + r) * .5);
+      if (this.walkRoute && (!air || this.SET[i] === 2) &&
+          bend > 1e-6 && bend < .5 * TIP * k) {
+        const toe = ground.under(x + s * TOE * k, z + c * TOE * k);
+        const span = (TOE + .05) * k, rise = toe - (h + up * span);
+        // Keep the heel anchored and share support between ball
+        // and toe. Limit the adjustment to the toe spring.
+        if (rise > 0 && rise < 2 * TIP * k) {
+          up += .75 * Math.min(rise, TIP * k) / span;
+          Y[i] = h + .05 * k * up;
+        }
+      }
+    }
+    this.GX[i] = up * s + over * c; this.GZ[i] = up * c - over * s; this._lies(i, w);
   }
   /** The tilt of that ground along and across a foot that points to `w`. */
   _lies(i, w) { const s = Math.sin(w), c = Math.cos(w); this.TT[i] = Math.atan(this.GX[i] * s + this.GZ[i] * c); this.ST[i] = Math.atan(this.GX[i] * c - this.GZ[i] * s); }
