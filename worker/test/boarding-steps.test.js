@@ -22,6 +22,24 @@ function stance(fps) {
   return { g, tick };
 }
 
+function pickup(door, fps) {
+  const { g, tick } = stance(fps);
+  const w = boardWay("firePickup", door, false, true), right = door & 1, yaw = right ? w.turn : -w.turn;
+  // Align the end of the approach with the standing rig at the origin.
+  const body = new Matrix4().makeRotationY(yaw).multiply(new Matrix4().makeTranslation(right ? w.x : -w.x, 0, -w.z));
+  const c = { veh: { kind: "firePickup", body, yaw }, door, phase: 5, scale: 1, P: new Float64Array(20), ofx: 0, ofy: 0, ofz: 0 };
+  const rd = Object.create(RescueDirector.prototype);
+  rd.ground = road.under;
+  rd.cast = { castPlace(_h, _x, _y, _z, _yaw, _roll, feet) { g.contacts.set(feet); } };
+  rd._sit(c, w.time);
+  function advance(t) {
+    c.ofT = Math.max(0, .45 - t);
+    rd._sit(c, w.time);
+    tick();
+  }
+  return { g, c, advance };
+}
+
 describe("the last step before climbing into a vehicle", () => {
   it.each([24, 30, 60, 120])("moves one boot at a time at %i fps", fps => {
     const { g, tick } = stance(fps);
@@ -46,15 +64,7 @@ describe("the last step before climbing into a vehicle", () => {
   });
 
   it.each([[0, 24], [1, 30], [0, 60], [1, 60], [1, 120]])("plants the leading boot at pickup door %i at %i fps", (door, fps) => {
-    const { g, tick } = stance(fps);
-    const w = boardWay("firePickup", door, false, true), yaw = door ? w.turn : -w.turn;
-    // Align the end of the approach with the standing rig at the origin.
-    const body = new Matrix4().makeRotationY(yaw).multiply(new Matrix4().makeTranslation(door ? w.x : -w.x, 0, -w.z));
-    const c = { veh: { kind: "firePickup", body, yaw }, door, phase: 5, scale: 1, P: new Float64Array(20), ofx: 0, ofy: 0, ofz: 0 };
-    const rd = Object.create(RescueDirector.prototype);
-    rd.ground = road.under;
-    rd.cast = { castPlace(_h, _x, _y, _z, _yaw, _roll, feet) { g.contacts.set(feet); } };
-    rd._sit(c, w.time);
+    const { g, c, advance } = pickup(door, fps);
     // Club 22. The leading boot has a long way to go. The opposite
     // ankle is a few mm off its walking mark when the door takes over.
     const x = g.contacts[door * 5], z = g.contacts[door * 5 + 2];
@@ -64,9 +74,7 @@ describe("the last step before climbing into a vehicle", () => {
     c.feet = { on: true, far: true, first: door, at, turn: g.W.slice() };
     const lift = [0, 0];
     for (let i = 1; i <= Math.ceil(.45 * fps); i++) {
-      c.ofT = Math.max(0, .45 - i / fps);
-      rd._sit(c, w.time);
-      tick();
+      advance(i / fps);
       const support = i / fps > .225 ? door : 1 - door;
       expect(g.leg[31 + support]).toBe(1);
       expect(g.X[support]).toBeCloseTo(support === door ? x : at[3 * support], 8);
@@ -79,6 +87,25 @@ describe("the last step before climbing into a vehicle", () => {
       }
     }
     expect(Math.min(...lift)).toBeGreaterThan(.10);
+  });
+
+  it.each([24, 30, 60, 120])("keeps a small correction low when the other boot needs a long step at %i fps", fps => {
+    // GP 25. The right foot has just landed 22 mm short of its mark.
+    const { g, c, advance } = pickup(3, fps);
+    const [x, , z, yaw, , rx, , rz, ryaw] = g.contacts;
+    const at = [x, 0, z - .296, rx, 0, rz - .022];
+    c.feet = { on: true, far: true, first: 1, at, turn: [yaw, ryaw] };
+    let short = 0, long = 0;
+    for (let i = 1; i <= Math.ceil(.45 * fps); i++) {
+      advance(i / fps);
+      short = Math.max(short, g.Y[1] + g.C[1]);
+      long = Math.max(long, g.Y[0] + g.C[0]);
+      if (i / fps > .225) expect(g.Z[1]).toBeCloseTo(rz, 8);
+    }
+    expect(short).toBeGreaterThan(.015);
+    expect(short).toBeLessThan(.025);
+    expect(long).toBeGreaterThan(.10);
+    expect(g.Z[0]).toBeCloseTo(z, 8);
   });
 
   it("finishes a step in progress before moving the supporting leg", () => {
