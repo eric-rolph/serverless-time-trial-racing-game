@@ -1061,7 +1061,7 @@ The AU26 audio remains outside the repository and the game. Only timing and spec
 
 ## January 2027 · Grid, garage and the throttle return
 
-**Codex 004, S1/S2/S4, D08.1–5 and D08.5b, D13.1, D16.1, D20.1, D23.1, D29.1, B/F/J, K03.** The controls used in R100 and R101 had stale rotor ticks and an incorrect listener direction. They also missed the distinction between a starting grid and regular asphalt. The table preserves those historical scores. Only R102 and later use the corrected probes. Between R102 and R115 the comparison labelled R1243 is a new rendering of the live PR 243 sound with corrected inputs. R108 and R1291 indicate development controls. R1291 is the audio in 6f7a5196.
+**Codex 004, S1/S2/S4, D08.1–5 and D08.5b, D13.1, D16.1, D20.1, D23.1, D29.1, B/F/J, K03.** The controls used in R100 and R101 had stale rotor ticks and an incorrect listener direction. They also missed the distinction between a starting grid and regular asphalt. The table preserves those historical scores. Only R102 and later use the corrected probes. The comparison labelled R1243 is a new rendering of the live PR 243 sound with corrected inputs. R108, R118 and R1291 indicate development controls. R1291 is the audio in 6f7a5196.
 
 Each round uses two fresh simulated listeners. They hear the same scenes in independently shuffled orders. The new version alternates sides between listeners. Each listener hears 17 game pairs, three comparisons with the 2026 Australian onboard above, one identical pair and two reversed repeats. The identical pair and repeats stay in the [raw scores](SOUND-ONBOARD-TRIALS.csv) and are excluded from both means. The paired comparisons are more informative than a score difference between panels. The listeners can disagree even on a pair of identical clips.
 
@@ -1089,8 +1089,17 @@ Each score pair is realism / place on a ten-point scale. W, T and L count the 17
 | R115 | R108 | 6.962 / 6.756 | 6.932 / 6.756 | 2 / 14 / 1 | 7.917 / 7.817 | 7.233 / 6.850 |
 | R116 | R1291 | 7.241 / 6.918 | 7.235 / 6.915 | 2 / 15 / 0 | 7.217 / 7.133 | 7.900 / 7.417 |
 | R117 | R1291 | 7.582 / 7.303 | 7.582 / 7.303 | 0 / 17 / 0 | 7.700 / 7.467 | 7.817 / 7.167 |
+| R118 | R1291 | 7.326 / 6.829 | 7.215 / 6.765 | 7 / 10 / 0 | 6.750 / 6.700 | 8.467 / 8.000 |
+| R119 | R1291 | 7.524 / 6.944 | 7.476 / 6.938 | 6 / 10 / 1 | 7.767 / 7.233 | 7.583 / 6.983 |
+| R120 | R118 | 7.691 / 7.647 | 7.715 / 7.659 | 0 / 14 / 3 | 7.750 / 7.833 | 8.400 / 7.950 |
+| R121 | R1243 | 7.171 / 6.815 | 6.379 / 6.021 | 11 / 0 / 6 | 6.617 / 6.333 | 7.750 / 7.150 |
+| R122 | R1291 | 6.891 / 6.294 | 7.271 / 6.894 | 0 / 7 / 10 | 7.150 / 6.917 | 7.650 / 6.867 |
+| R123 | R1243 | 7.165 / 6.535 | 6.162 / 5.926 | 10 / 7 / 0 | 6.833 / 6.617 | 6.517 / 6.183 |
+| R124 | R1291 | 7.988 / 7.697 | 7.959 / 7.644 | 3 / 12 / 2 | 7.767 / 7.667 | 7.450 / 6.800 |
+| R125 | R1291 | 7.221 / 6.897 | 7.050 / 6.571 | 7 / 10 / 0 | 7.383 / 7.317 | 8.083 / 7.450 |
+| R126 | R118 | 7.271 / 7.029 | 7.271 / 7.029 | 0 / 17 / 0 | 7.150 / 7.050 | 7.850 / 7.467 |
 
-Across the corrected trials the maximum difference within a loudness-matched pair was 0.000368 LU. From R95 through R117 the mean absolute realism difference on 40 identical pairs was 0.00 points. Reversing 80 pairs changed the realism margin by 0.01 points on average in absolute terms. Treat changes of only a few hundredths as inconclusive. These results cannot certify localization, headset comfort or a 10/10 result for a human listener.
+Across the corrected trials the maximum difference within a loudness-matched pair was 0.000368 LU. From R95 through R126 the mean absolute realism difference on 58 identical pairs was 0.00 points. Reversing 116 pairs changed the realism margin by 0.01 points on average in absolute terms. Treat changes of only a few hundredths as inconclusive. These results cannot certify localization, headset comfort or a 10/10 result for a human listener.
 
 ### Decisions and retests
 
@@ -1100,6 +1109,11 @@ Across the corrected trials the maximum difference within a loudness-matched pai
 - R114 made the loaded engine easier to follow on a straight. The two listeners still heard the nasal return around 1.4 and 3.4 seconds and a broad rushing layer that covered the pitch. R115 had 14 ties against R108. The lower case did not respond enough to the release.
 - R116 changed pressure and vibration under a short tap. Only two small improvements survived, with fifteen ties. Preserve the attack and shorten the time the return competes with the next tap.
 - R117 tied the control on all 17 game scenes. In the stationary pair the return pulses near 0.7 and 2.8 s sounded alike. On the straight a steady, bright line covered the second catch around 3.6 s. Test for two distinct changes and the moment the power returns, at fixed road noise.
+- R118 made seven scenes more convincing than 6f7a5196. It put a case resonance into the high gears. R119 softened it and lost the launch. R120 won none of the comparisons against R118 and lost three. R121 won 11 but lost six against the earlier release. Keep the rotational weight, reduce the sustained whistle and require listeners to mark gear changes before hearing their times.
+- R122 lost ten to the branch and won none. A rough valve attack covered the room sound. R123 won ten against the earlier release, a different control. This does not establish an improvement over the branch. Retest with the same clock and location.
+- R124 retained the short rev, with three small wins, twelve ties and two losses. R125 gave seven wins and ten ties against the branch. Listeners heard a longer, warmer answer from the garage around the second tap near 2.7 seconds, but also a hiss that could pass for spray. Medium priority. Shorten inlet flow relative to body vibration. Compare a single tap with one after a long pull. Include both the apron and the pit box and ask where the reflection came from.
+- R126 added a loaded case path to R118 and softened the wind. All 17 scenes tied. Both listeners heard two likely upshifts in the real comparison but neither reliably identified the two game changes. The high line hid the power interruption. High priority for timing shifts without looking at the dash. Separate the gears by the part of the casing they excite, then check shift counts in mono, stereo and traffic. The trace changes near 2.32 and 3.49 seconds in the exit comparison. The telemetry spacing limits the precision of any reference timing.
+
 
 ### Reproducible checks for the branch
 

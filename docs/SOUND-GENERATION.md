@@ -335,3 +335,33 @@ The rattle changes density before its pitch moves. Try exciting the housing with
 > An original racing simulator sound effect for a driver in an open formula car stationary under a concrete pit canopy. One very close, firmly positioned microphone just beside the driver's ear behind the wind deflector. Highly strung modern 1.6 litre turbo six idles at a rapid, uneven 3600 rpm. Dry metallic chatter with gritty low vibration transmitted through the seat. The driver flicks the throttle, short fierce gritty snarl rising an interval of a third, then crisp ticking as the revs immediately fall away. A second softer dab catches the crank before it settles. A longer third dab with much higher revs, then the engine stumbles smoothly back into its busy rattling idle. Short subtle asymmetric returns off the hard garage wall to the right. Continuous close onboard perspective with readable mechanical changes and textured exhaust pulses, no passing traffic, no wind, no speech and no music.
 
 The air rush begins before the main attack. The lower rattle returns between taps with a different envelope. Compare immediate pressure at the mounts with the slower return of inlet air.
+
+### 120 · Load on the straight
+
+> Original dry recording-style racing game sound effect. Onboard a 2026-style open cockpit electric hybrid and 1.6 litre turbo V6 single-seater, microphone anchored to the roll hoop just behind a helmet in the slipstream along a concrete pit straight. We accelerate from ninety to nearly three hundred kilometres per hour with two lightning fast sequential upshifts. Hear a sharp compact cut and lower catch at 1.5 and 3.55 seconds, then at six seconds a brief lift into a bend with a trailing mechanical whir under the engine. Very high singing mechanical pitch rising smoothly, like the teeth on two gears meshing under load, over a coarse chesty irregular rasp, a fine whistling turbo spool blooms a split second behind each surge. A brief wall reflection with the broad rush of a grandstand rushing past on the right. The seat vibration and hiss flow continuously underneath the cuts. Intimate bone-conducted textured open-air perspective from inside the moving car, entirely nonmusical with no other vehicles, no voices, no commentary and no music.
+
+A coherent rising line, but one uninterrupted note. Keep its weight while restoring the two changes of load.
+
+### 122 · The first firing
+
+> An original nonmusical motorsport engine sound effect, no score, no music, no talking, no commentary. Ultra-close mono microphone six inches from the open air intake above a stationary mid-engined modern 1.6 L four-stroke turbocharged V6 racing car. The crank turns fast continuously at a rough 3600 rpm idle throughout, about 180 exhaust pulses per second. Loose fine metallic ticking from the valve train, a volatile airy burr of rotating parts, the occasional spit and short irregular chatter interrupting a low dense raspy body resonance. A light short brake-side mechanical rattle appears around two seconds then dies down. One small touch of gas in the fifth second and a prominent uneven tail as the compressor sighs and catches back at its high idle. Dry carbon tub, dim reflections off the surrounding concrete garage, no exterior traffic, close, factual field recording.
+
+Several dry mechanical noises precede a rough sustained rattle. The rattle is too exposed to sit above the crank at idle.
+
+### 124 · Garage opening
+
+> Dry realistic sound effect from a miniature stereo mic inside a modern single-seat turbocharged hybrid race car parked in a partly open pit garage. No music, no voices, no commentary. Short, rough, powerful combustion pulses stay low and steady in the background. Engine already running at a 3,600 rpm high idle. One small tap of gas at one second, a second similar tiny tap near four seconds. Each rises fast and falls cleanly without a second rev or drumlike echo. The first tap gives a brief bright rasp, drops quickly and breathes out a little air. The second has a rounded, slightly deeper body and a lazy dry airbox sigh spilling off to the right, fading over half a second. A distant other car passes across the concrete opening at six seconds while our close V6 idles unevenly. No sustained buzzing rattle, no electronic beeps. Single real-time unedited natural cockpit perspective.
+
+Mostly quiet with a small early click. Rejected as an engine reference.
+
+### 125 · Unequal applications of throttle
+
+> A loud turbo V6 racing engine repeatedly revving in a concrete garage. Pure engine sound effect, continuous close raw onboard motor roar. High racing idle. Two short aggressive rising snarls of throttle separated by an uneven low rumble. The first ends in an abrupt exhaust cough, the second falls away into a dry turbo hiss and rough idle. Realistic, sharp, visceral. No music, no voices, no impacts.
+
+Uneven gaps and different attack lengths. The rough breath after the last one works better than repeated copies of the same tail.
+
+### 126 · Upper gears between walls
+
+> Realistic raw binaural racing cockpit sound effect. Single continuous unedited take from beside the driver's helmet inside an open wheel racing car on a concrete-walled straight. The turbo six-cylinder engine accelerates at full load. The hard, grainy exhaust wail climbs in pitch then cuts torque for an instant with a small sharp mechanical clack and catches in the next gear. Two more faster upshifts, briefly interrupting the rising engine whine, each with a slightly different impact. The engine is dominant and close, rough vibrating under the listener. The wall reflections fall away at the end into open air. No crowd, no voices, no music.
+
+One large sweep with a hard ending. It lacks three distinct shifts. Use telemetry for the timing and check the relationship between the noise floor and the upper note.
