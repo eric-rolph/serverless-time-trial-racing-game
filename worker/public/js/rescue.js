@@ -3367,6 +3367,7 @@ void main() {
     if (!c.there) {
       if (c.act !== "IDLE" && c.act !== "LOAD" && c.hold < 0) this._act(c, "IDLE");
       this._drive(c, dt);
+      if (!c.there && c.task === T_GUIDE && sc.loaded === 1 && sc.lift >= L_RAISE && sc.rig.guides[c.arg].state === 2) this._arrive(c); // it hangs already: no walk to a place any more, he keeps clear of it with the rope he has
       if (!c.there && c.task >= T_STRAP && c.stall > 0.7 && (c.task === T_STRAP || c.task > T_SIGNAL || c.task === T_GUIDE || c.task === T_CONTROL) && (c.x - c.px) ** 2 + (c.z - c.pz) ** 2 < (c.task === T_LASH || c.task === T_UNHOOK || c.task === T_SETW || c.task === T_CONTROL ? 0.025 : c.task === T_STRAP && (c.arg === 2 || c.scene.rig.fetchT < 1.7) ? 0.015 : 0.05) && !(c.back > 0)) this._arrive(c); // a hand's breadth short, and no closer for something in the way: near enough
       if (c.task === T_ERRAND) this.idle.walk(c);
       if (!c.there) this._burden(c, dt);

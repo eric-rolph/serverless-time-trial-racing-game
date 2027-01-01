@@ -73,12 +73,12 @@ export class LiftRig {
     const dx = x - v.x, dz = z - v.z, out = (dx * Math.cos(v.yaw) - dz * Math.sin(v.yaw)) * w, least = v.spec.W / 2 + 1.25; if (out < least) { x += ox * (least - out); z += oz * (least - out); } // never between the load and the truck
     o[0] = x; o[1] = z; return o;
   }
-  /** Hands on the car itself: from when the knots are tied until its wheels are half a metre up, and again when it comes down to the deck. */
+  /** Hands on the car itself: from when the knots are tied until its wheels are a hand's breadth up, and again when it comes down to the deck. */
   handsOn(k) {
     const sc = this.sc, g = this.guides[k], L = this.load; if (g.state !== 2 || g.far) return false;
     if (sc.lift > 0 && sc.lift < 5) { const v = sc.vehicles[4]; return this.released || !v || this.side !== this.outer(v); } // if the strap comes from that side as well they stay off with the ropes until it is on
     if (sc.loaded !== 1) return false;
-    return sc.lift === 5 ? L.clear < 0.28 && g.hold > 0.3 : sc.lift === 7 && L.clear < 0.6;
+    return sc.lift === 5 ? L.clear < 0.11 && g.hold > 0.3 : sc.lift === 7 && L.clear < 0.6;
   }
   /** Beside the front tyre or the rear one, on the side away from the truck; at the deck beside it on the ground. a: 0, a little nearer or further along. */
   handPlace(v, k, o, a = 0) {
@@ -105,7 +105,7 @@ export class LiftRig {
     const S = this.rd.space, F = c.palm ??= new Float64Array(2), k = side === "L" ? 0 : 1, N = Q4; if (c.t < dt * 1.5) F[k] = 0;
     if (c.t > 0.5 && this.guides[c.arg]?.hold > 0.9 && this.rd.cast.castHand?.(c.h, side, H) && Math.hypot(H[9] - c.px, H[11] - c.pz) < 1.3) {
       const d = S.surface(this.sc.index, H[9] - H[3] * 0.085, H[10] - H[4] * 0.085, H[11] - H[5] * 0.085, N);
-      if (Math.abs(d) < 0.3) F[k] = clamp(F[k] + clamp(0.006 - d, -0.1, 0.1) * (1 - Math.exp(-dt / 0.15)), this.sc.lift === 5 ? -0.03 : -0.10, 0.12); // a tyre that rises away from the hands is not followed with the arms
+      if (Math.abs(d) < 0.3) F[k] = clamp(F[k] + clamp(0.006 - d, -0.1, 0.1) * (1 - Math.exp(-dt / 0.15)), this.sc.loaded === 1 && this.sc.lift < 6 ? -0.03 : -0.10, 0.12); // a tyre that rises away from the hands is not followed with the arms
     }
     o[0] -= Math.sin(c.yaw) * F[k] * 0.9; o[1] += Math.max(0, F[k]) * 0.35; o[2] -= Math.cos(c.yaw) * F[k] * 0.9;
   }
