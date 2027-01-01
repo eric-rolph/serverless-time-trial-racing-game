@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { EngineAudio } from "../public/js/audio.js";
-import { CrowdCheerSynth, crowdPlaces, CrowdPlacesSynth, PLACE_EVENTS, PLACE_VOICES, VoiceBank } from "../public/js/crowd-audio.js";
+import { CrowdCheerSynth, crowdPlaces, CrowdPlaces, CrowdPlacesSynth, PLACE_EVENTS, PLACE_VOICES, VoiceBank } from "../public/js/crowd-audio.js";
 
 // Crowd reaction layers (gasp / dismay / panic / chant) and their EngineAudio wiring.
 
@@ -632,6 +632,27 @@ const ZONES = {
 };
 
 describe("EngineAudio crowd places", () => {
+  it("leaves still stand coordinates alone and snaps all three when assigning another stand", () => {
+    const axis = () => ({ setTargetAtTime: vi.fn(), cancelScheduledValues: vi.fn(), setValueAtTime: vi.fn() });
+    const pan = { positionX: axis(), positionY: axis(), positionZ: axis() };
+    const s = { pan, x: 1, y: 2, z: 3 };
+    const move = (t, snap = false) => CrowdPlaces.prototype._move(s, t, snap);
+    move(1, true);
+    for (let i = 0; i < 60; i++) move(1 + i/60);
+    for (const p of Object.values(pan)) expect(p.setTargetAtTime).not.toHaveBeenCalled();
+    s.x = 3;
+    move(2);
+    move(2.1);
+    expect(pan.positionX.setTargetAtTime).toHaveBeenCalledExactlyOnceWith(3, 2, .03);
+    expect(pan.positionY.setTargetAtTime).not.toHaveBeenCalled();
+    expect(pan.positionZ.setTargetAtTime).not.toHaveBeenCalled();
+    move(3, true);
+    for (const p of Object.values(pan)) {
+      expect(p.setValueAtTime).toHaveBeenCalledTimes(2);
+      expect(p.cancelScheduledValues).toHaveBeenLastCalledWith(3);
+    }
+  });
+
   it("reads stands, fan zones and camps from the zones of the track", () => {
     const list = crowdPlaces(ZONES);
     expect(list).toHaveLength(5);
