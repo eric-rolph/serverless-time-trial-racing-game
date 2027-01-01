@@ -6382,7 +6382,7 @@ addEventListener("keydown", e => {
     } else if (e.code === "KeyP") { e.preventDefault(); toPits.click(); }
     return;
   }
-  if (online?.open || gridPause.open) return;
+  if (online?.open || gridPause.open || restartPage.open) return;
   if (document.body.classList.contains("loading")) return; // nothing to drive or set up yet
   // Live Cockpit Seat Ergonomics: Alt+ArrowUp/Down (seatY), Alt+ArrowLeft/Right (seatZ), Alt+BracketLeft/Right (seatPitch)
   if (e.altKey && !e.ctrlKey && !e.metaKey && started && !viewer && !raceReplayViewer && !config.open && !menu.open && !e.target.closest?.("input,textarea,select")) {
