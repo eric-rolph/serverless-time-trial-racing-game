@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { Gait } from "../public/js/gait.js";
 import { RescueDirector } from "../public/js/rescue.js";
-import { boardWay } from "../public/js/rescue-boarding.js";
+import { boardAt, boardWay } from "../public/js/rescue-boarding.js";
 import { Matrix4 } from "../public/vendor/three.module.js";
 
 const road = { under: () => 0 };
@@ -39,6 +39,38 @@ function pickup(door, fps) {
   }
   return { g, c, advance };
 }
+
+describe("turning the boots across the sill", () => {
+  // GP 3, both medical doors. The free toe used to swing 43 degrees
+  // in a single frame. Higher cabs asked for more than 80 degrees.
+  it.each([24, 30, 60, 120])("turns during the swing and stays still under load at %i fps", fps => {
+    const body = new Matrix4().makeRotationY(.72), pose = new Float64Array(20);
+    const root = new Float64Array(5), feet = new Float64Array(10), last = new Float64Array(10);
+    let peak = 0, drift = 0;
+    for (const kind of ["medicalCar", "firePickup", "craneFlatbed", "ambulance", "rescueTruck"]) {
+      const high = kind !== "medicalCar" && kind !== "firePickup";
+      for (const door of [0, 1, 2, 3]) {
+        const w = boardWay(kind, high ? door & 1 : door, high && door >= 2, true);
+        for (let i = 0; i <= Math.ceil(fps * w.time); i++) {
+          boardAt(w, body, .72, door, i / fps, 1, road.under, pose, root, feet);
+          for (const j of [0, 5]) {
+            const offset = .72 + (j ? -.1 : .1);
+            if (!i) expect(feet[j + 3]).toBeCloseTo(offset, 6);
+            else {
+              const angle = Math.abs(feet[j + 3] - last[j + 3]);
+              peak = Math.max(peak, angle * fps);
+              if (feet[j + 4] >= .95 && last[j + 4] >= .95) drift = Math.max(drift, angle);
+            }
+            if (i >= fps * w.time) expect(feet[j + 3]).toBeCloseTo(offset + (door & 1 ? -1 : 1) * w.turn, 6);
+          }
+          last.set(feet);
+        }
+      }
+    }
+    expect(peak).toBeLessThan(8);
+    expect(drift).toBeLessThan(1e-6);
+  });
+});
 
 describe("the last step before climbing into a vehicle", () => {
   it.each([24, 30, 60, 120])("moves one boot at a time at %i fps", fps => {
