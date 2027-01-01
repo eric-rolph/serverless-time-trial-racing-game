@@ -9888,6 +9888,7 @@ function advance(dtMs, frameEndMs = Infinity, betweenFrames = false) {
       raceReplayRec.stepWheels(curr);
       aiRace.setPlayerDrs(sim.drsOpen() > .5);
       aiRace.stepPhysics(DT_MS / 1000, sim, curr, lastOffTrack, 0);
+      raceReplayRec.road.field(sim, curr.tick, aiRace); // the rivals rubber the road in too
       if (aiRace.phase === "racing" && sim.setDraftFactor) {
         const dirtyAir = aiRace.getPlayerDirtyAir?.(curr.speed) ?? aiRace.getPlayerAeroContext?.(null, curr.speed)?.dirtyAirAmt ?? 0;
         const dragScale = Math.max(0.75, Math.min(1.0, aiRace.playerDraftDrag ?? 1.0));

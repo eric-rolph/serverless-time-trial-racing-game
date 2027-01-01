@@ -25,8 +25,22 @@ export class RoadPasses {
 
   reset() {
     this.count = 0;
+    this._on = null;
     this._log = this._log ?? new Int32Array(FIELDS * 4096);
     this._last = [];
+  }
+
+  /** Every rival of an AIRaceManager that is on the road, once per tick and after the kernel's step: each car is looked
+   *  at every eighth tick. Does nothing on a circuit whose road never changes. */
+  field(sim, tick, race) {
+    if (!(this._on ??= hasRoadState(sim))) return;
+    const { S, totalLen, kappa } = race.geom;
+    for (let i = tick & 7; i < race.cars.length; i += 8) {
+      const c = race.cars[i];
+      if (c.retired || c.pitPhase !== "track" || !(c.v > 3)) continue;
+      const s = c.s / totalLen * S;
+      this.drive(sim, tick, i, S, s, c.lat, c.v * c.v * kappa[Math.floor(s) % S], c.ax);
+    }
   }
 
   /** Car `i` is at centreline station `s` (samples, with its fraction), `lateral` m left of the centreline, with

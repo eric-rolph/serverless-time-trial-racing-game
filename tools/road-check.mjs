@@ -16,7 +16,7 @@ import { brakePedalAt, CAR } from "../worker/public/js/car-data.js";
 import { guideLap, guidePace } from "../worker/public/js/guide-lap.js";
 import { applyPasses, RoadPasses } from "../worker/public/js/road-state.js";
 import { Sim, STATUS, TICK_RATE } from "../worker/public/js/sim.js";
-import { circuitGuide, parseTrack } from "../worker/public/js/track.js";
+import { surfaceGuide, parseTrack } from "../worker/public/js/track.js";
 import { buildWorldColliders } from "../worker/public/js/world-colliders.js";
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
@@ -99,7 +99,7 @@ async function main() {
   let from = 0, long = 0;
   for (let i = 0, n = 0; i < 2 * S; i++) { n = bend(i) < 0.0012 ? n + 1 : 0; if (n > long && n < S) { long = n; from = (i - n + 1) % S; } }
   /** The car on that straight, `lateral` m left of the line that the kernel draws, at `kmh`, tyres warm. */
-  const { lineOff } = circuitGuide(base);
+  const { lineOff } = surfaceGuide(base);
   const onStraight = async (lateral, kmh, drive, { bytes = roadTwin(file), seconds = 20 } = {}) => {
     const sim = await Sim.instantiate(module), [x, y, z] = base.center[from], [tx, , tz] = base.tangent[from];
     sim.loadTrack(bytes);
@@ -186,6 +186,23 @@ async function main() {
       if (bit) check(longer > 2 && longer < 9, `off the line the stop is ${longer.toFixed(1)} % longer: noticeable`);
       else console.log(`  without the bit it is ${longer.toFixed(1)} % longer`);
     }
+  }
+  if (names.includes("replay")) {
+    // The guide among nine others who keep their places; then the stored inputs and reports in a fresh kernel.
+    const passes = new RoadPasses(), { lineOff } = surfaceGuide(base);
+    const driven = await lap(roadTwin(file), { lateral: 10.4, watch: (sim, t) => {
+      const s = sim.state(), v = s.speed;
+      for (let i = t & 7; i < 9; i += 8) {
+        const at = ((s.lapProgress * S + 40 * (i + 1)) % S + S) % S, k = Math.floor(at);
+        passes.drive(sim, s.tick, i, S, at, lineOff[k] + 0.4 * Math.sin(i), v * v * bend(k), 0);
+      }
+    } });
+    const log = passes.toArray(), again = await Sim.instantiate(module);
+    again.loadTrack(roadTwin(file)); again.registerColliders(colliders);
+    let at = applyPasses(again, log, 0);
+    driven.inputs.forEach((q, t) => { again.step(...q); at = applyPasses(again, log, t + 1, at); });
+    console.log(`replay: ${driven.seconds.toFixed(3)} s, ${log.length / 6} reports of nine cars, road ${driven.sim.roadHash().toString(16)}`);
+    check(again.roadHash() === driven.sim.roadHash() && again.stateHash() === driven.sim.stateHash(), "inputs and reports give the same road and car");
   }
   if (missed) process.exitCode = 1;
 }
