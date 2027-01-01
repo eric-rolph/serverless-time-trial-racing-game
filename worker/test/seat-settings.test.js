@@ -5,6 +5,7 @@ import { SEAT } from "../public/js/session.js";
 
 const html = readFileSync(new URL("../public/index.html", import.meta.url), "utf8");
 const field = (id) => html.match(new RegExp(`<input[^>]*id="${id}"[^>]*>`))[0];
+import { PostProcessPipeline } from "../public/js/postprocess.js";
 
 describe("how the driver's seat feels", () => {
   it("offers three presets that only set options one can also reach one by one, natural being the default", () => {
@@ -33,5 +34,16 @@ describe("how the driver's seat feels", () => {
     expect(most(SEAT.calm)).toBe(0);
     expect(most(SEAT.natural)).toBeGreaterThan(5);
     expect(most(SEAT.raw)).toBeGreaterThan(most(SEAT.natural) * 1.2);
+  });
+});
+
+describe("no visor", () => {
+  it("leaves no raindrops in front of the eyes, and brings them back with the visor", () => {
+    const uniforms = Object.fromEntries(["uVisorSpray", "uVisorGrime", "uTearOffProgress", "uVisorDrops"].map((name) => [name, { value: 1 }]));
+    const set = (...state) => PostProcessPipeline.prototype.setVisorState.call({ _compMat: { uniforms } }, ...state);
+    set(0, 0, 0, 0);
+    expect(uniforms.uVisorDrops.value).toBe(0);
+    set(0.5, 0.2, 0);
+    expect(uniforms.uVisorDrops.value).toBe(1);
   });
 });

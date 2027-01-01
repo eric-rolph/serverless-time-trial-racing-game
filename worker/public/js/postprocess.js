@@ -1229,6 +1229,7 @@ uniform float uSsrStrength;
 uniform vec2 uSunUv;
 uniform float uVisorSun;
 uniform float uVisorSpray;
+uniform float uVisorDrops; // 0 where the driver wants no visor: no rain on it either
 uniform float uVisorGrime;
 uniform float uTearOffProgress;
 uniform float uHelmetCam;
@@ -1425,7 +1426,7 @@ void main() {
   }
   float effVisorSpray = clamp(uVisorSpray, 0.0, 1.0) * (1.0 - visorWiped);
   float effVisorGrime = clamp(uVisorGrime, 0.0, 1.0) * (1.0 - visorWiped);
-  float effVisorWet = max(uWetness, effVisorSpray * 0.85);
+  float effVisorWet = max(uWetness * uVisorDrops, effVisorSpray * 0.85);
   float latShear = clamp(uLatG, -2.5, 2.5) * 0.22;
   float minDropR2 = uHelmetCam > 0.5 ? 0.010 : 0.08;
   if (visorActive > 0.5 && effVisorWet > 0.25 && r2 > minDropR2) {
@@ -2677,6 +2678,7 @@ export class PostProcessPipeline {
         uSunColor: { value: new THREE.Color(0xffbe6c) },
         uVisorSun: { value: 0.0 },
         uVisorSpray: { value: 0.0 },
+        uVisorDrops: { value: 1.0 },
         uVisorGrime: { value: 0.0 },
         uTearOffProgress: { value: 0.0 },
         uHelmetCam: { value: 0.0 },
@@ -2986,12 +2988,13 @@ export class PostProcessPipeline {
   }
 
   /** Set dynamic cockpit helmet visor spray (0..1), stint grime (0..1) & interactive tear-off peel progress (0..1). */
-  setVisorState(spray = 0, grime = 0, tearOff = 0) {
+  setVisorState(spray = 0, grime = 0, tearOff = 0, drops = 1) {
     this._visorSpray = Number.isFinite(spray) ? Math.max(0, Math.min(1, spray)) : 0;
     this._visorGrime = Number.isFinite(grime) ? Math.max(0, Math.min(1, grime)) : 0;
     this._tearOffProgress = Number.isFinite(tearOff) ? Math.max(0, Math.min(1, tearOff)) : 0;
     if (this._compMat) {
       this._compMat.uniforms.uVisorSpray.value = this._visorSpray;
+      this._compMat.uniforms.uVisorDrops.value = drops;
       this._compMat.uniforms.uVisorGrime.value = this._visorGrime;
       this._compMat.uniforms.uTearOffProgress.value = this._tearOffProgress;
     }

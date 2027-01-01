@@ -12488,7 +12488,7 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
     }
   }
   if (!visorActive) {
-    postFx.setVisorState?.(0, 0, 0);
+    postFx.setVisorState?.(0, 0, 0, visorEdgeEl.checked ? 1 : 0);
   } else {
     if (!idle) {
       const wakeSpray = (isLiveAiRace() && draftLevelNow > 0.15) ? Math.min(1, (draftLevelNow - 0.10) * 1.45) : 0;
