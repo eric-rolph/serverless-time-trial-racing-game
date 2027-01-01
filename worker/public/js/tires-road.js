@@ -777,6 +777,7 @@ export class TiresRoadSynth {
     this.kerbLS = 0;
     this.kerbRS = 0;
     this.cockS = 0;
+    this.recordedRoad = 0;
     this.windCamS = 1;
     this.yawS = 0;
     this.marbleS = 0;
@@ -1076,7 +1077,7 @@ export class TiresRoadSynth {
     let soilL, soilR, sprayL, sprayR, marblePan;
     let kFL, kFR, kRL, kRR, exactL, exactR;
     let hzFL, hzFR, hzRL, hzRR;
-    let speed, sFL, sFR, sRL, sRR, lFL, lFR, lRL, lRR, lkFL, lkFR, lkRL, lkRR, pFL, pFR, pRL, pRR, tempF, tempR, tFL, tFR, tRL, tRR, kerbLIn, kerbRIn, bumpLIn, bumpRIn, offIn, wetIn, cockIn, camWIn, yawIn, dop, dcFL, dcFR, dcRL, dcRR, mblIn, brkIn, braking, draftIn, draftPanIn, drsIn, sfFL, sfFR, sfRL, sfRR;
+    let speed, sFL, sFR, sRL, sRR, lFL, lFR, lRL, lRR, lkFL, lkFR, lkRL, lkRR, pFL, pFR, pRL, pRR, tempF, tempR, tFL, tFR, tRL, tRR, kerbLIn, kerbRIn, bumpLIn, bumpRIn, offIn, wetIn, cockIn, recording, camWIn, yawIn, dop, dcFL, dcFR, dcRL, dcRR, mblIn, brkIn, braking, draftIn, draftPanIn, drsIn, sfFL, sfFR, sfRL, sfRR;
 
     for (let i = 0; i < n; i++) {
       if (i === 0 || !still) {
@@ -1152,6 +1153,7 @@ export class TiresRoadSynth {
         sprayR = get(p?.sprayR, i, 1, 0, 1);
         wetIn = get(p?.wetness, i, 0, 0, 1);
         cockIn = get(p?.cockpit, i, 0, 0, 1);
+        recording = get(p?.recordedRoad, i, 0, 0, 1);
         camWIn = get(p?.camWind, i, 1, 0, 2);
         yawIn = get(p?.yaw, i, 0, -1, 1);
         dop = get(p?.doppler, i, 1, 0.5, 1.8);
@@ -1196,6 +1198,7 @@ export class TiresRoadSynth {
       this.kerbLS += (kerbLIn - this.kerbLS) * this.cKerb;
       this.kerbRS += (kerbRIn - this.kerbRS) * this.cKerb;
       this.cockS += (cockIn - this.cockS) * this.cSlow;
+      this.recordedRoad += (recording - this.recordedRoad) * this.cSlow;
       this.windCamS += (camWIn - this.windCamS) * this.cSlow;
       this.yawS += (yawIn - this.yawS) * this.cSlow;
       this.marbleS += (mblIn - this.marbleS) * this.cSlow;
@@ -1434,11 +1437,14 @@ export class TiresRoadSynth {
 
         // Heavy braking transfers load & intensifies road rumble; carbon monocoque conducts rich low-end aggregate!
         const brkLoad = 1 + 0.14 * brkIn;
-        const cockWarm = 1 + 1.08 * cock;
+        // Only crossfade the steady floor wash. Kerbs, gravel, water and
+        // wheel-specific warnings retain the same level on both paths.
+        const pavement = Math.min(1, this.asphPace) * this.recordedRoad;
+        const cockWarm = 1 + (1.08 - .12*this.recordedRoad - 1.21*pavement) * cock;
         const aL = (macroL * 0.78 * cockWarm * dryContactMul + cavL * 0.28 * (0.82 + 0.82 * cock) + grL * 0.48 * dryContactMul + fnL * 0.036) * loadL * brkLoad;
         const aR = (macroR * 0.78 * cockWarm * dryContactMul + cavR * 0.28 * (0.82 + 0.82 * cock) + grR * 0.48 * dryContactMul + fnR * 0.036) * loadR * brkLoad;
 
-        const dryScale = speedPow;
+        const dryScale = speedPow * (1 - .48 * cock * pavement);
         roadL += (aL * 0.80 * (1 - 0.78 * offL) + aR * 0.20 * (1 - 0.78 * offR)) * dryScale;
         roadR += (aR * 0.80 * (1 - 0.78 * offR) + aL * 0.20 * (1 - 0.78 * offL)) * dryScale;
 
@@ -1995,6 +2001,7 @@ if (typeof registerProcessor === "function") {
         { name: "wetness", defaultValue: 0, minValue: 0, maxValue: 1, automationRate: "k-rate" },
         { name: "brake", defaultValue: 0, minValue: 0, maxValue: 1, automationRate: "k-rate" },
         { name: "cockpit", defaultValue: 0, minValue: 0, maxValue: 1, automationRate: "k-rate" },
+        { name: "recordedRoad", defaultValue: 0, minValue: 0, maxValue: 1, automationRate: "k-rate" },
         { name: "camWind", defaultValue: 1, minValue: 0, maxValue: 2, automationRate: "k-rate" },
         { name: "yaw", defaultValue: 0, minValue: -1, maxValue: 1, automationRate: "k-rate" },
         { name: "doppler", defaultValue: 1, minValue: 0.5, maxValue: 1.8, automationRate: "k-rate" },
