@@ -138,17 +138,27 @@ describe("Signing a race programme", () => {
       } finally { cl.dispose(); }
     });
 
-  it("keeps the pen and wrists continuous as the spectator detail changes", () => {
+  it.each(["simple", "coarse"])("keeps the pen and wrists continuous across switches to the %s hands", (skin) => {
     const hz = 120;
     const { cl, v, book, pen, driver, kid, matrix, tick } = autograph(137, .065, hz);
     let previous, wrist = 0, marker = 0, error = 0, writing = 0;
     try {
       for (let i = 1; i <= hz * 8; i++) {
         const close = Math.floor(i / (hz * .69)) % 2 === 0;
-        driver.skinBody = close ? 0 : -1;
+        const detailed = close || skin === "coarse";
+        driver.skinBody = detailed ? 0 : -1;
         driver.skinGirth = .16;
-        kid.skinBody = close ? 2 : -1;
+        kid.skinBody = detailed ? 2 : -1;
+        kid.coarseHand = driver.coarseHand = !close && detailed;
         tick();
+        if (i === hz) {
+          // The simplified fingers fall short of the adult and child
+          // palm surfaces by different amounts.
+          const hand = driver.signFit * (.03 + .019 * driver.skinGirth);
+          const child = kid.signFit * .0335;
+          expect(Math.abs(hand - (detailed ? .018 : 0))).toBeLessThan(.002);
+          expect(Math.abs(child - (detailed ? .004 : 0))).toBeLessThan(.002);
+        }
         const tip = at(matrix(pen));
         const pose = [joint(driver, 48), joint(driver, 60), joint(kid, 60), tip];
         if (previous && i > hz * .12) {

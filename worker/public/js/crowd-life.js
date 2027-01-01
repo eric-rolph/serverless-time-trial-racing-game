@@ -998,6 +998,14 @@ function bookLift(a, e) {
   return e.tuck * (a.spring + a.fin[BOB]) * a.scale;
 }
 
+// The simplest hand is a mitten. The coarsest skinned hand
+// ends between it and the full fingers. Approach
+// this measured depth gradually even when a detail tier changes.
+function gripProgramme(a, step, coarse) {
+  const target = a.skinBody < 0 ? 0 : a.coarseHand ? coarse : 1;
+  a.signFit += clamp(target - a.signFit, -step, step);
+}
+
 function holdProgramme(a, v) {
   const e = v.signing, f = e.page;
   if (a.i === v.a[0]) {
@@ -4016,7 +4024,7 @@ export class CrowdLife {
     a.fixation = null;
     if (a.saleExit) a.saleExit.start = -1;
     a.sale = null; a.sip = a.toss = a.spillStart = a.sipDelay = 0;
-    a.lipY = 0.112; a.lipZ = 0.108; a.skinBody = -1; a.skinGirth = 0;
+    a.lipY = 0.112; a.lipZ = 0.108; a.skinBody = -1; a.skinGirth = 0; a.coarseHand = false;
     a.fig = -1; a.hands = null; a.simple = false; a.look = this._variant ?? -1;
     for (let s = 0; s < MAX_ACTORS; s++) if (!this._slotUsed[s]) { a.mi = s; this._slotUsed[s] = 1; break; }
     a.role = role; a.camera = null;
@@ -6773,12 +6781,11 @@ export class CrowdLife {
         break;
       default: break;
     }
-    // The two skins have different palm depths and pen grips. Move
-    // the wrists between them over a few frames while both the book
-    // and the visible nib continue to follow the same page.
     const amount = v.total <= dt ? 1 : 11 * dt;
-    d.signFit = clamp(d.signFit + (d.skinBody < 0 ? -amount : amount), 0, 1);
-    kid.signFit = clamp(kid.signFit + (kid.skinBody < 0 ? -amount : amount), 0, 1);
+    // On the coarse models the pads reach 18 mm (driver) and 4 mm
+    // (child) farther than the basic hand, before body scaling.
+    gripProgramme(d, amount, .557);
+    gripProgramme(kid, amount, .12);
     signingBeat(v, d, kid);
     return this._watched(v);
   }

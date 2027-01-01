@@ -1296,7 +1296,7 @@ export function createNearPeople({ atmosphere, crowdVertex, uniforms: crowd, poo
   // ---- The people of crowd-life.js
   const life = {
     n: 0, on: new Uint8Array(LIFE_ROWS), key: new Float64Array(LIFE_ROWS).fill(-1), rec: new Float32Array(LIFE_ROWS * INSTANCE), at: new Float32Array(LIFE_ROWS * 3), body: new Uint8Array(LIFE_ROWS), face: new Int16Array(LIFE_ROWS).fill(-1),
-    kept: new Float32Array(LIFE_ROWS * 12 * 16),
+    actor: new Array(LIFE_ROWS), kept: new Float32Array(LIFE_ROWS * 12 * 16),
   };
   const pose = poseLife.image.data, pair = [0, 0], used = new Uint8Array(FACES.length);
   /** Point k of bone b in row r: matrix m of `kept`, moved by y in its own frame */
@@ -1380,7 +1380,7 @@ export function createNearPeople({ atmosphere, crowdVertex, uniforms: crowd, poo
     if (!ready) return null;
     const actors = L._actors, B = L._bodyArr, mult = L._bodyMult;
     let n = 0, moved = false;
-    life.on.fill(0);
+    life.on.fill(0); life.actor.fill(null);
     for (let q = 0; q < actors.length; q++) {
       const a = actors[q], i = a.mi;
       if (!a.active || i < 0 || i >= LIFE_ROWS) continue;
@@ -1412,6 +1412,7 @@ export function createNearPeople({ atmosphere, crowdVertex, uniforms: crowd, poo
       if (!mine) { life.key[i] = id; life.face[i] = -1; }
       life.at[i * 3] = a.x; life.at[i * 3 + 1] = a.y + 0.8; life.at[i * 3 + 2] = a.z;
       dress(L, a);
+      life.actor[i] = a;
       life.rec[i * INSTANCE + 3] = a.y;
       life.on[i] = 1;
       n++;
@@ -1545,7 +1546,13 @@ export function createNearPeople({ atmosphere, crowdVertex, uniforms: crowd, poo
       const i = who[k], of = fine[k] ? 0 : dist[k] < plainR * (0.92 + 0.16 * fract(seedOf(k) * 57.31)) ? 1 : 2;
       if (of !== level) continue;
       if (i >= 0 && i < DAY && dist[k] < 19) shadows = shadeStand(i, shadows);
-      if (i >= DAY) { const g = day[group[k]], o = dayRow(k); g.rec[o + 12] = DAY + g.at.value + i - DAY + 1; put(level, g.rec, o); } else if (i >= 0) { fromCrowd(i); put(level, person, 0); } else put(level, life.rec, (-i - 1) * INSTANCE);
+      if (i >= DAY) { const g = day[group[k]], o = dayRow(k); g.rec[o + 12] = DAY + g.at.value + i - DAY + 1; put(level, g.rec, o); } else if (i >= 0) { fromCrowd(i); put(level, person, 0); } else {
+        // Contact on the next pose uses the hand actually drawn this
+        // frame, including at low quality and in a crowded shot.
+        const row = -i - 1;
+        life.actor[row].coarseHand = level === 2;
+        put(level, life.rec, row * INSTANCE);
+      }
     }
     shade.count = shadows;
     shade.visible = shadows > 0;
