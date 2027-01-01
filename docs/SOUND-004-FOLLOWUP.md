@@ -1061,7 +1061,7 @@ The AU26 audio remains outside the repository and the game. Only timing and spec
 
 ## January 2027 · Grid, garage and the throttle return
 
-**Codex 004, S1/S2/S4, D08.1–5 and D08.5b, D13.1, D16.1, D20.1, D23.1, D29.1, B/F/J, K03.** The controls used in R100 and R101 had stale rotor ticks and an incorrect listener direction. They also missed the distinction between a starting grid and regular asphalt. The table preserves those historical scores. Only R102 and later use the corrected probes. The comparison labelled R1243 is a new rendering of the live PR 243 sound with corrected inputs. R108, R118, R125, R134 and R1291 are development controls. R1291 is the audio in 6f7a5196.
+**Codex 004, S1/S2/S4, D08.1–5 and D08.5b, D13.1, D16.1, D20.1, D23.1, D29.1, B/F/J, K03.** The controls used in R100 and R101 had stale rotor ticks and an incorrect listener direction. They also missed the distinction between a starting grid and regular asphalt. The table preserves those historical scores. Only R102 and later use the corrected probes. The comparison labelled R1243 is a new rendering of the live PR 243 sound with corrected inputs. R108, R118, R125, R134, R136 and R1291 are development controls. R1291 is the audio in 6f7a5196.
 
 Each round uses two fresh simulated listeners. They hear the same scenes in independently shuffled orders. The new version alternates sides between listeners. Each listener hears 17 game pairs, three comparisons with the 2026 Australian onboard above, one identical pair and two reversed repeats. The identical pair and repeats stay in the [raw scores](SOUND-ONBOARD-TRIALS.csv) and are excluded from both means. The paired comparisons are more informative than a score difference between panels. The listeners can disagree even on a pair of identical clips.
 
@@ -1104,8 +1104,9 @@ Each score pair is realism / place on a ten-point scale. W, T and L count the 17
 | R130 | R118 | 7.226 / 6.735 | 7.126 / 6.688 | 7 / 8 / 2 | 7.333 / 6.950 | 7.467 / 7.050 |
 | R131 | R1243 | 7.100 / 6.906 | 6.676 / 6.712 | 12 / 1 / 4 | 6.317 / 6.183 | 8.117 / 7.667 |
 | R135 | R134 | 7.394 / 7.129 | 7.400 / 7.150 | 1 / 13 / 3 | 7.183 / 7.067 | 7.833 / 7.367 |
+| R140 | R136 | 7.547 / 7.200 | 7.609 / 7.238 | 0 / 10 / 7 | 7.167 / 7.050 | 7.733 / 7.350 |
 
-Across the corrected trials the maximum difference within a loudness-matched pair was 0.000368 LU. From R95 through R135 the mean absolute realism difference on 70 identical pairs was 0.00 points. Reversing 140 pairs changed the realism margin by 0.01 points on average in absolute terms. Treat changes of only a few hundredths as inconclusive. These results cannot certify localization, headset comfort or a 10/10 result for a human listener.
+Across the corrected trials the maximum difference within a loudness-matched pair was 0.000368 LU. From R95 through R140 the mean absolute realism difference on 72 identical pairs was 0.00 points. Reversing 144 pairs changed the realism margin by 0.01 points on average in absolute terms. Treat changes of only a few hundredths as inconclusive. These results cannot certify localization, headset comfort or a 10/10 result for a human listener.
 
 ### Decisions and retests
 
@@ -1123,6 +1124,8 @@ Across the corrected trials the maximum difference within a loudness-matched pai
 - R130 changed the casing bands with engagement. Seven wins and two losses against R118. In the exit one listener heard two likely changes around 2.5 and 4.0 seconds. Both listeners heard the whine interrupt the sense of torque. R131 won twelve against the earlier PR 243 render but lost four. The launch was stronger. Flat running lost realism and place. Compare one change to the gear path at a time and retain the surface under acceleration.
 - R132 to R134 joined the approved R125 and R118 trials. R134 follows R125 near rest and R118 as speed and revs rise. It keeps the previous upper-gear attenuation, camera separation, and a synthetic dry road when the recordings have not loaded. The first five regression failures included that fallback, the downshift with unknown ratios and the first cut. All 406 focused tests passed at 8ba6ddfb. The repeated garage rev differed from R125 by at most one 16-bit step in the 7.9 s excerpt. On the two Melbourne excerpts the upper-gear correction left a residual 35.7 and 37.5 dB below the reference signal. The largest mean-square level change in the five excerpts was 0.01 dB.
 - R135 repeated the R129 change against R134. Only one mean realism advantage, three losses and thirteen ties. Both critics heard instances of air separating from the engine. The advantage did not repeat. Keep the approved R125 shape. At full throttle Chrome reported −14.54 LUFS on R134, outside the required −18.5 to −15. R136 reduced the steady auxiliary case contribution. The identical 2.5 s probe measured −15.22 LUFS.
+- R140 varied the relative strength of the case bands with gear and pulled back the rush at speed. It lost seven realism comparisons and tied ten against R136. Neither listener reliably identified the rising gear sequence. Both heard a sustained whine cover the motor, especially around re-engagement. Keep R136. Compare the timing of the next trial with gear telemetry. Keep a low mechanical bed during lift, change whine with transmitted torque and listen for an audible catch without exaggerating every cut.
+- R136 also cleared the full local browser regression. Full throttle measured −16.33 LUFS in chase, −15.22 in cockpit, −15.15 in T-cam and −15.26 in bumper. Score and incident silence passed across 17 transitions at both sample rates. The loudness checks do not establish realism.
 
 
 ### Reproducible checks for the branch
