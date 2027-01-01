@@ -66,8 +66,13 @@ export function refused(gl, programs) {
   return list;
 }
 
-/** The nickname of the graphics card, as far as the browser tells it. */
+const cards = new WeakMap();
+/** The nickname of the graphics card, as far as the browser tells it. Asked once: while shaders are built the answer waits behind them. */
 export function cardOf(gl) {
-  const info = gl.getExtension("WEBGL_debug_renderer_info");
-  return String(gl.getParameter(info ? info.UNMASKED_RENDERER_WEBGL : gl.RENDERER) ?? "");
+  let card = cards.get(gl);
+  if (card === undefined) {
+    const info = gl.getExtension("WEBGL_debug_renderer_info");
+    cards.set(gl, card = String(gl.getParameter(info ? info.UNMASKED_RENDERER_WEBGL : gl.RENDERER) ?? ""));
+  }
+  return card;
 }

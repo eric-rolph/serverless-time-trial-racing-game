@@ -1,6 +1,7 @@
 import { DrivePerformance, groupedDrive } from "./drive-performance.js";
 import { FrameBudget, GpuTimer, LOWEST, QueryCadence } from "./frame-budget.js";
 import { AutoLevel, firstLevel, Judge } from "./graphics-levels.js";
+import { cardOf } from "./picture-check.js";
 
 const $ = id=>document.getElementById(id);
 const targetKey = "sttr-frame-target";
@@ -16,7 +17,7 @@ export function graphicsControls(renderer, pipeline, picture = null) {
   const saved = storageGet(targetKey);
   if (Array.from(target.options).some(o=>o.value===saved)) target.value = saved;
   const budget = new FrameBudget(Number(target.value)), judge = new Judge(Number(target.value));
-  const card = (() => { const info = gl.getExtension("WEBGL_debug_renderer_info"); return String(info ? gl.getParameter(info.UNMASKED_RENDERER_WEBGL) : ""); })();
+  const card = (() => { return gl.getExtension("WEBGL_debug_renderer_info") ? cardOf(gl) : ""; })();
   const place = () => `${card}|${picture?.size?.() ?? `${gl.drawingBufferWidth}x${gl.drawingBufferHeight}`}|${target.value}`;
   const learned = new AutoLevel({ get: storageGet, set: storageSet }, place(), firstLevel());
   let settle = 0, lastFrame = 0, began = 0, busy = 0;

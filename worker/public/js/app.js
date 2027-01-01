@@ -86,7 +86,8 @@ import { loadHeroAssets, loadGisMountain } from "./assets.js";
 import { cleanPaint, paintTeam, randomPaint, PAINT_COLOURS, PAINT_DESIGNS, PAINT_FINISHES } from "./paint-designs.js";
 import { Crumple } from "./crumple.js";
 import { DestructionManager } from "./destruction.js";
-import { buildScenery } from "./ambience.js";
+import { beginCrowd, buildScenery } from "./ambience.js";
+import { modelsAhead } from "./models-ahead.js";
 import { DroneCamera, courseDrones } from "./broadcast-drone.js";
 import { ChaseDrone } from "./chase-drone.js";
 import { PitExitTraffic } from "./pit-traffic.js";
@@ -94,7 +95,7 @@ import { PitLaneManager, PIT_SERVICE_DURATION_SEC, pitRepairs } from "./pit-lane
 import { WheelWork, wheelImpulse } from "./pit-work-timing.js";
 import { HostedServiceVisit, JACK_DROP_LEAD } from "./service-visit.js";
 import { playerPitRejoin, playerPitWindowSec, playerStopWindow } from "./pit-strategy.js";
-import { Lighting, WORLD_ATMO, applyWorldAtmosphere } from "./lighting.js";
+import { Lighting, WORLD_ATMO, applyWorldAtmosphere, askForSkyMap } from "./lighting.js";
 import { SEASON_ROUNDS, SEASON_TRIES, Season, fastestFinisher, periodOf } from "./season.js";
 import { careerRaceResult, raceResultRows } from "./career.js";
 import { career } from "./session.js";
@@ -275,8 +276,12 @@ answerAtOnce(renderer.getContext());
 /** three.js counts the pictures of both shader stages together, but warns at the limit of one: for every picture drawn. */
 function countBothStages() { renderer.capabilities.maxTextures = renderer.getContext().getParameter(renderer.getContext().MAX_COMBINED_TEXTURE_IMAGE_UNITS); }
 countBothStages();
+// Each first question waits until the driver has done everything asked of it before. Ask now, before it has a queue of shaders.
+renderer.extensions.has("WEBGL_multi_draw");
+renderer.capabilities.getMaxAnisotropy();
 renderer.debug.checkShaderErrors = false; // three.js would ask the driver about each program and wait for the answer; buildShaders() looks itself
 renderer.setPixelRatio(pixelRatio());
+if (innerWidth && innerHeight) renderer.setSize(innerWidth, innerHeight, false); // later it would wait behind the shaders
 renderer.outputColorSpace = THREE.SRGBColorSpace;
 renderer.toneMapping = THREE.ACESFilmicToneMapping;
 renderer.toneMappingExposure = 1.1; // per-condition, driven by Lighting.update
@@ -302,14 +307,17 @@ function loadingBreak(share) {
   if (!document.hidden) return globalThis.scheduler?.yield?.() ?? new Promise(resolve => setTimeout(resolve, 0));
 }
 async function buildDuringLoad(build) {
-  for (;;) {
-    const step = build.next();
+  for (let answer; ;) {
+    const step = build.next(answer);
     if (step.done) return step.value;
-    await loadingBreak(step.value);
+    answer = await (step.value.wait ?? loadingBreak(step.value)); // it waits for a worker, or only lets the page breathe
   }
 }
 
 await loading("track", "Laying the track surface…");
+const models = handheld() ? undefined : modelsAhead(trackBuf);
+const spectators = early ? beginCrowd() : undefined;
+if (early) { early.roots(...spectators.system.slow); askForSkyMap(renderer, postFx._sceneRT); await loadingBreak(0.02); }
 const trackGroup = await buildDuringLoad(buildTrackSections(track));
 scene.add(trackGroup);
 // A living road (track feature bit 4, docs/ROAD-SURFACE.md section 8): the single things of the file, for the sound of a
@@ -341,7 +349,7 @@ const car = buildCar(activeTeamLivery, 1, false, true, heroAssets, { wheelDetail
 early?.roots(car);
 await loading("land", "Building the paddock and landscape…");
 const ambience = await buildDuringLoad(buildScenery(track, trackHash, { ...heroAssets, gis: gisMountain },
-  { prepare: early?.scenery, plannedLayout }));
+  { prepare: early?.scenery, plannedLayout, models, crowd: spectators }));
 if (early) performance.mark("startup:early-programs", { detail: renderer.info.programs.length });
 scene.add(ambience);
 const drones = courseDrones(track), aerial = new DroneCamera(track);
@@ -777,11 +785,13 @@ $("graphicsLevel")?.addEventListener("click", (e) => {
 let syncTimingBottom = null;
 const _vmRect = { x: 0, y: 0, w: 0, h: 0, valid: false };
 
-function resize() {
+function resize(always = true) {
   if (!innerWidth || !innerHeight) return; // mid-layout; the frame guard retries
-  const pr = pixelRatio();
-  renderer.setPixelRatio(pr); // scaling can change at runtime
-  renderer.setSize(innerWidth, innerHeight, false);
+  const pr = pixelRatio(), cv = renderer.domElement;
+  if (always || renderer.getPixelRatio() !== pr || cv.width !== Math.floor(innerWidth * pr) || cv.height !== Math.floor(innerHeight * pr)) {
+    renderer.setPixelRatio(pr); // scaling can change at runtime
+    renderer.setSize(innerWidth, innerHeight, false);
+  }
   postFx.setSize(innerWidth, innerHeight, pr);
   camera.aspect = innerWidth / innerHeight; // aspect-native: 32:9 just works
   camera.updateProjectionMatrix();
@@ -789,7 +799,7 @@ function resize() {
   refreshVirtualMirrorRect();
 }
 addEventListener("resize", resize);
-resize();
+resize(false); // the canvas had its size before the driver was busy
 // Boot-order guard: if the page loads while the window reports 0×0 (laptop
 // display-scaling reflow, restored/background windows), the buffer is created
 // empty and no resize event ever arrives — nothing renders, "can't see the
