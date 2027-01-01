@@ -3608,6 +3608,8 @@ export function createCrowdSystem({
 
   return {
     group,
+    /** Near and far bodies, only to ask the driver for their programs: no other takes it as long. */
+    slow: [nearPool.mesh, new THREE.Mesh(nearPool.geo, mats[2])],
     uniforms: { react, cars, carVel, clear, look, beat, watch, heat, heatInfo, heatN, flight, flightK, flightN },
     glsl: CROWD_GLSL,
     /** Give another vertex shader the uniforms that CROWD_GLSL.pars declares. */

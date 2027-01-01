@@ -86,7 +86,7 @@ import { loadHeroAssets, loadGisMountain } from "./assets.js";
 import { cleanPaint, paintTeam, randomPaint, PAINT_COLOURS, PAINT_DESIGNS, PAINT_FINISHES } from "./paint-designs.js";
 import { Crumple } from "./crumple.js";
 import { DestructionManager } from "./destruction.js";
-import { buildScenery } from "./ambience.js";
+import { beginCrowd, buildScenery } from "./ambience.js";
 import { DroneCamera, courseDrones } from "./broadcast-drone.js";
 import { ChaseDrone } from "./chase-drone.js";
 import { PitExitTraffic } from "./pit-traffic.js";
@@ -310,6 +310,8 @@ async function buildDuringLoad(build) {
 }
 
 await loading("track", "Laying the track surface…");
+const spectators = early ? beginCrowd() : undefined;
+if (early) { early.roots(...spectators.system.slow); await loadingBreak(0.02); }
 const trackGroup = await buildDuringLoad(buildTrackSections(track));
 scene.add(trackGroup);
 // A living road (track feature bit 4, docs/ROAD-SURFACE.md section 8): the single things of the file, for the sound of a
@@ -341,7 +343,7 @@ const car = buildCar(activeTeamLivery, 1, false, true, heroAssets, { wheelDetail
 early?.roots(car);
 await loading("land", "Building the paddock and landscape…");
 const ambience = await buildDuringLoad(buildScenery(track, trackHash, { ...heroAssets, gis: gisMountain },
-  { prepare: early?.scenery, plannedLayout }));
+  { prepare: early?.scenery, plannedLayout, crowd: spectators }));
 if (early) performance.mark("startup:early-programs", { detail: renderer.info.programs.length });
 scene.add(ambience);
 const drones = courseDrones(track), aerial = new DroneCamera(track);

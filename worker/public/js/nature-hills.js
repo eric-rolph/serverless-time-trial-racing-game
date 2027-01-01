@@ -3,7 +3,7 @@
 // Everything here is drawn before the rest of the world and then pushed to the back of the depth buffer, so that 18 km
 // fit behind a camera that sees 2 km far and nothing near can ever be hidden by a hill.
 import * as THREE from "../vendor/three.module.js";
-import { FOR_EXTRAS, get, picture as getPicture, sizedTexture } from "./loader.js";
+import { FOR_EXTRAS, LOW_PICTURES, get, picture as getPicture, sizedTexture, unpack } from "./loader.js";
 import { WORLD_ATMO, applyWorldAtmosphere } from "./lighting.js";
 import { ROCK_FILES, unpackRocks } from "./nature-rocks.js";
 
@@ -90,11 +90,9 @@ export function loadLand(site, hash = null) {
   if (cache.has(name)) return cache.get(name);
   const loader = typeof window === "undefined" ? null : new THREE.TextureLoader();
   const picture = async (url, set) => {
-    const t = await getPicture(url, async (here, compact) => {
-      const image = await loader.loadAsync(here);
-      if (!compact) return sizedTexture(image, false);
-      image.flipY = false;
-      return image;
+    const t = await getPicture(url, async (here, compact, blob) => {
+      const t = await loader.loadAsync(here);
+      return LOW_PICTURES && !compact ? sizedTexture(t, false) : unpack(t, t.image, blob, false);
     });
     t.wrapS = THREE.RepeatWrapping;
     t.wrapT = THREE.ClampToEdgeWrapping;

@@ -3852,22 +3852,23 @@ export function buildAmbience(track, hash = null, heroAssets = null) {
   return next.value;
 }
 
+/** The spectators before there is a circuit. The driver works for seconds at their two programs, so the page asks for
+ * those first of all and hands the result to buildScenery(). */
+export function beginCrowd() {
+  const windUniform = { value: 0 }, carPosUniform = { value: new THREE.Vector3(0, 0, 0) };
+  const cheerUniform = { value: 0 }, flagPhaseUniform = { value: 0.0 }, flagModeUniform = { value: 0.0 };
+  const system = createCrowdSystem({ THREE, applyWorldAtmosphere, windUniform, carPosUniform, cheerUniform, flagPhaseUniform, flagModeUniform });
+  return { system, windUniform, carPosUniform, cheerUniform, flagPhaseUniform, flagModeUniform };
+}
+
 /** The browser can paint progress and handle input between large construction
  * steps. Keep all draws from the circuit seed in the synchronous builder's order. */
-export function* buildScenery(track, hash = null, heroAssets = null, { prepare, plannedLayout } = {}) {
+export function* buildScenery(track, hash = null, heroAssets = null, { prepare, plannedLayout, crowd = beginCrowd() } = {}) {
   const group = new THREE.Group();
   const glowMaterials = [];
   group.userData.glowMaterials = glowMaterials;
-  const windUniform = { value: 0 };
-  const carPosUniform = { value: new THREE.Vector3(0, 0, 0) };
-  const crowdCheerUniform = { value: 0 };
-  const flagModeUniform = { value: 0.0 };
-  const crowdFlagPhaseUniform = { value: 0.0 };
+  const { system: crowdSystem, windUniform, carPosUniform, flagModeUniform, cheerUniform: crowdCheerUniform, flagPhaseUniform: crowdFlagPhaseUniform } = crowd;
   const marshalPhaseUniform = { value: 0.0 };
-  const crowdSystem = createCrowdSystem({
-    THREE, applyWorldAtmosphere, windUniform, carPosUniform,
-    cheerUniform: crowdCheerUniform, flagPhaseUniform: crowdFlagPhaseUniform, flagModeUniform,
-  });
   const crowdReaction = crowdSystem.uniforms.react;
   group.add(crowdSystem.group);
   const crowdStands = [];
