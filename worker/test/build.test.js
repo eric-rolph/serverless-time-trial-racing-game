@@ -58,6 +58,12 @@ describe("the build", () => {
     expect(await roster("Reserve driver")).not.toEqual(initial);
   });
 
+  it("gives the native client the solid things of the circuit, packed like those of the referee", async () => {
+    write(from, { "js/world-colliders.js": "export const buildWorldColliders = (track) => [track.length]; export const packWorldColliders = ([n]) => new Uint8Array(n).fill(7);" });
+    const made = await make();
+    expect([...readFileSync(join(to, `native/${made.circuit.track}.world`))]).toEqual(Array(9).fill(7)); // "the track"
+  });
+
   it("leads every address to a file that exists, and names the circuit by its hash", async () => {
     const made = await make(), page = text("index.html"), hash = (t) => fnv1a64(new TextEncoder().encode(t)).toString(16).padStart(16, "0");
     expect(made.circuit).toEqual({ track: hash("the track"), sim: hash("the kernel") });

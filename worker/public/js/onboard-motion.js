@@ -53,17 +53,45 @@ export function steadyRim(state, target, time) {
   return state[0];
 }
 
+const ramp = (x) => { const u = Math.max(0, Math.min(1, x)); return u * u * (3 - 2 * u); };
 const curve = (deg, most, soft) => Math.sign(deg) * most * (1 - Math.exp(-Math.abs(deg) / soft)) * (Math.PI / 180);
 /** Tilt of the head into the corner, rad, for a wheel turned by deg (sign kept: + = left). */
 export const headLean = (deg) => curve(deg, 7.4, 21);
 /** Turn of the eyes into the corner, rad. */
 export const headLook = (deg) => curve(deg, 9.4, 30);
 
-// The two above are what a camera on the helmet sees. The view of the game is what the driver perceives (cockpit-feel.js):
-/** Where the gaze lies in a bend, rad, for the wheel that the bend ahead is going to need (deg, + = left). */
-export const gazeInto = (deg) => curve(deg, 8, 34);
-/** How far the world seems to tilt under a sideways load in g (+ = left turn), rad: felt, but the horizon stays the horizon. */
-export const leanFelt = (g) => 0.038 * Math.tanh(g / 1.7);
+// The two above are what a camera on the helmet sees. The view of the game is what the driver perceives (seat-body.js):
+/**
+ * How far the view turns into a bend, rad, for the wheel that the bend ahead is going to need (deg, + = left) at a speed in m/s.
+ * At speed the bend lies in the middle of the picture anyway, and a view that turned would only slide wheel, mirrors and halo
+ * across it from side to side: from 160 km/h the cockpit stands still. In a hairpin the exit lies outside the picture, and there
+ * a turn of two degrees is enough to see it.
+ */
+export const gazeInto = (deg, speed) => curve(deg, 2.6, 34) * (1 - ramp((speed * 3.6 - 100) / 60));
+/** The stretch of road the eyes are on: from about a second ahead to two, m. The turn of the view settles in half a second, so it leads the car by as much. */
+export const gazeFrom = (speed) => Math.max(10, speed * 0.75);
+export const gazeTo = (speed) => Math.max(26, speed * 1.65);
+
+const LEAN_KEPT = 0.15, LEAN_RAW = 0.5, LEAN_MOST = 0.07; // shares of the car's lean, and rad: 4 deg
+/**
+ * How far to turn the drawn car back about its long axis, rad, when it is seen from its own seat. lean: the car against the road,
+ * bank: the road against the world, rad, right side down; steady: how still the horizon is to be, 0 to 1.
+ * On springs and tyres the car leans outwards by a degree for each g. The driver is strapped into it and does not perceive that;
+ * in the picture it rocked either the horizon or, with a steady horizon, wheel, mirrors and halo by 3 degrees each way in a fast
+ * left-right. So the seat shows a quarter of it, and a part of a banked
+ * road goes into the lean as well, as when the springs give way on it. In a roll-over the car turns as it does.
+ */
+export const leanTaken = (lean, bank, steady) => {
+  const most = LEAN_MOST * Math.max(0, Math.min(1, (0.8 - Math.abs(lean)) / 0.3));
+  return Math.max(-most, Math.min(most, lean * (1 - LEAN_KEPT - LEAN_RAW * (1 - steady)) + 0.5 * steady * steady * bank));
+};
+
+/** How much a track bends between two places ahead of a station, rad/m, + = left. `step`: metres from one station to the next. */
+export function bendAhead(track, step, station, from, to) {
+  const first = Math.round(from / step), last = Math.max(first + 2, Math.round(to / step));
+  const a = track.tangent[(station + first) % track.S], b = track.tangent[(station + last) % track.S];
+  return Math.max(-0.08, Math.min(0.08, Math.atan2(a[2] * b[0] - a[0] * b[2], a[0] * b[0] + a[2] * b[2]) / (to - from)));
+}
 
 /**
  * How a resting thumb lies at time t (s): rad about its knuckle, + = towards the middle of the wheel. It keeps still for

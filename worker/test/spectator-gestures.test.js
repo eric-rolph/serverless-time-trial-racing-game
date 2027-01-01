@@ -140,6 +140,39 @@ describe.each([[24, 1], [60, 0], [120, 1]])("nearby reactions at %i Hz, role %i"
     expect(report.limits).toBe(0);
   });
 
+  it.each([[IDLE, .42], [WAVE, 12]])("keeps both arms moving smoothly into action %i", (next, distance) => {
+    const { a, cl, act, report } = spectator(hz, role, 0, 137);
+    act(FIST, 1.5);
+    a.faceMode = 0;
+    cl._moveTo(a, 0, 0, distance, 1.45);
+    const f = a.fr;
+    let last, prior, acceleration = 0, gap = Infinity;
+    const track = () => {
+      const hands = [57, 69].map(i => [0, 1, 2].map(k => (f[i + k] - f[33 + k]) / a.scale));
+      for (const [side, p] of hands.entries()) {
+        if (last) acceleration = Math.max(acceleration, hz * hz * Math.hypot(...p.map((v, j) => v - 2 * prior[side][j] + last[side][j])));
+      }
+      gap = Math.min(gap, Math.hypot(...hands[0].map((v, j) => v - hands[1][j])));
+      last = prior; prior = hands;
+    };
+    act(IDLE, .19, track);
+    act(next, .54, track);
+    expect(acceleration).toBeLessThan(125);
+    if (next === WAVE) {
+      expect(a.fin[8]).toBeGreaterThan(2.2);
+      expect(a.moving).toBe(true);
+    } else {
+      expect(a.moving).toBe(false);
+      expect(a.z).toBeCloseTo(distance, 3);
+      // Continue through the fold, when the wrists pass one another.
+      act(IDLE, .8, track);
+      expect(gap).toBeGreaterThan(.14);
+      expect(a.fin[18]).toBeGreaterThan(1);
+      expect(a.fin[19]).toBeGreaterThan(1);
+    }
+    expect(report.limits).toBe(0);
+  });
+
   it("inherits the previous wrist motion on a change of gesture", () => {
     const { act, a, report } = spectator(hz, role);
     const point = k => a.fr.slice(k, k + 3);

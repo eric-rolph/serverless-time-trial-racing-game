@@ -1,5 +1,7 @@
 //! sttr-client — native client for the serverless time-trial racing game.
 //!
+//! Without a subcommand it races on the live circuit, as `race` does.
+//!
 //! Subcommands:
 //!   race    interactive session (wgpu window, wheel/keyboard input)
 //!   submit  submit an existing lap.laplog over WebSocket
@@ -11,6 +13,7 @@ mod ffb;
 mod game_loop;
 mod input;
 mod laplog;
+mod live;
 mod render;
 mod signing;
 mod sim;
@@ -34,7 +37,7 @@ use crate::track::Track;
 #[command(name = "sttr-client", version, about = "serverless time-trial racing client")]
 struct Cli {
     #[command(subcommand)]
-    command: Command,
+    command: Option<Command>,
 }
 
 #[derive(Subcommand)]
@@ -60,11 +63,11 @@ struct RaceArgs {
     /// Local track.bin (TRK1) path.
     #[arg(long, conflicts_with = "server")]
     track: Option<PathBuf>,
-    /// Server base URL; fetches {server}/api/track/current.
+    /// Server whose circuit, physics and solid objects are fetched at every start [default: the live game].
     #[arg(long)]
     server: Option<String>,
-    /// Path to the deterministic physics kernel (defaults to fetching {server}/api/sim/current
-    /// when --server is set, or ../physics/out/sim.wasm otherwise).
+    /// Path to the deterministic physics kernel (the server's own without --track,
+    /// ../physics/out/sim.wasm with it).
     #[arg(long)]
     sim_wasm: Option<PathBuf>,
     /// Force an input backend (default: wheel if a gamepad is detected).
@@ -91,9 +94,12 @@ struct RaceArgs {
     /// Display name on the leaderboard (max 24 chars).
     #[arg(long, default_value = "anonymous")]
     name: String,
-    /// wss:// submit endpoint; when set, completed laps are submitted.
+    /// wss:// submit endpoint [default: the server the circuit came from; none with --track].
     #[arg(long)]
     submit_to: Option<String>,
+    /// Keep laps on this computer and submit none.
+    #[arg(long, conflicts_with = "submit_to")]
+    no_submit: bool,
     /// Where to write the recorded lap.
     #[arg(long, default_value = "lap.laplog")]
     out: PathBuf,
@@ -124,11 +130,19 @@ struct ReplayArgs {
     /// Path to the deterministic physics kernel.
     #[arg(long, default_value = "../physics/out/sim.wasm")]
     sim_wasm: PathBuf,
+    /// The circuit's solid objects ({server}/native/<track hash>.world), as the referee has them.
+    #[arg(long)]
+    world: Option<PathBuf>,
 }
 
 fn main() {
     let cli = Cli::parse();
-    let result = match cli.command {
+    // Started without anything, as with a double click: the live circuit with the usual settings
+    let command = cli.command.unwrap_or_else(|| match Cli::parse_from(["sttr-client", "race"]).command {
+        Some(race) => race,
+        None => unreachable!("race is a command"),
+    });
+    let result = match command {
         Command::Race(args) => cmd_race(args),
         Command::Submit(args) => cmd_submit(args),
         Command::Replay(args) => cmd_replay(args),
@@ -141,38 +155,6 @@ fn main() {
 }
 
 // ---------------------------------------------------------------------------
-
-fn load_track_bytes(track: &Option<PathBuf>, server: &Option<String>) -> Result<Vec<u8>> {
-    match (track, server) {
-        (Some(path), _) => {
-            std::fs::read(path).with_context(|| format!("reading track '{}'", path.display()))
-        }
-        (None, Some(server)) => {
-            let url = format!("{}/api/track/current", server.trim_end_matches('/'));
-            println!("fetching track from {url} …");
-            let resp = reqwest::blocking::get(&url)
-                .with_context(|| format!("GET {url}"))?
-                .error_for_status()
-                .context("server returned an error for the track")?;
-            let advertised = resp
-                .headers()
-                .get("x-track-hash")
-                .and_then(|v| v.to_str().ok())
-                .map(str::to_owned);
-            let bytes = resp.bytes().context("reading track body")?.to_vec();
-            if let Some(adv) = advertised {
-                let actual = format!("{:016x}", laplog::fnv1a64(&bytes));
-                if !adv.eq_ignore_ascii_case(&actual) {
-                    eprintln!(
-                        "warning: x-track-hash header '{adv}' != computed fnv1a64 '{actual}'"
-                    );
-                }
-            }
-            Ok(bytes)
-        }
-        (None, None) => bail!("provide a track: --track <track.bin> or --server <url>"),
-    }
-}
 
 fn select_input(args: &RaceArgs) -> Result<SelectedInput> {
     let mut config = WheelConfig {
@@ -239,64 +221,34 @@ fn select_input(args: &RaceArgs) -> Result<SelectedInput> {
     }
 }
 
-fn load_sim_for_race(
-    sim_wasm: &Option<PathBuf>,
-    server: &Option<String>,
-) -> Result<(Sim, String)> {
-    if let Some(path) = sim_wasm {
-        let sim = Sim::load(path)?;
-        return Ok((sim, path.display().to_string()));
-    }
-    if let Some(server) = server {
-        let url = format!("{}/api/sim/current", server.trim_end_matches('/'));
-        println!("fetching sim.wasm from {url} …");
-        let resp = reqwest::blocking::get(&url)
-            .with_context(|| format!("GET {url}"))?
-            .error_for_status()
-            .context("server returned an error for sim.wasm")?;
-        let advertised = resp
-            .headers()
-            .get("x-sim-hash")
-            .and_then(|v| v.to_str().ok())
-            .map(str::to_owned);
-        let bytes = resp.bytes().context("reading sim.wasm body")?.to_vec();
-        let actual = format!("{:016x}", laplog::fnv1a64(&bytes));
-        if let Some(adv) = &advertised {
-            if !adv.eq_ignore_ascii_case(&actual) {
-                bail!(
-                    "sim.wasm hash mismatch: server x-sim-hash '{adv}' != computed fnv1a64 '{actual}'"
-                );
-            }
-        }
-        let cached_path = std::env::temp_dir().join(format!("sttr-sim-{actual}.wasm"));
-        let cache_valid = std::fs::read(&cached_path)
-            .map(|existing| format!("{:016x}", laplog::fnv1a64(&existing)) == actual)
-            .unwrap_or(false);
-        if !cache_valid {
-            let tmp_path = std::env::temp_dir()
-                .join(format!("sttr-sim-{actual}-{}.tmp", std::process::id()));
-            std::fs::write(&tmp_path, &bytes)
-                .with_context(|| format!("writing cached sim.wasm '{}'", tmp_path.display()))?;
-            if let Err(_) = std::fs::rename(&tmp_path, &cached_path) {
-                let _ = std::fs::remove_file(&tmp_path);
-                std::fs::write(&cached_path, &bytes)
-                    .with_context(|| format!("writing cached sim.wasm '{}'", cached_path.display()))?;
-            }
-        }
-        let sim = Sim::load(&cached_path)?;
-        return Ok((sim, format!("{url} (hash {actual})")));
-    }
-    let default_path = PathBuf::from("../physics/out/sim.wasm");
-    let sim = Sim::load(&default_path)?;
-    Ok((sim, default_path.display().to_string()))
-}
-
 fn cmd_race(args: RaceArgs) -> Result<()> {
     if args.name.chars().count() > 24 {
         bail!("--name must be at most 24 characters (CONTRACTS.md §5)");
     }
-    let track_bytes = load_track_bytes(&args.track, &args.server)?;
-    let track = Track::parse(&track_bytes).map_err(|e| anyhow::anyhow!("bad track: {e}"))?;
+    // A local circuit, or whatever the server drives today: the referee judges with exactly these files
+    let (track_bytes, world, sim_path, mut submit_to) = match &args.track {
+        Some(path) => (
+            std::fs::read(path).with_context(|| format!("reading track '{}'", path.display()))?,
+            None,
+            args.sim_wasm.clone().unwrap_or_else(|| PathBuf::from("../physics/out/sim.wasm")),
+            args.submit_to.clone(),
+        ),
+        None => {
+            let server = args.server.as_deref().unwrap_or(live::SERVER);
+            let files = live::fetch(server)?;
+            // Without the server, or with another physics, no lap can count
+            let counts = files.fresh && files.world.is_some() && args.sim_wasm.is_none();
+            let submit = counts.then(|| args.submit_to.clone().unwrap_or_else(|| live::submit_url(server)));
+            if !counts {
+                eprintln!("practice only: laps of this session are not submitted");
+            }
+            (files.track, files.world, args.sim_wasm.clone().unwrap_or(files.sim), submit)
+        }
+    };
+    if args.no_submit {
+        submit_to = None;
+    }
+    let mut track = Track::parse(&track_bytes).map_err(|e| anyhow::anyhow!("bad track: {e}"))?;
     println!(
         "track: hash {:016x}, {} centerline samples, {} checkpoints, {} terrain tris, {} props",
         track.hash,
@@ -306,10 +258,14 @@ fn cmd_race(args: RaceArgs) -> Result<()> {
         track.props.len()
     );
 
-    let (mut sim, sim_src) = load_sim_for_race(&args.sim_wasm, &args.server)?;
+    let mut sim = Sim::load(&sim_path)?;
     sim.load_track(&track_bytes)?;
+    if let Some(world) = &world {
+        println!("solid objects: {}", sim.register_world(world)?);
+        track.add_solids(world);
+    }
     sim.reset()?;
-    println!("sim.wasm loaded from '{sim_src}'");
+    println!("sim.wasm loaded from '{}'", sim_path.display());
 
     let input = select_input(&args)?;
 
@@ -324,7 +280,7 @@ fn cmd_race(args: RaceArgs) -> Result<()> {
         track,
         input,
         name: args.name,
-        submit_to: args.submit_to,
+        submit_to,
         out_path: args.out,
         ffb: ffb_config,
     })
@@ -381,8 +337,13 @@ fn cmd_replay(args: ReplayArgs) -> Result<()> {
 
     let mut sim = Sim::load(&args.sim_wasm)?;
     sim.load_track(&track_bytes)?;
+    if let Some(path) = &args.world {
+        sim.register_world(&std::fs::read(path).with_context(|| format!("reading '{}'", path.display()))?)?;
+    }
     sim.reset()?;
-    if let Some(setup) = log.setup {
+    if let Some(setup) = &log.setup3 {
+        sim.set_setup3(setup)?;
+    } else if let Some(setup) = log.setup {
         sim.set_setup(setup)?;
     }
 

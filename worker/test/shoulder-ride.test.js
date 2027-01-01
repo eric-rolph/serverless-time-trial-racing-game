@@ -119,6 +119,102 @@ describe("Shoulder rides at the circuit", () => {
     cl.dispose();
   });
 
+  // During an alarm the pair should fold together. Check the wrist against
+  // the moving shin, then follow the supporting forearm toward the ribs.
+  // A wrist held high can pass the shin check and miss the whole landing.
+  it.each([
+    [137, 60, 4, 6, 0], [208, 120, 2, 6, 0], [185, 30, 6, 6, 0], [899, 24, 4, 6, 0],
+    [365, 60, 4, 6, 0], [119, 30, 6, 6, 0], [899, 60, 4, 0, -6], [905, 120, 2, 0, -6],
+  ])(
+    "guides the rider down and shields the face, seed %i at %i Hz", (seed, hz, at, dx, dz) => {
+      const { cl, parent, kid, step } = family(seed);
+      for (let frame = 0; frame < at * hz; frame++) step(frame, hz);
+      const start = origin(parent, 12).y;
+      cl.notify("crash", { pos: new THREE.Vector3(parent.x + dx, parent.y, parent.z + dz), severity: .9, nearStand: true });
+      const lift = kid.lift, line = new THREE.Line3(), nearest = new THREE.Vector3();
+      let reach = 0, support = 0, cover = Infinity, crouch = 0, room = Infinity, back = 0;
+      for (let i = 0; i < hz * .52; i++) {
+        step(at * hz + i, hz);
+        const u = 1 - kid.lift / lift;
+        const hip = origin(kid, 12), wrist = origin(parent, 48);
+        const face = origin(kid, 36).addScaledVector(new THREE.Vector3().fromArray(kid.fr, 39), .17);
+        const elbow = new THREE.Vector3().setFromMatrixPosition(bone(cl, 5, 2 * parent.mi));
+        line.set(elbow, wrist).closestPointToPoint(face, true, nearest);
+        const gap = nearest.distanceTo(face) - .135 * kid.scale - .038 * parent.scale;
+        const shoulder = new THREE.Vector3().setFromMatrixPosition(bone(cl, 4, 2 * parent.mi));
+        line.set(shoulder, elbow).closestPointToPoint(face, true, nearest);
+        room = Math.min(room, gap, nearest.distanceTo(face) - .135 * kid.scale - .052 * parent.scale);
+        back = Math.max(back, (parent.x - hip.x) * Math.sin(parent.yaw) + (parent.z - hip.z) * Math.cos(parent.yaw));
+        if (u > .24 && u < .52) {
+          const knee = new THREE.Vector3().setFromMatrixPosition(bone(cl, 7, 2 * kid.mi));
+          line.set(knee, origin(kid, 72)).closestPointToPoint(wrist, true, nearest);
+          reach = Math.max(reach, nearest.distanceTo(wrist));
+        }
+        if (u > .55 && u < .95) {
+          const chest = bone(cl, 1, kid.mi);
+          const palm = wrist.clone().addScaledVector(new THREE.Vector3().fromArray(parent.fr, 51), -.08);
+          line.set(elbow, palm);
+          let distance = Infinity;
+          for (const x of [-.08, 0, .08]) for (const y of [.02, .13, .24, .35]) {
+            const point = new THREE.Vector3(x, y, 0).applyMatrix4(chest);
+            line.closestPointToPoint(point, true, nearest);
+            distance = Math.min(distance, point.distanceTo(nearest));
+          }
+          support = Math.max(support, distance - .10 * kid.scale - .034 * parent.scale);
+        }
+        if (u > .41 && u < .59) {
+          crouch = Math.max(crouch, start - origin(parent, 12).y);
+          cover = Math.min(cover, face.distanceTo(origin(kid, 60)));
+        }
+      }
+      expect(back).toBeLessThan(.28);
+      expect(reach).toBeLessThan(.15);
+      expect(support).toBeLessThan(.055);
+      expect(crouch).toBeGreaterThan(.32);
+      expect(cover).toBeLessThan(.17);
+      expect(room).toBeGreaterThan(0);
+      cl.dispose();
+    });
+
+  it.each([[24, 6, 0], [30, 5.8, -1.5]])("clears the child before crossing to shield them at %i Hz", (hz, dx, dz) => {
+    const { cl, parent, kid, step } = family(901);
+    for (let i = 0; i < 4 * hz; i++) step(i, hz);
+    const pos = new THREE.Vector3(parent.x + dx, parent.y, parent.z + dz);
+    cl.notify("crash", { pos, severity: .9, nearStand: true });
+    const line = new THREE.Line3(), nearest = new THREE.Vector3();
+    let clearance = Infinity, crossed = false;
+    for (let i = 0; i < hz * .78; i++) {
+      step(4 * hz + i, hz);
+      if (!parent.moving) continue;
+      crossed = true;
+      const face = origin(kid, 36).addScaledVector(new THREE.Vector3().fromArray(kid.fr, 39), .17);
+      const elbow = new THREE.Vector3().setFromMatrixPosition(bone(cl, 5, 2 * parent.mi));
+      line.set(elbow, origin(parent, 48)).closestPointToPoint(face, true, nearest);
+      clearance = Math.min(clearance, nearest.distanceTo(face) - .135 * kid.scale - .038 * parent.scale);
+    }
+    expect(crossed).toBe(true);
+    expect(clearance).toBeGreaterThan(0);
+    cl.dispose();
+  });
+
+  it("unwinds both wrist frames on the way out of the shin grip", () => {
+    const { cl, parent, step } = family(137);
+    for (let frame = 0; frame < 240; frame++) step(frame, 60);
+    const index = parent.mi * 8;
+    let roll = cl._palm.array[index], cuff = parent.cupWrist[0], peak = 0;
+    cl.notify("crash", { pos: new THREE.Vector3(parent.x + 6, parent.y, parent.z), severity: .9, nearStand: true });
+    for (let i = 0; i < 11; i++) {
+      step(240 + i, 60);
+      const p = cl._palm.array, w = parent.cupWrist;
+      peak = Math.max(peak, Math.abs(p[index] - roll), Math.abs(p[index + 4] - roll),
+        Math.abs(w[0] - cuff), Math.abs(w[2] + cuff));
+      roll = p[index]; cuff = w[0];
+    }
+    expect(peak).toBeLessThan(.22);
+    expect(parent.cupWrist[4]).toBe(0);
+    cl.dispose();
+  });
+
   it("uses the same pooled records at the seat, on the way down and after landing", () => {
     const { cl, parent, kid, step, pool } = family(137);
     for (let frame = 0; frame < 120; frame++) step(frame, 60);

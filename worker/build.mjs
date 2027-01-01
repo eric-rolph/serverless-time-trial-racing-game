@@ -70,7 +70,15 @@ export async function build({ from = join(root, "public"), to = join(root, "dist
   for (const e of readdirSync(from, { withFileTypes: true })) if (e.isDirectory() && !BY_NAME.has(e.name)) addFolder(e.name);
   if (existsSync(join(from, "vendor/fonts"))) addFolder("vendor/fonts");
   const mobile = await mobilePictures(from, to, folders.get("textures"));
-  const circuit = stagedCircuit(assets, to), names = [...folders.keys()].sort((a, b) => b.length - a.length).join("|");
+  const circuit = stagedCircuit(assets, to);
+  // The native client cannot build the solid things beside the road itself, so it gets the list the referee drives with.
+  const solids = join(from, "js/world-colliders.js");
+  if (circuit && existsSync(solids)) {
+    const { buildWorldColliders, packWorldColliders } = await import(pathToFileURL(solids).href);
+    mkdirSync(join(to, "native"), { recursive: true });
+    writeFileSync(join(to, "native", `${circuit.track}.world`), packWorldColliders(buildWorldColliders(readFileSync(join(assets, "track.bin")))));
+  }
+  const names = [...folders.keys()].sort((a, b) => b.length - a.length).join("|");
   /** "/models/x", "models/x" and "../models/x" at the start of a string, a template or a CSS url. */
   const rename = (text) => (names ? text.replace(new RegExp(`(["'\`(])(?:\\.\\./|/)?(${names})/`, "g"), (_, q, name) => q + folders.get(name)) : text);
   // ---- code. Workers and audio worklets load by address, so they are bundled first and their addresses written in

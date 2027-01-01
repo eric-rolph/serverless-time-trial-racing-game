@@ -87,7 +87,7 @@ export const PRESETS = {
     fog: 0x10151d, fogNear: 46, fogFar: 520,
     exposure: 0.64, bloomStrength: 0.78, bloomThreshold: 0.86,
     head: 0.0, dark: 1.0, glow: 3.25, pole: 1.0, atmoHaze: 0.56,
-    gradeLift: [-0.011, -0.007, -0.002], gradeGain: [1.045, 1.005, 0.965], gradeSat: 1.12,
+    gradeLift: [-0.032, -0.031, -0.031], gradeGain: [1.045, 1.005, 0.965], gradeSat: 1.12,
   },
 };
 

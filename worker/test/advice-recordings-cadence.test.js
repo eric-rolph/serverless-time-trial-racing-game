@@ -99,10 +99,12 @@ it("keeps the original pauses outside paired gaps", () => {
 it("fits both complete intervals or returns the entire call to fallback before allocating", () => {
   const { advice, clip, createBuffer } = fixture();
   const words = gap(5.6, 6.5);
-  expect(advice.join(gap(1.4, 2.3)).duration).toBe(5.8026875);
-  expect(advice.join(words)).toMatchObject({ words, duration: 6.418375 });
+  expect(advice.join(gap(1.4, 2.3)).duration).toBe(4.9254375);
+  expect(advice.join(words)).toMatchObject({ words, duration: 5.03925 });
+  // The tighter fallback cuts now fit two long gaps into the same 6.8 s slot.
+  expect(advice.join(gap(24.5, 23.7))).toMatchObject({ duration: 5.871875 });
   createBuffer.mockClear();
-  expect(advice.join(gap(24.5, 23.7))).toBeNull();
+  expect(advice.join([...gap(24.5, 23.7), ...timing("gap_hold")])).toBeNull();
   expect(advice.join([...words, "unavailable"])).toBeNull();
   expect(advice.join([words[0]])).toBe(clip(words[0]));
   const last = clip(words.at(-1)).buffer;

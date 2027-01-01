@@ -2330,8 +2330,12 @@ void crowdVertex(out vec3 oPos, out vec3 oNrm) {
 #endif
       // Neighbours, seats and the row in front take the light away low down.
       ao *= mix(0.50, 1.0, smoothstep(0.0, 1.05, hgt)) * ((fl & ${F.MODE}) == 0 ? 0.93 : 1.0);
+      // By day one light falls on all of them. At night each stands in the shade of somebody else or just in the light: a
+      // broken mass, not a wall of colours
+      float cLot = cHash(seed * 7.3 + 0.17, 0.31);
+      ao *= mix(1.0, 0.40 + 0.80 * cLot * cLot, 0.85 * uCrowdNight);
       // At night the lamps under the roof reach the seats; open ground gets what the masts spill.
-      glow += uCrowdNight * ((fl & 2) == 0 ? 0.075 : 0.018) * (0.65 + 0.35 * oNrm.y) * ao;
+      glow += uCrowdNight * ((fl & 2) == 0 ? 0.045 : 0.17) * (0.65 + 0.35 * oNrm.y) * ao;
       // Camera flashes: a few of the people who film, at dusk and at night.
       if (vis == ${VIS.PHONE} || (uCrowdKind > 1.5 && chain == ${CH.ARM_R} && slot == ${SL.FOREARM}))
         glow += uCrowdNight * gTrackShot * (uCrowdBeat.z < 0.0 && uCrowdLook.w > 0.0 ? 0.0 : 1.0) * step(0.988, cHash(floor(uWindTime * 9.0 + seed * 100.0), seed)) * 14.0;
@@ -2344,6 +2348,7 @@ void crowdVertex(out vec3 oPos, out vec3 oNrm) {
 
 const CROWD_FRAGMENT = /* glsl */ `
 uniform sampler2D uCrowdAtlas;
+uniform float uCrowdNight;
 varying vec2 vCUv;
 varying vec4 vCPri;
 varying vec4 vCSec;
@@ -2358,7 +2363,7 @@ function crowdMaterial(kind, uniforms, atmosphere) {
   mat.userData.atOnce = kind !== 3; // the crowd shows itself only while the first picture is drawn: too late to ask for its program
   const far = kind === 2;
   if (far) mat.defines = { ...mat.defines, CROWD_FAR: 1 };
-  mat.customProgramCacheKey = () => (far ? "ApexCrowdFar2027_v1" : "ApexCrowd2027_v1");
+  mat.customProgramCacheKey = () => (far ? "ApexCrowdFar2027_v3" : "ApexCrowd2027_v3");
   const uKind = { value: kind };
   mat.onBeforeCompile = (shader) => {
     atmosphere?.(shader, ATMO_OPTS);
@@ -2407,6 +2412,8 @@ if (vCUv.x < -0.5) {
   crowdCol = mix(panel, vec3(0.067, 0.10, 0.12), smoothstep(0.03, 0.14, fwidth(vCUv.x)));
 }
 #endif
+// colours fade in little light
+crowdCol = mix(crowdCol, vec3(dot(crowdCol, vec3(0.2126, 0.7152, 0.0722))), 0.45 * uCrowdNight);
 diffuseColor.rgb = crowdCol * vCPri.a;`)
       .replace("#include <emissivemap_fragment>", "totalEmissiveRadiance += crowdCol * vCSec.a;");
   };
