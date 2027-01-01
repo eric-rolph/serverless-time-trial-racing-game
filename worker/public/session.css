@@ -3124,3 +3124,8 @@ body.onlineRace:not(.practiceGrid) #quickBar #pause, body.onlineRace #quickBar #
 }
 @media (max-width:780px) { #onlineHud { top:auto; bottom:max(6px,env(safe-area-inset-bottom)); font-size:12px; gap:6px } }
 @media (max-width:450px) { #grid header nav { gap:0 } #grid header nav button { font-size:14px; padding:0 2px } #onlineRoom { padding:16px } }
+/* On a phone held upright the strategy page needs the place of the map and of the messages */
+@media (max-width:759px) and (orientation:portrait) {
+  body:has(#pitMfd:not([hidden])) #map { display:none }
+  #pitMfd { z-index:30 }
+}
