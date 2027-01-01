@@ -259,7 +259,11 @@ export class Gait {
     let ox, oz, wd;
     const v = this.v / Math.sqrt(s);
     if (this.going) {
-      const m = clamp(v / 0.8, 0, 1), travel = Math.min(1.1 * s, end * this.DUTY[i] * 2 / this.cad), ahead = travel * mix(mix(0.335, 0.29, this.run), 0.50, this.back);
+      // When braking into a tight pivot, put the incoming boot under
+      // the hips. A reach along the old heading leaves the outside leg
+      // fully extended before the other foot can take the new direction.
+      const turnIn = pivot * smooth(3, 4, Math.abs(this.w) * Math.min(1, Math.sqrt(s)));
+      const m = clamp(v / 0.8, 0, 1), travel = Math.min(1.1 * s, end * this.DUTY[i] * 2 / this.cad), ahead = travel * (1 - .8 * turnIn) * mix(mix(0.335, 0.29, this.run), 0.50, this.back);
       const wide = mix(HIP_X + 0.012, mix(0.056 + this.wide, 0.044, this.run) + 0.028 * this.back + 0.012 * this.load + 0.014 * this.heavy, m);
       const dir = Math.atan2(this.vx, this.vz) + turn, rel = wrap(dir - yaw);
       ox = g * wide * s; oz = this.loose ? this.OZ[i] * s * (1 - m) : 0;
@@ -270,7 +274,7 @@ export class Gait {
       // in the same time units as the cadence and swing duration.
       const steer = Math.abs(rel) < 1.9 ? clamp(rel, -.5, .5) * .8 : 0;
       wd = yaw + g * mix(.16, this.toes * (1 - .6 * this.run), m)
-        + mix(steer, clamp(this.w * .09, -.45, .45), pivot * smooth(3, 4, Math.abs(this.w) * Math.min(1, Math.sqrt(s))));
+        + mix(steer, clamp(this.w * .09, -.45, .45), turnIn);
     } else {
       ox = (this.HX[i] + (this.loose ? g * this.OX[i] : 0)) * s; oz = (this.HZ[i] + (this.loose ? this.OZ[i] : 0)) * s;
       if (this.close || this.leans) oz = this._behind(i, y, ground.under(bx + c * ox + n * oz, bz - n * ox + c * oz)) * s;

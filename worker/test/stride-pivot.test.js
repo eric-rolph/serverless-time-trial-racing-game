@@ -8,11 +8,12 @@ import { Feet, beyond } from "../../tools/gait_check.mjs";
 
 const ground = () => 0;
 describe("braking and pushing off around a tight corner", () => {
-  for (const [role, seed, hz, degrees, pace, jitter] of [
+  for (const [role, seed, hz, degrees, pace, jitter, length = 4] of [
     [0, 33, 20, 152, 2.94],
     [1, 33, 20, -179, 2.94],
     [3, 1031, 21, 179, 3.2],
     [6, 35, 90, -172, 2.94, [11, 8, 9, 16, 12, 11, 16, 34, 17]],
+    [0, 35, 90, -172, 2.94, [11, 8, 9, 16, 12, 11, 16, 34, 17], 1.25],
   ]) {
     it(`keeps role ${role} stepping through ${degrees} degrees with ${jitter ? "uneven" : hz + " Hz"} updates`, () => {
       const cl = new CrowdLife({
@@ -27,10 +28,10 @@ describe("braking and pushing off around a tight corner", () => {
         camPos: new THREE.Vector3(0, 1.6, 10), camFwd: new THREE.Vector3(0, 0, -1),
         caution: false, flagMode: 0, paused: false, rivals: null,
       };
-      const a = cl._actors[cl._spawn(role, 0, 0, -4, 0, null)], feet = new Feet();
+      const a = cl._actors[cl._spawn(role, 0, 0, -length, 0, null)], feet = new Feet();
       a.faceMode = 0; a.busy = true;
       for (let i = 0; i < hz / 2; i++) cl.update(1 / hz, ctx);
-      const angle = degrees * Math.PI / 180, x = 4 * Math.sin(angle), z = 4 * Math.cos(angle);
+      const angle = degrees * Math.PI / 180, x = length * Math.sin(angle), z = length * Math.cos(angle);
       cl._moveTo(a, 0, 0, 0, pace);
       cl._queue(a, x, 0, z);
       let steps = 0, slide = 0, gap = 0, sink = 0, distance = 0, speed = 0, bad = 0;
@@ -38,7 +39,7 @@ describe("braking and pushing off around a tight corner", () => {
       const plant = e => {
         if (e && e.time > .06) { steps++; slide = Math.max(slide, e.slide); }
       };
-      for (let i = 0, t = 0; t < 8 / pace + 3; i++) {
+      for (let i = 0, t = 0; t < 2 * length / pace + 3; i++) {
         const dt = jitter ? jitter[(i + seed) % jitter.length] / 1000 : 1 / hz;
         const px = a.x, pz = a.z, g = a.tread;
         cl.update(dt, ctx); t += dt;
@@ -62,16 +63,17 @@ describe("braking and pushing off around a tight corner", () => {
       }
       feet.on.forEach(plant);
       cl.dispose();
-      expect(arrival).toBeGreaterThan(8 / pace);
-      expect(arrival).toBeLessThan(8 / pace + 1);
+      expect(arrival).toBeGreaterThan(2 * length / pace);
+      expect(arrival).toBeLessThan(2 * length / pace + 1);
       expect(Math.hypot(a.x - x, a.z - z)).toBeLessThan(.001);
       expect(steps).toBeGreaterThan(8);
-      expect(cruise).toBeGreaterThan(1);
+      // The short reversal has only a few frames at cruise speed.
+      expect(cruise).toBeGreaterThan(length < 2 ? .05 : 1);
       expect(Math.abs(contact - duty) / cruise).toBeLessThan(.075);
       expect(bad).toBe(0);
       expect(sink).toBeGreaterThan(-.002);
       expect(slide).toBeLessThan(.015);
-      expect(gap).toBeLessThan(.012);
+      expect(gap).toBeLessThan(length < 2 ? .020 : .012);
       expect(distance).toBeLessThan(.5);
       expect(speed).toBeLessThan(10);
     });
