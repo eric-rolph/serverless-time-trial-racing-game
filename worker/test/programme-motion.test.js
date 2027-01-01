@@ -30,31 +30,78 @@ function autograph(seed, grade = 0, hz = 60) {
 
 // The skin rotates 49 mm behind the rig hand. Measure the pad in the
 // rendered frame, including the signed wrist bend, on both sides.
-function support(a, left, inverse, close) {
+function palmFrame(a, left) {
   const j = left ? 48 : 60, k = left ? 0 : 2, w = a.cupWrist;
   const frame = new THREE.Matrix4().makeBasis(...[0, 3, 6].map(i => new V().fromArray(a.fr, j + i)));
   frame.setPosition(joint(a, j));
   frame.multiply(new THREE.Matrix4().makeTranslation(0, .049, 0));
   frame.multiply(new THREE.Matrix4().makeRotationY(w[k]));
   frame.multiply(new THREE.Matrix4().makeRotationZ(w[k + 1]));
-  const pad = !close ? .027 : left ? .060 : .0605;
+  return frame;
+}
+
+function support(a, left, inverse, close) {
+  const frame = palmFrame(a, left);
+  // The child supports the programme with the tips of the straightened
+  // fingers. The heel of the palm stays outside the short edge.
+  if (close && !left) return new V(.0255, -.191, -.022).applyMatrix4(frame).applyMatrix4(inverse);
+  const pad = !close ? .027 : .060;
   return new V(left ? -pad : pad, -.049, 0).applyMatrix4(frame).applyMatrix4(inverse);
+}
+
+function skin() {
+  const bin = gunzipSync(readFileSync(new URL("../public/models/people.bin", import.meta.url)));
+  return readPeople(bin.buffer.slice(bin.byteOffset, bin.byteOffset + bin.length));
+}
+
+// Decode the actual right-hand vertices in the child's cuff frame,
+// including the change in width, palm offset and the packed edge grip.
+function bookHand(mesh, level) {
+  const child = mesh.bodies.indexOf("child");
+  const row = child * mesh.frames.length / mesh.bodies.length + 6 * 12;
+  const bind = new THREE.Matrix4().set(...mesh.frames.subarray(row, row + 12), 0, 0, 0, 1);
+  const range = mesh.ranges[child * 3 + level], ids = mesh.idx.subarray(range.start, range.start + range.count);
+  const points = [], fingers = [], triangles = [];
+  for (const id of new Set(ids)) {
+    const j = id * 4;
+    if (mesh.bone[j] !== 6 || mesh.ex[j + 1] < 176) continue;
+    const p = new V().fromArray(mesh.pos, j).multiplyScalar(2 / 32767).applyMatrix4(bind);
+    if (p.y > -.290) continue;
+    const thumb = p.z > .015 && p.y < -.333 && p.x > .035;
+    const hand = new V(1.009 * p.x - .008, p.y + .241, 1.009 * p.z);
+    if (mesh.ex[j + 2] !== 1) {
+      hand.x += (mesh.uv[j + 2] - 32768) * .000002;
+      hand.y += (mesh.uv[j + 3] - 32768) * .000002;
+    }
+    const page = points[id] = new V();
+    fingers.push({ hand, page, thumb });
+  }
+  for (let i = 0; i < ids.length; i += 3) {
+    const a = points[ids[i]], b = points[ids[i + 1]], c = points[ids[i + 2]];
+    if (a && b && c) triangles.push(new THREE.Triangle(a, b, c));
+  }
+  return { fingers, triangles };
 }
 
 describe("Signing a race programme", () => {
   it.each([20, 24, 60, 120])("brings up the phone before the pass and cushions the landing at %i Hz", hz => {
     const { cl, v, book, kid, tick, matrix } = autograph(137, .04, hz);
     const parent = cl._actors[v.a[2]], phone = cl._props[parent.propR];
-    let prev, high, low, peak = 0, near, far, first;
+    let prev, high, low, peak = 0, near, far, first, raised, framed = 0, pan = 0, aim = 0;
     try {
       for (let i = 0; i < 9 * hz; i++) {
         tick();
         const p = at(matrix(phone));
         if (prev) peak = Math.max(peak, p.distanceTo(prev) * hz);
-        prev = p;
         if (i === 0) first = p.y;
         if (i === Math.floor(hz / 4)) low = p.y;
-        if (i === hz) high = p.y;
+        if (i === hz) { high = p.y; raised = p; }
+        if (i > hz) pan = Math.max(pan, p.distanceTo(prev) * hz);
+        prev = p;
+        if (v.signing.ink > .1 && v.signing.ink < .9) {
+          framed = Math.max(framed, p.distanceTo(raised));
+          aim = Math.max(aim, new V().setFromMatrixColumn(matrix(phone), 2).angleTo(at(matrix(book)).sub(p)));
+        }
         if (v.phase === 3 && kid.hop >= 0) {
           const n = new V().setFromMatrixColumn(matrix(book), 1);
           if (kid.spring < -.07 && !near) near = n;
@@ -62,6 +109,9 @@ describe("Signing a race programme", () => {
         }
       }
       expect(peak).toBeLessThan(2.6);
+      expect(framed).toBeGreaterThan(.065);
+      expect(pan).toBeLessThan(.3);
+      expect(aim).toBeLessThan(.34);
       expect(low - first).toBeLessThan(.27);
       expect(high - first).toBeGreaterThan(.65);
       expect(near.angleTo(far)).toBeGreaterThan(.08);
@@ -70,8 +120,7 @@ describe("Signing a race programme", () => {
   });
 
   it("pinches the marker with three pads and keeps the shorter skin on the barrel", () => {
-    const bin = gunzipSync(readFileSync(new URL("../public/models/people.bin", import.meta.url)));
-    const mesh = readPeople(bin.buffer.slice(bin.byteOffset, bin.byteOffset + bin.length));
+    const mesh = skin();
     const bind = new THREE.Matrix4().set(...mesh.frames.subarray(6 * 12, 7 * 12), 0, 0, 0, 1);
     const { cl, driver, kid, pen, matrix, tick, ink } = autograph(137, .065);
     try {
@@ -94,7 +143,7 @@ describe("Signing a race programme", () => {
           .multiply(new THREE.Matrix4().makeTranslation(0, .049, 0))
           .multiply(new THREE.Matrix4().makeRotationY(w[2])).multiply(new THREE.Matrix4().makeRotationZ(w[3]))
           .multiply(new THREE.Matrix4().makeTranslation(-.010, .241, 0));
-        const { start, count } = mesh.ranges[level], points = [], pads = [];
+        const { start, count } = mesh.ranges[level], points = [], pads = [], heights = [];
         let ring = 0, little = 0;
         for (const i of new Set(mesh.idx.subarray(start, start + count))) {
           const j = i * 4;
@@ -116,16 +165,77 @@ describe("Signing a race programme", () => {
           const mid = triangle.set(...face.map(p => p.rest)).getMidpoint(new V());
           const near = triangle.set(...face.map(p => p.pen.clone().setY(0))).closestPointToPoint(origin, new V());
           const id = level === 2 || mid.z > .018 ? 0 : mid.z > -.007 ? 1 : 2;
-          if (!pads[id] || near.lengthSq() < pads[id].lengthSq()) pads[id] = near;
+          if (!pads[id] || near.lengthSq() < pads[id].lengthSq()) {
+            pads[id] = near;
+            heights[id] = (face[0].pen.y + face[1].pen.y + face[2].pen.y) / 3;
+          }
         }
         expect(pads.length).toBe(level === 2 ? 1 : 3);
         for (const p of pads) expect(Math.abs(p.length() - .008)).toBeLessThan(.0012);
+        expect(Math.min(...heights)).toBeGreaterThan(.025);
+        expect(Math.max(...heights)).toBeLessThan(.09);
         if (level < 2) {
           expect(pads[0].angleTo(pads[1])).toBeGreaterThan(2.3);
           expect(pads[1].angleTo(pads[2])).toBeGreaterThan(1.2);
           expect(Math.min(ring, little)).toBeGreaterThan(.05);
         }
       }
+    } finally { cl.dispose(); }
+  });
+
+  it("keeps the thumb over the short edge and the supporting fingers underneath on both passes", () => {
+    const mesh = skin(), hands = [bookHand(mesh, 0), bookHand(mesh, 1)];
+    const { cl, v, kid, book, driver, pen, matrix, tick } = autograph(137);
+    const cap = cl._props[kid.capProp];
+    // Inset by 1.5 mm. Intersect whole triangles to catch a web that
+    // passes through the edge even if all its vertices are outside.
+    const cover = new THREE.Box3(new V(-.0735, -.0045, -.1035), new V(.0735, .0045, .1035));
+    const paper = new THREE.Box3(new V(-.0685, .0045, -.0985), new V(.0685, .0085, .0985));
+    const bill = new THREE.Box3(new V(-.085, -.002, .08), new V(.085, .010, .19));
+    let pierced = 0, gap = 0, visor = Infinity, overlap = 1, count = 0;
+    try {
+      for (let f = 1; f <= 490; f++) {
+        driver.skinBody = 0; kid.skinBody = 2; kid.skinGirth = .03;
+        tick();
+        const barrel = matrix(cap).invert().multiply(matrix(pen));
+        for (let j = 0; j <= 35; j++) {
+          const pt = new V(0, .172 * j / 35, 0).applyMatrix4(barrel);
+          // Subtract the widest part of the marker and half a sample step.
+          visor = Math.min(visor, bill.distanceToPoint(pt) * kid.scale - .0115);
+        }
+        if (v.signing.offer < .75) continue;
+        expect(kid.cupWrist[4] & 8).toBe(8);
+        expect(kid.cupWrist[5]).toBe(1);
+        const toPage = matrix(book).invert().multiply(palmFrame(kid, false));
+        for (const { fingers, triangles } of hands) {
+          let top = Infinity, base = Infinity, depth = 0;
+          for (const { hand, page, thumb } of fingers) {
+            page.copy(hand).applyMatrix4(toPage);
+            if (Math.abs(page.z) > .105 || Math.abs(page.x) > .075) continue;
+            if (thumb) {
+              depth = Math.max(depth, page.x + .075);
+              if (page.x > -.070) top = Math.min(top, page.y - .010);
+            } else base = Math.min(base, -.006 - page.y);
+          }
+          if (triangles.some(t => t.intersectsBox(cover) || t.intersectsBox(paper))) pierced++;
+          if (kid.propR === book.gi || v.signing.offer === 1 && !v.signing.slide) {
+            // A palm on each side of the page also keeps the fingertips
+            // clear of the other person during the exchange.
+            if (v.signing.take === 1 && !v.signing.slide) {
+              const driverPad = support(driver, true, matrix(book).invert(), true);
+              expect(driverPad.z).toBeLessThan(-.025);
+            }
+            gap = Math.max(gap, Math.abs(top), Math.abs(base));
+            overlap = Math.min(overlap, depth);
+            count++;
+          }
+        }
+      }
+      expect(visor).toBeGreaterThan(.03);
+      expect(count).toBeGreaterThan(350);
+      expect(overlap).toBeGreaterThan(.007);
+      expect(gap).toBeLessThan(.003);
+      expect(pierced).toBe(0);
     } finally { cl.dispose(); }
   });
 
@@ -326,6 +436,25 @@ describe("Signing a race programme", () => {
     } finally { cl.dispose(); }
   });
 
+  it.each([47, 194, 442])("keeps the grip of each prop still carried after a warning at frame %i", frame => {
+    const { cl, v, kid, book, driver, pen, matrix, tick } = autograph(137);
+    const left = frame === 194, owner = left ? driver : kid;
+    const inHand = (p, a, side) => palmFrame(a, side).invert().multiply(matrix(p));
+    try {
+      for (let i = 0; i < frame; i++) { driver.skinBody = 0; kid.skinBody = 2; tick(); }
+      const page = inHand(book, owner, left), marker = inHand(pen, driver, false);
+      cl._scare(owner, owner.x - 2, owner.y, owner.z - 5, 6, .1);
+      for (let i = 0; i < 25; i++) {
+        tick();
+        expect(v.active).toBe(false);
+        expect(driver.cupWrist[4] & 4).toBe(4);
+        expect(owner.cupWrist[4] & (left ? 1 : 8)).toBe(left ? 1 : 8);
+        expect(at(inHand(book, owner, left)).distanceTo(at(page))).toBeLessThan(.0001);
+        expect(at(inHand(pen, driver, false)).distanceTo(at(marker))).toBeLessThan(.0001);
+      }
+    } finally { cl.dispose(); }
+  });
+
   it.each([50, 438])("drops the book from its last visible pose on a dodge at frame %i", frame => {
     const { cl, v, book, kid, matrix, tick } = autograph(137);
     try {
@@ -337,6 +466,7 @@ describe("Signing a race programme", () => {
       expect(book.owner).toBe(-1);
       expect(book.sim).toBe(2);
       expect(kid.dodge).toBeGreaterThan(0);
+      expect(kid.cupWrist[4] & 8).toBe(0);
       const after = matrix(book);
       expect(at(after).distanceTo(at(before))).toBeLessThan(.04);
       expect(new V().setFromMatrixColumn(after, 1).angleTo(new V().setFromMatrixColumn(before, 1))).toBeLessThan(.01);

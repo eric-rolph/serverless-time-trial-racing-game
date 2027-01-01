@@ -427,6 +427,13 @@ describe("who is drawn", () => {
     expect(pose[6 * 12 + 3]).toBe(3);
     expect(pose[6 * 12 + 11]).toBeCloseTo(4.55);
     expect(shader.vertexShader).toContain("nCurl > 2.5 && nFrom == 1 && k == 6");
+    // The same channel opens the thumb of a child carrying a programme.
+    a.cupWrist[4] = 2 | 8;
+    a.cupWrist[5] = .75;
+    L._bodyArr = walkers(1)._bodyArr;
+    nearStage.current.adopt(L);
+    expect(pose[6 * 12 + 3]).toBe(3.75);
+    expect(pose[6 * 12 + 11]).toBeCloseTo(4.55);
     // Each grip point and normal share a row in the existing table.
     const { data, width } = shader.uniforms.uBodies.value.image;
     expect(data).toBe(model.poses);
