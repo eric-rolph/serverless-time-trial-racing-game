@@ -87,6 +87,7 @@ import { cleanPaint, paintTeam, randomPaint, PAINT_COLOURS, PAINT_DESIGNS, PAINT
 import { Crumple } from "./crumple.js";
 import { DestructionManager } from "./destruction.js";
 import { beginCrowd, buildScenery } from "./ambience.js";
+import { modelsAhead } from "./models-ahead.js";
 import { DroneCamera, courseDrones } from "./broadcast-drone.js";
 import { ChaseDrone } from "./chase-drone.js";
 import { PitExitTraffic } from "./pit-traffic.js";
@@ -302,14 +303,15 @@ function loadingBreak(share) {
   if (!document.hidden) return globalThis.scheduler?.yield?.() ?? new Promise(resolve => setTimeout(resolve, 0));
 }
 async function buildDuringLoad(build) {
-  for (;;) {
-    const step = build.next();
+  for (let answer; ;) {
+    const step = build.next(answer);
     if (step.done) return step.value;
-    await loadingBreak(step.value);
+    answer = await (step.value.wait ?? loadingBreak(step.value)); // it waits for a worker, or only lets the page breathe
   }
 }
 
 await loading("track", "Laying the track surface…");
+const models = handheld() ? undefined : modelsAhead(trackBuf);
 const spectators = early ? beginCrowd() : undefined;
 if (early) { early.roots(...spectators.system.slow); await loadingBreak(0.02); }
 const trackGroup = await buildDuringLoad(buildTrackSections(track));
@@ -343,7 +345,7 @@ const car = buildCar(activeTeamLivery, 1, false, true, heroAssets, { wheelDetail
 early?.roots(car);
 await loading("land", "Building the paddock and landscape…");
 const ambience = await buildDuringLoad(buildScenery(track, trackHash, { ...heroAssets, gis: gisMountain },
-  { prepare: early?.scenery, plannedLayout, crowd: spectators }));
+  { prepare: early?.scenery, plannedLayout, models, crowd: spectators }));
 if (early) performance.mark("startup:early-programs", { detail: renderer.info.programs.length });
 scene.add(ambience);
 const drones = courseDrones(track), aerial = new DroneCamera(track);

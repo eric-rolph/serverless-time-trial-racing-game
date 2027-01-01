@@ -3863,7 +3863,7 @@ export function beginCrowd() {
 
 /** The browser can paint progress and handle input between large construction
  * steps. Keep all draws from the circuit seed in the synchronous builder's order. */
-export function* buildScenery(track, hash = null, heroAssets = null, { prepare, plannedLayout, crowd = beginCrowd() } = {}) {
+export function* buildScenery(track, hash = null, heroAssets = null, { prepare, plannedLayout, models, crowd = beginCrowd() } = {}) {
   const group = new THREE.Group();
   const glowMaterials = [];
   group.userData.glowMaterials = glowMaterials;
@@ -9407,6 +9407,7 @@ export function* buildScenery(track, hash = null, heroAssets = null, { prepare, 
   prepare?.(group);
   yield 0.76;
   const raceDayWorld = yield* buildRaceDaySections(layout, windUniform, carPosUniform, crowdCheerUniform, track, venue, {
+    models,
     crowdReaction,
     uCrowdCars: crowdSystem.uniforms.cars,
     uCrowdClear: crowdSystem.uniforms.clear,
