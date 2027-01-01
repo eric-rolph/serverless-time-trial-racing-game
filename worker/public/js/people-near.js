@@ -676,7 +676,10 @@ vec3 nearShirt(float shade) {
   return c;
 }
 
-vec3 nearColour() {
+// Explicit outputs keep the HLSL translator from treating a branch
+// return as an uninitialized colour or normal on D3D.
+void nearColour(out vec3 result) {
+  result = vNSkin;
   int kind = int(vNK.x + 0.5);
   float seed = vNS.x;
   if (kind == 0) {
@@ -709,7 +712,7 @@ vec3 nearColour() {
     vec3 cloth = nearShirt(sh) * (1.0 - 0.24 * smoothstep(0.66, 1.0, abs(vNB.x) / uCut.w) * (1.0 - smoothstep(uCut.z - 0.16, uCut.z + 0.03, vNB.y)) * step(arm, 0.02) * step(uTrunk.x, vNB.y));
     if (vNF.y > 0.5) {
       float on = smoothstep(0.40, 0.42, arm) * (1.0 - smoothstep(1.925, 1.935, arm));
-      vec3 sl = (vNF.z > 0.5 ? vNTrim.rgb : vNShirt.rgb) * (0.93 + 0.07 * sin(arm * 41.0 + vNB.z * 60.0 + seed * 20.0)) * (1.0 - 0.18 * smoothstep(0.012, 0.0, abs(arm - 1.80)));
+      vec3 sl = (vNF.z > 0.5 ? vNTrim.rgb : vNShirt.rgb) * (0.93 + 0.07 * sin(arm * 41.0 + vNB.z * 60.0 + seed * 20.0)) * (1.0 - 0.18 * (1.0 - smoothstep(0.0, 0.012, abs(arm - 1.80))));
       c = mix(c, sl, on * (1.0 - s));
       nRough = mix(nRough, 0.88, on);
     }
@@ -731,12 +734,14 @@ vec3 nearColour() {
     nRough = mix(nRough, mix(0.90, 0.38, vNS.y), s);
     nRough = mix(nRough, 0.90, t);
     nRough = mix(nRough, 0.55, shoe);
-    return c;
+    result = c;
+    return;
   }
   if (kind == 9) {
     float side = vNK.w;
     // The inside of the lower lip catches softer, redder light.
-    return vNSkin * mix(vec3(0.068, 0.013, 0.018), vec3(0.44, 0.14, 0.15), smoothstep(0.40, 0.96, side));
+    result = vNSkin * mix(vec3(0.068, 0.013, 0.018), vec3(0.44, 0.14, 0.15), smoothstep(0.40, 0.96, side));
+    return;
   }
   if (kind == 7 || kind == 8) {
     // Surface colour from the strip of skin just beside this eye.
@@ -754,7 +759,8 @@ vec3 nearColour() {
     float fold = kind == 7 ? smoothstep(0.0, 0.46, edge) : edge;
     float lash = smoothstep(kind == 7 ? 0.78 : 0.66, 1.0, edge) * smoothstep(0.0, 0.76, span);
     vec3 skin = mix(root, lid * vec3(0.87, 0.77, 0.75), reveal * (0.16 + 0.66 * fold));
-    return vNSkin * skin * (1.0 - 0.78 * lash);
+    result = vNSkin * skin * (1.0 - 0.78 * lash);
+    return;
   }
   if (kind == 1) {
     // Bare legs, and socks for most
@@ -762,7 +768,8 @@ vec3 nearColour() {
     nRough = 0.60;
     vec3 c = vNSkin * (0.94 + 0.10 * (1.0 - smoothstep(0.0, 0.03, abs(leg - 1.02))) * step(0.0, vNB.w)) * (0.86 + 0.14 * smoothstep(0.75, 1.0, leg));
     if (leg > top) { nRough = 0.92; c = (fract(seed * 13.9) < 0.7 ? vec3(0.62) : vec3(0.03)) * (0.90 + 0.10 * sin(vNA.x * 1600.0)); }
-    return c;
+    result = c;
+    return;
   }
   if (kind == 2) {
     // Sun glasses, or a thin frame with clear glass
@@ -777,18 +784,21 @@ vec3 nearColour() {
       if (clear_ > 0.5 && rim < 0.5) discard;
       nRough = mix(0.06, 0.30, rim);
     }
-    return mix(vec3(0.010, 0.011, 0.013), fract(seed * 83.1) < 0.6 ? vec3(0.012) : vec3(0.10, 0.045, 0.02), max(rim, step(u.x, -0.5)));
+    result = mix(vec3(0.010, 0.011, 0.013), fract(seed * 83.1) < 0.6 ? vec3(0.012) : vec3(0.10, 0.045, 0.02), max(rim, step(u.x, -0.5)));
+    return;
   }
   if (kind == 3) {
     float low = step(1.75, vNA.x * 4.0), v = vNA.y * 4.0 - 1.0 - low * 2.0;
-    return vNHat * (low > 0.5 ? 0.35 : 0.80) * (1.0 - 0.12 * smoothstep(0.35, 0.5, abs(fract(v * 5.0) - 0.5)));
+    result = vNHat * (low > 0.5 ? 0.35 : 0.80) * (1.0 - 0.12 * smoothstep(0.35, 0.5, abs(fract(v * 5.0) - 0.5)));
+    return;
   }
   if (kind == 6) {
     // Ear defenders in the colours they are sold in
     float h = fract(seed * 73.9);
     nRough = 0.42;
     vec3 c = h < 0.25 ? vec3(0.62, 0.05, 0.03) : h < 0.5 ? vec3(0.02, 0.12, 0.42) : h < 0.7 ? vec3(0.75, 0.42, 0.02) : h < 0.85 ? vec3(0.62, 0.16, 0.30) : vec3(0.03);
-    return vNA.x * 4.0 > 1.5 || vNA.y * 4.0 < 1.06 ? vec3(0.02) : c;
+    result = vNA.x * 4.0 > 1.5 || vNA.y * 4.0 < 1.06 ? vec3(0.02) : c;
+    return;
   }
   if (kind == 4) {
     bool curly = vNS.z > ${S.curly - 0.5} && vNS.z < ${S.afro + 0.5};
@@ -797,20 +807,25 @@ vec3 nearColour() {
     if (vNK.w + (nStrand - 0.5) * 1.1 < 0.40) discard;
     nRough = 0.60;
     // Darker below, where the light does not get in, and lighter on top
-    return (vNHair + 0.006) * (0.62 + 0.62 * nStrand) * (curly ? 0.80 : 1.0 - 0.34 * smoothstep(0.35, 1.0, vNA.y)) * (0.90 + 0.20 * sin(vNA.x * 31.0 + seed * 50.0) * sin(vNA.x * 13.0 + seed * 20.0));
+    result = (vNHair + 0.006) * (0.62 + 0.62 * nStrand) * (curly ? 0.80 : 1.0 - 0.34 * smoothstep(0.35, 1.0, vNA.y)) * (0.90 + 0.20 * sin(vNA.x * 31.0 + seed * 50.0) * sin(vNA.x * 13.0 + seed * 20.0));
+    return;
   }
   float around = vNA.x, down = vNA.y;
   if (vNS.w > ${S.hat - 0.5}) {
     float band = step(0.60, down) * step(down, 0.76);
-    return vNHat * (1.0 - 0.45 * band) * (0.92 + 0.08 * sin(down * 190.0) * sin(around * 420.0));
+    result = vNHat * (1.0 - 0.45 * band) * (0.92 + 0.08 * sin(down * 190.0) * sin(around * 420.0));
+    return;
   }
-  if (vNS.w > ${S.beanie - 0.5}) return vNHat * (0.80 + 0.20 * abs(sin(around * 150.0))) * (1.0 - 0.35 * smoothstep(0.02, 0.0, abs(down - 0.74)));
+  if (vNS.w > ${S.beanie - 0.5}) {
+    result = vNHat * (0.80 + 0.20 * abs(sin(around * 150.0))) * (1.0 - 0.35 * (1.0 - smoothstep(0.0, 0.02, abs(down - 0.74))));
+    return;
+  }
   // Cap: six panels, a button on top, the line of the seam above the peak
   float panel = abs(fract(around * 6.0) - 0.5);
-  return vNHat * (1.0 - 0.28 * smoothstep(0.488, 0.497, panel) * smoothstep(0.03, 0.12, down)) * (1.0 - 0.20 * step(down, 0.055)) * (0.97 + 0.03 * sin(down * 260.0));
+  result = vNHat * (1.0 - 0.28 * smoothstep(0.488, 0.497, panel) * smoothstep(0.03, 0.12, down)) * (1.0 - 0.20 * step(down, 0.055)) * (0.97 + 0.03 * sin(down * 260.0));
 }
 
-vec3 nearNormal(vec3 N, vec3 P) {
+void nearNormal(inout vec3 N, vec3 P) {
   if (nFold > 0.0 && vNFace.z >= 0.0) {
     vec3 m = texture2D(uFolds, vNFace.zw).xyz * 2.0 - 1.0;
     m.xy *= vec2(1.0, -1.0) * nFold;
@@ -818,7 +833,7 @@ vec3 nearNormal(vec3 N, vec3 P) {
     vec2 s0 = dFdx(vNFace.zw), s1 = dFdy(vNFace.zw);
     vec3 T = a * s0.x + b * s1.x, B = a * s0.y + b * s1.y;
     float d = max(dot(T, T), dot(B, B));
-    if (d > 0.0) { d = inversesqrt(d); return normalize(T * (m.x * d) + B * (m.y * d) + N * m.z); }
+    if (d > 0.0) { d = inversesqrt(d); N = normalize(T * (m.x * d) + B * (m.y * d) + N * m.z); return; }
   }
   if (nStrand > 0.0) {
     // Every strand catches the light on its own side
@@ -826,9 +841,8 @@ vec3 nearNormal(vec3 N, vec3 P) {
     float det = dot(q0, a);
     vec3 r = abs(det) * N - sign(det) * 0.0017 * (clamp(dFdx(nStrand), -0.3, 0.3) * a + clamp(dFdy(nStrand), -0.3, 0.3) * b);
     float l = dot(r, r);
-    return l > 1e-26 ? r * inversesqrt(l) : N;
+    N = l > 1e-26 ? r * inversesqrt(l) : N;
   }
-  return N;
 }
 `;
 
@@ -849,9 +863,9 @@ function nearMaterial(uniforms, atmosphere) {
       .replace("#include <begin_vertex>", "vec3 transformed = nearPos;");
     shader.fragmentShader = shader.fragmentShader
       .replace("#include <common>", `#include <common>\n${FRAGMENT}`)
-      .replace("#include <color_fragment>", "vec3 nearCol = nearColour();\nnearCol = mix(nearCol, vec3(dot(nearCol, vec3(0.2126, 0.7152, 0.0722))), 0.45 * uCrowdNight);\ndiffuseColor.rgb = nearCol * vNShirt.a;")
+      .replace("#include <color_fragment>", "vec3 nearCol; nearColour(nearCol);\nnearCol = mix(nearCol, vec3(dot(nearCol, vec3(0.2126, 0.7152, 0.0722))), 0.45 * uCrowdNight);\ndiffuseColor.rgb = nearCol * vNShirt.a;")
       .replace("#include <roughnessmap_fragment>", "#include <roughnessmap_fragment>\nroughnessFactor = nRough;")
-      .replace("#include <normal_fragment_maps>", "#include <normal_fragment_maps>\nnormal = nearNormal(normal, -vViewPosition);")
+      .replace("#include <normal_fragment_maps>", "#include <normal_fragment_maps>\nnearNormal(normal, -vViewPosition);")
       .replace("#include <emissivemap_fragment>", "totalEmissiveRadiance += nearCol * vNTrim.a;" + (lit ? "\nif (uNightLampStrength > 0.004) totalEmissiveRadiance += nearCol * uNightLampStrength * campLampLight(vAtmoWorldPos, inverseTransformDirection(normal, viewMatrix), 0.70);" : ""));
     if (lit) shader.fragmentShader = shader.fragmentShader.replace("void main() {", LAMPS_GLSL + "\nvoid main() {");
   };
@@ -1183,7 +1197,9 @@ export function createNearPeople({ atmosphere, crowdVertex, uniforms: crowd, poo
   cast.onAfterRender = () => { cast._multiDrawCount = casting; };
   root.add(cast);
   // Where a body is close to the ground the light does not get under it: without this, whoever lies or kneels seems to float.
-  const shadeCapacity = SHADE_MAX + 320;
+  // Save room for the existing body shadows and stand contacts even
+  // if a whole group of walkers comes close to the lens.
+  const shoeCapacity = 64, shadeCapacity = SHADE_MAX + shoeCapacity + 320;
   let actorShades = 0;
   const shade = new THREE.InstancedMesh(new THREE.PlaneGeometry(2, 2).rotateX(-Math.PI / 2), shadeMaterial(own.uPoseCrowd), shadeCapacity);
   const dark = new THREE.InstancedBufferAttribute(new Float32Array(shadeCapacity), 1);
@@ -1196,10 +1212,41 @@ export function createNearPeople({ atmosphere, crowdVertex, uniforms: crowd, poo
   shade.userData.skipShadowCast = shade.userData.skipProbe = true;
   root.add(shade);
   const lie = new Float64Array(512 * 4).fill(NaN); // where each of them was when the slope below him was measured, and the slope
+  // Project the actual ankle frame onto the same plane as the body
+  // shadow. Follow the heel or ball when the other end of the boot lifts.
+  // These share the existing instanced draw and require no ground queries.
+  function shadeFoot(a, o, gx, gz, strength, n) {
+    const f = a.fr, scale = a.scale || 1;
+    const fx = f[o + 6], fy = f[o + 7], fz = f[o + 8];
+    const span = Math.sqrt(fx * fx + fz * fz);
+    if (!(span > .5 * scale)) return 0;
+    const bx = f[o + 9] - .097 * f[o + 3], by = f[o + 10] - .097 * f[o + 4], bz = f[o + 11] - .097 * f[o + 5];
+    const rise = fy - gx * fx - gz * fz;
+    const base = by - a.y - (bx - a.x) * gx - (bz - a.z) * gz;
+    const gap = (base + Math.min(-.055 * rise, .115 * rise, .190 * rise + .0145 * f[o + 4])) / scale;
+    if (!(gap < .085 && gap > -.045)) return 0;
+    const tilt = Math.max(-1, Math.min(1, -rise / (.36 * scale)));
+    const offset = .056 + .09 * tilt;
+    const x = bx + offset * fx, z = bz + offset * fz;
+    const edge = Math.abs(tilt);
+    const w = (.097 - .022 * edge + .014 * ramp(.01, .08, gap)) * scale / span;
+    const h = (.195 - .091 * edge) * scale / span;
+    const m = shade.instanceMatrix.array, k = 16 * n;
+    m[k] = w * fz; m[k + 1] = w * (fz * gx - fx * gz); m[k + 2] = -w * fx;
+    m[k + 4] = 0; m[k + 5] = 1; m[k + 6] = 0;
+    m[k + 8] = h * fx; m[k + 9] = h * (fx * gx + fz * gz); m[k + 10] = h * fz;
+    m[k + 12] = x; m[k + 13] = a.y + .005 + (x - a.x) * gx + (z - a.z) * gz;
+    m[k + 14] = z; m[k + 15] = 1;
+    // Let a lifted boot lose its contact core faster than its outline.
+    // A single planted heel occludes less light than the whole sole.
+    const cover = 1 - ramp(.002, .085, gap);
+    dark.array[n] = (.57 - .16 * edge) * strength * ramp(-.045, -.015, gap) * cover * cover;
+    return 1;
+  }
   function shadeBelow(L) {
     const A = L._actors, M = shade.instanceMatrix.array;
-    let n = 0;
-    for (let q = 0; q < A.length && n < SHADE_MAX; q++) {
+    let n = 0, shoes = 0;
+    for (let q = 0; q < A.length && n - shoes < SHADE_MAX; q++) {
       const a = A[q], f = a.fr;
       if (!a.active || !a.shown || a.ghost || a.zeroed || !a.posed || !a.onScreen || a.act === RIDING || a.attachTo >= 0) continue;
       // A cheer temporarily replaces the riding pose. Only bring the contact
@@ -1225,6 +1272,15 @@ export function createNearPeople({ atmosphere, crowdVertex, uniforms: crowd, poo
       M[k] = uz * w; M[k + 1] = (uz * gx - ux * gz) * w; M[k + 2] = -ux * w; M[k + 4] = 0; M[k + 5] = 1; M[k + 6] = 0; M[k + 8] = ux * h; M[k + 9] = (ux * gx + uz * gz) * h; M[k + 10] = uz * h;
       M[k + 12] = mx; M[k + 13] = a.y + 0.02 + (mx - a.x) * gx + (mz - a.z) * gz; M[k + 14] = mz; M[k + 15] = 1;
       dark.array[n++] = contact * (0.36 + 0.36 * low);
+      if (shoes + 2 <= shoeCapacity && a.tread?.walkRoute && !a.tread.flight && !a.setDown && f.length >= 96) {
+        const fade = 1 - ramp(9 * 9, 15 * 15, ex * ex + ey * ey + ez * ez);
+        if (fade > 0) {
+          const left = shadeFoot(a, 72, gx, gz, fade, n);
+          const right = shadeFoot(a, 84, gx, gz, fade, n + left);
+          n += left + right;
+          shoes += left + right;
+        }
+      }
     }
     actorShades = shade.count = n; shade.visible = n > 0;
     if (n) shade.instanceMatrix.needsUpdate = dark.needsUpdate = true;
