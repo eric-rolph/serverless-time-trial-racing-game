@@ -226,7 +226,7 @@ attribute vec4 nBone;
 attribute vec4 nWeight;
 attribute vec4 nEx;
 uniform highp sampler2D uPeople;  // one row per person
-uniform highp sampler2D uBodies;  // one row per body: the bones at rest, then uHead, uTrunk, uCut
+uniform highp sampler2D uBodies;  // bones at rest and cuts, then the driver's marker grip
 uniform highp sampler2D uPoseCrowd;
 uniform highp sampler2D uPoseLife;
 uniform highp sampler2D uPoseDay;
@@ -392,6 +392,13 @@ void nearVertex(out vec3 oPos, out vec3 oNrm) {
       mat2 bend = mat2(c, s, -s, c);
       l.yz = bend * (l.yz + vec2(0.241, 0.0)) - vec2(0.241, 0.0);
       ln.yz = bend * ln.yz;
+    } else if (nCurl > 2.5 && nFrom == 1 && k == 6 && nBone.x == 6.0 && arm >= 1.95 && body == ${BODY.man}) {
+      // The grip was fitted in the forearm frame. Blend out sleeve
+      // width at the cuff so the pads stay on the fixed-size barrel.
+      int at = int(65535.0 * nUv.z + 0.5);
+      ivec2 cell = ivec2(at % ${BODY_TEXELS}, at / ${BODY_TEXELS});
+      l = texelFetch(uBodies, cell, 0).xyz + (l - bindHand) * (1.0 - smoothstep(0.245, 0.300, -bindHand.y));
+      ln = texelFetch(uBodies, cell + ivec2(1, 0), 0).xyz;
     } else if (nFrom == 1 && k == 6 && nCurl < 0.0 && nBone.x == 6.0 && arm > 1.91) {
       // The face coordinate is unused on hand vertices.
       float offset = (65535.0 * nUv.w - 32768.0) * 0.000002;
@@ -901,10 +908,10 @@ function fitSleeves(s, lod, tri, from, pos, bone, wt, ex) {
 
 // The file: models/people.bin (packed with gzip): length of the head, head as JSON, numbers
 // ---------------------------------------------------------------------------
-// The mechanic mesh has curved fingers even at zero grip. Fit the
+// The adult meshes have curved fingers even at zero grip. Fit the
 // open right hand once in its own frame, before applying wrist rotation.
 // Keep the fingertip round and move the thumb out of the contact patch.
-function fitOpenPalm(from, count, bind, pos, bone, ex, uv, lod) {
+function fitOpenPalm(from, count, bind, pos, bone, ex, uv, lod, body) {
   const ramp = (a, b, x) => {
     const u = Math.max(0, Math.min(1, (x - a) / (b - a)));
     return u * u * (3 - 2 * u);
@@ -914,6 +921,20 @@ function fitOpenPalm(from, count, bind, pos, bone, ex, uv, lod) {
     if (bone[j] !== 6 || arm <= 1.91) continue;
     const local = n => bind[9 + n] + 2 * (bind[3 * n] * pos[j] + bind[3 * n + 1] * pos[j + 1] + bind[3 * n + 2] * pos[j + 2]) / 32767;
     const x = local(0), length = -local(1), z = local(2);
+    if (body !== BODY.man) {
+      // The spectator hands differ in width, thumb length and cuff height.
+      // Bring the ridge at the knuckles up and straighten the bent fingers.
+      const heavy = body === BODY.heavy, dress = body === BODY.dress;
+      const l = length - (heavy ? .045 : dress ? .01 : 0);
+      const rise = body === BODY.jacket ? .022 : heavy ? .025 : dress ? .012 : .011;
+      const lift = rise * ramp(.237, .287, l) * (1 - ramp(.352, .393, l));
+      const pad = heavy ? .0448 : dress ? .0148 : body === BODY.jacket ? .033 : .0379;
+      const thumb = ramp(.011, .024, z) * ramp(.239, .297, l) * (1 - ramp(.351, .4, l));
+      const open = lod === 2 ? .036 * ramp(.218, .282, l) : lift - .028 * thumb - .018 * ramp(.367, .409, l);
+      const offset = (open - .97 * Math.max(0, x + open - pad)) * ramp(1.91, 2.20, arm);
+      uv[j + 3] = 32768 + Math.round(offset * 500000);
+      continue;
+    }
     const thumb = ramp(.011, .0225, z) * ramp(.235, .324, length) * (1 - ramp(.355, .397, length));
     const tip = length + .0155 * (1 - ramp(-.05, -.025, z));
     const extension = .027 * ramp(.264, .315, length) - .0275 * ramp(.3655, .3935, tip) - .038 * thumb;
@@ -922,6 +943,49 @@ function fitOpenPalm(from, count, bind, pos, bone, ex, uv, lod) {
     const ridge = lod === 2 ? .00215 * ramp(.27, .32, length) : 0;
     const offset = (extension - pad + ridge) * ramp(1.91, 2.20, arm);
     uv[j + 3] = 32768 + Math.round(offset * 500000);
+  }
+}
+
+// Bake the driver's writing hand once. The three skin resolutions share
+// the same wrist. Only the two finer ones have a separate thumb.
+function fitMarkerGrip(from, count, bind, pos, nrm, bone, ex, uv, lod, grip) {
+  const turn = (p, i, j, x, y, a) => {
+    const c = Math.cos(a), s = Math.sin(a), u = p[i] - x, v = p[j] - y;
+    p[i] = x + c * u - s * v; p[j] = y + s * u + c * v;
+    const nx = p[i + 3], ny = p[j + 3];
+    p[i + 3] = c * nx - s * ny; p[j + 3] = s * nx + c * ny;
+  };
+  for (let j = from * 4; j < (from + count) * 4; j += 4) {
+    // Leave the full sleeve flare above the cuff to nearVertex.
+    if (bone[j] !== 6 || ex[j + 1] / 80 < 1.95) continue;
+    const dot = (v, k) => bind[k] * v[j] + bind[k + 1] * v[j + 1] + bind[k + 2] * v[j + 2];
+    const p = [0, 1, 2].map(k => bind[9 + k] + 2 * dot(pos, k * 3) / 32767);
+    p.push(dot(nrm, 0) / 127, dot(nrm, 3) / 127, dot(nrm, 6) / 127);
+    const [x, y, z] = p, length = -y;
+    if (lod === 2) {
+      // A single fan of triangles spans all four fingers here.
+      turn(p, 0, 1, 0, -.350, (.60 - .55 * ramp(.015, .055, -z)) * ramp(.33, .40, length));
+    } else {
+      // Flex around the distal, middle and base joints. The index
+      // rests on the pen, the ring and little fingers tuck farther in.
+      const thumb = p.slice(), u = ramp(-.013, .054, -z);
+      const root = .341 - .011 * ramp(.036, .063, -z), d = length - root + .34 * (x - .008);
+      turn(p, 0, 1, .031, -root - .058, (.22 + .09 * ramp(.004, .035, -z)) * ramp(.053, .072, d));
+      turn(p, 0, 1, .014, -root - .037, (.49 + .085 * u) * ramp(.024, .052, d));
+      turn(p, 0, 1, .005, -root, (.31 + .22 * u) * ramp(-.018, .010, length - root));
+      p[2] -= .002 * ramp(.381, .410, length) * ramp(.024, .038, -z);
+      // Swing the thumb across the palm and oppose the index pad.
+      const fold = ramp(.255, .355, length);
+      turn(thumb, 0, 2, .0335, .010, -.50 * fold);
+      turn(thumb, 2, 1, .010, -.315, -.15 * ramp(.280, .345, length));
+      turn(thumb, 0, 1, .0335, -.265, (lod ? .22 : .23) * fold);
+      const t = ramp(-.005, .020, z) * ramp(.010, .058, x + .62 * z - .84 * Math.max(0, length - .355));
+      for (let i = 0; i < 6; i++) p[i] += (thumb[i] - p[i]) * t;
+    }
+    // Spare face coordinate on the hand. Two adjacent texels hold
+    // position and normal after the rows of bind matrices.
+    uv[j + 2] = BODIES.length * BODY_TEXELS + grip.length / 4;
+    grip.push(p[0], p[1], p[2], 0, p[3], p[4], p[5], 0);
   }
 }
 
@@ -934,7 +998,7 @@ export function readPeople(buffer) {
   let n = (LID_POINTS + MOUTH_POINTS) * head.sexes.length, m = (LID_INDICES + MOUTH_INDICES) * head.sexes.length;
   for (const s of head.sexes) s.lods.forEach((l, lod) => { const { rows, cols, g } = gridOf(lod); n += l.n + g * 2; m += l.tris * 3 + 2 * cols * (2 * rows.length - 3) * 3; });
   const pos = new Int16Array(n * 4), nrm = new Int8Array(n * 4), uv = new Uint16Array(n * 4), bone = new Uint8Array(n * 4), wt = new Uint8Array(n * 4), ex = new Uint8Array(n * 4), idx = n > 65535 ? new Uint32Array(m) : new Uint16Array(m);
-  const ranges = [];
+  const ranges = [], grip = [];
   let from = 0, w = 0;
   head.sexes.forEach((s, body) => {
     const table = at(Int16Array, s.grid);
@@ -963,7 +1027,8 @@ export function readPeople(buffer) {
           if ((bone[j] === 4 || bone[j] === 6) && ex[j + 1] > 152 && !ex[j]) ex[j + 2] = 1;
         }
       }
-      if (body === BODY.man) fitOpenPalm(from, l.n, s.bind[6], pos, bone, ex, uv, lod);
+      if (body !== BODY.child) fitOpenPalm(from, l.n, s.bind[6], pos, bone, ex, uv, lod, body);
+      if (body === BODY.man) fitMarkerGrip(from, l.n, s.bind[6], pos, nrm, bone, ex, uv, lod, grip);
       for (let i = 0; i < tri.length; i++) idx[w++] = tri[i] + from;
       from += l.n;
       if (!lod) {
@@ -984,7 +1049,9 @@ export function readPeople(buffer) {
       ranges.push({ start, count: w - start, triangles: (w - start) / 3 });
     });
   });
-  return { nt, nr, wide, bodies: head.sexes.map((s) => s.name), styles: head.sexes[0].styles, shapes, frames,
+  const row = BODY_TEXELS * 4, poses = new Float32Array(frames.length + Math.ceil(grip.length / row) * row);
+  poses.set(frames); poses.set(grip, frames.length);
+  return { nt, nr, wide, bodies: head.sexes.map((s) => s.name), styles: head.sexes[0].styles, shapes, frames: poses.subarray(0, frames.length), poses,
     pos: pos.subarray(0, from * 4), nrm: nrm.subarray(0, from * 4), uv: uv.subarray(0, from * 4),
     bone: bone.subarray(0, from * 4), wt: wt.subarray(0, from * 4), ex: ex.subarray(0, from * 4), idx: idx.subarray(0, w), vertices: from, ranges };
 }
@@ -1282,7 +1349,7 @@ export function createNearPeople({ atmosphere, crowdVertex, uniforms: crowd, poo
   // ---- The people of crowd-life.js
   const life = {
     n: 0, on: new Uint8Array(LIFE_ROWS), key: new Float64Array(LIFE_ROWS).fill(-1), rec: new Float32Array(LIFE_ROWS * INSTANCE), at: new Float32Array(LIFE_ROWS * 3), body: new Uint8Array(LIFE_ROWS), face: new Int16Array(LIFE_ROWS).fill(-1),
-    kept: new Float32Array(LIFE_ROWS * 12 * 16),
+    actor: new Array(LIFE_ROWS), kept: new Float32Array(LIFE_ROWS * 12 * 16),
   };
   const pose = poseLife.image.data, pair = [0, 0], used = new Uint8Array(FACES.length);
   /** Point k of bone b in row r: matrix m of `kept`, moved by y in its own frame */
@@ -1293,8 +1360,9 @@ export function createNearPeople({ atmosphere, crowdVertex, uniforms: crowd, poo
     // The finger shader takes the sine of the bend at the knuckle.
     // Clear it on reuse, including callers with a fixed open hand.
     // Grip occupies 0..1. Negative values open the pit-wall slap,
-    // values above one bring together two spectator palms.
+    // 1..2 brings spectator palms together, 3 pinches the marker.
     pose[o + 3] = side && wrist?.[5] ? -wrist[5] : hand ? Math.sin(Math.min(1.45, Math.max(0, hand[2]))) : 0;
+    if (side && (wrist?.[4] & 4)) pose[o + 3] = 3;
     // The coarse spectator skin bends across the cuff, then turns
     // the palm. The detailed skin measures roll the opposite way.
     // Cup and tray grips already have a solved wrist of their own.
@@ -1366,7 +1434,7 @@ export function createNearPeople({ atmosphere, crowdVertex, uniforms: crowd, poo
     if (!ready) return null;
     const actors = L._actors, B = L._bodyArr, mult = L._bodyMult;
     let n = 0, moved = false;
-    life.on.fill(0);
+    life.on.fill(0); life.actor.fill(null);
     for (let q = 0; q < actors.length; q++) {
       const a = actors[q], i = a.mi;
       if (!a.active || i < 0 || i >= LIFE_ROWS) continue;
@@ -1398,6 +1466,7 @@ export function createNearPeople({ atmosphere, crowdVertex, uniforms: crowd, poo
       if (!mine) { life.key[i] = id; life.face[i] = -1; }
       life.at[i * 3] = a.x; life.at[i * 3 + 1] = a.y + 0.8; life.at[i * 3 + 2] = a.z;
       dress(L, a);
+      life.actor[i] = a;
       life.rec[i * INSTANCE + 3] = a.y;
       life.on[i] = 1;
       n++;
@@ -1531,7 +1600,13 @@ export function createNearPeople({ atmosphere, crowdVertex, uniforms: crowd, poo
       const i = who[k], of = fine[k] ? 0 : dist[k] < plainR * (0.92 + 0.16 * fract(seedOf(k) * 57.31)) ? 1 : 2;
       if (of !== level) continue;
       if (i >= 0 && i < DAY && dist[k] < 19) shadows = shadeStand(i, shadows);
-      if (i >= DAY) { const g = day[group[k]], o = dayRow(k); g.rec[o + 12] = DAY + g.at.value + i - DAY + 1; put(level, g.rec, o); } else if (i >= 0) { fromCrowd(i); put(level, person, 0); } else put(level, life.rec, (-i - 1) * INSTANCE);
+      if (i >= DAY) { const g = day[group[k]], o = dayRow(k); g.rec[o + 12] = DAY + g.at.value + i - DAY + 1; put(level, g.rec, o); } else if (i >= 0) { fromCrowd(i); put(level, person, 0); } else {
+        // Contact on the next pose uses the hand actually drawn this
+        // frame, including at low quality and in a crowded shot.
+        const row = -i - 1;
+        life.actor[row].coarseHand = level === 2;
+        put(level, life.rec, row * INSTANCE);
+      }
     }
     shade.count = shadows;
     shade.visible = shadows > 0;
@@ -1559,7 +1634,7 @@ export function createNearPeople({ atmosphere, crowdVertex, uniforms: crowd, poo
     mesh._multiDrawCount = 0;
     own.uGrid.value.set(file.nt, file.nr);
     own.uShapes.value = table(file.shapes, file.wide, "Hair and hats");
-    own.uBodies.value = table(file.frames, BODY_TEXELS, "Bodies at rest");
+    own.uBodies.value = table(file.poses, BODY_TEXELS, "Bodies at rest and marker grip");
     g.setAttribute("position", new B(file.pos, 4, true)); g.setAttribute("normal", new B(file.nrm, 4, true)); g.setAttribute("nUv", new B(file.uv, 4, true));
     g.setAttribute("nBone", new B(file.bone, 4)); g.setAttribute("nWeight", new B(file.wt, 4, true)); g.setAttribute("nEx", new B(file.ex, 4));
     g.setIndex(new B(file.idx, 1));
