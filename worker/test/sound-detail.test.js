@@ -264,7 +264,18 @@ it("keeps settled road playheads alive but updates the first changed wheel immed
   };
   step(0);
   const road=d.field.loops.get(0), rub=d.field.loops.get(4);
+  const right = d.field.loops.get(1);
+  const l0 = road.level._field, r0 = right.src.playbackRate._field;
   for(let i=1;i<16;i++) step(i);
+  // At constant pedal and load the front wheels still travel 7.5 m.
+  // Both must cross new aggregate without repeating the lock checks.
+  expect(d.field.distance).toBeCloseTo(7.5);
+  // The left pitch shift here is only 0.29%, below the automation
+  // threshold. Its gain and the right pitch both exceed that threshold.
+  expect(Math.abs(road.level._field / l0 - 1)).toBeGreaterThan(.003);
+  expect(Math.abs(right.src.playbackRate._field / r0 - 1)).toBeGreaterThan(.003);
+  expect(right.at).toBe(a.ctx.currentTime);
+  expect(d.field.loops.has(2)).toBe(false);
   expect(call).toHaveBeenCalledTimes(4);
   expect(d.field.loops.get(0)).toBe(road);
   expect(d.field.loops.get(4)).toBe(rub);

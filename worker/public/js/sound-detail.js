@@ -585,8 +585,7 @@ export class Detail {
         const omega = rotors?.tick === state.tick ? rotors?.omega?.[i] : NaN;
         angular = Number.isFinite(omega) ? Math.abs(omega) : speed / .33 * ((a._cornerRolls?.[c] ?? 1) + .56*unit(x.spin));
         x.phase = w.phase = ((w.phase || 0) + dt * rate * angular) % (2*Math.PI);
-        // A settled patch on ordinary tarmac needs no new automation.
-        // Keep its loops alive, preserving the playheads. Every onset,
+        // The settled scrub keeps its playhead and gain. Every onset,
         // lift, material change or buffer arrival takes the full path.
         const settled = x.material === "freshAsphalt" && !w.carried && !x.looseness &&
           !x.recovery && !x.unwind && !x.lock && !x.spin && !x.wear && !x.graining && !x.blistering && x.slip <= .85 &&
@@ -598,15 +597,16 @@ export class Detail {
         if (settled && w.held && steadySpeed && w.load === x.load && w.slip === x.slip &&
             w.temp === x.temperature && w.wet === x.wetness && w.rate === rate && w.mix === mix &&
             w.bite === x.bite && w.preLock === x.preLock && w.side === x.side) {
-          if (w.rolling) w.rolling.at = t;
+          // Rolling continues over new patches even at constant speed.
+          // Only the front axle carries this layer without wheelspin.
+          if (c < 2) this.field.rollingBed(c,x,t,rate,mix,unit(speed/75));
           if (w.scrubbing) w.scrubbing.at = t;
           continue;
         }
         this.field.contact(c,x,t,rate,mix,scuff);
         w.held = !!settled;
         if (settled) {
-          const bed = this.field.loops.get(c), rub = this.field.loops.get(c+4);
-          w.rolling = bed?.at === t ? bed : null;
+          const rub = this.field.loops.get(c+4);
           w.scrubbing = rub?.at === t ? rub : null;
           if (this.motion.voices.has(c) || this.motion.voices.has(c+4)) w.held = false;
           w.at = t;
