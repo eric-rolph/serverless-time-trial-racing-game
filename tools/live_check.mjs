@@ -9,7 +9,7 @@
 //
 // Exit 0: fine. Exit 1: something is broken; the pictures are in --out. Needs `npm ci` in tools/ and a browser.
 
-import { mkdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { parseArgs } from "node:util";
@@ -250,7 +250,12 @@ try {
   await check("lap", async ({ page }, faults) => {
     await page.evaluate(stopDrawing);
     const { ticks, attempt } = await lap(page, faults);
-    return `${(ticks / 400).toFixed(1)} s, try ${attempt}`;
+    // The lap driven again for MoTeC: a file of its own format with every channel in it
+    if (await page.evaluate(() => !document.querySelector("#exportMotec").checkVisibility())) await page.click("#moreToggle"); // on a small screen
+    const [file] = await Promise.all([page.waitForEvent("download", { timeout: 60_000 }), page.click("#exportMotec", { timeout: 10_000 })]);
+    const bytes = readFileSync(await file.path()), channels = bytes.readUInt32LE(86), samples = bytes.readUInt32LE(13384 + 12);
+    if (!file.suggestedFilename().endsWith(".ld") || bytes.readUInt32LE(0) !== 0x40 || channels < 60 || Math.abs(samples - ticks / 2) > 2) throw new Error(`the lap for MoTeC is wrong: ${channels} channels, ${samples} samples for ${ticks} ticks`);
+    return `${(ticks / 400).toFixed(1)} s, try ${attempt}, ${(bytes.length / 1e6).toFixed(1)} MB for MoTeC`;
   });
   await check("race", async ({ page }, faults) => {
     await page.evaluate(stopDrawing);
