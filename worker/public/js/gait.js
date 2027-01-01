@@ -1004,6 +1004,15 @@ export class Gait {
       const spanLimit = easing
         ? Math.max(LONGEST - .009, Math.sqrt(THIGH * THIGH + SHANK * SHANK + 2 * THIGH * SHANK * Math.cos(was[q + 3] - 12 * this.dt)))
         : LONGEST;
+      // As the knee folds at a high sill, let the lower boot roll onto
+      // its toe. Measure the step above the tilted road under that boot
+      // and ease the heel down as the feet come level in the cab.
+      let rollLimit = 1.15;
+      if (this.held && !this.liftingBed) {
+        const j = 1 - i;
+        const road = this.Y[i] + (this.X[j] - this.X[i]) * this.GX[i] + (this.Z[j] - this.Z[i]) * this.GZ[i];
+        rollLimit = .8 * smooth(.20, .50, (this.Y[j] - road) / s);
+      }
       for (let turn = 0; turn < 8; turn++) {
         rolled(lift); if (lie > 0.001) { at[0] *= 1 - lie; at[1] = mix(at[1], this.LOW[i] || this.HY[i], lie); }
         at[1] += raise;
@@ -1011,7 +1020,7 @@ export class Gait {
         const ax = (at[0] * cu - at[1] * su) * s, ay = (at[0] * su + at[1] * cu + clear) * s;
         x = this.X[i] + sw * ax - jx; y = this.Y[i] + ay - jy; z = this.Z[i] + cw * ax - jz;
         D = Math.sqrt(x * x + y * y + z * z) / s;
-        if ((this.liftingBed || !this.held) && turn < 7 && D > 0 && (D <= LONGEST || lie > .001)) {
+        if (rollLimit > 0 && turn < 7 && D > 0 && (D <= LONGEST || lie > .001)) {
           // In a squat facing uphill, the shin can reach the ankle long before
           // the boot can flex enough to lie flat. Roll over the ball or toe,
           // then solve again at the new ankle position, without moving the hips.
@@ -1029,10 +1038,10 @@ export class Gait {
             const extra = Math.max(0, raise + at[1] - height);
             if (Math.abs(extra - raise) > .0005) { raise = mix(raise, extra, .8); adjust = true; }
           }
-          if (need > .0001 && lift < 1.15 && lie < .999) {
+          if (need > .0001 && lift < rollLimit && lie < .999) {
             // Once flex requires the heel to rise, do not switch back
             // to the heel pivot on the next reach iteration.
-            lift = Math.min(1.15, lift + 0.8 * need);
+            lift = Math.min(rollLimit, lift + 0.8 * need);
             rollForward = true; adjust = true;
           }
           if (adjust) continue;
