@@ -1146,6 +1146,18 @@ body[data-note=overlay] #dockTC:has(> #countdown) #comparison, .cleanView #dockT
 .profile svg { width:100%; height:34px; display:block }
 .profile path { stroke:currentColor; stroke-width:1.4; fill:currentColor; fill-opacity:.17; vector-effect:non-scaling-stroke }
 .profile span { display:block; text-align:right; margin-top:6px; font-size:13px; font-weight:600 }
+#ownCircuits { margin:18px 0 0; padding:14px 16px; border:1px dashed #ffffff4d; border-radius:6px }
+#circuits.dropping #ownCircuits { border-color:var(--accent); background:#132531 }
+#ownCircuits .ownHead { display:flex; gap:16px; align-items:center; justify-content:space-between }
+#ownCircuits h3 { margin:0 0 3px; font:italic 800 22px/1.1 Barlow,sans-serif; text-transform:uppercase }
+#ownNote.bad { color:#ffb4a6 }
+#ownOpen { flex:none; min-height:40px; white-space:nowrap }
+#ownList { display:grid; gap:10px; grid-template-columns:repeat(auto-fill,minmax(min(300px,100%),1fr)) }
+#ownList:not(:empty) { margin-top:12px }
+#ownList .ownRow { display:flex; gap:8px; align-items:stretch; min-width:0 }
+#ownList .route { flex:1; min-width:0 }
+#ownList .route b { font-size:21px; overflow-wrap:anywhere }
+#ownList .ownRemove { flex:none; min-height:40px; font-size:13px }
 @media(max-width:940px) {
   .route .venue { padding:10px }
   .route b { font-size:21px }

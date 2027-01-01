@@ -6393,7 +6393,8 @@ export function* buildScenery(track, hash = null, heroAssets = null, { prepare, 
     let stationStep = 0;
     for (let i = 0; i < n; i++) { const a = track.center[i], b = track.center[(i + 1) % n]; stationStep += Math.hypot(b[0] - a[0], b[2] - a[2]) / n; }
     const G = 5; // stones spilled over the edge, inside of it, middle, and the same again
-    for (const z of zones.slice(0, 4)) {
+    // A circuit drawn by hand names its beds itself; trackgen/surface_map.py lays the same ones under the wheels
+    for (const z of track.ext?.gravel?.map(({ i0, n: len, apex }) => ({ start: i0, len, peakIdx: apex })) ?? zones.slice(0, 4)) {
       const out = -insideSign(z.peakIdx);
       if (layout.city) { // no pebbles in a street: the wheels rumble over its cobbles
         for (let s = -2; s < Math.min(n, z.len + 6) - 4; s++) gravelMask[2 * ((z.start + s + n) % n) + Number(out < 0)] = 1;

@@ -315,7 +315,7 @@
       <button type="button" id="pcTurn"><svg class="icon"><use href="#again-icon"/></svg><b>Practise a turn</b><small id="pcTurnNote">One turn, again and again</small></button>
       <button type="button" id="pcFree"><svg class="icon"><use href="#flag"/></svg><b>Free running</b><small>Save a point and retry your approach</small></button>
       <div id="pcSurface" role="group" aria-label="Weather"><span><b>Weather</b><small>Rain has less grip</small></span><button type="button" id="pcDry" aria-pressed="true">Dry</button><button type="button" id="pcWet" aria-pressed="false">Wet</button></div>
-      <button type="button" id="pcPast"><svg class="icon"><use href="#clock"/></svg><b>Past circuits</b><small id="pcPastNote">Drive circuits that are over</small></button>
+      <button type="button" id="pcPast"><svg class="icon"><use href="#clock"/></svg><b>More circuits</b><small id="pcPastNote">Past circuits and your own</small></button>
       <button type="button" id="pcSetup" aria-haspopup="dialog" aria-controls="config"><svg class="icon"><use href="#tune"/></svg><b>Setup test</b><small>Try roll bars and differential</small></button>
     </div>
   </section>
@@ -921,6 +921,11 @@
 </dialog>
 <dialog id="circuits" class="panel" aria-labelledby="circuitTitle">
   <div class="panelTitle"><h2 id="circuitTitle">Circuits</h2><button id="closeCircuits" aria-label="Close circuits">✕</button></div>
+  <section id="ownCircuits" aria-labelledby="ownTitle">
+    <div class="ownHead"><div><h3 id="ownTitle">Your circuits</h3><p id="ownNote" aria-live="polite">Open a circuit file or drop it here. It stays on this device and is not ranked.</p></div>
+      <button type="button" id="ownOpen">Open a file</button><input type="file" id="ownFile" accept=".bin" hidden></div>
+    <div id="ownList"></div>
+  </section>
   <div id="circuitList" aria-live="polite"></div>
 </dialog>
 <template id="circuitRow">

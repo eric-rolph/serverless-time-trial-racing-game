@@ -1203,7 +1203,7 @@ export function computeGuardrailLayout(props, groundHit = null) {
 
 /** Build the complete deterministic world layout & 48-byte-compatible collider list from a TRK1 track or bytes. */
 export function buildWorldLayout(trackOrBytes, hash = null) {
-  return planWorld(trackOrBytes, hash, 1);
+  return planWorld(trackOrBytes, hash, 0);
 }
 
 /**
@@ -1233,6 +1233,8 @@ function planWorld(trackOrBytes, hash, standFirst, previewVariants) {
     return null;
   }
 
+  // The main stand goes to the left and the pits to the right, unless a circuit drawn by hand asks for it the other way round.
+  standFirst ||= track.ext?.pits === 1 ? -1 : 1;
   const n = track.S;
   const props = track.props && track.props.length ? track.props : null;
 

@@ -836,7 +836,7 @@ export function debrief(lapMs, record, sectors, prior, rivalSectorTicks = null, 
   });
   if (against) strip.dataset.than = `Difference to ${against}`;
   const share = $("shareLap");
-  share.hidden = false;
+  share.hidden = Boolean(app?.own); // nobody else has a circuit from a file
   share.onclick = () => challenge.share({ ms: lapMs, name: ($("name").value || "").trim(), medal, circuit: place, key: screens.data.ownKey });
 }
 
@@ -985,7 +985,6 @@ export const screens = {
     $("pcDry").onclick = () => app.wet && app.surface?.(false);
     $("pcWet").onclick = () => !app.wet && app.surface?.(true);
     $("pcPast").disabled = !app.circuits;
-    if (!app.circuits) $("pcPastNote").textContent = "None yet. The first one arrives with the next circuit.";
     $("pcPast").onclick = () => app.circuits();
     if (app.returnPage === "practice") show(true);
   },

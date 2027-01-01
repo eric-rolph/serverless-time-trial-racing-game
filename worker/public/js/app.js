@@ -45,6 +45,7 @@ import {
 } from "./lap.js";
 import * as lapApi from "./lap.js";
 import { archive } from "./archive.js";
+import { ownCircuits, ownCircuitsPage } from "./own-circuits.js";
 import { houseLaps, medalFor } from "./house-laps.js";
 import { outbox } from "./outbox.js";
 import { BoardFeed } from "./board-feed.js";
@@ -182,6 +183,7 @@ addEventListener("unhandledrejection", (e) => {
 });
 let sim, trackBuf, track, trackHash, practice, localServer, wet = false, selectedCircuit = "current";
 let pastCircuit = null; // what archive.open() returned, when the page was opened for a circuit of the past
+let ownFault = null; // why a circuit from a file (own-circuits.js, which answers like archive.open()) cannot be driven
 const circuitStyles = { club: "Club", current: "National", gp: "Grand Prix" };
 async function practiceCircuit(id) {
   const url = id === "current" ? globalThis.apexCircuit?.track ?? "/api/track/current" : "/api/practice/" + id;
@@ -193,14 +195,19 @@ let tellLand;
 const heroAssetsPromise = loadHeroAssets(new Promise((r) => { tellLand = r; }));
 const pastCircuitsReady = archive.index(); // empty where the site has no archive yet
 async function fetchCircuit() {
-  const query = new URLSearchParams(location.search), past = query.get("archive");
+  const query = new URLSearchParams(location.search), own = query.get("own"), past = own ?? query.get("archive");
   const circuit = globalThis.apexCircuit;
   const [simLoaded, trackResp] = await Promise.all([Sim.load(), past ? null : get(circuit?.track ?? "/api/track/current")]);
   if (trackResp && !trackResp.ok) throw new Error(`the server answered ${trackResp.status}`);
   localServer = trackResp?.headers.get("X-Apex-Practice") === "1";
   practice = localServer || query.get("surface") === "wet";
   if (localServer && Object.hasOwn(circuitStyles, query.get("layout"))) selectedCircuit = query.get("layout");
-  if (past) pastCircuit = await archive.open(past, { sim: Sim.build });
+  if (own) {
+    try {
+      pastCircuit = await ownCircuits.open(own);
+      simLoaded.loadTrack(new Uint8Array(pastCircuit.trackBuffer)); // refused here, it can still be told
+    } catch (error) { ownFault = error.message === "track load failed" ? "The game can no longer read this circuit. Build it again." : error.message; return false; }
+  } else if (past) pastCircuit = await archive.open(past, { sim: Sim.build });
   if (past && !pastCircuit.trackBuffer) return false;
   trackBuf = pastCircuit ? pastCircuit.trackBuffer
     : selectedCircuit === "current" ? await trackResp.arrayBuffer() : await practiceCircuit(selectedCircuit);
@@ -219,7 +226,7 @@ async function fetchCircuit() {
 for (;;) {
   try {
     if (await fetchCircuit()) break;
-    await loadMeter.ask("This circuit can no longer be driven.", "Drive the current one");
+    await loadMeter.ask(ownFault ?? "This circuit can no longer be driven.", "Drive the current one");
     location.assign(location.pathname);
     await new Promise(() => {});
   } catch (err) {
@@ -884,7 +891,7 @@ let lapLimits = false;
 const lapWatch = new LapWatch(track);
 function unranked() {
   return whyUnranked({
-    localTools: localServer, free: freeRun, archive: !!pastCircuit, wet, corner: !!drill, race: isLiveAiRace(),
+    localTools: localServer, free: freeRun, own: !!pastCircuit?.own, archive: !!pastCircuit, wet, corner: !!drill, race: isLiveAiRace(),
     circuitChanged: runChanged, limits: lapLimits, rescue: rescueTouched, tainted: runTainted,
   });
 }
@@ -6590,7 +6597,7 @@ const guide = describeTrack(track, trackHash, practice);
 const sessionContext = [...$("trackName").children].map(node => node.textContent).join(" ") +
   "  ·  " + (wet ? "Wet" : "Dry") + "  ·  " + $("distance").textContent;
 const aids = guide.turns.length > 0;
-if (pastCircuit) $("series").textContent = "Past circuit, not ranked";
+if (pastCircuit) $("series").textContent = pastCircuit.own ? "Your circuit, not ranked" : "Past circuit, not ranked";
 else if (wet) $("series").textContent = "Rain · unranked · no season points";
 if (wet) $("practiceTag").textContent = "Rain · unranked";
 const cueAt = aids ? cornerPlan(track, guide, wet) : null;
@@ -6604,24 +6611,32 @@ sessionPreferences(input);
 boardView(!$("board").hidden);
 $("closeCircuits").onclick = () => $("circuits").close();
 $("circuits").addEventListener("close", releaseSession);
+/** A line for a circuit of the past or from a file: everything in it is set as text. */
+function circuitLine(c, open, when, go) {
+  const row = $("circuitRow").content.firstElementChild.cloneNode(true);
+  row.classList.add("past");
+  row.querySelector("img").remove();
+  row.querySelector(".profile").remove();
+  row.querySelector("em").textContent = new Date(when).toLocaleDateString(undefined, { day: "numeric", month: "short", year: "numeric" });
+  row.querySelector("b").textContent = c.name;
+  row.querySelector("small").textContent = `${(c.lengthM / 1000).toFixed(2)} km · ${c.turns} turns${c.bestMs ? ` · best ${fmtMs(c.bestMs)}` : ""}`;
+  row.querySelector(".plan").setAttribute("viewBox", "-6 -6 112 112");
+  row.querySelector(".plan path").setAttribute("d", "M" + c.outline.map(([x, z]) => `${x} ${z}`).join("L") + "Z");
+  if (open) { row.setAttribute("aria-current", "true"); row.querySelector("strong").textContent = "Open"; }
+  row.onclick = () => (open ? $("circuits").close() : go(c.id));
+  return row;
+}
+const openOwnCircuit = (id) => location.assign(`${location.pathname}?own=${id}`);
+const showOwnCircuits = ownCircuitsPage($, { current: pastCircuit?.own ? pastCircuit.id : null, open: openOwnCircuit, row: (c, open) => circuitLine(c, open, c.at, openOwnCircuit) });
 /** Circuits of the past with their final times. They can be driven, but nothing there is ranked. */
 async function showPastCircuits() {
   holdSession();
-  $("circuitTitle").textContent = "Past circuits";
+  $("circuitTitle").textContent = "Circuits";
   $("circuits").showModal();
+  void showOwnCircuits();
   const rows = (await archive.index()).map((c) => {
-    const row = $("circuitRow").content.firstElementChild.cloneNode(true), open = pastCircuit?.id === c.id;
-    row.classList.add("past");
-    row.querySelector("img").remove();
-    row.querySelector(".profile").remove();
-    row.querySelector("em").textContent = new Date(c.endsAt).toLocaleDateString(undefined, { day: "numeric", month: "short", year: "numeric" });
-    row.querySelector("b").textContent = c.name;
-    row.querySelector("small").textContent = `${(c.lengthM / 1000).toFixed(2)} km · ${c.turns} turns${c.bestMs ? ` · best ${fmtMs(c.bestMs)}` : ""}`;
-    row.querySelector(".plan").setAttribute("viewBox", "-6 -6 112 112");
-    row.querySelector(".plan path").setAttribute("d", "M" + c.outline.map(([x, z]) => `${x} ${z}`).join("L") + "Z");
+    const row = circuitLine(c, pastCircuit?.id === c.id, c.endsAt, openPastCircuit);
     row.disabled = !c.drivable;
-    if (open) { row.setAttribute("aria-current", "true"); row.querySelector("strong").textContent = "Open"; }
-    row.onclick = () => (open ? $("circuits").close() : openPastCircuit(c.id));
     return row;
   });
   if (pastCircuit) {
@@ -6640,6 +6655,7 @@ if (localServer) {
     holdSession();
     $("circuitTitle").textContent = "Circuits";
     $("circuits").showModal();
+    void showOwnCircuits();
     const list = $("circuitList");
     if (list.querySelector(".route:not(.past)")) return;
     list.textContent = "Loading circuits…";
@@ -8032,8 +8048,9 @@ async function refreshBoard(fresh = false) {
   }
   if (pastCircuit) {
     const medals = { gold: "Gold", silver: "Silver", bronze: "Bronze" };
-    $("board").querySelector(".caps").textContent = "Final standings";
+    $("board").querySelector(".caps").textContent = pastCircuit.own ? "Your times" : "Final standings";
     resetEl.textContent = pastCircuit.note;
+    if (pastCircuit.own) pastCircuit.standings = pace.bestMs ? [{ rank: 1, ms: pace.bestMs, medal: null }] : [];
     $("entries").replaceChildren(...pastCircuit.standings.map((s) => {
       const row = document.createElement("li");
       for (const [cls, text] of [["rank", s.rank], ["driver", medals[s.medal] ?? ""], ["t", fmtMs(s.ms)]]) {
@@ -8464,9 +8481,10 @@ screens.install({
   leftMs: () => (ranked && !pastCircuit ? nextRotationMs() - Date.now() : 0),
   free: async () => { audio.start(); if (!warmed && (!(await readyToStart()) || started)) return; freeRun = true; safeReset({ countdownMs: 3000 }); },
   surface: (rain) => changeWeather(rain, "practice"),
-  ...(pastCircuits.length ? { circuits: showPastCircuits } : null),
+  circuits: showPastCircuits, own: !!pastCircuit?.own,
   archive: { has: (hash) => pastCircuits.some((c) => c.id === hash), open: openPastCircuit },
 });
+if (pastCircuit?.own) ownCircuits.ready(pastCircuit.id);
 if (ranked) {
   season.open({ period: periodOf({ nextRotationMs: nextRotationMs() }), circuit: $("trackName").textContent });
   goalsReady = true;
