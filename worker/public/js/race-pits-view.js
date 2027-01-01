@@ -1,5 +1,6 @@
 // What the player sees and hears of the pit rules during a race and on the result page.
 import { PitDuty, dutyWords, stopsDue } from "./pit-rules.js";
+import { due, owedWords, PenaltyRadio, wheelWords } from "./race-penalties.js";
 
 const KIND_NAME = { S: "Soft", M: "Medium", H: "Hard", W: "Wet" };
 const el = (tag, className, text = "") => Object.assign(document.createElement(tag), { className, textContent: text });
@@ -15,12 +16,37 @@ export function showDuty(line, race, next) {
   line.classList.toggle("open", Boolean(race && text && stopsDue(race.rule, race.playerKinds, race.playerPitStops)));
 }
 
+/** What the player has to serve, and by when. */
+export function showOwed(line, race) {
+  const text = race ? owedWords(race.stewards.player, race.playerLap) : "";
+  line.hidden = !text;
+  if (line.textContent !== text) line.textContent = text;
+}
+/** The same for the display in the wheel; "" when nothing is open. */
+export const wheelPenalty = (race) => race?.phase === "racing" ? wheelWords(race.stewards.player, race.playerLap) : "";
+
+/** What the message in the pit lane says about a penalty: { badge, limit, msg }, or null. */
+export function laneWords(snap, file) {
+  if (snap.state === "penalty") {
+    return { badge: "Penalty", limit: `${snap.penaltyLeft.toFixed(1)} s`, msg: snap.penaltyWork ? "Stand still, then the tyres" : "Stand still, no work on the car" };
+  }
+  if (!file || snap.state !== "in_pit_lane" && snap.state !== "in_box" || snap.servicedThisVisit || !file.lane) return null;
+  return due(file)?.kind === "through" ? { badge: "Penalty", limit: "", msg: "Drive through, do not stop" } : null;
+}
+
 /** The engineer: a word in time, not one on every lap. `tell(text, urgent)` */
 export class DutyRadio {
-  constructor(tell) { this.duty = new PitDuty(); this.tell = tell; }
-  reset() { this.duty.reset(); }
+  constructor(tell) { this.duty = new PitDuty(); this.penalty = new PenaltyRadio(); this.tell = tell; }
+  reset() { this.duty.reset(); this.penalty.reset(); }
+  /** What he owes the stewards: after a decision, every lap, on the way into the pits and when it is served. */
+  penalties(race, how) {
+    if (race.phase !== "racing" || race._leaderHome) return;
+    const text = this.penalty.say(race.stewards.player, race.playerLap, how);
+    if (text) this.tell(text, Boolean(how?.boxing) || this.penalty.last);
+  }
   check(race) {
     if (race.phase !== "racing" || race._leaderHome) return;
+    this.penalties(race);
     const text = this.duty.say(race.rule, race.playerKinds, race.playerPitStops, race.playerLap, race.lapsExpected());
     if (text) this.tell(text, this.duty.said === 3 && this.duty.open);
   }
@@ -40,9 +66,10 @@ export function tyreTable(rows) {
       sets.append(chip);
     });
     line.append(el("span", "ttWho", r.isPlayer ? "You" : r.code), sets);
-    if (r.ruling) line.append(el("small", "ttWhy", r.ruling));
+    const why = [r.ruling, r.served].filter(Boolean).join(" ");
+    if (why) line.append(el("small", "ttWhy", why));
     list.append(line);
   }
-  box.open = rows.some((r) => r.ruling);
+  box.open = rows.some((r) => r.ruling || (r.isPlayer && r.served));
   return box;
 }

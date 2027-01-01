@@ -12,6 +12,7 @@ import { DEFAULT_TEAM_ID, getRivalTeamLiveries, resolveTeamLivery } from "./live
 import { boxTeams, pitRepairs } from "./pit-lane.js";
 import { pitLoss, replacementTyres, RIVAL_STOP_SEC, stopSavings } from "./pit-strategy.js";
 import { KIND, pitRule, stopsDue, verdict } from "./pit-rules.js";
+import { accountWords } from "./race-penalties.js";
 import { clearPitSide, pitTrafficCap } from "./pit-traffic.js";
 import { isLong, lapsOf, limitOf } from "./race-length.js";
 import { habits, STOP_RISK_SEC, StintPlan } from "./rival-strategy.js";
@@ -1118,6 +1119,7 @@ export class AIRaceManager {
     this.limitMs = limitOf(this.settings.laps);
     this.rule = pitRule(this.settings.pitRules, this.settings.laps, this.totalLaps);
     this.planned = Boolean(this._pitPath) && (isLong(this.settings.laps) || this.rule.kind !== "free");
+    this.servedInPits = this.planned; // penalties too (race-penalties.js)
     this.playerTeam = resolveTeamLivery(playerTeamId);
     this._planWet = this.wet;
     const seed = Number.isFinite(this.settings.seed) ? this.settings.seed : Math.floor(Math.random() * 4294967296);
@@ -1380,6 +1382,9 @@ export class AIRaceManager {
         pitEntryDist: 0,
         pitCrossedSF: false,
         pitPrevAlong: -999,
+        pitThrough: false, // a drive-through: past the box without stopping
+        pitHold: 0,        // s of a penalty in the time he stands
+        pitWork: true,     // and whether the crew may touch the car afterwards
         _lodVisKey: -1,
         _lodNextTelT: 0,
         _lodFrame: slot & 1,
@@ -2591,6 +2596,7 @@ export class AIRaceManager {
       this.stewards.atFlag(c.idx);
       if (this.onClassified) this.onClassified(this.getStandings().find((r) => r.id === c.profile.id));
     } else {
+      if (c.pitPhase === "track") this.stewards.overLine(this, c.idx);
       c.lap++;
       this._planLap(c);
     }
@@ -2883,7 +2889,7 @@ export class AIRaceManager {
         v = o.pitPhase === "pitting" ? 0 : o.v;
         // His box is a known stop. Don't count on him rolling beyond it
         // just because he's still shedding speed on the way in.
-        if (o.pitPhase === "entering") v = Math.min(v, Math.sqrt(2 * PIT_BRAKE * Math.max(0, o.pitBoxAlong - PIT_MARK - o.pitPrevAlong)));
+        if (o.pitPhase === "entering" && !o.pitThrough) v = Math.min(v, Math.sqrt(2 * PIT_BRAKE * Math.max(0, o.pitBoxAlong - PIT_MARK - o.pitPrevAlong)));
       }
     }
     // The player counts like everybody else, unless this driver is already on his way round him
@@ -2953,6 +2959,7 @@ export class AIRaceManager {
   _pitReason(c, metres) {
     if (this.phase === "red") return "red";
     if (this._leaderHome || c.lap >= this.totalLaps) return "";
+    if (this.stewards.orderOf(c.idx) && !this.vsc.active) return "penalty";
     if (c.damage > 0.30) return "damage";
     if (this.wet ? c.compound !== "W" : c.compound === "W") return "weather";
     if (this.wet && !this.planned) return "";
@@ -3015,7 +3022,7 @@ export class AIRaceManager {
     this._pitSaidMs = this.raceElapsedMs;
     const v = this._line(LINE_PITS, FOUR);
     const tyres = this.wet ? "wet tyres" : c.pitReason === "weather" ? "dry tyres" : "new tyres";
-    const text = c.pitReason === "damage" ? [`${code} comes in for repairs.`, `${code} is in the pits with damage.`, `${code} has damage and has to stop.`, `${code} stops with a broken car.`][v]
+    const text = c.pitReason === "penalty" ? `${code} is in the pits for a penalty.` : c.pitReason === "damage" ? [`${code} comes in for repairs.`, `${code} is in the pits with damage.`, `${code} has damage and has to stop.`, `${code} stops with a broken car.`][v]
       : c.pitReason === "cover" ? [`${code} stops right after you. Push now.`, `${code} is in as well. This lap decides it.`, `${code} answers with a stop as well.`, `${code} follows you in. Fast lap now, please.`][v]
         : [`${code} is in the pits for ${tyres}.`, `${code} stops for ${tyres}.`, `${tyres[0].toUpperCase()}${tyres.slice(1)} for ${code}, coming in now.`, `${code} has turned into the pits.`][v];
     this.onRadio(text, "pit-control");
@@ -3125,6 +3132,7 @@ export class AIRaceManager {
             this._playerFlag(completedLap, lapMs);
             if (this.phase === "finished") return;
           } else {
+            if (!this.playerInPits) this.stewards.overLine(this, PLAYER);
             this.playerLap = completedLap + 1;
             if (this.playerLap === this.totalLaps && this.totalLaps > 1 && !this._spotterFinalLapSent) {
               this._spotterFinalLapPending = true;
@@ -3314,7 +3322,7 @@ export class AIRaceManager {
       if (this.pitLane && this.pitLane.waypoints?.length >= 4) {
         if (c.pitPhase === "track" && (c.lap < this.totalLaps || this.phase === "red") && !c.finished) {
           const entryS = this.geom.cumS[this.pitLane.entryTrackIdx % S], dsToEntry = signedDeltaS(c.s, entryS, totalLen);
-          if (dsToEntry > 220 || dsToEntry < -8) c.pitComing = "";
+          if (dsToEntry > 220 || dsToEntry < -8 || (c.pitComing === "penalty" && this.vsc.active)) c.pitComing = ""; // not behind a safety car
           else if (!c.pitComing || this.phase === "red") c.pitComing = this._pitReason(c, dsToEntry);
           if (c.pitComing && dsToEntry <= Math.max(1, c.v * dt)) {
             let entryBlocked = false;
@@ -3341,6 +3349,9 @@ export class AIRaceManager {
             } else {
               c.pitPhase = "entering";
               c.pitReason = c.pitComing;
+              this.stewards.intoLane(this, c.idx);
+              c.pitThrough = c.pitReason === "penalty" && this.stewards.orderOf(c.idx).kind === "through";
+              c.pitWork = true;
               c.pitAt = 0;
               c.pitComing = "";
               c.pitProg = 0;
@@ -3376,14 +3387,21 @@ export class AIRaceManager {
             c.brake = 0.85;
             c.brakeGlow = Math.max(0, c.brakeGlow - dt * 0.45);
             if (this.phase !== "red") c.pitTimer -= dt; // a stopped race ends in the box
+            if (c.pitHold > 0 && c.pitTimer <= (c.pitWork ? RIVAL_STOP_SEC : 0)) { // he has stood long enough
+              this.stewards.stood({ work: c.pitWork }, c.idx);
+              c.pitHold = 0;
+              this._standingsDirty = true;
+            }
             if (this.phase !== "red" && c.pitTimer <= 0 && !this._pitReleaseBlocked(c)) {
-              c.damage = 0;
-              c.pitStops++;
-              c.tireWear = 0;
-              c.tireTempC = 66;
-              c.plannedPitLap = 0;
-              c.reactiveCoverLap = 0;
-              this._newTyres(c);
+              if (c.pitWork) {
+                c.damage = 0;
+                c.pitStops++;
+                c.tireWear = 0;
+                c.tireTempC = 66;
+                c.plannedPitLap = 0;
+                c.reactiveCoverLap = 0;
+                this._newTyres(c);
+              }
               c.pitPhase = "exiting";
             }
           } else {
@@ -3391,7 +3409,7 @@ export class AIRaceManager {
             // A first-row box needs braking on the entry road itself. Waiting
             // for the limiter can bring the car to its box still doing 16 m/s.
             const inLimit = c.pitPrevAlong > this.pitLane.limitInAlong - 2 && c.pitPrevAlong < this.pitLane.limitOutAlong;
-            const toBox = c.pitPhase === "entering" ? c.pitBoxAlong - PIT_MARK - c.pitPrevAlong : Infinity;
+            const toBox = c.pitPhase === "entering" && !c.pitThrough ? c.pitBoxAlong - PIT_MARK - c.pitPrevAlong : Infinity;
             const seg = Math.min(totalSegs - 1, Math.floor(c.pitProg));
             const bend = P.speeds[seg] + (P.speeds[seg + 1] - P.speeds[seg]) * (c.pitProg - seg);
             // Build speed on the exit road once clear of the limit line.
@@ -3401,10 +3419,10 @@ export class AIRaceManager {
               : this.phase === "red" ? pitLimit : 32;
             const parallel = Math.abs(stallZOff) >= 2.8;
             const shift = c.pitPrevAlong - (c.pitBoxAlong - PIT_MARK);
-            const intoBox = c.pitPhase === "entering";
+            const intoBox = c.pitPhase === "entering" && !c.pitThrough;
             const u = clamp((intoBox ? shift + 6.5 : shift) / 6.5, 0, 1);
-            const slope = parallel ? stallZOff * 6 * u * (1 - u) / 6.5 : 0;
-            const turn = !parallel ? Infinity : intoBox
+            const slope = parallel && !c.pitThrough ? stallZOff * 6 * u * (1 - u) / 6.5 : 0;
+            const turn = !parallel || c.pitThrough ? Infinity : intoBox
               ? Math.sqrt(6 ** 2 + 18 * Math.max(0, toBox - 7))
               : shift < 6.5 ? 6 : Infinity;
             const toStop = Math.max(0.35, pitApproach(toBox, 0)); // creep up to the mark
@@ -3451,8 +3469,16 @@ export class AIRaceManager {
             if (stopping && c.v <= 1e-6) {
               c.v = c.ax = 0;
               c.pitPhase = "pitting";
-              c.pitTimer = RIVAL_STOP_SEC;
+              const stand = this.stewards.atBox(c.idx); // a penalty first, then the work
+              c.pitHold = stand.sec;
+              c.pitWork = stand.work;
+              c.pitTimer = stand.sec + (stand.work ? RIVAL_STOP_SEC : 0);
               c.pitWait = 0;
+            }
+            if (c.pitThrough && c.pitPhase === "entering" && alongPit > c.pitBoxAlong + 12 && alongPit > this.pitLane.limitInAlong + 12) {
+              c.pitPhase = "exiting"; // past his box without stopping
+              this.stewards.wentThrough(c.idx);
+              this._standingsDirty = true;
             }
             if (c.pitProg >= totalSegs) {
               // Blend cleanly back onto racing track at exact pitLane.exitTrackIdx throat edge (zero step jump!)
@@ -3508,12 +3534,12 @@ export class AIRaceManager {
               stallBlend = 1;
               dBlend_dAlong = 0;
               stallAngle = parallelLane ? 0 : 0.05 * this.pitLane.sideOut;
-            } else if (c.pitPhase === "entering" && alongNow > stopAlong - pullIn) {
+            } else if (c.pitPhase === "entering" && !c.pitThrough && alongNow > stopAlong - pullIn) {
               const u = clamp((alongNow - (stopAlong - pullIn)) / pullIn, 0, 1);
               stallBlend = u * u * (3 - 2 * u);
               dBlend_dAlong = (6 * u * (1 - u)) / pullIn;
               if (!parallelLane) stallAngle = (0.05 * stallBlend - 0.14 * Math.sin(u * Math.PI)) * this.pitLane.sideOut;
-            } else if (c.pitPhase === "exiting" && alongNow < stopAlong + pullOut) {
+            } else if (c.pitPhase === "exiting" && !c.pitThrough && alongNow < stopAlong + pullOut) {
               const u = clamp((alongNow - stopAlong) / pullOut, 0, 1);
               stallBlend = 1 - u * u * (3 - 2 * u);
               dBlend_dAlong = -(6 * u * (1 - u)) / pullOut;
@@ -5067,6 +5093,7 @@ export class AIRaceManager {
     row.disqualified = Boolean(v?.disqualified);
     row.ruling = v?.reason ?? "";
     row.penaltySec += v?.seconds ?? 0;
+    row.served = this.servedInPits && this.phase !== "qualifying" ? accountWords(row.isPlayer ? this.stewards.player : this.stewards.rivals[this._carById.get(row.id).idx]) : "";
   }
 
   /**

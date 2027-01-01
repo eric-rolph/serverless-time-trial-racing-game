@@ -217,6 +217,7 @@ const VISIT_STATE = [
   "onPitAsphalt", "inPitZone", "along", "zOff", "distToBox", "serviceDuration", "serviceRemaining",
   "serviceProgress", "stopPrecisionGrade", "servicedThisVisit", "speedingWarn", "speedingPenaltyCount",
   "unsafeReleaseHold", "unsafeHoldElapsed", "boxRequested", "pitVisits", "lastSurfaceSent",
+  "penaltySec", "penaltyLeft", "penaltyWork", "_penaltyDone", "_passing",
   "_aheadGapM", "_aheadSpeed", "_localPitBrake", "_lastStateEmitted", "_prevInPitZone", "_prevAlong", "_speedingCheckedThisVisit",
 ];
 
@@ -229,7 +230,12 @@ export class PitLaneManager {
     onServiceComplete = null,
     onPitStateChange = null,
     onPitSpeeding = null,
+    onLaneEntry = null,      // () over the line where the limit begins
+    onLanePassed = null,     // () out of the limit again without having stopped at the box
+    penaltyAtBox = null,     // () => { sec, work }: how long he stands before the work, and whether there is any
+    onPenaltyServed = null,  // ({ sec, work })
   } = {}) {
+    Object.assign(this, { onLaneEntry, onLanePassed, penaltyAtBox, onPenaltyServed });
     this.pitLane = pitLane || null;
     this._pitLenM = measurePitLaneLength(this.pitLane);
     this.serviceEnabled = Boolean(serviceEnabled);
@@ -378,6 +384,14 @@ export class PitLaneManager {
     this._prevInPitZone = false;
     this._prevAlong = -Infinity;
     this._speedingCheckedThisVisit = false;
+    this._noPenalty();
+    this._passing = false;
+  }
+
+  _noPenalty() {
+    this.penaltySec = this.penaltyLeft = 0;
+    this.penaltyWork = true;
+    this._penaltyDone = false;
   }
 
   // Copy only visit state. Geometry, callbacks and all scratch storage
@@ -446,7 +460,7 @@ export class PitLaneManager {
    */
   filterInputs(raw, speedMps) {
     if (!raw || !this.pitLane) return raw;
-    if (this.state === "servicing") {
+    if (this.state === "servicing" || this.state === "penalty") {
       raw.throttle = 0;
       raw.brake = 1.0;
       return raw;
@@ -546,11 +560,18 @@ export class PitLaneManager {
       );
     if (crossedLimitIn) {
       this._speedingCheckedThisVisit = true;
+      this._passing = true;
+      this.onLaneEntry?.();
       if (this.serviceEnabled && speed > pl.speedLimitMps + 2.2) {
         this.speedingPenaltyCount++;
         this.speedingWarn = true;
         this.onPitSpeeding?.(this.snapshot(), speed * 3.6);
       }
+    }
+
+    if (this._passing && !proj.inPitZone) {
+      this._passing = false;
+      if (proj.along > pl.limitOutAlong && !this.servicedThisVisit) this.onLanePassed?.();
     }
 
     // Auto-engage pit speed limiter inside speed-limit zone unless Pro manualLimiter mode is enabled
@@ -583,7 +604,23 @@ export class PitLaneManager {
       this.unsafeReleaseHold = false;
       this.unsafeHoldElapsed = 0;
       this._speedingCheckedThisVisit = false;
+      this._noPenalty();
       this.state = "track";
+    } else if (this.state === "penalty") {
+      // He stands, and nobody touches the car. The crew begins once the time is up.
+      this.penaltyLeft = Math.max(0, this.penaltyLeft - (Number.isFinite(dt) ? Math.max(0, dt) : 0));
+      if (this.penaltyLeft <= 1e-8) {
+        this.penaltyLeft = 0;
+        this._penaltyDone = true;
+        if (this.penaltyWork) this.state = "in_box";
+        else {
+          this.state = "released";
+          this.servicedThisVisit = true;
+          this.boxRequested = false;
+          this.serviceDuration = this.penaltySec;
+        }
+        this.onPenaltyServed?.({ sec: this.penaltySec, work: this.penaltyWork });
+      }
     } else if (this.state === "servicing") {
       // Only the first part of a long tick can precede the traffic check.
       // Waiting advances the stopwatch, never the jack or the service clock.
@@ -623,7 +660,13 @@ export class PitLaneManager {
       if (this.servicedThisVisit) {
         this.state = "released";
       } else if (insideStopPocket) {
-        if (this.serviceEnabled && speed < 1.35) {
+        const stand = this.serviceEnabled && speed < 1.35 && !this._penaltyDone ? this.penaltyAtBox?.() : null;
+        if (stand?.sec > 0) {
+          this.penaltySec = this.penaltyLeft = stand.sec;
+          this.penaltyWork = stand.work;
+          this.stopPrecisionGrade = "";
+          this.state = "penalty";
+        } else if (this.serviceEnabled && speed < 1.35) {
           const err = Math.hypot(dAlong, dZ);
           pitRepairs(this, sim, carState);
           this.serviceCompound = raceCompound ?? (sim?.tireWear?.(2) > 0 ? this.nextCompound : null);
@@ -704,6 +747,9 @@ export class PitLaneManager {
     snap.unsafeReleaseHold = this.unsafeReleaseHold;
     snap.unsafeHoldText = this.unsafeReleaseHold ? "HOLD — TRAFFIC" : "";
     snap.boxRequested = this.boxRequested;
+    snap.penaltyLeft = this.penaltyLeft;
+    snap.penaltySec = this.penaltySec;
+    snap.penaltyWork = this.penaltyWork;
     snap.serviceEnabled = this.serviceEnabled;
     snap.servicedThisVisit = this.servicedThisVisit;
     snap.pitVisits = this.pitVisits;
