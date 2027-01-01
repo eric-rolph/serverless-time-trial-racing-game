@@ -372,7 +372,12 @@ void nearVertex(out vec3 oPos, out vec3 oNrm) {
     vec3 bindHand = l;
     if (k == 2) l *= lifeHeadScale(seed);
     else if (k > 2 && k < 7) l.xz *= 1.0 + girth * 0.30;
-    else if (k > 6 && k != 9 && k != 12) l.xz *= 1.0 + girth * 0.35;
+    else if (k > 6 && k != 9 && k != 12) {
+      l.xz *= 1.0 + girth * 0.35;
+      // Keep the thigh inside the shorts as the knee rolls forward.
+      // Both shells meet the same joint at the kneecap.
+      if (kind == 1 && leg < 1.0) l.xz *= .78 + .22 * smoothstep(.77, .98, leg);
+    }
     vec3 ln = vec3(dot(b0.xyz, n), dot(b1.xyz, n), dot(b2.xyz, n));
     if (k == 2 && (kind == 0 || kind == 9) && nFrom != 2 && nCurl > 0.001) moveJaw(nCurl, iN.y, nUv.zw, l, ln);
     // When the arm lifts overhead the arm and chest move in
@@ -718,7 +723,10 @@ vec3 nearColour() {
     upper = mix(q < 0.45 || q > 0.85 ? vec3(0.62) : upper * 0.5, upper, smoothstep(0.020, 0.024, vNB.y));
     // The shirt under an open jacket
     vec3 below = vNK.y > 8.5 ? vNShirt.rgb : fract(seed * 47.1) < 0.5 ? vec3(0.62) : fract(seed * 47.1) < 0.75 ? vec3(0.03) : vNTrim.rgb;
-    cloth = mix(cloth, below * sh, under * (1.0 - vNS.y));
+    // Blue in the clothing atlas marks both the liner and trousers.
+    // Across a UV split it can bleed through the back of a regular shirt.
+    if (abs(uTrunk.w - ${BODY.jacket}.0) < 0.1 && vNB.z > uTrunk.y)
+      cloth = mix(cloth, below * sh, under * (1.0 - vNS.y));
     c = mix(mix(mix(c, cloth, s), pants, t), upper, shoe);
     nRough = mix(nRough, mix(0.90, 0.38, vNS.y), s);
     nRough = mix(nRough, 0.90, t);
@@ -829,7 +837,7 @@ const OPTS = { cloudShadows: true, dualCascade: true, aerialPerspective: true, c
 function nearMaterial(uniforms, atmosphere) {
   const mat = new THREE.MeshStandardMaterial({ roughness: 0.86, metalness: 0.0, side: THREE.DoubleSide });
   mat.name = "People close by";
-  mat.customProgramCacheKey = () => `ApexNearPeople2027_v8|${atmoCacheKey(OPTS)}`;
+  mat.customProgramCacheKey = () => `ApexNearPeople2027_v9|${atmoCacheKey(OPTS)}`;
   mat.onBeforeCompile = (shader) => {
     atmosphere?.(shader, OPTS);
     Object.assign(shader.uniforms, uniforms, CAMP_LAMPS);
@@ -1043,6 +1051,16 @@ export function readPeople(buffer) {
     // star-shaped cut all the way through to the scalp.
     for (let style = 0; style < count; style++) {
       const start = (body * count + style) * wide * 4;
+      if (style + 1 === S.long || style + 1 === S.wavy) {
+        // Fan the ends around the collar. The lower rings follow the chest
+        // while the neck turns. Leave the roots and the crown in place.
+        for (let j = start; j < start + wide * 4; j += 8) {
+          const back = -shapes[j + 2];
+          const nape = ramp(.024, .073, back) * ramp(-.05, .09, s.neck - shapes[j + 1]);
+          shapes[j + 2] -= nape * (.052 - .021 * ramp(.12, .18, back));
+          shapes[j] *= 1 + .07 * nape;
+        }
+      }
       let height = 0;
       for (let i = 0; i < nt; i++) height += shapes[start + i * nr * 8 + 1];
       for (let i = 0; i <= nt; i++) shapes[start + i * nr * 8 + 1] = height / nt;

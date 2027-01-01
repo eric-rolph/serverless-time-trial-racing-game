@@ -204,6 +204,25 @@ describe("the files", () => {
     }
   });
 
+  it("keeps the longest hair clear of the nape on every body", () => {
+    const { shapes, wide, styles, bodies, frames } = file();
+    for (let body = 0; body < bodies.length; body++) {
+      const neck = frames[(body * 42 + 39) * 4 + 3];
+      for (const name of ["long", "wavy"]) {
+        const at = (body * styles.length + styles.indexOf(name)) * wide * 4;
+        let nearest = Infinity;
+        for (let i = at; i < at + wide * 4; i += 8) {
+          // Sample the central 124 mm of hair below the collar.
+          const drop = neck - shapes[i + 1];
+          if (drop > .035 && drop < .185 && Math.abs(shapes[i]) < .062 && shapes[i + 2] < -.05)
+            nearest = Math.min(nearest, -shapes[i + 2]);
+        }
+        expect(nearest).toBeGreaterThan(.115);
+        expect(nearest).toBeLessThan(.20);
+      }
+    }
+  });
+
   it("closes each hair and hat crown across the UV seam", () => {
     const { shapes, wide, nr, nt } = file();
     for (let j = 0; j < shapes.length; j += wide * 4) {
