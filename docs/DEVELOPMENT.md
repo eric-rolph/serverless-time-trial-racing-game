@@ -91,6 +91,8 @@ The rotation workflow runs the first two by itself. The archive holds no names a
 
 ## Make a circuit
 
+To draw one yourself in Blender, follow [Drive a circuit you drew](CIRCUIT-IMPORT.md). The rest of this part is about generated circuits.
+
 You need Python and Node.js.
 
 ```sh
