@@ -60,7 +60,12 @@ export function startupQueue(renderer, camera, scene, post, active) {
           if (m && !Array.isArray(m) && !(m.transparent && m.side === THREE.DoubleSide)) visit(o);
         };
         // What is hidden now is asked for behind the start screen: the driver has enough to do before it
-        for (let i = from; i < end; i++) group.children[i].traverseVisible(ready);
+        const walk = (o, seen) => {
+          seen &&= o.visible;
+          if (seen || o.material?.userData?.atOnce) ready(o);
+          for (const c of o.children) walk(c, seen);
+        };
+        for (let i = from; i < end; i++) walk(group.children[i], true);
       },
     });
   };

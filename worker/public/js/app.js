@@ -275,7 +275,8 @@ answerAtOnce(renderer.getContext());
 function countBothStages() { renderer.capabilities.maxTextures = renderer.getContext().getParameter(renderer.getContext().MAX_COMBINED_TEXTURE_IMAGE_UNITS); }
 countBothStages();
 // Each first question waits until the driver has done everything asked of it before. Ask now, before it has a queue of shaders.
-for (const name of ["WEBGL_multi_draw", "EXT_texture_filter_anisotropic"]) renderer.extensions.has(name);
+renderer.extensions.has("WEBGL_multi_draw");
+renderer.capabilities.getMaxAnisotropy();
 renderer.debug.checkShaderErrors = false; // three.js would ask the driver about each program and wait for the answer; buildShaders() looks itself
 renderer.setPixelRatio(pixelRatio());
 if (innerWidth && innerHeight) renderer.setSize(innerWidth, innerHeight, false); // later it would wait behind the shaders
