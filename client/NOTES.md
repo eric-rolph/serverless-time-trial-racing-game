@@ -101,3 +101,27 @@ on kernels that predate it).
 **Deferred**: hot-reload of ffb.toml (design doc mentions it; needs a watcher
 or a poll — trivial to add later), damper/friction/kerb effect layers, SDL3
 haptics as the portable fallback for non-Windows.
+
+## Live files at every start
+
+`src/live.rs`, December 2026. The circuits have been TRK1 v3 since the living
+road, and the client still refused everything above v2, so it could not open
+the live circuit at all. `track.rs` now reads v3 and leaves the chunks after
+the props to the kernel; `laplog.rs` reads v3 logs, whose twelve setup bytes
+go to `sim_set_setup3` as they were signed. The client itself still drives the
+stock setup and records v1, which the referee accepts on every circuit.
+
+The referee also registers the solid objects beside the road, and a lap that
+touches one only matches when the client has the same. They come out of 5,000
+lines of JavaScript (`world-colliders.js`) that nobody should write twice, so
+`worker/build.mjs` publishes the packed list as `/native/<track hash>.world`.
+The renderer draws each of them as a plain box of its size, so nothing that
+stops the car is invisible.
+
+`sttr-client` alone races on the live circuit. Circuit, kernel and objects are
+fetched at every start, checked against the hashes the server names and kept in
+the cache folder of the system. Without the server the last files are used and
+no lap is submitted. The track goes into a buffer of its own in wasm memory,
+because the kernel may read it while it drives.
+
+To check a stored lap: `replay lap.laplog --track t --sim-wasm s --world w`.

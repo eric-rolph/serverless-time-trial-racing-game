@@ -1,14 +1,14 @@
-//! LAPLOG v1 and v2 serialization — CONTRACTS.md §3, little-endian throughout.
+//! LAPLOG v1, v2 and v3 serialization — CONTRACTS.md §3, little-endian throughout.
 //!
 //! ```text
 //! offset      size  field
 //! 0           4     magic "STLG"
-//! 4           2     version = 1 (stock) or 2 (explicit setup)
+//! 4           2     version = 1 (stock), 2 (explicit setup) or 3 (setup and live controls)
 //! 6           2     tick_rate = 400
 //! 8           8     track_hash (FNV-1a-64 of exact track.bin bytes)
 //! 16          4     tick_count N (1 ≤ N ≤ 72000)
 //! 20          8·N   tick records { i16 steer, u16 throttle, u16 brake, u16 flags }
-//! 20+8N       S     v1: S=0. v2: S=4 { i8 wing, i8 bias, i8 gearing, 0 }
+//! 20+8N       S     v1: S=0. v2: S=4 { i8 wing, i8 bias, i8 gearing, 0 }, v3: S=12
 //! 20+8N+S     8     final_state_hash
 //! 28+8N+S     4     claimed_lap_ticks
 //! ```
@@ -17,6 +17,8 @@ pub const MAGIC: [u8; 4] = *b"STLG";
 const STOCK_VERSION: u16 = 1;
 const SETUP_VERSION: u16 = 2;
 const SETUP_LEN: usize = 4;
+const CONTROLS_VERSION: u16 = 3;
+pub const SETUP3_LEN: usize = 12;
 pub const TICK_RATE: u16 = 400;
 pub const MAX_TICKS: u32 = 72_000;
 pub const HEADER_LEN: usize = 20;
@@ -78,6 +80,8 @@ pub struct LapLog {
     pub ticks: Vec<TickRecord>,
     /// None preserves a v1 log byte-for-byte. Some(all zeros) is still v2.
     pub setup: Option<CarSetup>,
+    /// The twelve setup bytes of a v3 log, exactly as signed; the kernel checks them.
+    pub setup3: Option<[u8; SETUP3_LEN]>,
     pub final_state_hash: u64,
     pub claimed_lap_ticks: u32,
 }
@@ -118,14 +122,20 @@ impl std::error::Error for LapLogError {}
 impl LapLog {
     pub fn serialized_len(&self) -> usize {
         HEADER_LEN + TICK_RECORD_LEN * self.ticks.len() + TRAILER_LEN
-            + if self.setup.is_some() { SETUP_LEN } else { 0 }
+            + if self.setup3.is_some() { SETUP3_LEN } else if self.setup.is_some() { SETUP_LEN } else { 0 }
     }
 
     /// Serialize to the exact §3 byte layout.
     pub fn serialize(&self) -> Vec<u8> {
         let mut out = Vec::with_capacity(self.serialized_len());
         out.extend_from_slice(&MAGIC);
-        let version = if self.setup.is_some() { SETUP_VERSION } else { STOCK_VERSION };
+        let version = if self.setup3.is_some() {
+            CONTROLS_VERSION
+        } else if self.setup.is_some() {
+            SETUP_VERSION
+        } else {
+            STOCK_VERSION
+        };
         out.extend_from_slice(&version.to_le_bytes());
         out.extend_from_slice(&TICK_RATE.to_le_bytes());
         out.extend_from_slice(&self.track_hash.to_le_bytes());
@@ -133,7 +143,9 @@ impl LapLog {
         for t in &self.ticks {
             out.extend_from_slice(&t.to_bytes());
         }
-        if let Some(s) = self.setup {
+        if let Some(s) = self.setup3 {
+            out.extend_from_slice(&s);
+        } else if let Some(s) = self.setup {
             out.extend_from_slice(&[s.wing as u8, s.bias as u8, s.gearing as u8, 0]);
         }
         out.extend_from_slice(&self.final_state_hash.to_le_bytes());
@@ -154,6 +166,7 @@ impl LapLog {
         let setup_len = match version {
             STOCK_VERSION => 0,
             SETUP_VERSION => SETUP_LEN,
+            CONTROLS_VERSION => SETUP3_LEN,
             _ => return Err(LapLogError::BadVersion(version)),
         };
         let tick_rate = u16::from_le_bytes([bytes[6], bytes[7]]);
@@ -184,18 +197,24 @@ impl LapLog {
         } else {
             None
         };
+        let setup3 = (version == CONTROLS_VERSION).then(|| bytes[end..toff].try_into().unwrap());
+        if setup3.is_some() && bytes[toff - 1] != 0 {
+            return Err(LapLogError::BadSetup);
+        }
+        // Only a v3 log may carry a live control command in bits 8 to 12 (§2).
+        let allowed = if setup3.is_some() { 0x1f1f } else { 0x001f };
         let mut ticks = Vec::with_capacity(n as usize);
         for i in 0..n as usize {
             let off = HEADER_LEN + i * TICK_RECORD_LEN;
             let rec = TickRecord::from_bytes(&bytes[off..off + TICK_RECORD_LEN]);
-            if (rec.flags & !0x001f) != 0 {
+            if (rec.flags & !allowed) != 0 {
                 return Err(LapLogError::ReservedFlags(rec.flags));
             }
             ticks.push(rec);
         }
         let final_state_hash = u64::from_le_bytes(bytes[toff..toff + 8].try_into().unwrap());
         let claimed_lap_ticks = u32::from_le_bytes(bytes[toff + 8..toff + 12].try_into().unwrap());
-        Ok(LapLog { track_hash, ticks, setup, final_state_hash, claimed_lap_ticks })
+        Ok(LapLog { track_hash, ticks, setup, setup3, final_state_hash, claimed_lap_ticks })
     }
 }
 
@@ -213,6 +232,7 @@ mod tests {
 
     fn three_tick_log() -> LapLog {
         LapLog {
+            setup3: None,
             track_hash: 0x1122334455667788,
             setup: None,
             ticks: vec![
@@ -283,6 +303,24 @@ mod tests {
     }
 
     #[test]
+    fn v3_keeps_its_setup_as_signed_and_alone_carries_live_controls() {
+        let mut bytes = three_tick_log().serialize();
+        bytes[4] = 3;
+        let setup = [1, 255, 2, 3, 4, 0, 1, 255, 0, 2, 0, 0];
+        bytes.splice(44..44, setup);
+        bytes[27] = 0x12; // a command in bits 8 to 12 of the first tick
+        let log = LapLog::deserialize(&bytes).unwrap();
+        assert_eq!((log.setup, log.setup3), (None, Some(setup)));
+        assert_eq!(log.serialize(), bytes);
+        bytes[55] = 1; // the reserved byte
+        assert_eq!(LapLog::deserialize(&bytes), Err(LapLogError::BadSetup));
+
+        let mut stock = three_tick_log().serialize();
+        stock[27] = 0x12;
+        assert!(matches!(LapLog::deserialize(&stock), Err(LapLogError::ReservedFlags(_))));
+    }
+
+    #[test]
     fn v2_rejects_out_of_range_or_truncated_setup() {
         let mut bytes = three_tick_log().serialize();
         bytes[4] = 2;
@@ -305,8 +343,8 @@ mod tests {
         assert_eq!(LapLog::deserialize(&bad_magic), Err(LapLogError::BadMagic));
 
         let mut bad_version = good.clone();
-        bad_version[4] = 3;
-        assert_eq!(LapLog::deserialize(&bad_version), Err(LapLogError::BadVersion(3)));
+        bad_version[4] = 4;
+        assert_eq!(LapLog::deserialize(&bad_version), Err(LapLogError::BadVersion(4)));
 
         let mut bad_rate = good.clone();
         bad_rate[6..8].copy_from_slice(&500u16.to_le_bytes());

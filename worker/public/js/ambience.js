@@ -13,11 +13,12 @@
 //     reflector chevrons, weathered precast concrete walls with catch-fence uprights) + v1 fallback;
 //   • Raked gravel traps, layered pines, broadleaf trees and instanced driver reference boards.
 import * as THREE from "../vendor/three.module.js";
-import { applyWorldAtmosphere, atmoCacheKey, WORLD_ATMO } from "./lighting.js";
+import { applyWorldAtmosphere, atmoCacheKey, FENCE_KIT, WORLD_ATMO } from "./lighting.js";
 import { balloonEnvelope, balloonFlight } from "./sky-balloons.js";
 import { buildHills, landPose, meetLand } from "./nature-hills.js";
 import { buildRocks, rockInBox, rockMaterial, standing } from "./nature-rocks.js";
 import { buildCity } from "./street-city.js";
+import { buildTruss, firstBarriers, lampLight, levelLamps, mastLights, planTruss } from "./lamp-truss.js";
 import { splitByMaterial } from "./mesh-split.js";
 import { buildRaceDaySections } from "./race-day-world.js";
 import { boxTeams } from "./pit-lane.js";
@@ -59,6 +60,7 @@ const REFLECT_CAR_LAYER = 28;
 
 /** Merge an array of BufferGeometries (positions + normals, and UVs/colors if present on all). */
 const FENCE_LAMP_EVERY = 30, FENCE_LAMP_H = 8.2; // metres along the lap, metres above the ground
+const MAST_H = 28, MAST_TILT = 0.85; // a high mast: metres to its head, and how far the head looks down (rad)
 
 function mergeSimpleGeos(geos) {
   const expanded = geos.map((g) => (g.index ? g.toNonIndexed() : g));
@@ -1768,8 +1770,8 @@ function floodlightArrayTexture() {
       const rad = Math.min(cw, ch) * 0.42;
       const gr = g.createRadialGradient(cx, cy, 1, cx, cy, rad);
       gr.addColorStop(0, "#ffffff");
-      gr.addColorStop(0.55, "#fff4d8");
-      gr.addColorStop(1, "#4a4338");
+      gr.addColorStop(0.55, "#f4f8ff");
+      gr.addColorStop(1, "#565d66");
       g.fillStyle = gr;
       g.beginPath();
       g.arc(cx, cy, rad, 0, Math.PI * 2);
@@ -2246,6 +2248,7 @@ function buildFenceLamps(group, track, layout, fence, steel) {
   }
   poles.castShadow = poles.receiveShadow = true;
   panes.userData.gaps = gaps;
+  panes.userData.sites = sites.map(({ x, z, tx, tz }) => ({ x: x + tx, z: z + tz, tx, tz }));
   return [poles, panes];
 }
 
@@ -4829,31 +4832,46 @@ export function* buildScenery(track, hash = null, heroAssets = null, { prepare, 
   {
     const mastSites = layout.mastSites;
     if (mastSites.length) {
-      // Composite steel mast geometry (concrete plinth + beefier tapered steel shaft + angled cantilever boom + housing)
-      const plinthG = new THREE.CylinderGeometry(0.55, 0.72, 1.8, 8);
+      // A high mast as on a permanent night circuit: a tapered steel shaft on a plinth, a gallery under the head, and a
+      // head of many small lamps on a frame that looks down at the road
+      const plinthG = new THREE.CylinderGeometry(0.62, 0.80, 1.8, 8);
       plinthG.translate(0, 0.2, 0); // dips 0.7m below groundY/hitY for clean slope embed
-      const poleG = new THREE.CylinderGeometry(0.24, 0.42, 15.6, 8);
-      poleG.translate(0, 8.4, 0);
-      const collarG = new THREE.CylinderGeometry(0.36, 0.36, 0.36, 8);
-      collarG.translate(0, 15.6, 0);
-      const boomG = new THREE.BoxGeometry(0.30, 0.32, 3.2);
-      boomG.rotateX(-0.22);
-      boomG.translate(0, 16.15, 1.35);
-      const backHeadG = new THREE.BoxGeometry(3.4, 1.45, 0.38);
-      backHeadG.rotateX(0.42);
-      backHeadG.translate(0, 16.25, 2.72);
-      const mastGeo = mergeSimpleGeos([plinthG, poleG, collarG, boomG, backHeadG]);
+      // In a street they stand among the slim pylons of the truss, and are as slim as a mast of their height can be
+      const poleG = new THREE.CylinderGeometry(layout.city ? 0.12 : 0.20, layout.city ? 0.24 : 0.46, MAST_H - 0.6, 8);
+      poleG.translate(0, 0.6 + (MAST_H - 0.6) / 2, 0);
+      const galleryG = new THREE.CylinderGeometry(0.95, 0.95, 0.10, 10);
+      galleryG.translate(0, MAST_H - 2.2, 0);
+      const headParts = [], faceParts = [];
+      const COLS = 6, ROWS = 3, PX = 0.78, PY = 0.68;
+      for (let r = 0; r < ROWS; r++) {
+        const y = (r - (ROWS - 1) / 2) * PY;
+        headParts.push(new THREE.BoxGeometry(COLS * PX + 0.2, 0.09, 0.09).translate(0, y, -0.24));
+        for (let c = 0; c < COLS; c++) {
+          const x = (c - (COLS - 1) / 2) * PX;
+          headParts.push(new THREE.BoxGeometry(0.62, 0.50, 0.34).translate(x, y, 0));
+          faceParts.push(new THREE.PlaneGeometry(0.56, 0.44).translate(x, y, 0.175));
+        }
+      }
+      // Every row has a visor below its lamps. Its lip stands in their light: from the side and from behind that thin bright
+      // line is all that shows of them
+      for (let r = 0; r < ROWS; r++) {
+        const lip = new THREE.BoxGeometry(COLS * PX - 0.1, 0.03, 0.16).translate(0, (r - (ROWS - 1) / 2) * PY - 0.27, 0.23), uv = lip.getAttribute("uv");
+        for (let k = 0; k < uv.count; k++) uv.setXY(k, 0.5, 0.5);
+        faceParts.push(lip);
+      }
+      for (const x of [-1.25, 1.25]) headParts.push(new THREE.BoxGeometry(0.10, ROWS * PY + 0.3, 0.10).translate(x, 0, -0.33));
+      const place = (g) => g.rotateX(MAST_TILT).translate(0, MAST_H + 0.35, 1.15);
+      const armG = new THREE.BoxGeometry(0.22, 0.24, 1.5).rotateX(-0.25).translate(0, MAST_H + 0.1, 0.5);
+      const mastGeo = mergeSimpleGeos([plinthG, poleG, galleryG, armG, ...headParts.map(place)]);
 
-      // Emissive LED floodlight panel facing inward/downward (+Z tilted down)
-      const faceGeo = new THREE.PlaneGeometry(3.15, 1.24);
-      faceGeo.rotateX(0.42);
-      faceGeo.translate(0, 16.17, 2.94);
+      // Every lamp of the head has its own lit face, all looking the same way: inward and down
+      const faceGeo = mergeSimpleGeos(faceParts.map(place));
 
       const floodTex = floodlightArrayTexture();
       const floodLedMat = registerGlow(glowMaterials, new THREE.MeshStandardMaterial({
         map: floodTex,
         emissiveMap: floodTex,
-        emissive: 0xfff2d8,
+        emissive: 0xf4f8ff,
         emissiveIntensity: 0.90,
         roughness: 0.22,
         metalness: 0.15,
@@ -4898,7 +4916,7 @@ export function* buildScenery(track, hash = null, heroAssets = null, { prepare, 
           addMovable(cid, "floodlight", {
             parts: [[masts, k], [faces, k]], foot: st.p, index: k, lampAttr,
             boom: [st.toTrack[0], st.toTrack[2]], onLanded: (h) => { h.lampOut = true; },
-            info: { color: 0x3a4452, size: [0.90, 16.0, 0.90], site: k },
+            info: { color: 0x3a4452, size: [0.90, MAST_H, 0.90], site: k },
           });
         }
       });
@@ -4906,6 +4924,7 @@ export function* buildScenery(track, hash = null, heroAssets = null, { prepare, 
       masts.computeBoundingSphere();
       faces.instanceMatrix.needsUpdate = true;
       faces.computeBoundingSphere();
+      faces.userData.fence = firstBarriers(track, layout.perimeterLayout?.railSpans ?? []); // for the light map: behind the barriers the night begins
       group.add(masts, faces);
     }
   }
@@ -6526,8 +6545,26 @@ export function* buildScenery(track, hash = null, heroAssets = null, { prepare, 
         const [a, b] = sfRes.railSpans[si];
         pushBarrierSeg(a.x, a.y, a.z, b.x, b.y, b.z, 0.105, 1, sfRes.railsMesh);
       }
-      const lamps = buildFenceLamps(group, track, layout, sfRes, zincMat);
-      if (lamps) armcoDeformPosts.push(...lamps);
+      // A street circuit is lit from a truss along the road, every other one from masts with small lamps on the fence between them.
+      // The truss hangs above its own lamps: dark steel against the night sky
+      const place = {
+        rails: layout.perimeterLayout?.railSpans ?? [], solids: (layout.worldColliders ?? []).concat(layout.city?.colliders ?? []), free: (x, z, r) => layout.clearOfBuildings(x, z, r),
+        groundAt: (x, z) => groundHit(x, z)?.point.y ?? null,
+      }, high = mastLights(layout.mastSites ?? [], MAST_H + 1);
+      const row = layout.city ? planTruss(track, place) : [], gaps = row.length > 40 ? levelLamps(track, row, high, place) : null;
+      const truss = gaps ? buildTruss(row, steelMaterial({ color: 0x565a60 }), group.getObjectByName("Circuit floodlights")?.material, mergeSimpleGeos) : null;
+      if (truss?.[1].material) {
+        truss[1].userData.gaps = gaps;
+        group.add(...truss);
+      }
+      else {
+        const lamps = buildFenceLamps(group, track, layout, sfRes, zincMat);
+        if (lamps) {
+          armcoDeformPosts.push(...lamps);
+          const { gaps, sites } = lamps[1].userData; // where even they leave the edge of the road dark
+          gaps.push(...levelLamps(track, [], high.concat(sites.concat(gaps).map((s) => lampLight(s, FENCE_KIT))), { poles: false }));
+        }
+      }
     }
 
     const armco = props.filter((p) => p.type === 1);
@@ -8550,7 +8587,7 @@ export function* buildScenery(track, hash = null, heroAssets = null, { prepare, 
     h.broken = true;
     const { info } = h;
     if (h.tag === "floodlight") {
-      fell(h, vx, vz, { len: 16.2, r: 0.32, pinned: true });
+      fell(h, vx, vz, { len: MAST_H + 0.2, r: 0.32, pinned: true });
       h.lampT = 0;
       h.lampOut = false;
       dying.push(h);

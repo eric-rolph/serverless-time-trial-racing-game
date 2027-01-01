@@ -1,5 +1,5 @@
 import * as THREE from "../vendor/three.module.js";
-import { WORLD_ATMO, lampsNear } from "./lighting.js";
+import { ROW_SOFT, WORLD_ATMO, lampsNear } from "./lighting.js";
 import { HUB_F, HUB_R, HUB_X, ROAD_Y } from "./car-size.js";
 import { turnTitle } from "./corner-names.js";
 
@@ -1287,6 +1287,9 @@ export function carSkyShade() {
   return _skyShadeTex;
 }
 
+/** How many lamps throw the car's outline: the masts beside it, or the nearest few of a row (lampsNear). */
+const LAMP_SHADOWS = 5;
+const each = (fn) => Array.from({ length: LAMP_SHADOWS }, (_, k) => `${fn}(uLampShadow[${k}])`).join(" + ");
 let _carHighTex = null;
 /** How high the car stands over each place of the sheet, from above: 255 = CAR_HIGH metres. For the shadows the lamps throw. */
 const CAR_HIGH = 0.95;
@@ -1321,7 +1324,7 @@ function carHigh() {
  */
 export function createContactPatch(scene, ground = null, stationAt = null) {
   const { tex, geo } = getContactPatchAssets();
-  const patchWetUniform = { value: 0 }, skyShade = { value: 0 }, lampShadows = { value: [new THREE.Vector4(), new THREE.Vector4(), new THREE.Vector4()] }, wide = { value: new THREE.Vector2(1, 1) }, sharp = { value: 0 };
+  const patchWetUniform = { value: 0 }, skyShade = { value: 0 }, lampShadows = { value: Array.from({ length: LAMP_SHADOWS }, () => new THREE.Vector4()) }, wide = { value: new THREE.Vector2(1, 1) }, sharp = { value: 0 };
   const mat = new THREE.MeshBasicMaterial({
     map: tex,
     transparent: true,
@@ -1331,7 +1334,7 @@ export function createContactPatch(scene, ground = null, stationAt = null) {
     polygonOffsetFactor: -2,
     polygonOffsetUnits: -3,
   });
-  mat.customProgramCacheKey = () => "apex_contact_patch_lamps_v5";
+  mat.customProgramCacheKey = () => "apex_contact_patch_lamps_v7";
   mat.onBeforeCompile = (shader) => {
     shader.uniforms.uPatchWet = patchWetUniform;
     shader.uniforms.uPatchSky = skyShade;
@@ -1349,7 +1352,7 @@ export function createContactPatch(scene, ground = null, stationAt = null) {
 uniform float uPatchWet;
 uniform float uPatchSky;
 uniform sampler2D uSkyShade;
-uniform vec4 uLampShadow[3];
+uniform vec4 uLampShadow[${LAMP_SHADOWS}];
 uniform vec2 uPatchWide;
 uniform float uPatchSharp;
 uniform sampler2D uCarHigh;
@@ -1366,7 +1369,7 @@ float lampShade(vec4 s) {
 // shadow and not eight outlines, and its edge is the softer the further it lies from what throws it
 float lampCast(vec4 s) {
   if (s.w < 0.004) return 0.0;
-  float dark = 0.0, wide = log2(max(length(s.xy) * ${(CAR_HIGH / 8 / (SKY_SHEET[0] / 64)).toFixed(3)}, 1.0)) + 0.6;
+  float dark = 0.0, wide = 1.3 * s.z + log2(max(length(s.xy) * ${(CAR_HIGH / 8 / (SKY_SHEET[0] / 64)).toFixed(3)}, 1.0)) + 0.6;
   for (int i = 0; i < 8; i++) {
     float high = (float(i) + 0.5) * ${(CAR_HIGH / 8).toFixed(5)};
     float top = textureLod(uCarHigh, (vPatchXZ - s.xy * high) / vec2(${SKY_SHEET[0].toFixed(2)}, ${SKY_SHEET[1].toFixed(2)}) + 0.5, min(wide + 1.6 * high, 3.6)).r * ${CAR_HIGH.toFixed(2)};
@@ -1387,10 +1390,11 @@ float lampCast(vec4 s) {
           diffuseColor.a *= (1.0 - pWet * clamp(0.30 * pRear + 0.18 * pSide * pRear, 0.0, 0.48));
         }
         // What the car hides of a sky that shines from everywhere. A fifth comes back from the road beside it and from below the car
-        if (uPatchSky > 0.001) diffuseColor.a = 1.0 - (1.0 - mix(1.0, 0.6, uPatchSky) * diffuseColor.a) * (1.0 - 0.82 * opacity * uPatchSky * textureLod(uSkyShade, vPatchXZ / vec2(${SKY_SHEET[0].toFixed(2)}, ${SKY_SHEET[1].toFixed(2)}) + 0.5, 0.0).r);
+        float pHid = textureLod(uSkyShade, vPatchXZ / vec2(${SKY_SHEET[0].toFixed(2)}, ${SKY_SHEET[1].toFixed(2)}) + 0.5, 0.0).r;
+        if (uPatchSky > 0.001) diffuseColor.a = 1.0 - (1.0 - mix(1.0, uPatchWide.y > 1.6 ? 0.95 : 0.6, uPatchSky) * diffuseColor.a) * (1.0 - 0.82 * opacity * uPatchSky * pHid) * (1.0 - (uPatchWide.y > 1.6 ? 0.55 : 0.0) * opacity * uPatchSky * smoothstep(0.62, 0.92, pHid)); // by night a hard dark line where the floor and the tyres nearly touch
         if (uPatchWide.x > 1.5) diffuseColor.a = 1.0 - (1.0 - diffuseColor.a) * (1.0 - opacity * (uPatchSharp > 0.5
-          ? min(0.7, lampCast(uLampShadow[0]) + lampCast(uLampShadow[1]) + lampCast(uLampShadow[2]))
-          : min(0.62, lampShade(uLampShadow[0]) + lampShade(uLampShadow[1]) + lampShade(uLampShadow[2]))));`,
+          ? min(0.74, ${each("lampCast")})
+          : min(0.62, ${each("lampShade")})));`,
       );
   };
   const mesh = new THREE.Mesh(geo, mat);
@@ -1405,10 +1409,12 @@ float lampCast(vec4 s) {
   scene.add(mesh);
 
   const x = new THREE.Vector3(), y = new THREE.Vector3(), z = new THREE.Vector3(), basis = new THREE.Matrix4();
-  const euler = new THREE.Euler(0, 0, 0, "YXZ"), lamps = [new THREE.Vector4(), new THREE.Vector4(), new THREE.Vector4()], turn = new THREE.Quaternion(), run = new THREE.Vector3();
+  const euler = new THREE.Euler(0, 0, 0, "YXZ"), lamps = Array.from({ length: LAMP_SHADOWS }, () => new THREE.Vector4()), turn = new THREE.Quaternion(), run = new THREE.Vector3();
   const lampsOn = () => {
     const at = mesh.position, night = (WORLD_ATMO?.uNightLampStrength?.value ?? 0) > 0.01 && mesh.visible;
-    const sky = skyShade.value = night ? 0 : (1 - (WORLD_ATMO?.uSunDisc?.value ?? 1)) * (1 - (WORLD_ATMO?.uNightDarken?.value ?? 0));
+    const sky = night ? 0 : (1 - (WORLD_ATMO?.uSunDisc?.value ?? 1)) * (1 - (WORLD_ATMO?.uNightDarken?.value ?? 0));
+    // Lamps stand all round the track, as the sky does: whichever of them throws a shadow, below the car and at its tyres it is dark
+    skyShade.value = night ? 0.9 * Math.min(1, WORLD_ATMO.uNightLampStrength.value) : sky;
     wide.value.set(night ? 2.1 : 1 + (SKY_SHEET[0] / 3.2 - 1) * sky, night ? 1.66 : 1 + (SKY_SHEET[1] * 96 / 512 - 1) * sky);
     if (!night) return;
     lampsNear(at.x, at.y, at.z, lamps);
@@ -1417,14 +1423,14 @@ float lampCast(vec4 s) {
     // is left to them, where they reach: the others hold the light that those leave
     const cast = WORLD_ATMO.uLampCast?.value, where = WORLD_ATMO.uLampCastAt?.value;
     sharp.value = WORLD_ATMO.uLampSharp?.value ?? 0;
-    const drawn = cast && cast.w > 0 ? cast.w * (1 - THREE.MathUtils.smoothstep(Math.max(Math.abs(at.x - where.x), Math.abs(at.z - where.z)) / where.w, 0.6, 0.9)) : 0;
-    for (let k = 0; k < 3; k++) {
+    const drawn = cast && cast.w > 0 ? cast.w * (1 - ROW_SOFT * (WORLD_ATMO.uLampRowShare?.value ?? 0)) * (1 - THREE.MathUtils.smoothstep(Math.max(Math.abs(at.x - where.x), Math.abs(at.z - where.z)) / where.w, 0.6, 0.9)) : 0;
+    for (let k = 0; k < LAMP_SHADOWS; k++) {
       const far = Math.hypot(lamps[k].x, lamps[k].z) || 1, flat = Math.hypot(cast?.x ?? 0, cast?.z ?? 0) || 1;
       // Standing water mirrors more than it is lit, and a drawn shadow hardly shows on it: there this sheet holds all of them
       const same = drawn * (1 - 0.85 * patchWetUniform.value) * THREE.MathUtils.smoothstep(-(lamps[k].x * cast.x + lamps[k].z * cast.z) / (far * flat), 0.6, 0.95);
 
       run.set(lamps[k].x, 0, lamps[k].z).applyQuaternion(turn);
-      lampShadows.value[k].set(run.x, run.z, 0, (sharp.value ? 1 : 0.72) * lamps[k].w * (1 - same));
+      lampShadows.value[k].set(run.x, run.z, lamps[k].y, (sharp.value ? 1 : 0.72) * lamps[k].w * (1 - same));
     }
   };
 

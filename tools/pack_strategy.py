@@ -60,6 +60,9 @@ if __name__ == "__main__":
     parser.add_argument("--output", type=Path, default=Path(__file__).resolve().parents[1] / "worker/public")
     parser.add_argument("--check", action="store_true", help="verify the shipped bank and its radio-catalog.js entry")
     args = parser.parse_args()
+    index = args.output / "js/radio-catalog.js"
+    if index.exists() and "tools/pack_cast.py" in index.read_text("utf8"):
+        raise SystemExit("This tree uses the race radio cast. Rebuild both sets with tools/pack_cast.py.")
     audio, entry = pack(args.runtime)
     bank = args.output / "radio/v_strategy.mp3"
     if args.check:

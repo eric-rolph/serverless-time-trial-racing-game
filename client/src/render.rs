@@ -870,6 +870,19 @@ pub fn build_props(track: &Track) -> (MeshData, MeshData, MeshData) {
         };
         target.append_rotated_box(pos, half, p.yaw);
     }
+    // The solid things of the world builder: plain boxes as large as what the car hits, trees dark like tyre stacks
+    for p in &track.solids {
+        let (pos, half) = (Vec3::from(p.pos), Vec3::from(p.half));
+        if !pos.is_finite() || !half.is_finite() || !p.yaw.is_finite() || half.min_element() <= 0.0 {
+            continue;
+        }
+        let target = match p.kind {
+            0 | 3 => &mut tires,
+            1 => &mut armco,
+            _ => &mut walls,
+        };
+        target.append_rotated_box(pos, half, p.yaw);
+    }
     (tires, armco, walls)
 }
 
@@ -2498,6 +2511,7 @@ impl RaceApp {
         let log = LapLog {
             track_hash: self.ctx.track.hash,
             ticks: self.game.log.clone(),
+            setup3: None,
             setup: None, // the native grid currently runs stock and records LAPLOG v1
             final_state_hash,
             claimed_lap_ticks,
@@ -2761,6 +2775,22 @@ mod tests {
                 assert!((n.length() - 1.0).abs() < 1e-4, "unnormalized normal: {n:?}");
             }
         }
+    }
+
+    #[test]
+    fn everything_solid_is_drawn_once() {
+        let mut t = track();
+        t.props = vec![TrackProp { kind: 1, pos: [15.0, 0.4, -4.0], yaw: -0.7, half: [0.18, 0.45, 3.0] }];
+        let record = |kind: u16, pos: [f32; 3]| {
+            let (mass, break_speed, deform_max) = (0.0, 0.0, 0.0);
+            crate::sim::WorldCollider { id: 0, kind, material: 1, pos, yaw: 0.3, half: [0.5, 1.0, 0.5], mass, break_speed, deform_max }
+                .to_bytes()
+        };
+        // The barrier of the file again, a tree, a bollard and another barrier
+        let world = [record(1, [15.1, 0.4, -4.0]), record(3, [30.0, 4.0, 1.0]), record(6, [31.0, 0.3, 1.0]), record(1, [40.0, 0.4, 1.0])];
+        t.add_solids(&world.concat());
+        let (tires, armco, walls) = build_props(&t);
+        assert_eq!([tires, armco, walls].map(|m| m.vertices.len()), [24, 2 * 24, 24]);
     }
 
     #[test]
