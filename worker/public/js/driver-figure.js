@@ -1261,7 +1261,7 @@ export class Mover {
   _fall(o, dt) {
     o.v[1] -= 9.81 * dt;
     addS(o.p, o.p, o.v, dt);
-    const y = this.floor(o.p[0], o.p[1], o.p[2]) + 0.045, a = Math.hypot(o.v[0], o.v[1], o.v[2]);
+    const y = this.floor(o.p[0], o.p[1], o.p[2]) + 0.045;
     if (o.spin) {
       unit(_a, set(_a, -o.v[2], 0.3, o.v[0]));
       qmul(o.q, axisQ(_q, _a[0], _a[1], _a[2], o.spin * dt), o.q);
@@ -1274,13 +1274,15 @@ export class Mover {
       o.spin *= 0.4;
     }
     if (o.p[1] < y + 0.02) { // tips over onto its flat side
+      o.lain = (o.lain || 0) + dt;
       const wheel = o === this.props.wheel;
       turn(_a, o.q, set(_a, 0, wheel ? 0 : 1, wheel ? 1 : 0));
       const up = _a[1] < 0 ? -1 : 1, tip = Math.acos(Math.min(1, Math.abs(_a[1])));
       if (tip > 0.02) {
         const l = Math.hypot(_a[0], _a[2]) || 1;
         qmul(o.q, axisQ(_q, -_a[2] / l * up, 0, _a[0] / l * up, Math.min(tip, dt * (2 + 9 * (1 - tip / 1.6)))), o.q);
-      } else if (a < 0.25) o.fall = false;
+      } else if (Math.hypot(o.v[0], o.v[1], o.v[2]) < 0.25) { o.p[1] = y; o.fall = false; o.lain = 0; } // asked after the ground has stopped it: with the speed of this one picture's fall it never came to rest at 30 pictures a second
+      if (o.lain > 4) { o.fall = false; o.lain = 0; } // rocking on an edge: enough
     }
   }
   get standing() { return this.hipsAuto && this.hips.done; }

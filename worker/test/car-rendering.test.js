@@ -2058,12 +2058,23 @@ describe("AR-01 rendering batches", () => {
     const [treadMat, sidewallMat] = named(wheel, "carcass").material;
     expect(treadMat.specularIntensity).toBeLessThanOrEqual(0.35);
     expect(treadMat.envMapIntensity).toBeLessThanOrEqual(0.5);
-    expect(treadMat.customProgramCacheKey()).toBe("apex_tread_black_2026_v7");
+    expect(treadMat.customProgramCacheKey()).toBe("apex_tread_black_2027_v8");
     expect(sidewallMat.customProgramCacheKey()).toBe("apex_sidewall_shutter_2026_v4");
     const treadSh = { uniforms: {}, vertexShader: ShaderLib.physical.vertexShader, fragmentShader: ShaderLib.physical.fragmentShader };
     treadMat.onBeforeCompile(treadSh);
     expect(treadSh.fragmentShader).toContain("trCircumFbm");
     expect(treadSh.fragmentShader).toContain("trPeriodicNoise");
+    // The tyre can carry a small pebble long after the fine dust has gone.
+    wheel.userData.setTireDirt(.6);
+    wheel.userData.setTireMarbles(0);
+    expect(treadSh.uniforms.uTireDirt.value).toBe(.6);
+    expect(treadSh.uniforms.uTireMarbles.value).toBe(0);
+    wheel.userData.setTireMarbles(.19);
+    wheel.userData.setTireDirt(0);
+    expect(treadSh.uniforms.uTireDirt.value).toBe(0);
+    expect(treadSh.uniforms.uTireMarbles.value).toBe(.19);
+    expect(treadSh.fragmentShader).toContain("float trMarbleDrive = uTireMarbles;");
+    expect(treadSh.fragmentShader).toContain("trChannel");
     // By day nothing may brighten the rubber: every added term is multiplied by the night factor.
     for (const line of treadSh.fragmentShader.split("\n")) {
       if (/reflectedLight\.\w+ \+=.*vec3/.test(line)) expect(line).toContain("rubberNight");
@@ -2071,7 +2082,7 @@ describe("AR-01 rendering batches", () => {
     expect(treadSh.fragmentShader).not.toMatch(/uSkyHorizonColor \* 0/);
     expect(treadSh.fragmentShader).not.toMatch(/sin\(vMapUv\.y/); // no rings round the tread
     expect(treadSh.fragmentShader).toContain("vec3(0.032, 0.022, 0.013)");
-    expect(treadSh.fragmentShader).toContain("vec3(0.052, 0.035, 0.020)");
+    expect(treadSh.fragmentShader).toContain("vec3(0.071, 0.046, 0.023)");
     expect(treadSh.fragmentShader).toContain("vec3(0.018, 0.048, 0.012)");
     expect(treadSh.fragmentShader).toContain("0.68");
     expect(treadSh.fragmentShader).toContain("0.97");

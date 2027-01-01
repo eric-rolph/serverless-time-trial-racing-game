@@ -63,6 +63,20 @@ export class SafetyCar {
     return true;
   }
 
+  /** A race that is started again in the wet: it stands in front of the grid and leads the first lap. */
+  lead() {
+    const r = this.race, lead = this._leader();
+    if (!lead || !r.pitLane) return false;
+    const { s } = lead, calls = this.calls;
+    this.reset();
+    this.calls = calls + 1;
+    this.on = this.lights = true;
+    this.phase = "out";
+    this.s = wrap(s + 45, r.geom.totalLen);
+    this.lat = r.geom.lineOff[r.idxAt(this.s)] * 0.4;
+    return true;
+  }
+
   _usual(idx) {
     const g = this.race.geom;
     return (this.race.wet ? g.baseWetSpeeds : g.baseDrySpeeds)[idx];

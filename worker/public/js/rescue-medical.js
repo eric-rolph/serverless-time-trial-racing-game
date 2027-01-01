@@ -19,6 +19,7 @@ import { bodyCapsules, nearCar } from "./crew-space.js";
 import { Person, clamp, ease, mix } from "./medical-people.js";
 import { MedicalKit, PARTS } from "./medical-kit.js";
 import { SCENES } from "./medical-scenes.js";
+import { ahead } from "./medical-ride.js";
 import { BodyRoom } from "./medical-room.js";
 import { glovePose, seatHelmet } from "./medical-gloves.js";
 import { WreckView } from "./wreck-view.js";
@@ -97,7 +98,7 @@ export class MedicalStage {
     this.live = false; this.sc = null; this.van = null; this.pick = null; this.shots = null; this.k = -1; this.t = 0; this.age = 0; this.over = false; this.d = 0;
     this.actor = null; this.m = null; this.hidden = false; this.collar = false; this.mask = false; this.seated = true;
     this.lies = null; this.line = ""; this.told = this.near = this.due = false; this.starts = null; this.hush = 0; this.leaving = null; this.staged = false; this.vans = null; this.waited = 0;
-    this.events.length = this.each.length = 0; this._eventAt = 0;
+    this.events.length = this.each.length = 0; this._eventAt = 0; this.seatedIn = null; this.rescue?.riders?.guest(null);
     this._still = -1; this._look = this._shut = 0;
     this.eye.on = false; this.bed.on = this.bed.cover = this.bed.sheet = this.bed.blocks = false;
   }
@@ -503,7 +504,7 @@ export class MedicalStage {
     if (this.k >= this.shots.length) { this.over = true; return; }
     for (let k = 0; k < 4; k++) if (this.sc.vehicles[k]?.state === V_IN && (k !== 3 || this.k > 1)) this.arrive(k);
     if (this.k > 1 && this.sc.upside) this._onWheels(); else if (h) this._setDown(h);
-    this.t = 0; this.events.length = this.each.length = 0; this._eventAt = 0; this.go = null;
+    this.t = 0; this.events.length = this.each.length = 0; this._eventAt = 0; this.go = this.seatedIn = null;
     for (const p of this.people) { p.liftingBed = p.bracing = p.supportsShoulder = p.besideSill = p.used = p.behind = p.late = p.beside = false; if (p.actor) this.prop(p, null); for (const h of p.hands) h.clear(); p.lookFn = null; p.onEnd = null; }
     this.kit?.hideAll(); this.bed.on = this.bed.cover = this.bed.sheet = this.bed.blocks = this.collar = this.mask = this.pieceOn = false; this.sparks = 0; this.drip = this.keeper = null; this.bed.pitch = this.bed.roll = 0; this.dYaw = undefined; if (this.m) this.m.gazeX = 0;
     Object.assign(this.at, this.home); this._set = 0;
@@ -1203,7 +1204,7 @@ export class MedicalStage {
       if (this.camOn) E.fov = W.eye.fov;
       return this.camOn;
     }
-    this.camOn = true; W.on = false; this._watch(dt);
+    this.camOn = true; W.on = false; if (this.shot.rides) this.atVehicle(ahead(this.shot.rides, dt)); this._watch(dt); // the camera drives along
     const V = this.view;
     const c = V.c, u = ease(clamp(this.t / Math.max(1, this.d), 0, 1)), L0 = typeof c.at === "function" ? c.at() : c.at, cs = Math.cos(V.turn), sn = Math.sin(V.turn);
     const A = this._still === this.k ? this._anchor : (this._still = this.k, this._anchor = [...L0], this._soft = [...L0], this._anchor); // the place it turns about stays, the look may follow

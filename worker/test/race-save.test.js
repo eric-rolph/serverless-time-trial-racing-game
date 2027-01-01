@@ -83,7 +83,7 @@ it("stores one packed copy for one circuit, and drops it even while it is being 
   globalThis.indexedDB = fakeIndexedDB();
   try {
     const keeper = new RaceKeeper(), memory = Uint8Array.from({ length: 3_000_000 }, (_, i) => i % 251);
-    const copy = () => ({ version: 1, page: { key: "a" }, race: { limitMs: Infinity }, memory });
+    const copy = () => ({ version: 2, page: { key: "a" }, race: { limitMs: Infinity }, memory });
     expect(await keeper.look("a")).toBeNull();
     expect(await keeper.save(copy)).toBe(true);
     expect(await keeper.look("b")).toBeNull(); // another circuit or another build

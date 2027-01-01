@@ -1,0 +1,99 @@
+// The wrecker picks the car up and hauls it away, however it stands: lengthwise on the open road, with its nose, its tail or its flank at a barrier, in a
+// race or not. Nobody of the crew is needed by name, each has a door of his own, and what the hands do can be measured.
+import { readFileSync } from "node:fs";
+import { beforeAll, describe, expect, it } from "vitest";
+import { crashKind, loadModules, makeRig, measure } from "../../tools/crew_clip.mjs";
+import { HURT } from "../../tools/medic_clip.mjs";
+
+const CIRCUITS = ["rot-916939", "rot-916937", "gp"], rigs = {};
+let m;
+beforeAll(async () => { m = await loadModules(); });
+/** One director for each circuit; quite new if somebody has to be told apart. */
+function rig(name, fresh = false) {
+  if (rigs[name] && !fresh) return rigs[name];
+  const track = m.parseTrack(Uint8Array.from(readFileSync(new URL(`../../assets/tracks/${name}/track.bin`, import.meta.url))).buffer), R = makeRig(m, { track, layout: m.buildWorldLayout(track), seed: 5 });
+  const read = R.rd._read.bind(R.rd); R.race = false; R.rd._read = (c) => { read(c); if (R.race) R.rd.isRace = true; };
+  if (!fresh) rigs[name] = R;
+  return R;
+}
+/** A place on the open road, metres from its middle, turned out of its direction. */
+function onRoad(rd, n, lat, turn) { const P = rd.plan; rd.prepare(); const s = P.len * ((n * 0.618 + 0.1) % 1); P.at(s, lat); const road = Math.atan2(P.fx, P.fz); return { x: P.x, z: P.z, yaw: road + turn, road }; }
+/** The i-th place at a barrier: nose, tail or flank, touching it, 20 cm or 50 cm from it, left and right by turns. */
+function atBarrier(rd, i) {
+  const P = rd.plan; rd.prepare(); const s = (P.len * ((i * 0.61803) % 1) + 40) % P.len, side = i & 1 ? 1 : -1, way = ["nose", "tail", "flank"][i % 3], gap = [0, 0.2, 0.5][Math.floor(i / 3) % 3];
+  const lat = side * Math.max(0, P.read(P.room[side > 0 ? 1 : 0], s) - (way === "flank" ? 1.0 : 2.55) - gap); P.at(s, lat); const road = Math.atan2(P.fx, P.fz);
+  return { x: P.x, z: P.z, road, yaw: way === "flank" ? road + 0.1 : road + side * (way === "nose" ? 1 : -1) * (Math.PI / 2 - 0.15), way };
+}
+/** The player's car stands there on its wheels and the crews are called. each(sc, t) in every frame while they work. */
+function rescue(R, i, p, each = null, kind = {}) {
+  const rd = R.rd, note = rd.notify; let loaded = 0, taken = false;
+  rd.notify = (k, d) => {
+    if (k === "wreck") { d.pos.set(p.x, rd.ground(p.x, p.z) + 0.31, p.z); d.quat.setFromAxisAngle(new m.THREE.Vector3(0, 1, 0), p.yaw); R.ctx.carPos.copy(d.pos); R.ctx.carQuat.copy(d.quat); R.ctx.camPos.set(p.x - Math.sin(p.road) * 9, d.pos.y + 3, p.z - Math.cos(p.road) * 9); }
+    return note.call(rd, k, d);
+  };
+  try {
+    const r = measure(R, i, { kind: { ...crashKind(1), pose: "on wheels", level: 2, fire: false, worldFire: false, two: false, player: true, fps: 30, lost: 0, ...kind }, every: 9, each: (t) => { const sc = rd.scenes[0]; if (!sc.on) return; loaded = Math.max(loaded, sc.loaded); if (sc.loaded === 2) taken = true; each?.(sc, t); } });
+    return { taken, clear: r.clear };
+  } finally { rd.notify = note; }
+}
+
+describe("the car goes up on the truck", () => {
+  it.each(CIRCUITS)("standing lengthwise on the open road, %s", (name) => {
+    const R = rig(name), left = []; R.race = false;
+    [[1.5, 0], [-3, 0.2], [1.5, 0.4], [-3, 0], [1.5, 0.2], [-3, 0.4]].forEach(([lat, turn], n) => { const r = rescue(R, n, onRoad(R.rd, n, lat, turn)); if (!r.taken) left.push([lat, turn, n]); expect(r.clear).toBeLessThan(330); });
+    expect(left).toEqual([]);
+  }, 180_000);
+
+  // 40 places on three circuits, with and without a race, are more than a test should take (they are run by hand); this is every seventh of them
+  it.each(CIRCUITS)("with its nose, its tail or its flank at the barrier, %s", (name) => {
+    const R = rig(name), left = [], ways = new Set();
+    for (const [k, i] of [0, 7, 14, 23, 30, 37].entries()) { R.race = k % 2 === 1; const p = atBarrier(R.rd, i), r = rescue(R, i, p); ways.add(p.way); if (!r.taken) left.push([p.way, i, R.race]); expect(r.clear, `${p.way} ${i}`).toBeLessThan(330); }
+    R.race = false; expect(ways.size).toBe(3); expect(left).toEqual([]);
+  }, 240_000);
+
+  it("gets in by his own door, facing the cab until he is over the sill", () => {
+    const R = rig("rot-916939"), doors = new Map(), worst = { a: 0 };
+    rescue(R, 0, onRoad(R.rd, 0, 3, 0.4), () => {
+      for (const c of R.rd.crew) if (c.phase === 5 && c.veh && !c.mid) {
+        const v = c.veh, side = c.door & 1 ? -1 : 1, dx = c.px - v.x, dz = c.pz - v.z, beside = (dx * Math.cos(v.yaw) - dz * Math.sin(v.yaw)) * side, face = Math.acos(Math.min(1, Math.max(-1, -Math.sin(c.yaw - v.yaw) * side))) * 180 / Math.PI;
+        if (v.kind === "craneFlatbed") doors.set(c.job, c.door);
+        if (c.t > 0.25 && c.t < 0.9 && beside > v.spec.W / 2 + 0.25 && face > worst.a) Object.assign(worst, { a: face, who: c.job, kind: v.kind, t: c.t });
+      }
+    });
+    expect(worst.a, JSON.stringify(worst)).toBeLessThan(60);
+    expect([...doors.values()].sort()).toEqual([0, 1]); // the two of the crane truck
+  }, 60_000);
+});
+
+describe("what the hands do", () => {
+  it("the men on the ropes hold the car straight: without them it comes to the deck at more than twice the angle", () => {
+    const off = [0, 0];
+    for (const n of [0, 2, 7]) for (const cut of [0, 1]) {
+      const R = rig("rot-916939", true), L = R.rd.scenes[0].rig.load; if (cut) { const hold = L.hold.bind(L); L.hold = (k, on, ...a) => hold(k, false, ...a); }
+      let sum = 0, k = 0; measure(R, n, { kind: { ...crashKind(1), pose: "on wheels", level: 2, fire: false, worldFire: false, two: false, player: true, fps: 30, lost: 0 }, every: 9, each: () => { const q = R.rd.scenes[0]; if (!q.on || q.loaded !== 1 || q.lift !== 7 || L.weightOnWheels > 0.05) return; const e = Math.atan2(Math.sin(L.yaw - L.turnTo), Math.cos(L.yaw - L.turnTo)); sum += e * e; k++; } });
+      expect(k).toBeGreaterThan(30); off[cut] += Math.sqrt(sum / k);
+    }
+    expect(off[1] / off[0], JSON.stringify(off)).toBeGreaterThan(2);
+  }, 120_000);
+
+  it("the operator's palms are on the knobs that move", () => {
+    const R = rig("rot-916939"), { rd } = R, K = rd.crane, H = new Float64Array(12), A = [0, 0, 0], gaps = [], since = { L: [-1, 0], R: [-1, 0] };
+    rescue(R, 0, onRoad(rd, 0, 3, 0.4), (q, t) => {
+      const c = q.jobs?.[11], v = q.vehicles?.[4]; if (!c || c.act !== "LEVERS" || q.radio || q.lift < 2 || q.lift > 7) return;
+      R.cc.camPos.set(c.px + 3, c.py + 1.6, c.pz + 3); R.cc.camFwd.set(-0.7, 0, -0.7);
+      for (const [s, l] of [["L", c.ll], ["R", c.lr]]) if (rd.cast.castHand(c.h, s, H)) { if (since[s][0] !== l) since[s] = [l, t]; if (t - since[s][1] < 1.2) continue; /* on the way from one lever to another */ K._knob(q, v, l, A); const g = s === "L" ? 1 : -1; gaps.push(Math.hypot(...[0, 1, 2].map((i) => H[9 + i] - H[i] * g * 0.034 - H[3 + i] * 0.013 - A[i]))); }
+    });
+    gaps.sort((a, b) => a - b); expect(gaps.length).toBeGreaterThan(200); expect(gaps[Math.floor(gaps.length * 0.8)]).toBeLessThan(0.02); expect(gaps[gaps.length - 1]).toBeLessThan(0.055);
+  }, 60_000);
+
+  it("the steering wheel is in somebody's hands or on the car as long as it is seen", () => {
+    const R = rig("rot-916939"), { rd } = R, lost = [];
+    for (const hurt of ["back", "leg", "dizzy"]) { let away = 0, seen = 0; rescue(R, 0, onRoad(rd, 0, 3, 0.3), (q, t) => {
+      const M = rd.medical, w = M?.live && M.m?.props.wheel; if (!w || !w.on) return; seen++; const v = R.ctx.carPos; R.cc.camPos.set(v.x + 3, v.y + 2.5, v.z + 3); R.cc.camFwd.set(-0.6, -0.4, -0.6).normalize();
+      if (w.f !== 0) { away = 0; return; } // counted in the axes of a hand, a body or the car: it is held there
+      let near = 1e9; for (const p of M.people) if (p.actor && p.used && p.shown) for (const o of [48, 60]) near = Math.min(near, Math.hypot(p.actor.fr[o + 9] - w.p[0], p.actor.fr[o + 10] - w.p[1], p.actor.fr[o + 11] - w.p[2]) - 0.16); // the rim is 16 cm from its middle
+      away = near > 0.05 ? away + 1 / 30 : 0; if (away > 0.5) lost.push([hurt, +t.toFixed(1), +near.toFixed(2)]);
+    }, { hurt: HURT[hurt] }); expect(seen).toBeGreaterThan(60); }
+    expect(lost.slice(0, 3)).toEqual([]);
+  }, 90_000);
+});
