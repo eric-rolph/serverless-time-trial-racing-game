@@ -73,7 +73,7 @@ describe("the crew file", () => {
       for (let k = p.start; k < p.start + p.count; k++) for (let c = 0; c < 3; c++) { const x = kit.position[kit.index[k] * 4 + c] / 4096; lo[c] = Math.min(lo[c], x); hi[c] = Math.max(hi[c], x); }
       return { lo, hi, n: p.count / 3 };
     };
-    for (const [name, lo, hi] of [["EXTINGUISHER", [-0.09, -0.49, -0.10], [0.09, 0.03, 0.13]], ["BAG", [-0.12, -0.42, -0.25], [0.12, 0.02, 0.25]], ["CUTTER", [-0.16, -0.18, -0.29], [0.16, 0.18, 0.46]], ["STRETCHER", [-0.30, -0.13, -2.24], [0.30, 0.06, 0.40]], ["RADIO", [-0.05, -0.08, -0.04], [0.05, 0.12, 0.04]]])
+    for (const [name, lo, hi] of [["EXTINGUISHER", [-0.09, -0.49, -0.10], [0.09, 0.03, 0.13]], ["BAG", [-0.25, -0.42, -0.12], [0.25, 0.02, 0.12]], ["CUTTER", [-0.16, -0.18, -0.29], [0.16, 0.18, 0.46]], ["STRETCHER", [-0.30, -0.13, -2.24], [0.30, 0.06, 0.40]], ["RADIO", [-0.05, -0.08, -0.04], [0.05, 0.12, 0.04]]])
       for (const step of [0, 1]) {
         const b = box(THING[name], step);
         for (let c = 0; c < 3; c++) { expect(b.lo[c], `${name} ${step}`).toBeGreaterThan(lo[c]); expect(b.hi[c], `${name} ${step}`).toBeLessThan(hi[c]); }

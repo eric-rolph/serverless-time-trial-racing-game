@@ -253,6 +253,16 @@ export function unfold(buffer) {
       const l = 127 / Math.hypot(x, y, z), o = (v0 + i) * 4;
       normal[o] = Math.round(x * l); normal[o + 1] = Math.round(y * l); normal[o + 2] = Math.round(z * l);
     }
+    // Both bag meshes were packed lengthwise on Z. Align them with
+    // the simple shape on X once. The grip, UVs and instance row stay
+    // the same for the simple shape, both meshes and clearance checks.
+    if (p >= BODIES * STEPS && Math.floor((p - BODIES * STEPS) / FINE) === THING.BAG) {
+      for (let k = v0 * 4; k < (v0 + n) * 4; k += 4) {
+        const x = position[k], nx = normal[k];
+        position[k] = position[k + 2]; position[k + 2] = -x;
+        normal[k] = normal[k + 2]; normal[k + 2] = -nx;
+      }
+    }
     for (let k = 0; k < 2; k++) undo(n, true, (i, x) => { uv[(v0 + i) * 2 + k] = x * 16; });
     for (let k = 0; k < 4; k++) { for (let i = 0; i < n; i++) skin[(v0 + i) * 4 + k] = b[at + i]; at += n; }
     for (let i = 0; i < n; i++) weight[(v0 + i) * 4 + 3] = 255;
@@ -835,13 +845,6 @@ worldPosition = figHere;
     const h = this.held[i], d = this.data;
     let w = (CAP + i) * WIDE * 4;
     for (let c = 0; c < 3; c++) for (let k = 0; k < 4; k++) d[w++] = m[o + k * 4 + c];
-    // The simple bag and its collision shape run along X. Both detailed
-    // meshes run along Z. Turn just their basis, leaving the grip fixed.
-    if (h.body === THING.BAG) {
-      for (let k = w - 12; k < w; k += 4) {
-        const x = d[k]; d[k] = -d[k + 2]; d[k + 2] = x;
-      }
-    }
     const z = h.body === THING.STRETCHER ? -0.92 : 0; // it hangs far to one side of its place
     h.x = m[o + 12] + m[o + 8] * z; h.y = m[o + 13] + m[o + 9] * z; h.z = m[o + 14] + m[o + 10] * z; h.on = true;
   }

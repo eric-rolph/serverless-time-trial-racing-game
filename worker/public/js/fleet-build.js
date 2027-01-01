@@ -121,8 +121,8 @@ export function medicalCar(M, S) {
     // A safety-yellow stop on each front door takes the medical bag by
     // its handle. The two mounts rotate with the inner door trim.
     both((s) => M.on_(s > 0 ? doors[0].left : doors[0].right, () => {
-      M.flat().box(s * .769, .904, .462, .146, .018, .048, C.steel, { ch: .004 });
-      M.box(s * .703, .933, .462, .024, .074, .059, C.plantYellow, { ch: .005 });
+      M.flat().box(s * .775, .904, .462, .134, .018, .048, C.steel, { ch: .004 });
+      M.box(s * .714, .933, .462, .024, .074, .059, C.plantYellow, { ch: .005 });
       M.box(s * .825, .916, .462, .026, .064, .121, C.ink, { ch: .005 });
     }));
     // luggage floor behind the bench: bags and oxygen
