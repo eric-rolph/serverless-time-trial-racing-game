@@ -62,6 +62,38 @@ describe("the car goes up on the truck", () => {
     R.race = false; expect(ways.size).toBe(3); expect(left).toEqual([]);
   }, 240_000);
 
+  it.each([14, 30])("plants before reversing a side step beside the medical car at barrier %i", (i) => {
+    const R = rig("rot-916939", true), p = atBarrier(R.rd, i);
+    // Keep the moving feet visible. Measure the actual root displacements,
+    // including a short 0.4 m/s side step when the bag is in the way.
+    let last, samples = 0, worst = 1;
+    const r = rescue(R, i, p, (sc, t) => {
+      for (const c of R.rd.crew) {
+        if (c.phase !== 4 || c.job !== 5) continue;
+        R.cc.camPos.set(c.px + 3, c.py + 1.6, c.pz + 3);
+        R.cc.camFwd.set(-.7, -.4, -.7).normalize();
+        const frame = { x: c.px, z: c.pz, t, h: c.h };
+        if (last && last.h === c.h && t - last.t < .04) {
+          const dx = frame.x - last.x, dz = frame.z - last.z;
+          const d = Math.hypot(dx, dz);
+          if (d > .30 * (t - last.t)) {
+            frame.fx = dx / d;
+            frame.fz = dz / d;
+            if (last.fx != null) {
+              samples++;
+              worst = Math.min(worst, frame.fx * last.fx + frame.fz * last.fz);
+            }
+          }
+        }
+        last = frame;
+      }
+    });
+    expect(samples).toBeGreaterThan(20);
+    expect(worst).toBeGreaterThan(-.5);
+    expect(r.taken && r.departed && r.removed).toBe(true);
+    expect(r.clear).toBeLessThan(330);
+  }, 60_000);
+
   it("gets in by his own door, facing the cab until he is over the sill", () => {
     const R = rig("rot-916939"), doors = new Map(), worst = { a: 0 };
     const returning = new Map();
