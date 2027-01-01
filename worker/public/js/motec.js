@@ -5,7 +5,7 @@ import { TICK_RATE } from "./sim.js";
 
 const GRAVITY = 9.80665, DEG = 180 / Math.PI;
 export const FAST = 200, SLOW = 20; // samples per second
-const WHEELS = ["FL", "FR", "RL", "RR"];
+const WHEELS = [["FL", 1], ["FR", 0], ["RL", 3], ["RR", 2]]; // the physics counts the right wheel of each axle first (docs/CONTRACTS.md)
 const EVENT = 1762, VENUE = EVENT + 1154, VEHICLE = VENUE + 1100, CHANNELS = 13384, CHANNEL = 124;
 
 /** { name, short, unit, hz, data }[] as the bytes of an .ld file. */
@@ -44,7 +44,7 @@ export class LapChannels {
     this.list = []; this.lengthM = lengthM;
     this.last = null; this.stroke = [0, 0, 0, 0];
     const add = (hz) => (name, short, unit, read) => this.list.push({ name, short, unit, hz, read, data: new Float32Array(Math.floor(ticks * hz / TICK_RATE)) });
-    const fast = add(FAST), slow = add(SLOW), each = (to, name, short, unit, read) => WHEELS.forEach((w, i) => to(`${name} ${w}`, short + w, unit, (f) => read(f, i)));
+    const fast = add(FAST), slow = add(SLOW), each = (to, name, short, unit, read) => WHEELS.forEach(([w, i]) => to(`${name} ${w}`, short + w, unit, (f) => read(f, i)));
     fast("Ground Speed", "Speed", "km/h", ({ state }) => state.speed * 3.6);
     fast("Lap Distance", "Dist", "m", ({ far }) => far);
     fast("Throttle Pos", "Thr", "%", ({ throttle }) => throttle * 100);

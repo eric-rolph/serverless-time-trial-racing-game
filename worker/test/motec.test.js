@@ -37,7 +37,7 @@ describe("lap for MoTeC", () => {
     const wheels = [0, 0, 0, 0].map(() => ({ compression: 0, slipAngle: 0, slipRatio: 0 }));
     for (let t = 1; t <= 400; t++) {
       const braking = t > 200 ? (t - 200) / 400 : 0; // 20 m/s² along z, and the left front damper closes at 0.05 m/s
-      wheels[0].compression = 0.05 * braking;
+      wheels[1].compression = 0.05 * braking; // the second wheel of the physics
       channels.take(sim, { speed: 50 - 20 * braking, lapProgress: t / 400, linVel: [0, 0, 50 - 20 * braking], angVel: [0, 0, 0], quat: [0, 0, 0, 1], pos: [0, 0, 0], wheels }, { steer: 0, throttle: 0, brake: 1 }, t);
     }
     const last = (name) => { const c = channels.list.find((c) => c.name === name); expect(c.data.length).toBe(c.hz); return c.data.at(-1); };
@@ -46,7 +46,7 @@ describe("lap for MoTeC", () => {
     expect(last("G Force Long")).toBeCloseTo(-20 / 9.80665, 3);
     expect(last("G Force Vert")).toBeCloseTo(1, 5);
     expect(last("Damper Velocity FL")).toBeCloseTo(50, 2);
-    expect(last("Damper Velocity RR")).toBe(0);
+    for (const other of ["FR", "RL", "RR"]) expect(last("Damper Velocity " + other)).toBe(0);
     expect(channels.list.find((c) => c.name === "G Force Long").data[50]).toBe(0);
   });
 });

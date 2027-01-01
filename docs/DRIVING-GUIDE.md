@@ -279,7 +279,7 @@ A wheel in the air or torn off the car cannot trigger **LOCK**. The balance indi
 
 **Save lap as CSV** exports metric data at 20 Hz of simulation time plus a sample at the lap finish. You can also press `X` while paused in solo or a race against the computer. The plots can stay hidden. Solo keeps the last completed lap if available. A race against the computer exports your current race trace once driving starts.
 
-**Save lap for MoTeC** after a finished lap writes an `.ld` file for MoTeC i2. The game drives the lap again from its inputs and records 200 samples a second: pedals, steering, torque, accelerations, and for each wheel the travel, damper velocity, load, forces and slip. Temperatures, pressures and the battery have 20 a second.
+**Save lap for MoTeC** after a finished lap writes an `.ld` file for MoTeC i2. The game drives the lap again from its inputs and records 200 samples a second: pedals, steering, torque, accelerations, and for each wheel the travel, damper velocity, load, forces and slip. Temperatures, pressures and the battery have 20 a second. Steering and sideways g are positive to the left.
 
 In a race against the computer, `lap_progress` follows the race director’s distance along the circuit. It reaches `1.00000` on the timed crossing even if that falls between regular samples. The JSON report rounds this tick to the nearest millisecond. Driving after the flag stays in the CSV without adding a classified lap. Solo timing still uses the course samples checked by the referee.
 
