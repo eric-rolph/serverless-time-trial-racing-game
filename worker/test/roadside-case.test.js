@@ -13,6 +13,7 @@ async function atRail() {
 it("sets down the same case that the medic picks up after stepping aside", async () => {
   const rig = await atRail(), { rd, cl } = rig;
   const wrist = new Float64Array(12), steps = [];
+  let grip = Infinity, thumb = Infinity, shift = 0, stance;
   let gi, previous, corner, missing = 0, grounded = 0, returned = 0;
   let bottom = Infinity, travel = 0, twist = 0, gap = 0, drift = 0;
   const result = measure(rig, 11, { seconds: 47, each(t) {
@@ -26,6 +27,14 @@ it("sets down the same case that the medic picks up after stepping aside", async
     const held = p.owner === a.i && a.propR === gi;
     if (!held && (!p.placed || p.owner !== -1 || a.propR === gi)) ++missing;
     if (!held || c.kitGrip) bottom = Math.min(bottom, y - rd.ground(x, z) - .405);
+    // A foot in flight can finish its step on approach. Once the medic
+    // loads the handle neither boot should shuffle to a new stance.
+    if (t >= 38.5 && t < 39.6 || t >= 44.2 && t < 44.8) {
+      const { X, Z } = a.tread;
+      stance ??= [X[0], X[1], Z[0], Z[1]];
+      for (let i = 0; i < 2; i++)
+        shift = Math.max(shift, Math.hypot(X[i] - stance[i], Z[i] - stance[2 + i]));
+    } else stance = null;
     if (!held) {
       ++grounded;
       corner ??= {x, y, z};
@@ -34,6 +43,8 @@ it("sets down the same case that the medic picks up after stepping aside", async
     if (!previous || previous.held !== held) {
       steps.push(held ? "hand" : "ground");
       if (previous) {
+        grip = Math.min(grip, a.rightHand[2]);
+        thumb = Math.min(thumb, a.rightHand[4]);
         travel = Math.max(travel, Math.hypot(x-previous.x, y-previous.y, z-previous.z));
         twist = Math.max(twist, Math.acos(Math.cos(yaw-previous.yaw)));
         if (!cl.castHand(c.h, "R", wrist)) ++missing;
@@ -44,6 +55,9 @@ it("sets down the same case that the medic picks up after stepping aside", async
   } });
   expect(missing).toBe(0);
   expect(steps).toEqual(["hand", "ground", "hand"]);
+  expect(shift).toBeLessThan(.01);
+  expect(grip).toBeGreaterThan(.98);
+  expect(thumb).toBeGreaterThan(.85);
   expect(grounded).toBeGreaterThan(120);
   expect(returned).toBeGreaterThan(60);
   expect(drift).toBeLessThan(.001);

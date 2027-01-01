@@ -9798,6 +9798,10 @@ export class CrowdLife {
       if (camera) tg[SB] += .19 * G.low;
       else osc[SB] += 0.42 * Math.min(1, G.low * 1.6);
     }
+    // Finish a step already in flight, but keep both supporting boots
+    // under the medic while setting the case down or lifting it.
+    if (a.kitGrip && a.own && !a.dodge && !a.taken && !a.panicStage && !G.going && !a.moving)
+      G.calm = Math.max(G.calm, dt + .04);
     G.brace = a.own && !a.dodge && !a.panicStage && !(a.moving || G.going) && (a.brace && a.plant || !isCrew(a.role) || a.taken > 0);
 
     // Head / torso look-at
@@ -10283,6 +10287,13 @@ export class CrowdLife {
       if (handle.kind !== P_KIT || handle.sub !== T_SCREEN) r = HANDS.GRIP;
       if (handle.attach === AT_BOTH) l = r;
     }
+    if (a.kitGrip && a.own && !a.dodge && !a.taken && !a.panicStage) {
+      const g = a.kitGrip, hold = g.curl * g.weight;
+      r = g.hand ??= new Float32Array(5);
+      for (let i = 0; i < 5; ++i) r[i] = mix(HANDS.LOOSE[i], HANDS.GRIP[i], g.curl);
+      r[3] += .10 * hold;
+      r[4] += .42 * hold;
+    }
     if (a.propL >= 0) l = this._props[a.propL].kind === P_TRAY ? HANDS.PALM : HANDS.GRIP;
     if (a.role === R_SECURITY && !a.dodge && !a.panicStage && !a.taken &&
         (a.vergeTurn || act === A_PICKUP && this._vigs[a.vig]?.type === V_BEACHBALL)) l = r = HANDS.TUCK;
@@ -10380,7 +10391,7 @@ export class CrowdLife {
       curl = mix(curl, -.176, meet); tip = mix(tip, -.16, meet); thumb = mix(thumb, -.27, meet);
     }
     // Curl from the knuckles out. Do not let a grip trail the tool on contact.
-    const lock = shape === HANDS.GRIP || shape === HANDS.UPRIGHT || shape === HANDS.RADIO || fixed && shape || side && a.sale;
+    const lock = shape === HANDS.GRIP || (shape && shape === a.kitGrip?.hand) || shape === HANDS.UPRIGHT || shape === HANDS.RADIO || fixed && shape || side && a.sale;
     const w = lock ? 1 : wrist, k = lock ? 1 : fingers;
     const roll = h[0], pitch = h[1];
     h[0] += (turn - roll) * w; h[1] += (bend - pitch) * w;

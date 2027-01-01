@@ -106,6 +106,10 @@ export class CrewThings {
       P[3] += .28 * bend; P[4] -= .36 * bend;
       P[9] += .15 * (1 - bend); P[10] += .12 * (1 - bend);
       c.kitGrip.weight = smooth(Math.min((TIME - c.stoop) / .45, c.stoop / .50));
+      // Close on the handle before the lift. Open only after the case
+      // rests on the ground, with the thumb opposing the fingers.
+      c.kitGrip.curl = c.stoopHow === UP ? smooth((AT + .18 - c.stoop) / .15)
+        : smooth((c.stoop - AT + .18) / .14);
       // As the knees extend, lift the wrist clear before it swings
       // back to the thigh. The case comes up with the same hand.
       c.kitGrip.lift = .286 * smooth((AT - c.stoop - .04) / .52);
