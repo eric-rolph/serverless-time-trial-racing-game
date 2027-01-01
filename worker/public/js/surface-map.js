@@ -8,7 +8,7 @@
 import { MATERIALS } from "./materials.js";
 
 export const SRF1_MAGIC = 0x31465253;
-export const FEATURE = { controls: 1, surface: 2, car2: 4, tyre2: 8, relief: 16 };
+export const FEATURE = { controls: 1, surface: 2, car2: 4, tyre2: 8, relief: 16, road: 32 };
 /** The single things of a living road, by their number in the file (physics/src/surface_relief.c). */
 export const THING_KINDS = ["", "joint", "patch", "trench", "hump", "cover", "slab-joint", "bump"];
 export const KERB_KINDS = ["flat", "ramped", "rumble", "sausage"];
@@ -43,6 +43,13 @@ export function chunkOffset(bytes, magic) {
 function findChunk(bytes, magic) {
   const o = chunkOffset(bytes, magic);
   return o < 0 ? null : bytes.subarray(o + 8, o + 8 + new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength).getUint32(o + 4, true));
+}
+
+/** Laps the circuit's medium lasts at real life, to three quarters of its tread, as its generator worked them out (the
+ *  LIF1 chunk, CONTRACTS §8); 0 for a circuit that does not say. */
+export function mediumLaps(bytes) {
+  const body = bytes ? findChunk(bytes, 0x3146494c) : null;
+  return body?.byteLength === 8 && body[0] === 1 && body[1] === 0 ? (body[2] + 256 * body[3]) / 100 : 0;
 }
 
 /**

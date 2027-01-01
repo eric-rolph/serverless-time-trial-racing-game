@@ -21,6 +21,7 @@ import { nameTurns } from "./corner-names.js";
 import { onlineGridSlot } from "./online-grid-layout.js";
 import { KERB_KAPPA, kerbShare, makeKerbSampler, RIB_PERIOD, roadH } from "./kerb-profile.js";
 import { FEATURE, kerbKinds, parseSurfaceMap } from "./surface-map.js";
+import { paintRoad } from "./road-state.js";
 import { roadThingsMesh } from "./road-things.js";
 import { inferCircuitBiome, parseTrackExt, terrainVertexCount, trackChunk } from "./world-colliders.js";
 
@@ -2496,6 +2497,8 @@ export function* buildTrackSections(track) {
   let surfaceMap = null;
   try { surfaceMap = parseSurfaceMap(track.bytes); } catch { surfaceMap = null; }
   const livingRoad = !!surfaceMap?.stations && (surfaceMap.features & FEATURE.relief) !== 0;
+  // And one whose road changes (bit 5): rubber and marbles are read from the kernel's grid (readRoadState below).
+  const changingRoad = !!surfaceMap?.stations && (surfaceMap.features & FEATURE.road) !== 0;
   const fileKerbs = livingRoad ? kerbKinds(surfaceMap) : null; // left, right
   if (livingRoad) {
     const things = roadThingsMesh(THREE, track, surfaceMap);
@@ -2553,7 +2556,7 @@ export function* buildTrackSections(track) {
       // Off-line marbles accumulate near outer margins away from the racing line
       const nearEdge = Math.max(0, Math.min(1, (Math.abs(f) - 0.50) / 0.40));
       const offLine = Math.max(0, Math.min(1, (Math.abs(dLine) - 1.35) / 1.75));
-      const marbles = nearEdge * offLine;
+      const marbles = changingRoad ? 0 : nearEdge * offLine;
       roadData.set([rub, brk, marbles, dLine], vIdx * 4);
       roadPhys.set([sArc, lat, wbVal], vIdx * 3);
     }
@@ -2669,13 +2672,13 @@ export function* buildTrackSections(track) {
     const brk = Number.isFinite(brakeAmt) ? (brakeAmt < 0 ? 0 : brakeAmt > 1.0 ? 1.0 : brakeAmt) : 0.0;
 
     const dryFactor = Math.max(0.14, 1.0 - wet * 0.86);
-    const dR = cDt * load * (0.18 + 0.48 * slip + 0.28 * brk) * dryFactor * 255.0;
+    const dR = changingRoad ? 0 : cDt * load * (0.18 + 0.48 * slip + 0.28 * brk) * dryFactor * 255.0;
     const dG = wet > 0.08 ? cDt * (0.68 + 0.96 * load + 0.28 * slip) * Math.min(1.0, (wet - 0.05) * 2.5) * 255.0 : 0.0;
     const dA = (brk > 0.20 && wet < 0.55)
       ? cDt * load * (brk - 0.18) * (0.56 + 0.38 * slip) * (1.0 - wet * 0.85) * 255.0
       : 0.0;
     const absLatNorm = latNorm < 0 ? -latNorm : latNorm;
-    const dBDirect = (absLatNorm > 0.44 && slip > 0.12 && wet < 0.55)
+    const dBDirect = (!changingRoad && absLatNorm > 0.44 && slip > 0.12 && wet < 0.55)
       ? cDt * load * (slip - 0.10) * 0.30 * (1.0 - wet) * 255.0
       : 0.0;
 
@@ -2724,7 +2727,7 @@ export function* buildTrackSections(track) {
     }
 
     // High-slip lateral marble/clag fling pushed outward toward track edges (B channel)
-    if (slip > 0.14 && wet < 0.55) {
+    if (!changingRoad && slip > 0.14 && wet < 0.55) {
       const outSign = latNorm >= 0 ? 1 : -1;
       const cyMarble = Math.max(0, Math.min(EVO_H - 1, cy + outSign * 3));
       const dBOut = cDt * load * (slip - 0.12) * 0.62 * (1.0 - wet) * 255.0;
@@ -2816,6 +2819,20 @@ export function* buildTrackSections(track) {
     evoTickFrames = 0;
     evoRainAccumDt = 0;
     evoLastUploadMs = 0;
+    roadFresh = null;
+  };
+
+  // The kernel's road (road-state.js). The worn line is drawn from the circuit's shape as ever; R adds the rubber laid
+  // since the start, B holds the marbles as they lie. An eighth of the picture a call, 40 calls a second: 0.2 s behind.
+  let roadFresh = null, roadPart = 0;
+  const ROAD_PARTS = 8;
+  const readRoadState = !changingRoad ? null : (grid) => {
+    if (!grid || grid.length !== n * 120) return;
+    const first = !roadFresh, from = first ? 0 : roadPart, step = first ? 1 : ROAD_PARTS;
+    if (first) roadFresh = new Float32Array(EVO_W * EVO_H).fill(-1);
+    roadPart = (roadPart + 1) % ROAD_PARTS;
+    paintRoad(grid, n, evoHalfW, roadFresh, trackEvoData, EVO_W, EVO_H, from, step);
+    evoDirty = true;
   };
 
   // Expose LiveTrack evolution hooks cleanly on track, trackGroup.userData, and trackGroup
@@ -2823,6 +2840,7 @@ export function* buildTrackSections(track) {
   track.tickTrackEvolution = tickTrackEvolution;
   track.flushTrackEvolution = flushTrackEvolution;
   track.resetTrackEvolution = resetTrackEvolution;
+  track.readRoadState = readRoadState;
   track.trackEvoTex = trackEvoTex;
   group.splatTrackEvolution = splatTrackEvolution;
   group.tickTrackEvolution = tickTrackEvolution;

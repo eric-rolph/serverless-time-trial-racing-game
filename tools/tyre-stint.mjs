@@ -60,11 +60,12 @@ export function tyreChunk([hard, medium, soft, front = 172, rear = 165]) {
   return out;
 }
 
-/** Laps of the guide without a stop. Returns one record per lap. */
-export async function stint({ wasm, circuit = "gp", laps = 2, compound = 1, front = 0, rear = 0, lateral = 10.4, old = false, tyres = null, air = null, road = null, life = null, plan = null, trace = null }) {
+/** Laps of the guide without a stop. Returns one record per lap. `file`: the bytes of a version 3 circuit, driven with the
+ *  features it has, in place of a stored twin. */
+export async function stint({ wasm, circuit = "gp", laps = 2, compound = 1, front = 0, rear = 0, lateral = 10.4, old = false, tyres = null, air = null, road = null, life = null, plan = null, trace = null, file = null }) {
   const module = new WebAssembly.Module(readFileSync(wasm));
   const features = FEATURE_SURFACE | FEATURE_CONTROLS | FEATURE_CAR2 | (old ? 0 : FEATURE_TYRE2) | (life != null && !old ? FEATURE_TYRELIFE : 0);
-  const twin = storedTwin(circuit, features);
+  const twin = file ? Uint8Array.from(file) : storedTwin(circuit, features);
   const bytes = tyres ? new Uint8Array([...twin, ...tyreChunk(tyres)]) : twin;
   if (air != null || road != null) {
     // The session stands behind the 16 bytes of the SRF1 chunk's two headers: air and road in tenths of a degree.

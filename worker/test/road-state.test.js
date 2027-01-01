@@ -5,7 +5,7 @@ import { describe, expect, it } from "vitest";
 import { roadTwin } from "../../tools/road-check.mjs";
 import { AIRaceManager, buildLocalFallbackGrid } from "../public/js/ai-race.js";
 import { LocalRaceRecorder } from "../public/js/race-incidents.js";
-import { applyPasses, hasRoadState, passWork, RoadPasses } from "../public/js/road-state.js";
+import { applyPasses, hasRoadState, paintRoad, passWork, RoadPasses } from "../public/js/road-state.js";
 import { Sim, TICK_RATE } from "../public/js/sim.js";
 import { surfaceGuide, parseTrack } from "../public/js/track.js";
 import { buildWorldLayout } from "../public/js/world-colliders.js";
@@ -100,5 +100,18 @@ describe("the road that changes", () => {
     const road = sim.roadState(), i = 700;
     expect(road[cell(road, i, lineOff[i] + 0.8)]).toBeGreaterThan(fresh[cell(road, i, lineOff[i] + 0.8)] + 0.01);
     expect(passWork(34, 0)).toBeGreaterThan(10 * passWork(0, 0));
+
+    // The picture: marbles beside the line and none on it from the start, rubber only where it has been laid since.
+    const W = 512, H = 32, half = Float32Array.from({ length: W }, (_, x) => track.width[Math.floor((x + 0.5) / W * track.S)] / 2);
+    const start = new Float32Array(W * H).fill(-1), out = new Uint8Array(4 * W * H), x = 200, at = Math.floor((x + 0.5) / W * track.S);
+    const byte = (lateral, channel) => out[4 * (Math.floor((lateral / half[x] + 1) / 2 * H) * W + x) + channel];
+    paintRoad(fresh, track.S, half, start, out, W, H);
+    const side = lineOff[at] > 0 ? -1 : 1;
+    expect(byte(lineOff[at], 0)).toBe(0);
+    expect(byte(lineOff[at], 2)).toBeLessThan(10);
+    expect(byte(side * (half[x] - 1), 2)).toBeGreaterThan(200);
+    paintRoad(road, track.S, half, start, out, W, H, 0, 8);
+    expect(byte(lineOff[at] + 0.8, 0)).toBeGreaterThan(5);
+    expect(byte(side * (half[x] - 1), 0)).toBe(0);
   });
 });

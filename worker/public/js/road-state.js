@@ -70,3 +70,19 @@ export function applyPasses(sim, log, tick, at = 0) {
   for (; at < log.length && log[at] <= tick; at += FIELDS) sim.roadPass(log[at + 1], log[at + 2], log[at + 3], log[at + 4], log[at + 5]);
   return at;
 }
+
+/** The kernel's grid as a picture of `w` places along the lap by `h` across the road from edge to edge: red is the rubber
+ *  laid since the start (`fresh` holds that, -1 = not read yet), blue the marbles as they lie. `half`: half the road's
+ *  width at each place along (m). Paints the places from `from` on, every `step`-th. */
+export function paintRoad(grid, samples, half, fresh, out, w, h, from = 0, step = 1) {
+  for (let x = from; x < w; x += step) {
+    const row = 120 * Math.min(samples - 1, Math.floor((x + 0.5) / w * samples)), scale = 40 / (2 * half[x] + 6);
+    for (let y = 0; y < h; y++) {
+      const c = (2 * half[x] * (y + 0.5) / h + 3) * scale - 0.5, k = Math.floor(c), t = c - k, a = row + 3 * k, o = y * w + x;
+      const rubber = grid[a] * (1 - t) + grid[a + 3] * t, loose = grid[a + 1] * (1 - t) + grid[a + 4] * t;
+      if (fresh[o] < 0) fresh[o] = rubber;
+      out[4 * o] = Math.max(0, Math.min(255, 255 * 6 * (rubber - fresh[o])));
+      out[4 * o + 2] = Math.min(255, 255 * 1.7 * loose);
+    }
+  }
+}

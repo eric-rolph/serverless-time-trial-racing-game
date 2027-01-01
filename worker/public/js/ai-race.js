@@ -19,6 +19,7 @@ import {
 } from "./rival-pace.js";
 import { CAR as SPEC } from "./car-data.js";
 import { raceLifeFactor } from "./tyre-life.js";
+import { mediumLaps } from "./surface-map.js";
 import { PART_FLAG } from "./sim.js";
 import { CAR_HALF_W, CAR_HALF_L, driveRival, rivalGear, carContact, strikeRival, barrierIndex } from "./rival-dynamics.js";
 import { RaceStory } from "./race-story.js";
@@ -1151,7 +1152,7 @@ export class AIRaceManager {
     this.tyreWearRate = tyreLife ? raceLifeFactor(this.totalLaps * this.geom.totalLen, this.settings.tyreWear === "real")
       : raceWearRate(this.geom, this.totalLaps);
     this.tyreLife = !!tyreLife;
-    this.tyres = tyresOf(this.tyreLife);
+    this.tyres = tyresOf(this.tyreLife, mediumLaps(this.track.bytes), this.geom); // how long a set lasts on this circuit
     this._playerWears = false;
     this.sessionSectorBestsMs.fill(Infinity);
     this.playerSectorStates.fill(0);

@@ -1,14 +1,15 @@
 #!/usr/bin/env node
 // The road that changes, driven by the guide on a stored version 3 circuit (docs/DRIVING-NEXT.md §9 and §14, package 6).
 //
-//   node tools/road-check.mjs [--wasm physics/out/sim.wasm] [--track assets/tracks/rot-970009/track.bin] [lap] [green] [off] [brake] [replay]
+//   node tools/road-check.mjs [--wasm physics/out/sim.wasm] [--track assets/tracks/rot-970009/track.bin] [lap] [green] [off] [brake] [replay] [cost]
 //
 //   lap     the same guide lap with and without the bit: lap time, what the lap did to the road
 //   green   the quickest clean guide lap on a green and on a fully rubbered road
 //   off     200 m with two wheels and with four beside the road on a straight, then back: metres to full grip
 //   brake   200 to 60 km/h on the line, on the marbles, and with two wheels on them
 //   replay  a lap among rivals that report where they drove; the stored inputs and reports give the same road again
-// Without a name: all of them. Exit 1 when a limit of the plan is missed.
+//   cost    time of a step and of the referee's replay with and without the bit; --against an older kernel. Only by name
+// Without a name: all the others. Exit 1 when a limit of the plan is missed.
 import { readFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -48,7 +49,7 @@ const args = process.argv.slice(2);
 const opt = (name, fallback) => { const i = args.indexOf(`--${name}`); return i < 0 ? fallback : args.splice(i, 2)[1]; };
 
 async function main() {
-  const wasm = resolve(ROOT, opt("wasm", "physics/out/sim.wasm")), file = readFileSync(resolve(ROOT, opt("track", "assets/tracks/rot-970009/track.bin")));
+  const against = opt("against", null), wasm = resolve(ROOT, opt("wasm", "physics/out/sim.wasm")), file = readFileSync(resolve(ROOT, opt("track", "assets/tracks/rot-970009/track.bin")));
   const module = new WebAssembly.Module(readFileSync(wasm)), names = args.length ? args : ["lap", "green", "off", "brake", "replay"];
   let missed = 0;
   const check = (ok, text) => { console.log(`  ${ok ? "ok  " : "MISS"} ${text}`); if (!ok) missed++; };
@@ -203,6 +204,34 @@ async function main() {
     driven.inputs.forEach((q, t) => { again.step(...q); at = applyPasses(again, log, t + 1, at); });
     console.log(`replay: ${driven.seconds.toFixed(3)} s, ${log.length / 6} reports of nine cars, road ${driven.sim.roadHash().toString(16)}`);
     check(again.roadHash() === driven.sim.roadHash() && again.stateHash() === driven.sim.stateHash(), "inputs and reports give the same road and car");
+  }
+  if (names.includes("cost")) {
+    // Whole laps through sim_replay, as the referee drives them, in turn with and without the bit. Give it the PC alone.
+    const older = against ? new WebAssembly.Module(readFileSync(resolve(ROOT, against))) : null;
+    const timed = async (mod, bytes, inputs) => {
+      const sim = await Sim.instantiate(mod), e = sim.e, packed = new Uint8Array(8 * inputs.length), dv = new DataView(packed.buffer);
+      inputs.forEach(([a, b, c, f], t) => { dv.setInt16(8 * t, a, true); dv.setUint16(8 * t + 2, b, true); dv.setUint16(8 * t + 4, c, true); dv.setUint16(8 * t + 6, f, true); });
+      const t0 = performance.now();
+      sim.loadTrack(bytes); sim.registerColliders(colliders);
+      const ptr = e.sim_alloc(packed.length);
+      new Uint8Array(e.memory.buffer, ptr, packed.length).set(packed);
+      const t1 = performance.now();
+      e.sim_replay(ptr, inputs.length);
+      const t2 = performance.now();
+      sim.stateHash();
+      return { step: 1000 * (t2 - t1) / inputs.length, load: t1 - t0, hash: performance.now() - t2, whole: performance.now() - t0 };
+    };
+    for (const [what, lateral] of [["the guide's lap", 10.4], ["a slow lap", 2.5]]) {
+      const off = roadTwin(file, { on: false }), on = roadTwin(file), a = await lap(off, { lateral }), b = await lap(on, { lateral });
+      const runs = [[module, off, a.inputs], [module, on, b.inputs], ...(older ? [[older, off, a.inputs]] : [])], best = runs.map(() => ({ step: 1e9, whole: 1e9, hash: 1e9, load: 1e9 }));
+      for (let n = 0; n < 9; n++) for (let k = 0; k < runs.length; k++) { const r = await timed(...runs[k]); for (const key in r) best[k][key] = Math.min(best[k][key], r[key]); }
+      const more = 100 * (best[1].step / best[0].step - 1);
+      console.log(`cost: ${what}, ${b.seconds.toFixed(1)} s: ${best[0].step.toFixed(3)} µs a step without the bit, ${best[1].step.toFixed(3)} with it` +
+        (older ? `, ${best[2].step.toFixed(3)} without it in the older kernel (${(100 * (best[0].step / best[2].step - 1)).toFixed(1)} %)` : "") +
+        `; loading ${best[0].load.toFixed(0)} and ${best[1].load.toFixed(0)} ms, state hash ${best[1].hash.toFixed(2)} ms, the whole replay ${best[1].whole.toFixed(0)} ms`);
+      check(more <= 6, `${more.toFixed(1)} % a step (limit 6)`);
+      if (lateral < 5) check(b.seconds > 145 && best[1].whole < 1000, "the referee's replay of a lap of 145 s stays under a second");
+    }
   }
   if (missed) process.exitCode = 1;
 }

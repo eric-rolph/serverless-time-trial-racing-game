@@ -37,9 +37,17 @@ FIXTURES = ROOT / "tools" / "fixtures" / "surface"
 SRF1_MAGIC = 0x31465253
 TRX1_MAGIC = 0x31585254
 TYR1_MAGIC = 0x31525954
+LIF1_MAGIC = 0x3146494C
 FEATURE_CONTROLS, FEATURE_SURFACE, FEATURE_CAR2, FEATURE_TYRE2 = 1, 2, 4, 8
 FEATURE_TYRELIFE = 64     # wear by zone, graining, blistering (package 7); needs the tyre
 FEATURE_RELIEF = 16       # the living road: unevenness by material and age, single things, four kinds of kerb (package 4)
+FEATURE_ROADSTATE = 32    # the road that changes: rubber, marbles and dust on a grid (package 6); needs the map
+# The road every ranked lap of a circuit with that bit starts on (docs/DRIVING-NEXT.md section 9): rubbered in as late
+# in a weekend, so that its line grips as the fixed groove did, and as dusty as the land around it [choices].
+RUBBER_LEVEL = 0.58
+DUST_LEVEL = {"alpine": 0.08, "eifel": 0.10, "moab": 0.30}
+# Tread life of the compounds C1 to C5 against C3 (physics/src/compounds.inc).
+COMPOUND_LIFE = (1.56, 1.25, 1.00, 0.80, 0.64)
 # The circuit's tyres (docs/DRIVING-NEXT.md section 8, package 3b): three of the five dry compounds C1 (hardest) to C5,
 # and the minimum starting pressures in hundredths of a bar at 70 degrees. The reference is Barcelona 2026.
 TYRE_REFERENCE = dict(hard=2, medium=3, soft=4, min_front=172, min_rear=165)
@@ -547,9 +555,50 @@ def read_tyres(body):
     return dict(hard=hard, medium=medium, soft=soft, min_front=front, min_rear=rear)
 
 
+def medium_laps(track, plan_, compound):
+    """How many laps the circuit's medium lasts at real life, to three quarters of its tread: what the rivals, the
+    engineer and the pit window count with (worker/public/js/rival-pace.js, docs/DRIVING-NEXT.md question 60).
+
+    From what the circuit has: a lap of the game's car along the middle of the road, the energy its tyres slide into the
+    road on the side that carries the corners (30 J/m rolling, more with the square of the acceleration, as the kernel's
+    own laps do), the abrasion of the asphalt (the law of physics/src/surface.c) and the life of the compound. The two
+    constants are fitted to stints of the guide in the kernel on sixteen circuits whose wear differs by eight times:
+    within 16 % on each, 9 % in the mean of squares (tools/tyre-laps.mjs measures a circuit)."""
+    import circuit_quality as Q
+    cl = track["centerline"]
+    # As the file holds them, so that the same circuit gives the same figure from either.
+    pos = np.asarray(cl["pos"], np.float32).astype(np.float64)
+    xz, y = pos[:, [0, 2]], pos[:, 1]
+    ds = np.hypot(*(np.roll(xz, -1, 0) - xz).T)
+    slope = Q.soft((np.roll(y, -1) - y) / ds, 5)
+    k = Q.soft(Q.bending(xz), 7)
+    v, _, _ = Q.drive(k / 1.2, slope, np.zeros(len(k)), ds)         # the guide asks a fifth more of the tyres than that lap
+    across, along = k * v * v, (np.roll(v, -1) ** 2 - v * v) / (2 * ds)
+    work = across ** 2 + np.where(along > 0, 0.5, 0.25) * along ** 2
+    energy = max(float(((30 + 0.84 * work * (0.5 + 0.5 * np.clip(side * across / 20, -1, 1))) * ds).sum()) for side in (1, -1))
+    wide = worn = 0.0
+    for st in plan_["stations"]:
+        left = st["left"]
+        for right, m, _ in st["bands"]:
+            if NAMES[m] in ("asphalt", "asphalt-new", "asphalt-coarse"):
+                wide += left - right
+                worn += (left - right) * (1 + 3.6 * (TABLE["materials"][m]["texture"] - 0.25))
+            left = right
+    lost = 1.17 * 0.00278 * (energy / 1e4) ** 1.665 * (worn / wide) / COMPOUND_LIFE[compound - 1]   # per cent of the tread a lap
+    return min(600.0, round(75.0 / lost, 1))
+
+
+def life_chunk(laps):
+    """The LIF1 chunk (CONTRACTS section 8): format 1, laps of the medium in hundredths, zero."""
+    return struct.pack("<IIHHI", LIF1_MAGIC, 8, 1, int(round(100 * laps)), 0)
+
+
 def chunk(track, features=FEATURE_SURFACE):
-    """The SRF1 chunk for a track.json dictionary, and behind it the TYR1 chunk on a track with the tyre of version 3."""
+    """The SRF1 chunk for a track.json dictionary, and behind it the TYR1 chunk on a track with the tyre of version 3
+    and the LIF1 chunk on one whose tyres have a life."""
     plan_ = plan(track)
+    if features & FEATURE_ROADSTATE:
+        plan_["session"].update(rubber=RUBBER_LEVEL, dust=DUST_LEVEL.get((track.get("ext") or {}).get("biome"), 0.10))
     if features & FEATURE_RELIEF:
         import surface_relief
         plan_["relief"] = surface_relief.lay(track, plan_)
@@ -558,6 +607,8 @@ def chunk(track, features=FEATURE_SURFACE):
     if features & FEATURE_TYRE2:
         t = tyres(track, plan_)
         made += tyre_chunk(t)
+        if features & FEATURE_TYRELIFE:
+            made += life_chunk(medium_laps(track, plan_, t["medium"]))
     return made
 
 
@@ -567,9 +618,10 @@ def version2(name):
     return kept if kept.exists() else ROOT / "assets" / "tracks" / name / "track.bin"
 
 
-def request(features=("surface", "controls", "car2", "tyre2", "relief")):
+def request(features=("surface", "controls", "car2", "tyre2", "relief", "life", "road")):
     """What circuit_build.export puts into track.json so that pack_track writes version 3: every circuit made from now on
-    has the surfaces, the controls on the wheel, the car and the tyre of 2026. APEX_TRACK_VERSION=2 makes an old one."""
+    has the surfaces, the controls on the wheel, the car and the tyre of 2026 with its life, and the road that changes.
+    APEX_TRACK_VERSION=2 makes an old one."""
     import os
     return {} if os.environ.get("APEX_TRACK_VERSION") == "2" else {"surface": {"features": list(features)}}
 
@@ -577,6 +629,7 @@ def request(features=("surface", "controls", "car2", "tyre2", "relief")):
 def feature_bits(names):
     bits = {"surface": FEATURE_SURFACE, "controls": FEATURE_CONTROLS, "car2": FEATURE_CAR2, "tyre2": FEATURE_TYRE2,
             "relief": FEATURE_SURFACE | FEATURE_RELIEF,
+            "road": FEATURE_SURFACE | FEATURE_ROADSTATE,
             "life": FEATURE_TYRE2 | FEATURE_TYRELIFE}
     out = 0
     for x in set(names):
@@ -663,6 +716,7 @@ def main():
     u.add_argument("--tyre2", action="store_true", help="the tyre of version 3; the file then names its compounds and pressures")
     u.add_argument("--life", action="store_true", help="the life of that tyre: wear, graining, blistering (sets --tyre2 too)")
     u.add_argument("--relief", action="store_true", help="the living road: unevenness, single things, four kinds of kerb")
+    u.add_argument("--road", action="store_true", help="the road that changes: rubber, marbles and dust")
     s = sub.add_parser("show"); s.add_argument("src", type=pathlib.Path)
     f = sub.add_parser("folds"); f.add_argument("src", type=pathlib.Path); f.add_argument("--depth", type=float, default=30.0)
     x = sub.add_parser("fixture"); x.add_argument("names", nargs="+")
@@ -681,7 +735,7 @@ def main():
     if a.cmd == "upgrade":
         out = upgrade(blob, FEATURE_SURFACE | (FEATURE_CONTROLS if a.controls else 0) | (FEATURE_CAR2 if a.car2 else 0) |
                       (FEATURE_TYRE2 if a.tyre2 or a.life else 0) | (FEATURE_TYRELIFE if a.life else 0) |
-                      (FEATURE_RELIEF if a.relief else 0))
+                      (FEATURE_RELIEF if a.relief else 0) | (FEATURE_ROADSTATE if a.road else 0))
         a.out.parent.mkdir(parents=True, exist_ok=True)
         a.out.write_bytes(out)
         print(f"{a.src} ({len(blob)} bytes) -> {a.out} ({len(out)} bytes, version 3, track_hash={_fnv(out):016x})")
@@ -700,6 +754,8 @@ def main():
         print(f"version {r['version']}, features {m['features']:#x}, {len(m['stations'])} stations, "
               f"{max(len(s['bands']) for s in m['stations'])} bands at most, outer ground {m['grid']['nx']} x {m['grid']['nz']}, "
               f"chunk {len(r['chunks'][SRF1_MAGIC])} bytes")
+        print(f"  session: rubber {m['session']['rubber']:.2f}, dust {m['session']['dust']:.2f}" + (
+            f"; the medium lasts {struct.unpack_from('<H', r['chunks'][LIF1_MAGIC], 2)[0] / 100:.1f} laps" if LIF1_MAGIC in r["chunks"] else ""))
         for mat, x in sorted(area.items(), key=lambda kv: -kv[1]):
             print(f"  {NAMES[mat]:18s} {x:9.0f} m2  {100 * x / total:5.1f} %")
     else:
