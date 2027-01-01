@@ -1574,9 +1574,12 @@ if ( uMoabDesert > 0.01 ) {
 #ifdef APEX_ROAD_FINE
   // Loose fines settle in the same pores as the surrounding asphalt.
   // Dry soil breaks up into streaks. Soaked soil leaves a darker film.
-  float apexDustGrain = 0.44 * fibers.r + 0.35 * apexFine.g + 0.21 * apexMed.b;
-  float apexClods = smoothstep( 0.46, 0.68, apexDustGrain + 0.18 * apexSoil );
-  float apexSoilCover = clamp( apexSoil * ( 0.42 + 2.45 * apexClods ), 0.0, 1.0 );
+  // A light coat of settled dust occupies the pores. Only thicker
+  // deposits cover the aggregate and leave a distinct track.
+  float apexDustGrain = 0.13 * fibers.r + 0.52 * apexFine.g + 0.35 * apexMed.b;
+  float apexClods = smoothstep( 0.48, 0.67, apexDustGrain + 0.19 * apexSoil );
+  float apexLayer = apexSoil * ( 0.14 + 0.91 * smoothstep( 0.086, 0.194, apexSoil ) );
+  float apexSoilCover = clamp( apexLayer * ( 0.53 + 2.10 * apexClods ), 0.0, 1.0 );
   float apexSilt = clamp( apexSoilCover * ( 1.05 + 0.72 * apexClods ), 0.0, 1.0 );
   vec3 apexEarth = mix( vec3( 0.235, 0.157, 0.088 ), vec3( 0.37, 0.274, 0.165 ), uMoabDesert );
   apexEarth *= ( 0.67 + 0.66 * apexDustGrain ) * ( 1.0 - 0.62 * apexEffWet );
