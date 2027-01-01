@@ -321,7 +321,9 @@ export const DEFAULT_RACE_SETTINGS = Object.freeze({
   placementMode: "random",    // "random" | "choose"
   chosenSlot: 4,              // 1-indexed P1..gridSize
   gridSize: 6,                // 4 | 6 | 8 total cars (player + 3..7 AI)
-  laps: 3,                    // 3 | 5 | 10
+  laps: 3,                    // 3 | 5 | 10 | "sprint" | "quarter" | "half" | "full" (race-length.js)
+  pitRules: null,             // "free" | "gp" | "1" | "2" | "3" stops; null: the usual one of the length (pit-rules.js)
+  startTyre: "S",             // the player's first set in a long dry race: "S" | "M" | "H"
   skillMode: "adaptive",      // "adaptive" | "rookie" | "club" | "pro" | "alien"
   aggressionPreset: "realistic", // "realistic" | "clean" | "balanced" | "aggressive"
   level: null,                // 0..100; wins over skillMode unless that is "adaptive"

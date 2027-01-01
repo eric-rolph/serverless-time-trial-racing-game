@@ -85,7 +85,7 @@ async function work(mode, act) {
   const db = await open();
   try {
     return await new Promise((done, fail) => {
-      const t = db.transaction(STORE, mode), ask = act(t.objectStore(STORE));
+      const t = db.transaction([STORE], mode), ask = act(t.objectStore(STORE));
       t.oncomplete = () => done(ask?.result);
       t.onerror = t.onabort = () => fail(t.error);
     });
