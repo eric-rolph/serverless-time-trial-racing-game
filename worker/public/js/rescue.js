@@ -795,6 +795,7 @@ const GRIP = [{ high: 1.0, wide: 0.17, far: 0.84, lean: 0.35, bend: 0.12 }, { hi
 /** Room to book for each way of standing [m]. */
 const ROOM = { stand: 0.32, talk: 0.36, hips: 0.38, reach: 0.46, push: 0.4, cut: 0.46, kneel: 0.5, sweep: 0.72, screen: 0.8, flag: 0.7 };
 /** How far the doors of a vehicle swing [rad]. The step of the crane truck lies right behind the hinge: its doors open wider. */
+const BY = { yaw: 0, side: 1 };
 export const DOOR_OPEN = 1.22, DOOR_WIDE = 1.5;
 const TAIL_OPEN = 2.45;
 const ROOF_HAND = [0.705, 1.75]; // edge of the medical car's roof over its rear doors: where a hand goes
@@ -816,7 +817,7 @@ class Crew {
     // where they are, and where the road is from there
     this.px = this.py = this.pz = 0; this.yaw = this.face = 0; this.v = this.now = 0; this.moving = false; this.hint = -1; this.s = this.lat = this.vl = 0;
     // where they are going
-    this.x = this.z = this.goal = 0; this.tuck = 0; this.speed = 1.5; this.near = false; this.gait = 0; this.leg = 1; this.ax = this.az = 0; this.first = this.lined = this.mid = this.sat = this.under = false; this.turns = this.lost = this.barsT = this.swap = this.aside = this.asideT = this.spin = this.spinT = 0; this.front = false; this.there = false; this.free = false; this.back = 0; this.heat = false;
+    this.x = this.z = this.goal = 0; this.rest = 0; this.restOf = -1; this.tuck = 0; this.speed = 1.5; this.near = false; this.gait = 0; this.leg = 1; this.ax = this.az = 0; this.first = this.lined = this.mid = this.sat = this.under = false; this.turns = this.lost = this.barsT = this.swap = this.aside = this.asideT = this.spin = this.spinT = 0; this.front = false; this.there = false; this.free = false; this.back = 0; this.heat = false;
     this.waited = 0; this.homing = 0; this.ringed = false; this.stoop = 0; this.stoopHow = 0; this.stoopFor = ""; this.stoopYaw = 0;
     this.wayN = this.wayI = 0; this.plan = 0; this.stall = 0; this.mx = this.mz = this.my = 0; this.tries = 0; this.halt = 0; this.ofx = this.ofz = this.ofy = this.ofT = 0; this.squeeze = 0; this.sqx = this.sqz = 0; this.sidle = this.sidleT = this.side = 0; this.jamT = 0; this.jx = this.jz = 0;
     // what they are doing
@@ -1592,6 +1593,7 @@ void main() {
       if (c.phase < C_OUT || c.phase > C_IN) continue;
       const touch = inFront(v, sy, cy, c.px, c.pz, hw + 0.38, hl + 0.7), ahead = this.plan.gap(v.s, c.s);
       let r = Math.min(touch, v.reaches(c.px, c.pz, 0.3));
+      if (c.prop === "BAG" || c.prop === "EXTINGUISHER") { const s = Math.sin(c.yaw), q = Math.cos(c.yaw), f = c.front && c.act === "LOAD"; r = Math.min(r, f ? v.reaches(c.px + s * 0.45, c.pz + q * 0.45, 0.16) : v.reaches(c.px - q * 0.42, c.pz + s * 0.42, 0.16)); } // and what he carries
       people = Math.min(people, r);
       if (v.v > PAST) { const e = v.reaches(c.px, c.pz, 1.7); if (e < 1e3) v.easy = Math.min(v.easy, Math.sqrt(PAST * PAST + v.spec.brake * e)); } // past people it goes at a crawl: one more may step out from behind something
       if (r < 1.5 && v.waited > 5 && v.state === V_IN && c.phase === C_WORK && c.there && c.hold <= 0 && (c.task === T_GUARD || c.task === T_LOOK || c.task === T_WAIT || c.task === T_SWEEP)) { // he works right where it has to pass: somewhere else, and nobody takes up the way after him
@@ -2191,7 +2193,7 @@ void main() {
     if (c.ofT > 0) {
       const k = smooth(c.ofT / 0.45); O4[0] += c.ofx * k; O4[2] += c.ofz * k; O4[3] += c.ofy * k;
       const F = c.feet; if (F?.on && F.far) for (let i = 0; i < 2; i++) { // one small step with each foot to where the way in begins, instead of sliding there
-        const u = clamp((0.40 - c.ofT) / 0.18 - (i === F.first ? 0 : 1.1), 0, 1), q = smooth(u), o = i * 5; if (q >= 1) continue;
+        const u = clamp((0.45 - c.ofT) / 0.225 - (i === F.first ? 0 : 1), 0, 1), q = smooth(u), o = i * 5; if (q >= 1) continue;
         doorFeet[o] = mix(F.at[i * 3], doorFeet[o], q); doorFeet[o + 1] = mix(F.at[i * 3 + 1], doorFeet[o + 1], q) + 0.12 * Math.sqrt(Math.sin(Math.PI * u)); doorFeet[o + 2] = mix(F.at[i * 3 + 2], doorFeet[o + 2], q); doorFeet[o + 3] += wrapPi(F.turn[i] - doorFeet[o + 3]) * (1 - q); doorFeet[o + 4] = 1 - 0.15 * smooth(Math.min(u, 1 - u) * 4);
       }
     }
@@ -2249,6 +2251,9 @@ void main() {
   _inDoor(v, k) {
     if (!v.pivots[5 + k]) return false;
     const opens = v.doorT[k] > v.doors[k];
+    for (const c of this.crew) if (c.phase > 1 && !c.sat && (c.prop === "BAG" || c.prop === "EXTINGUISHER") && !(c.veh === v && c.door === k)) { // what he carries swings with him
+      const s = Math.sin(c.yaw), q = Math.cos(c.yaw), f = c.front && c.act === "LOAD"; for (const r of f ? [-0.12, 0.12] : [0.2, 0.4]) { const a = f ? 0.55 : 0.1; if (this._swing(v, k, c.px - q * r + s * a, c.pz + s * r + q * a, opens)) return true; }
+    }
     for (const b of this.space.bodies) {
       if (!b.on) continue;
       const c = b.id < MAX_CREW ? this.crew[b.id] : null, far = b.f > 0.55 && b.yaw === b.yaw ? b.f - 0.12 : 0;
@@ -2425,11 +2430,12 @@ void main() {
   /** Hand one step to crowd-life.js. face NaN: the way they go; slip: small steps sideways or back are fine. */
   _step(c, vx, vz, face, dt, slip) {
     const K = this.cast, S = this.space, G = c.scene?.rig;
-    if (G) for (const g of G.guides) { // somebody bends over the rope he ties: round him, or wait the two seconds
-      const o = g.state < 2 && g.t > 0.05 && g.who >= 0 && g.who !== c.id ? this.crew[g.who] : null; if (!o?.there) continue;
+    if (G && (vx || vz)) for (const o of this.crew) { // somebody bends over the rope he ties or over something on the ground: round him, or wait the two seconds
+      if (o === c || !o.there || o.phase !== C_WORK || o.scene !== c.scene || o.act !== "RIGS" && o.act !== "PICKS" || o.act === "RIGS" && !(o.task === T_GUIDE && G.guides[o.arg].state < 2)) continue;
       const dx = c.px - o.px - Math.sin(o.yaw) * 0.35, dz = c.pz - o.pz - Math.cos(o.yaw) * 0.35, d = dx * dx + dz * dz, to = vx * dx + vz * dz; if (d > 1.05 || to >= 0) continue;
       vx -= (dx * to) / d; vz -= (dz * to) / d; if (!S.safe(c.id, vx, vz, dt)) vx = vz = 0;
     }
+    const by = c.free || c.task === T_GUIDE ? null : this._drivesBy(c); if (by) { vx = vz = 0; face = c.prop === "BAG" || c.prop === "EXTINGUISHER" ? c.yaw : Math.atan2(Math.cos(by.yaw) * by.side, -Math.sin(by.yaw) * by.side); } // he stops and faces it: that way he takes up least room, unless something hangs from his hand
     let v = Math.sqrt(vx * vx + vz * vz), dir = v > 0.02 ? Math.atan2(vx, vz) : c.yaw;
     const tightly = c.free || c.phase === C_BACK && (c.x - c.px) ** 2 + (c.z - c.pz) ** 2 < 9; // round the open doors of a vehicle every step is measured
     const want = face === face ? face : dir, d = wrapPi(want - c.yaw), most = v > 2.4 ? 3.4 : v > 0.3 || tightly ? 2.7 : 2.2; // on the spot a quarter turn takes about a second, with small steps
@@ -2495,6 +2501,16 @@ void main() {
     c.face = c.yaw + c.wv / (c.moving ? 7 : 4.5);
     K.castYaw?.(c.h, c.face);
     c.now = v;
+  }
+
+  /** A vehicle that rolls past within a hand's breadth of his shoulders; side: on which side of him its flank is. */
+  _drivesBy(c) {
+    for (const v of this.vehicles) {
+      if (v.state === V_IDLE || v.state === V_PARKED || v.v < 0.2) continue;
+      const dx = v.x - c.px, dz = v.z - c.pz, s = Math.sin(v.yaw), q = Math.cos(v.yaw), x = dx * q - dz * s;
+      if (Math.abs(x) < v.spec.W / 2 + 0.42 && Math.abs(x) > v.spec.W / 2 && Math.abs(dx * s + dz * q) < v.spec.L / 2 + 0.3) { BY.yaw = v.yaw; BY.side = x > 0 ? 1 : -1; return BY; }
+    }
+    return null;
   }
 
   /** Keep the approach clear during the whole roll. A last step can
@@ -3354,6 +3370,9 @@ void main() {
       }
     }
     if (c.back > 0) { this._drive(c, dt); return; }
+    if (c.rest > 0 && (c.task !== c.restOf || !c.there)) { // his hands were at something
+      if (!(c.prop && c.act === "LOAD") && (S.thing(c.px, c.pz, 0.75) < 0.72 || S.beyond(sc.index, c.px, c.pz) < 0.75)) { sc.rig.rest(c, dt); if (sc.loaded !== 1 || S.beyond(sc.index, c.px, c.pz) > 0.9) { this._step(c, 0, 0, c.yaw, dt, true); return; } } else c.rest = 0;
+    }
     if (c.scanning) {
       this._sp = c.sp;
       const r = this._seek(c, sc);
@@ -3609,8 +3628,17 @@ void main() {
       for (let k = 0; k < 5 && c.task !== T_ASIDE; k++) { const a = (k & 1 ? 1 : -1) * ((k + 1) >> 1) * 0.5, s = Math.sin(a), q = Math.cos(a), l = over ? 0.9 : 0.65; this._shove(c, c.px + (x * q + z * s) * l, c.pz + (z * q - x * s) * l); }
     }
   }
+  /** Between an open door and the seat: whoever is sent there is shut in by the one who wants to get in. */
+  _behindDoor(x, z) {
+    for (const v of this.vehicles) if (v.state === V_PARKED) for (let k = 0; k < 4; k++) {
+      const q = v.pivots[5 + k]; if (!q || v.doors[k] < 0.05) continue;
+      const dx = x - v.x, dz = z - v.z, s = Math.sin(v.yaw), c = Math.cos(v.yaw), out = (dx * c - dz * s) * (k & 1 ? -1 : 1) - v.spec.W / 2, on = dx * s + dz * c - q[2];
+      if (out > -0.1 && out < 1.05 && on > -1.35 && on < 0.1) return true;
+    }
+    return false;
+  }
   _shove(c, x, z) {
-    if (c.task === T_ASIDE || c.hold > 0 || !this.space.clear(x, z, 0.3, c.id) || !this.space.free(c.id, x, z, c.yaw, "stand", c.prop === "BAG" || c.prop === "EXTINGUISHER" ? BAG_OUT : 0, true)) return;
+    if (c.task === T_ASIDE || c.hold > 0 || this._behindDoor(x, z) || !this.space.clear(x, z, 0.3, c.id) || !this.space.free(c.id, x, z, c.yaw, "stand", c.prop === "BAG" || c.prop === "EXTINGUISHER" ? BAG_OUT : 0, true)) return;
     this._letGo(c); c.scanning = false; c.task = T_ASIDE; c.until = this.time + 3.5; c.kind = "stand";
     this.space.reserve(c.id, x, z, 0.3);
     this._go(c, x, z, c.yaw, 2.2);
@@ -3690,8 +3718,8 @@ void main() {
       for (let k = 0; k < 4; k++) {
         const d = v.doors[k], q = v.pivots[5 + k];
         if (!on || d < 0.03 || !q) { S.unbox(id + 1 + k); S.unkeep(200 + v.index * 4 + k); continue; }
-        const w = k & 1 ? -1 : 1, a = -w * (v.spec.crane ? DOOR_WIDE : DOOR_OPEN) * d * d * (3 - 2 * d), c = Math.cos(a), s = Math.sin(a), lx = -w * 0.09, lz = -0.51, x = q[0] + c * lx + s * lz, z = q[2] - s * lx + c * lz, cy = Math.cos(v.yaw), sy = Math.sin(v.yaw);
-        S.box(id + 1 + k, v.x + cy * x + sy * z + ux * 0.8, v.z - sy * x + cy * z + uz * 0.8, v.yaw + a, 0.53, 0.14 + Math.abs(lean) * 0.3, 0.4);
+        const w = k & 1 ? -1 : 1, a = -w * (v.spec.crane ? DOOR_WIDE : DOOR_OPEN) * d * d * (3 - 2 * d), c = Math.cos(a), s = Math.sin(a), out = v.kind === "rescueTruck" ? 0.13 : 0, /* its mirror is on the leaf */ lx = w * (out - 0.09), lz = -0.51, x = q[0] + c * lx + s * lz, z = q[2] - s * lx + c * lz, cy = Math.cos(v.yaw), sy = Math.sin(v.yaw);
+        S.box(id + 1 + k, v.x + cy * x + sy * z + ux * 0.8, v.z - sy * x + cy * z + uz * 0.8, v.yaw + a, 0.53, 0.14 + out / 2 + Math.abs(lean) * 0.3, 0.4);
         this._doorWay(v, k); S.keep(200 + v.index * 4 + k, W[2], W[3], W[6], W[7], 0.45);
       }
       if (v.spec.crane) for (let k = 0; k < 2; k++) {
@@ -3786,6 +3814,8 @@ void main() {
     if (sc.driverT > (v ? 150 : 40) || sc.rideT > 40 || sc.t > 225) { sc.driverDone = true; this._noRide(sc); } // nothing on wheels gets near him: he watches the rest from where he is
   }
   _noRide(sc) { for (const v of sc.vehicles) if (v) v.ride = 0; }
+  /** Somebody of the crew is back in the seat behind that door, or on his way into it. */
+  _seatTaken(v, door) { for (const o of this.crew) if (o.veh === v && o.door === door && (o.phase === C_IN || o.phase === C_SEAT && o.sat)) return true; return false; }
   /** What takes him away, and by which door (`_rideSide`): the medical car by its side away from the road; with every way that proved shut the next door, then the next vehicle. */
   _rideFor(sc) {
     const med = sc.vehicles[VEH_MEDICAL]; this._rideSide = 0;
@@ -3796,7 +3826,7 @@ void main() {
       let at = 0;
       for (let i = 0; i < 6; i++) {
         const v = sc.vehicles[RIDES[i >> 1]], side = v ? (v.side > 0 ? 0 : 1) ^ (i & 1) : 0;
-        if (!v || v.state !== V_PARKED || !this._doorFree(v, side + (v.spec.L > 5.9 ? 0 : 2))) continue;
+        if (!v || v.state !== V_PARKED || !this._doorFree(v, side + (v.spec.L > 5.9 ? 0 : 2)) || this._seatTaken(v, side + (v.spec.L > 5.9 ? 0 : 2))) continue;
         if (pass && at === (sc.noWay || 0) % n) { this._rideSide = side; return v; }
         at++;
       }

@@ -32,7 +32,7 @@ export class Sidle {
     c.sidle += dt;
     const W = c.way; while (c.wayI < c.wayN - 1 && (W[c.wayI * 2] - c.px) ** 2 + (W[c.wayI * 2 + 1] - c.pz) ** 2 < 0.03) c.wayI++;
     const dx = W[c.wayI * 2] - c.px, dz = W[c.wayI * 2 + 1] - c.pz, d = Math.hypot(dx, dz);
-    const open = c.sidle > 0.8 && (c.sidleT -= dt) <= 0 && rd._ways > 0 && (rd._ways--, c.sidleT = 0.7, S.path(c.px, c.pz, c.x, c.z, 0.33, c.id, rd._try) > 0); // from here on he can walk
+    const open = c.sidle > 0.8 && (c.sidleT -= dt) <= 0 && S.thing(c.px, c.pz, 0.4) > 0.27 && /* room for a leg when he turns */ rd._ways > 0 && (rd._ways--, c.sidleT = 0.7, S.path(c.px, c.pz, c.x, c.z, 0.33, c.id, rd._try) > 0); // from here on he can walk
     if (open || c.sidle > GIVE_UP || d < 0.12 || c.sidle > 0.8 && S.thing(c.px, c.pz, 0.4) > WIDE && S.room(c.px, c.pz, c.id) > 0.5) { c.sidle = 0; c.sidleT = 0.5; c.wayN = 0; c.plan = 0; c.jamT = 0; c.stall = 0; return false; }
     const go = Math.atan2(dx, dz); if (!c.side) { const S0 = sc.pos; c.side = Math.cos(go + Math.PI / 2 - Math.atan2(S0.x - c.px, S0.z - c.pz)) > 0 ? 1 : -1; } // the chest to the car: that is what he looks at
     const face = wrapPi(go + c.side * Math.PI / 2), turn = Math.abs(wrapPi(face - c.yaw)); let vx = 0, vz = 0;

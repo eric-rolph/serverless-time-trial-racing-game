@@ -13,6 +13,7 @@ import { COLOURS, RED, STEEL } from "./lift-gear.js";
 import { CARRY_TIME } from "./rescue-rig.js";
 
 export const T_GUIDE = 19, T_SIGNAL = 20, T_LASH = 21, T_UNHOOK = 22, T_GETW = 23, T_SETW = 24, T_STANDBY = 26;
+const ALONG = [0, 0.4, -0.4, 0.8, -0.8, 1.2, -1.2, 1.5, -1.5];
 const BACK = [0, 0.6, -0.6, 1.2, -1.2]; // ways to step back from the hanging car, turned out of the straight one [rad]
 const T_WAIT = 0, T_HOME = 1, T_STRAP = 9, C_WORK = 3, PARKED = 2, FLATBED = 4;
 const L_LEGS = 1, L_REACH = 2, L_HOOK = 3, L_RAISE = 4, L_UP = 5, L_SWING = 6, L_LOWER = 7, L_STOW = 8;
@@ -161,7 +162,7 @@ export class CraneCrew {
         }
         if (j > 24) return 0;
         if (G.handsOn(k) && j < 6) { // beside a tyre, hands on it; the rope place is for whoever finds no room there
-          G.handPlace(v, k, G2, SIDEWAYS[j]); rd._near = true; rd._ck = "hips"; rd._ct = 0.24; rd._cx = G2[0]; rd._cz = G2[1]; const s = G.outer(v); rd._cw = sc.yaw - s * Math.PI / 2; return S.beyond(sc.index, rd._cx, rd._cz) < 0.22 ? 2 : 1;
+          G.handPlace(v, k, G2, SIDEWAYS[j]); rd._near = true; rd._ck = "hips"; rd._ct = 0.24; rd._cx = G2[0]; rd._cz = G2[1]; const s = G.outer(v); rd._cw = sc.yaw - s * Math.PI / 2; return S.beyond(sc.index, rd._cx, rd._cz) < 0.22 || rd.plan.hit(rd._cx - Math.sin(rd._cw) * 0.5, rd._cz - Math.cos(rd._cw) * 0.5, 0.2) ? 2 : 1; /* and a step back must be left to him: the car swings when it is up */
         }
         if (sc.lift <= L_HOOK) g.far = true;
         rd._ck = "stand"; rd._ct = 0.34;
@@ -210,6 +211,7 @@ export class CraneCrew {
   // ---------------------------------------------------------------- how
   perform(c, sc, dt) {
     const rd = this.rd, v = this.truck(sc), G = sc.rig; if (!v) return false;
+    if (c.t < dt * 1.5 && (c.task === T_LASH || c.task === T_UNHOOK && !G.off || c.task === T_GETW || c.task === T_SETW || c.task === T_GUIDE && G.guides[c.arg].state < 2 && G.guides[c.arg].t < 0.05) && Math.abs(wrapPi(c.yaw - c.goal)) > 0.3) { c.t = 0; rd._look(c, 0); rd._act(c, "IDLE"); return true; } // he turns to it before he lifts his hands
     switch (c.task) {
       case T_STRAP: return this._strap(c, sc, v, dt);
       case T_GUIDE: return this._guide(c, sc, v, dt);
@@ -245,11 +247,11 @@ export class CraneCrew {
     rd._look(c, 0); G.work(c, c.arg, dt); return true;
   }
   /** Does somebody stand or walk where his head and arms will be? */
-  _inTheWay(c) { const x = c.px + Math.sin(c.yaw) * 0.4, z = c.pz + Math.cos(c.yaw) * 0.4; for (const o of this.rd.crew) if (o !== c && o.phase > 1 && Math.hypot(o.px - x, o.pz - z) < 0.72) return true; return false; }
+  inTheWay(c) { const x = c.px + Math.sin(c.yaw) * 0.4, z = c.pz + Math.cos(c.yaw) * 0.4; for (const o of this.rd.crew) if (o !== c && o.phase > 1 && Math.hypot(o.px - x, o.pz - z) < 0.72) return true; return false; }
   /** On a guide rope. True when he has moved himself. */
   _guide(c, sc, v, dt) {
-    const rd = this.rd, G = sc.rig, k = c.arg, g = G.guides[k]; g.who = c.id;
-    if (g.state < 2 && g.t < 0.05 && (g.held += dt) < 6 && this._inTheWay(c)) { c.kind = "stand"; rd._act(c, "IDLE"); rd._look(c, 0); return true; } // he lets the other one by before he bends down
+    const rd = this.rd, G = sc.rig, k = c.arg, g = G.guides[k]; g.who = c.id; if (c.t < dt * 1.5) g.hold = 0; // he has walked here: his hands are on nothing yet
+    if (g.state < 2 && g.t < 0.05 && (g.held += dt) < 14 && this.inTheWay(c)) { if (g.held > 2 && !g.gave) { g.gave = true; rd._shove(c, c.px - Math.sin(c.yaw) * 0.9, c.pz - Math.cos(c.yaw) * 0.9); return true; } /* the other one cannot get by: a step back for him */ c.kind = "stand"; rd._act(c, "IDLE"); rd._look(c, 0); return true; } // he lets the other one by before he bends down
     c.kind = g.state < 2 ? "kneel" : sc.lift > L_HOOK ? "reach" : "stand"; /* so much room the others leave him: his arms are out in front */
     if (g.state < 2) { rd._look(c, 0); if (G.tie(c, k, dt)) { c.task = -1; c.think = 0; } return true; }
     G.anchor(k, T0); rd._look(c, 1, T0[0], T0[1] + 0.3, T0[2]);
@@ -261,7 +263,7 @@ export class CraneCrew {
     if (g.state === 3) { g.hold = 0; rd._step(c, 0, 0, c.yaw, dt, true); c.x = c.px; c.z = c.pz; G.gather(c, k, dt); return true; }
     let vx = 0, vz = 0; const face = Math.atan2(T0[0] - c.px, T0[2] - c.pz);
     if (sc.loaded === 1) { G.guidePlace(v, k, G2); const dx = G2[0] - c.px, dz = G2[1] - c.pz, d = Math.hypot(dx, dz); c.follows = d > (c.follows ? 0.14 : 0.36); if (c.follows) { const u = clamp(d * 1.5, 0.25, 1.6); vx = dx / d * u; vz = dz / d * u; if (rd.plan.hit(c.px + vx * 0.25, c.pz + vz * 0.25, 0.36) || rd.space.thing(c.px + vx * 0.3, c.pz + vz * 0.3, 0.45) < Math.min(0.32, rd.space.thing(c.px, c.pz, 0.45))) vx = vz = 0; /* the barrier, a leg of the crane: he pays out rope instead */ }
-      const near = rd.space.beyond(sc.index, c.px, c.pz); if (near < 1.0) { const ax = c.px - sc.P.x, az = c.pz - sc.P.z, l = Math.hypot(ax, az) || 1, u = near < 0.75 ? 2.1 : 1.3, w = Math.atan2(ax, az); for (const d of BACK) { const s = Math.sin(w + d), k = Math.cos(w + d); if (rd.plan.hit(c.px + s * 0.4, c.pz + k * 0.4, 0.34) || rd.space.thing(c.px + s * 0.4, c.pz + k * 0.4, 0.75) < Math.min(0.7, rd.space.thing(c.px, c.pz, 0.75) + 0.01)) continue; vx = s * u; vz = k * u; break; } } /* the car comes round toward him: back, and let the rope run */
+      const near = rd.space.beyond(sc.index, c.px, c.pz); if (near < 1.0) { const ax = c.px - sc.P.x, az = c.pz - sc.P.z, l = Math.hypot(ax, az) || 1, u = near < 0.75 ? 2.1 : 1.3, w = Math.atan2(ax, az); for (const d of BACK) { const s = Math.sin(w + d), k = Math.cos(w + d); if (rd.plan.hit(c.px + s * 0.4, c.pz + k * 0.4, 0.34) || rd.space.thing(c.px + s * 0.4, c.pz + k * 0.4, 0.75) < Math.min(0.7, rd.space.thing(c.px, c.pz, 0.75) + 0.01)) continue; vx = s * u; vz = k * u; break; } if (near < 0.6 && !vx && !vz) for (let n = 0; n < 2 * ALONG.length; n++) { const d = ALONG[n % ALONG.length], thin = n < ALONG.length ? 0.24 : 0.16; /* his back is at the barrier: along it, in the end sideways */ const s = Math.sin(w + d), k = Math.cos(w + d), x = c.px + s * 0.3, z = c.pz + k * 0.3; if (rd.plan.hit(x, z, thin) || rd.space.beyond(sc.index, x, z) < near + 0.01 || rd.space.thing(x, z, 0.5) < Math.min(0.3, rd.space.thing(c.px, c.pz, 0.5) + 0.01)) continue; vx = s; vz = k; break; } } /* the car comes round toward him: back, and let the rope run */
     } else c.follows = false;
     rd._step(c, vx, vz, face, dt, true); c.x = c.px; c.z = c.pz; c.goal = face; this._letOff(c, k, v, dt); return true;
   }
@@ -271,12 +273,12 @@ export class CraneCrew {
   moves(c) { return c.task === T_GUIDE && c.scene.rig.guides[c.arg]?.state >= 2; }
 
   _lash(c, sc, v, dt) {
-    const rd = this.rd, l = sc.lash[c.arg]; if (l.s > 1) return true; l.s = 1; l.t += dt; const t = l.t, s = l.side, G = sc.rig;
+    const rd = this.rd, l = sc.lash[c.arg]; if (l.s > 1) return true; l.s = 1; l.t += dt; if (l.t < 0.2) c.fix?.fill(0); const t = l.t, s = l.side, G = sc.rig;
     const at = (x, y, dz, o) => { v.toWorld(rd._v0, s * x, y, l.z + dz); o[0] = rd._v0.x; o[1] = rd._v0.y; o[2] = rd._v0.z; };
     const up = ramp(0.55, 1.15, t) * (1 - ramp(1.6, 2.2, t)), work = ramp(2.3, 2.6, t) * (1 - ramp(4.5, 4.7, t)), swing = 0.5 - 0.5 * Math.cos(Math.max(0, t - 2.4) * 2 * Math.PI / 0.72); l.crank = swing * work;
     const left = s, a = 0.25 + 1.1 * l.crank; // where his left hand is along the truck; how far the handle of the ratchet is down
-    at(mix(1.31, 1.20, up), mix(1.27, 1.73, up), left * 0.10, T0); at(mix(mix(1.36, 1.20, up), RATCHET[0] + 0.15 * Math.sin(a), work), mix(mix(1.31, 1.73, up), RATCHET[1] + 0.15 * Math.cos(a), work), -left * mix(0.10, 0, work), T1P); if (work > 0.05) { this._true(c, "R", 3, T1P, dt); }
-    G.from = mix(1.32, 1.0, ramp(LASH - 0.7, LASH, t)); G.close = true; /* down along himself, not through the edge of the deck */ G.reach(c, T0, T1P, ramp(0, 0.45, t) * (1 - ramp(LASH - 0.5, LASH, t)) + 0.01, 0.06 + 0.10 * work, 0.6, 0.04 + 0.10 * work); G.from = 1.06; G.close = false; G._fingers(c, "GRIP"); c.act = "LASH"; c.hold = -1; rd._look(c, 1, T1P[0], T1P[1], T1P[2]);
+    at(mix(1.31, 1.20, up), mix(1.27, 1.73, up), left * 0.10, T0); at(mix(mix(1.36, 1.20, up), RATCHET[0] + 0.15 * Math.sin(a), work), mix(mix(1.31, 1.73, up), RATCHET[1] + 0.15 * Math.cos(a), work), -left * mix(0.10, 0, work), T1P); if (work > 0.05) { this._true(c, "R", 3, T1P, dt, 0.6); } // slower than the handle swings, or the hand runs after it
+    G.from = mix(1.32, 1.0, ramp(LASH - 0.7, LASH, t)); G.close = true; /* down along himself, not through the edge of the deck */ c.short = G.reach(c, T0, T1P, ramp(0, 0.45, t) * (1 - ramp(LASH - 0.5, LASH, t)) + 0.01, 0.06 + 0.10 * work, 0.6, 0.04 + 0.10 * work); G.from = 1.06; G.close = false; G._fingers(c, "GRIP"); c.act = "LASH"; c.hold = -1; rd._look(c, 1, T1P[0], T1P[1], T1P[2]);
     if (t >= LASH) { l.s = 2; l.who = -1; l.crank = 0; G._fingers(c, ""); rd.cast.castPose?.(c.h, null); c.task = -1; c.think = 0; }
     return true;
   }
@@ -308,14 +310,16 @@ export class CraneCrew {
   }
 
   /** He looks over his shoulder at the load, and chest and arms turn with the head: by as much as the hand misses, the arm is told to go further. */
-  _true(c, side, at, t, dt) {
-    const F = c.fix ??= new Float64Array(6), k = 1 - Math.exp(-dt / 0.12), q = (side === "L" ? -1 : 1) * GRASP[0]; if (c.t < dt * 1.5) F.fill(0, at, at + 3);
-    if (c.t > 0.7 && this.rd.cast.castHand?.(c.h, side, H)) for (let i = 0; i < 3; i++) F[at + i] = clamp(F[at + i] + clamp(t[i] - H[9 + i] - H[i] * q + H[3 + i] * GRASP[1], -0.25, 0.25) * k, -0.34, 0.34); // what is held lies inside the fist, not at the wrist
+  _true(c, side, at, t, dt, lag = 0.12) {
+    const F = c.fix ??= new Float64Array(6), k = 1 - Math.exp(-dt / lag), q = (side === "L" ? -1 : 1) * GRASP[0]; if (c.t < dt * 1.5) F.fill(0, at, at + 3);
+    if (c.short > 0.03) for (let i = 0; i < 3; i++) F[at + i] *= 1 - k; // the arm is too short for it: asking for more only throws it about
+    else if (c.t > 0.7 && this.rd.cast.castHand?.(c.h, side, H)) for (let i = 0; i < 3; i++) F[at + i] = clamp(F[at + i] + clamp(t[i] - H[9 + i] - H[i] * q + H[3 + i] * GRASP[1], -0.25, 0.25) * k, -0.34, 0.34); // what is held lies inside the fist, not at the wrist
     for (let i = 0; i < 3; i++) t[i] += F[at + i];
   }
   // ---- the levers
   control(c, sc, dt) {
     const rd = this.rd, v = this.truck(sc), f = rd._focus(sc), sig = this.worker(sc, 4), G = sc.rig; if (!v) return;
+    if (sc.lift >= L_REACH && sc.lift < L_STOW) f.set(v.crane.tipX, Math.max(sc.gy + 1, v.crane.tipY - 2), v.crane.tipZ); // whatever the driver does meanwhile
     if (sig && sig.there && c.t % 6 < 1.6) rd._look(c, 1, sig.px, sig.py + 1.5, sig.pz); else rd._look(c, 1, f.x, f.y, f.z); // at the load, now and then at the one who signals; never at the hands
     if (sc.lift < L_LEGS || sc.lift > L_STOW) { if (sc.lift > L_STOW) rd.cast.castPose?.(c.h, null); rd._act(c, sc.lift > L_STOW ? "IDLE" : "RADIO"); return; }
     const s = Math.sin(c.yaw), k = Math.cos(c.yaw);
@@ -325,7 +329,7 @@ export class CraneCrew {
     for (const i of right) if (Math.abs(l[i]) > hi) { hi = Math.abs(l[i]); far = i; } for (const i of left) if (Math.abs(l[i]) > hl) { hl = Math.abs(l[i]); lo = i; }
     c.leverR = far >= 0 ? far : c.leverR ?? right[0]; c.leverL = lo >= 0 ? lo : c.leverL ?? left[0]; if (!right.includes(c.leverR)) c.leverR = right[0]; if (!left.includes(c.leverL)) c.leverL = left[0];
     c.lr = c.lr === undefined ? c.leverR : c.lr + clamp(c.leverR - c.lr, -dt * 4, dt * 4); c.ll = c.ll === undefined ? c.leverL : c.ll + clamp(c.leverL - c.ll, -dt * 4, dt * 4);
-    this._knob(sc, v, c.ll, T0); this._knob(sc, v, c.lr, T1P); this._true(c, "L", 0, T0, dt); this._true(c, "R", 3, T1P, dt); const off = sc.lift === L_STOW && sc.liftT > 5.2 && (!sc.loaded || this.done(sc)) ? 1 : 0; c.offT = clamp((c.offT || 0) + (off ? dt : -dt) * 2, 0, 1); G.reach(c, T0, T1P, ramp(0, 0.6, c.t) * (1 - ramp(0, 1, c.offT)), 0.08, 0.08, 0, 0.5); G._fingers(c, "GRIP"); c.act = "LEVERS"; c.hold = -1;
+    this._knob(sc, v, c.ll, T0); this._knob(sc, v, c.lr, T1P); this._true(c, "L", 0, T0, dt, 0.05); this._true(c, "R", 3, T1P, dt, 0.05); const off = sc.lift === L_STOW && sc.liftT > 5.2 && (!sc.loaded || this.done(sc)) ? 1 : 0; c.offT = clamp((c.offT || 0) + (off ? dt : -dt) * 2, 0, 1); c.short = G.reach(c, T0, T1P, ramp(0, 0.6, c.t) * (1 - ramp(0, 1, c.offT)), 0.08, 0.24, 0, 0.5); G._fingers(c, "GRIP"); c.act = "LEVERS"; c.hold = -1;
   }
 
   /** Where knob q is now, also between two of them. */

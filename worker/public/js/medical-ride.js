@@ -26,6 +26,9 @@ export function ridesIn(S, v, dt = 0) {
   const F = S.m.frames[AT.OTHER], n = ahead(v, dt); F.p[0] = n.x; F.p[1] = n.y; F.p[2] = n.z; F.q[0] = F.q[2] = 0; F.q[1] = Math.sin(n.yaw / 2); F.q[3] = Math.cos(n.yaw / 2);
 }
 
+/** A place beside the car, as far out as the barrier lets somebody stand who moves his feet there. */
+function outward(S, d, x, z) { while (x > 1.3 && !S.free(d * x, z, 0.62)) x -= 0.1; return [d * x, z]; }
+
 export function intoTheCar(S, k) {
   const v = S.arrive(MEDICAL) ?? S.arrive(PICKUP), Q = S.rescue; S.van = v;
   if (!v) { S.hidden = true; return { d: 0 }; }
@@ -41,7 +44,7 @@ export function intoTheCar(S, k) {
   const m1 = S.who("m1"), m2 = S.who("m2"), aid = S.who("aid", "MEDIC", 0), doc = S.who("doc", "MEDIC", 1), head = S.bone("head");
   // at his elbow until he turns, then a step back
   const arm = d > 0 ? R : L, elbow = () => S.local(m.body.limbs[S._i(arm)].elbow, S._el ??= [0, 0, 0]);
-  const free = (x, z) => { while (x > 1.3 && !S.free(d * x, z, 0.62)) x -= 0.1; return [d * x, z]; }; // as far out as the barrier lets him
+  const free = (x, z) => outward(S, d, x, z);
   m1.at(...free(W + 2.22, D[1] - 0.86), -d * PI / 2 + d * 0.5).pose("STAND", 0, { SB: 0.10 }).hand(near, () => { const q = elbow(); q[1] -= 0.06; return q; }, 0, "CRADLE", 0.4).walk(0.55, [[D[0] + d * 0.95, D[1] - 0.80]], -d * PI / 2 + d * 0.45).look(head);
   S.do(1.75, () => m1.letGo(0.5)); S.do(2.0, () => m1.walk(0.8, [free(W + 2.25, D[1] - 1.35)], -d * PI / 2 + d * 0.5, true)); S.do(3.4, () => m1.pose("EASY", 0.8));
   // the door by its edge: he goes round with it on its outer side, holds it, and shuts it when the feet are in
@@ -62,7 +65,8 @@ export function intoTheCar(S, k) {
   const over = () => { const q = head(), h = S._ov ??= [0, 0, 0]; h[0] = q[0]; h[2] = q[2]; h[1] = q[1]; h[1] = Math.min(h[1] + 0.20, 1.72); // not through the roof
      h[0] += d * 0.05; h[2] -= 0.03; return h; };
   S.do(IN - 0.1, () => doc.hand(near, over, 0.6, "FLAT").pose("STAND", 0.6, { SB: 0.24, SY: d * 0.05 }));
-  S.do(IN + 3.0, () => doc.hand(near, null, 0.7).pose("STAND", 0.7));
+  const clear = S.put(d * (W + 0.34), 1.22, hinge[2] - 1.0); // straight out of the opening first: the arm swings back past the pillar, not through it
+  S.do(IN + 2.9, () => doc.hand(near, clear, 0.45, "FLAT").pose("STAND", 0.8)); S.do(IN + 3.4, () => doc.hand(near, null, 0.7));
   m2.at(...free(W + 3.2, D[1] + 0.35), -d * PI / 2 - d * 0.1).pose("STAND", 0).look(head); S.helmetIn(m2); // with his helmet
   // he sits down: his own body does it, step by step
   let gen = null, wait = 0, seated = 0;
@@ -105,7 +109,7 @@ export function onTheWay(S, k, later) {
     S.clearRoad(v); v.doors.fill(0); v.doorT.fill(0);
     const a = S.who("m1"), b = S.who("m2"), e = S.who("m3"), after = () => S.local([v.x, v.y + 1.0, v.z], S._af ??= [0, 0, 0]); // these stay behind: their places are those of the road, not of the car
     const x = d * 1.55; a.at(x, back - 0.1, -d * 0.6).pose("STAND", 0).look(after); b.at(d * 2.4, back - 1.3, -d * 0.3).pose("STAND", 0).look(after); S.helmetIn(b); e.at(-d * 1.5, back - 1.7, d * 0.2).pose("HIPS", 0).look(after);
-    a.hand(d > 0 ? R : L, S.put(d * 0.97, 1.02, back + 0.5), 0, "FLAT"); S.do(0.45, () => a.letGo(0.5)); S.do(0.7, () => a.walk(0.8, [[d * 2.0, back - 0.5]], -d * 0.7, true)); // two fingers on the wing: go
+    a.hand(d > 0 ? R : L, S.put(d * 0.97, 1.02, back + 0.5), 0, "FLAT"); S.do(0.45, () => a.letGo(0.5)); S.do(0.7, () => a.walk(0.8, [outward(S, d, 2.0, back - 0.5)], -d * 0.7, true)); // two fingers on the wing: go
     S.do(0.8, () => { v.calm = true; S.depart(v); });
     const at = () => { const p = after(), u = clamp((S.t - 1.0) / 1.8, 0, 1), q = 0.35 + 0.62 * u; return [mix(d * 0.3, p[0], q), mix(1.02, p[1], u), mix(-0.8, p[2], q)]; };
     S.every((t, dt) => ridesIn(S, v, dt));

@@ -191,10 +191,16 @@ export class Approach {
     if (sc.waveT > 0) { this._wave(c, sc); return true; }
     const S = rd.space, side = this._side(c, sc), end = (c.px - sc.pos.x) * Math.sin(sc.yaw) + (c.pz - sc.pos.z) * Math.cos(sc.yaw) > 0 ? 1 : -1;
     if (t < -0.1) rd._look(c, 1, sc.pos.x - Math.sin(sc.yaw) * 0.45, sc.gy + 1.0, sc.pos.z - Math.cos(sc.yaw) * 0.45); else rd._look(c, 1, c.px + Math.sin(c.yaw) * 0.7, sc.gy, c.pz + Math.cos(c.yaw) * 0.7);
-    P.fill(0); P[0] = 0.62 * down; P[3] = 0.16 * down; P[11] = 1.42 * down; P[12] = 1.5 * down; P[13] = 0.12 * down; P[14] = 1.7 * down; P[7] = P[10] = 0.3 + 0.3 * down; P[5] = 0.45 * down;
-    if (down > 0.6) for (let k = 1; k > -2; k -= 2) { // the left hand is the one toward the nose when he kneels on its right
-      S.toWorld(sc.index, side * (TRACK + (end < 0 ? 0.23 : 0.19)), LOW + 0.15, end * HUB - side * k * WEDGE.at, P3); const p = smooth((t - 0.7) / 0.4) * (1 - smooth((t - SET - 0.25) / 0.35)), s = Math.sin(c.yaw), q = Math.cos(c.yaw), hx = c.px + s * 0.34 + q * k * 0.24, hz = c.pz + q * 0.34 - s * k * 0.24, hy = c.py + 0.60;
-      armTo(P, k, c.px, c.py, c.pz, c.yaw, c.scale, mix(hx, P3[0], p), mix(hy, P3[1], p), mix(hz, P3[2], p), 0.4);
+    P.fill(0); P[0] = 0.44 * down; P[3] = 0.16 * down; P[11] = 1.42 * down; P[12] = 1.5 * down; P[13] = 0.12 * down; P[14] = 1.7 * down; P[7] = P[10] = 0.3 + 0.3 * down; P[5] = 0.45 * down;
+    if (down > 0.6) {
+      const p = smooth((t - 0.7) / 0.4) * (1 - smooth((t - SET - 0.25) / 0.35)), s = Math.sin(c.yaw), q = Math.cos(c.yaw);
+      const arms = (lean) => { let miss = 0; P[0] = lean;
+        for (let k = 1; k > -2; k -= 2) { // the left hand is the one toward the nose when he kneels on its right
+          S.toWorld(sc.index, side * (TRACK + (end < 0 ? 0.24 : 0.22)), LOW + 0.15, end * HUB - side * k * WEDGE.at, P3);
+          miss = Math.max(miss, armTo(P, k, c.px, c.py, c.pz, c.yaw, c.scale, mix(c.px + s * 0.34 + q * k * 0.24, P3[0], p), mix(c.py + 0.60, P3[1], p), mix(c.pz + q * 0.34 - s * k * 0.24, P3[2], p), 0.4));
+        } return miss; };
+      let lean = P[0], miss = arms(lean); // bent no further than it helps the arms: over the wheel of the end that is up there is little room for his head
+      while (miss > 0.01 && lean < 0.62 * down) { const m = arms(lean + 0.03); if (m > miss - 0.003) { arms(lean); break; } miss = m; lean += 0.03; }
     }
     K.castPose?.(c.h, P, 0.16); c.act = "WEDGE"; c.hold = -1;
     if (r.moving && !sc.caught && t > 0.75 && !r.driven) { sc.caught = 1; this._hold(sc); }

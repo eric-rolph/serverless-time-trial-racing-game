@@ -19,6 +19,7 @@ import { COLOURS, RED, STEEL } from "./lift-gear.js";
 
 const clamp = (v, a, b) => (v < a ? a : v > b ? b : v), mix = (a, b, t) => a + (b - a) * t;
 const ramp = (a, b, t) => { const x = clamp((t - a) / (b - a), 0, 1); return x * x * (3 - 2 * x); };
+const REST = 0.45;                                           // s: how long the hands take back to his sides after work
 export const HOOK_UP = 1.05;                                 // the hook over the origin of the car while they hang the strap on it [m]
 export const TAUT = SLOT[1] + Math.sqrt(((STRAP - 2 * SLOT[0]) / 2) ** 2 - SLOT[0] ** 2) + LINE; // the tip over the origin of the car when the strap has just become straight
 const THROUGH = 1.55, TAKEN = 2.0, SNAP = 4.95, AWAY = 5.15, FIRST = 3.7; export const DONE = 5.75; // s of the work at the hoop
@@ -33,14 +34,14 @@ const set = (o, x, y, z) => { o[0] = x; o[1] = y; o[2] = z; return o; }, lerp = 
 export class LiftRig {
   constructor(rd, sc) {
     this.rd = rd; this.sc = sc; this.load = new LiftedLoad(); this.a = new Rope(NA, 0.35); this.b = new Rope(NA, 0.35); this.c = new Rope(NA, 0.35); this.thread = new Float64Array(6); this.hank = new Float64Array(5); this.hand = "R"; this.points = new Float64Array(9);
-    this.guides = [0, 1].map(() => ({ rope: new Rope(NG, 0.08), state: 0, who: -1, t: 0, side: 1, x: 0, z: 0, gather: 0, held: 0 })); this.levers = new Float32Array(4); this.lidT = this.lid = 0; this.cmd = { yaw: 0, main: 0, jib: 0, ext: 0, legs: 0 }; this.was = { yaw: 0, main: 0, jib: 0, ext: 0, legs: 0 };
+    this.guides = [0, 1].map(() => ({ rope: new Rope(NG, 0.08), state: 0, who: -1, t: 0, side: 1, x: 0, z: 0, gather: 0, held: 0, gave: false, up: false, low: 1e9 })); this.levers = new Float32Array(4); this.lidT = this.lid = 0; this.cmd = { yaw: 0, main: 0, jib: 0, ext: 0, legs: 0 }; this.was = { yaw: 0, main: 0, jib: 0, ext: 0, legs: 0 };
     for (const r of [this.a, this.b, this.c]) { r.round = 0.93; r.drag = 4; r.quick = 2.6; } for (const g of this.guides) { g.rope.round = 0.80; g.rope.drag = 2.4; }
     this.reset();
   }
   reset() {
     for (const g of this.guides) { g.far = false; g.hold = 0; } this.t = 0; this.from = 1.06; this.close = false; this.state = 0;       // 0 in the locker, 1 over a shoulder, 2 in their hands, 3 on the hook, 4 off the hook and on its way out through the hoop, 5 put away
     this.side = 1; this.single = false; this.latch = 0; this.pull = 0.2; this.miss = this.gap = 0; this.fetchT = 0; this.sat = 0; this.wait = 0; this.live = false; this.off = 0; this.ratchet = 0; this.levers.fill(0); this.lid = this.lidT = 0; this.landT = 0; this.lidSide = 1; this.sideOk = false; this.three = false; this.hookFree = false; this.ran = false; this.offSide = 1; this.coil = 0; this.stowT = 0; this.spare = 0; this.a.whole = this.b.whole = this.c.whole = true; this.gap0 = this.gap1 = this.miss0 = this.miss1 = 0; this.seen0 = this.seen1 = -9;
-    for (const g of this.guides) { g.state = 0; g.who = -1; g.t = g.held = 0; g.gather = 0; g.seen = -9; }
+    for (const g of this.guides) { g.state = 0; g.who = -1; g.t = g.held = 0; g.gave = g.up = false; g.low = 1e9; g.gather = 0; g.seen = -9; }
     for (const k in this.cmd) this.cmd[k] = this.was[k] = 0; this.load.live = false;
   }
   get secured() { return this.t >= SNAP; }
@@ -73,12 +74,13 @@ export class LiftRig {
     const dx = x - v.x, dz = z - v.z, out = (dx * Math.cos(v.yaw) - dz * Math.sin(v.yaw)) * w, least = v.spec.W / 2 + 1.25; if (out < least) { x += ox * (least - out); z += oz * (least - out); } // never between the load and the truck
     o[0] = x; o[1] = z; return o;
   }
-  /** Hands on the car itself: from when the knots are tied until its wheels are a hand's breadth up, and again when it comes down to the deck. */
+  /** Hands on the car itself: from when the knots are tied until the tyre goes up with the car: it would take the hands along, and the forearms under it, and again when it comes down to the deck. */
   handsOn(k) {
     const sc = this.sc, g = this.guides[k], L = this.load; if (g.state !== 2 || g.far) return false;
+    if (sc.loaded === 1 && sc.lift < 6) return !g.up && (sc.lift < 5 || g.hold > 0.3);
     if (sc.lift > 0 && sc.lift < 5) { const v = sc.vehicles[4]; return this.released || !v || this.side !== this.outer(v); } // if the strap comes from that side as well they stay off with the ropes until it is on
     if (sc.loaded !== 1) return false;
-    return sc.lift === 5 ? L.clear < 0.11 && g.hold > 0.3 : sc.lift === 7 && L.clear < 0.6;
+    return sc.lift === 7 && L.clear < 0.6;
   }
   /** Beside the front tyre or the rear one, on the side away from the truck; at the deck beside it on the ground. a: 0, a little nearer or further along. */
   handPlace(v, k, o, a = 0) {
@@ -91,7 +93,8 @@ export class LiftRig {
   /** Both palms on the tyre (and the end of the wing), the rope in the fingers; whatever the car does, they push and hold, no harder than people can. */
   steady(c, k, v, dt) {
     const g = this.guides[k], S = this.rd.space, i = this.sc.index, s = this.outer(v), e = k ? -1 : 1;
-    const x = s * (k ? 1.01 : 0.965); const y = k ? 0.48 : 0.47; S.toWorld(i, x, y, e * 1.30 + 0.13, T0); S.toWorld(i, x + s * k * 0.02, y + k * 0.035, e * 1.30 - 0.13, T1); // the shoulder of the tyre, a hand on each side of its top
+    const x = s * (k ? 1.02 : 0.98); const y = k ? 0.48 : 0.47; S.toWorld(i, x, y, e * 1.30 + 0.13, T0); S.toWorld(i, x + s * k * 0.02, y + k * 0.035, e * 1.30 - 0.13, T1); // the shoulder of the tyre, a hand on each side of its top
+    if (this.sc.loaded !== 1) { g.low = T0[1]; g.up = false; } else if (this.sc.lift < 6) { g.low = Math.min(g.low, T0[1]); /* as the rope takes the weight the car dips first */ if (T0[1] > g.low + 0.025 || this.load.clear > 0.015) g.up = true; }
     if (dt < 0) { // letting go: the palms leave it straight toward himself, whatever the tyre does next
       const f = g.free ??= new Float64Array(7); if (!f[6]) { f.set(T0); f.set(T1, 3); f[6] = 1; } const u = 1 - g.hold, back = 0.14 + 0.26 * u, sx = Math.sin(c.yaw) * back, sz = Math.cos(c.yaw) * back; for (let j = 0; j < 2; j++) { const o = j ? T1 : T0; o[0] = f[j * 3] - sx; o[1] = f[j * 3 + 1] + 0.03 + 0.07 * u; o[2] = f[j * 3 + 2] - sz; }
     } else if (g.free) g.free[6] = 0;
@@ -105,7 +108,7 @@ export class LiftRig {
     const S = this.rd.space, F = c.palm ??= new Float64Array(2), k = side === "L" ? 0 : 1, N = Q4; if (c.t < dt * 1.5) F[k] = 0;
     if (c.t > 0.5 && this.guides[c.arg]?.hold > 0.9 && this.rd.cast.castHand?.(c.h, side, H) && Math.hypot(H[9] - c.px, H[11] - c.pz) < 1.3) {
       const d = S.surface(this.sc.index, H[9] - H[3] * 0.085, H[10] - H[4] * 0.085, H[11] - H[5] * 0.085, N);
-      if (Math.abs(d) < 0.3) F[k] = clamp(F[k] + clamp(0.006 - d, -0.1, 0.1) * (1 - Math.exp(-dt / 0.15)), this.sc.loaded === 1 && this.sc.lift < 6 ? -0.03 : -0.10, 0.12); // a tyre that rises away from the hands is not followed with the arms
+      if (Math.abs(d) < 0.3) F[k] = clamp(F[k] + clamp(0.018 - d, -0.1, 0.1) * (1 - Math.exp(-dt / 0.15)), this.sc.loaded === 1 && this.sc.lift < 6 ? -0.03 : -0.10, 0.12); // a tyre that rises away from the hands is not followed with the arms
     }
     o[0] -= Math.sin(c.yaw) * F[k] * 0.9; o[1] += Math.max(0, F[k]) * 0.35; o[2] -= Math.cos(c.yaw) * F[k] * 0.9;
   }
@@ -124,14 +127,25 @@ export class LiftRig {
       if (miss < 0.004 || bend >= most) break; bend = Math.min(most, bend + 0.15);
     }
     if (at !== bend) this._bend(c, l, r, w, lean, at, crouch, twist); // bent further than that the arms do not get up to it any more
-    this.rd.cast.castPose?.(c.h, c.P, blend); return best;
+    else if (best < 0.004 && at > lean) { let a = Math.max(lean, at - 0.15), b = at; for (let n = 0; n < 4; n++) { const q = (a + b) / 2; if (this._bend(c, l, r, w, lean, q, crouch, twist) < 0.004) b = q; else a = q; } this._bend(c, l, r, w, lean, b, crouch, twist); } // no further than it takes: in whole steps his back would jerk while the hands move
+    this.rd.cast.castPose?.(c.h, c.P, blend); c.rest = REST; c.restOf = c.task; return best;
   }
-  _bend(c, l, r, w, lean, bend, crouch, twist) {
+  /** His work ends or is broken off: the hands come back to him, then down along his sides, before he turns. Straight from one pose to the other they would swing out into whatever he stands at. */
+  rest(c, dt) {
+    const F = c.palms, t = REST - (c.rest -= dt), s = Math.sin(c.yaw), k = Math.cos(c.yaw), sc = c.scale, u = ramp(0, 0.22, t), d = ramp(0.16, REST, t);
+    for (let i = 0; i < 2; i++) {
+      const o = i ? T1 : T0, q = (i ? -1 : 1) * mix(0.19, 0.25, d), f = mix(0.15, 0.05, d);
+      o[0] = mix(F[i * 3], c.px + (s * f + k * q) * sc, u); o[1] = mix(F[i * 3 + 1], c.py + 0.84 * sc, d); o[2] = mix(F[i * 3 + 2], c.pz + (k * f - s * q) * sc, u);
+    }
+    this._bend(c, T0, T1, 1, 0.05, 0.08, 0, 0.4, false); if (c.rest > 0) this.rd.cast.castPose?.(c.h, c.P, 0.08); else { c.rest = 0; this._fingers(c, ""); this.rd.cast.castPose?.(c.h, null); }
+  }
+  _bend(c, l, r, w, lean, bend, crouch, twist, keep = true) {
     const P = c.P, s = Math.sin(c.yaw), k = Math.cos(c.yaw), sc = c.scale, fore = this.from > 1.2 || this.close ? 0.15 : 0.26; let miss = 0;
     P.fill(0); P[0] = mix(lean * 0.4, bend, w); P[3] = -0.12 * bend; P[11] = P[13] = 0.06 + crouch * w; P[12] = P[14] = 1.9 * P[11]; P[5] = P[8] = 0.10; P[7] = P[10] = 0.35;
     for (let i = 0; i < 2; i++) {
-      const t = i ? r : l, q = i ? -1 : 1; if (!t) continue;
-      const x = c.px + (s * fore + k * q * 0.19) * sc, y = c.py + this.from * sc, z = c.pz + (k * fore - s * q * 0.19) * sc, d = armTo(P, q, c.px, c.py, c.pz, c.yaw, sc, mix(x, t[0], w), mix(y, t[1], w), mix(z, t[2], w), twist); if (d > miss) miss = d;
+      const t = i ? r : l, q = i ? -1 : 1, F = c.palms ??= new Float64Array(6), n = i * 3; if (!t) { if (keep) { F[n] = c.px + (s * 0.05 + k * q * 0.25) * sc; F[n + 1] = c.py + 0.84 * sc; F[n + 2] = c.pz + (k * 0.05 - s * q * 0.25) * sc; } continue; }
+      const x = mix(c.px + (s * fore + k * q * 0.19) * sc, t[0], w), y = mix(c.py + this.from * sc, t[1], w), z = mix(c.pz + (k * fore - s * q * 0.19) * sc, t[2], w), d = armTo(P, q, c.px, c.py, c.pz, c.yaw, sc, x, y, z, twist); if (d > miss) miss = d;
+      if (keep) { F[n] = x; F[n + 1] = y; F[n + 2] = z; }
       const o = i ? 8 : 5; if (P[o] < -1.7) P[o] += 2 * Math.PI; // a little behind the head, not once round by the front
     }
     return miss;
@@ -191,7 +205,7 @@ export class LiftRig {
       const a = ramp(0.45, 1.35, t), b = ramp(1.4, TAKEN, t), up = ramp(2.5, 3.6, t), st = ramp(2.1, 2.9, t);
       fx = mix(mix(0.62, 0.255, a), 0.21, b); fy = mix(0.80, SLOT[1] + 0.05, a); fz = mix(-0.56, SLOT[2] - 0.07, a); fx = mix(fx, hx * me + 0.075, st); fy = mix(fy, hy - 0.03, st); fz = mix(fz, hz - 0.02, st);
       rx = mix(0.60, hx * me + 0.045, up); ry = mix(0.72, hy + 0.045, up) + 0.10 * up * (1 - up) * 4; rz = mix(-0.70, hz - 0.06, up); w = ramp(0, 0.5, t) * (1 - (this.single ? ramp(AWAY, DONE, t) : ramp(FIRST + 0.05, FIRST + 0.6, t)));
-      if (this.single) { const d = ramp(2.0, 2.6, t), e = ramp(3.6, 4.05, t); fx = mix(mix(fx, -0.10, d * (1 - e)), fx, 0); fy += 0.26 * d * (1 - e); void e; } // nobody across from him: he reaches over for the other end
+      if (this.single) { fx = mix(fx, -0.10, ramp(2.15, 2.65, t) * (1 - ramp(3.55, 3.95, t))); fy += 0.28 * ramp(1.85, 2.2, t) * (1 - ramp(3.75, 4.05, t)); } // nobody across from him: he reaches over for the other end
     } else { // he is ready at the slot, takes it, draws it through and hangs it up
       const on = ramp(TAKEN, 2.9, t), up = ramp(3.85, 4.70, t), st = ramp(3.9, 4.6, t);
       fx = mix(0.235, 0.50, on); fy = mix(SLOT[1] + 0.04, 0.84, on); fz = mix(SLOT[2] - 0.05, -0.56, on); fx = mix(fx, hx * me + 0.045, up); fy = mix(fy, hy + 0.045, up) + 0.10 * up * (1 - up) * 4; fz = mix(fz, hz - 0.02, up);
