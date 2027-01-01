@@ -390,6 +390,8 @@ export class Kit {
     if (skinned) { // the same corners with fewer triangles, for the distance
       const less = new THREE.BufferGeometry(), few = []; for (const k in geo.attributes) less.setAttribute(k, geo.attributes[k]);
       keep.forEach((t, i) => { if (!this.s[t]) few.push(ix[i * 3], ix[i * 3 + 1], ix[i * 3 + 2]); }); less.setIndex(index(few)); less.boundingBox = geo.boundingBox; less.boundingSphere = geo.boundingSphere; geo.userData.less = less;
+      // what throws a shadow: no letters or lines, no panes, nobody and nothing inside the cab, no small things
+      const dark = []; keep.forEach((t, i) => { const p = this.k[t]; if (!this.s[t] && this.d[t] < 1 && p.code !== CODE.GLASS && p.code !== CODE.RIDER && (p.dirt > 0 || p.lamp > 0)) dark.push(ix[i * 3], ix[i * 3 + 1], ix[i * 3 + 2]); }); geo.userData.shade = less.userData.shade = index(dark);
     }
     return geo;
   }

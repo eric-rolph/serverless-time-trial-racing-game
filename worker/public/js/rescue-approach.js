@@ -24,13 +24,23 @@ const clamp = (v, a, b) => (v < a ? a : v > b ? b : v), smooth = (t) => { const 
 const HUB = 1.30, TRACK = 0.84, LOW = -0.31;            // the wheels, in the axes of the car (CAR_PIECES of crew-space.js)
 const hand = new Float64Array(12), P3 = new Float64Array(3);
 
-/** A wedge as it lies: high end toward +z, open underside; a rope handle at the back. */
+/** A wedge as it lies: high end toward +z, ribs across the ramp, worn where tyres have stood, the hollow side dark, a loop of rope at the back. */
 function wedgeGeometry(T) {
-  const { w, h, l } = WEDGE, x = w / 2, a = -l / 2, b = l / 2, at = [], col = [], tri = (...q) => { for (const p of q) at.push(...p); };
-  const quad = (p, q, r, s, c) => { tri(p, q, r, p, r, s); for (let k = 0; k < 6; k++) col.push(...c); }, Y = [0.80, 0.48, 0.03], D = [0.05, 0.05, 0.055], R = [0.62, 0.36, 0.02];
-  const hollow = (z) => h * (1 - ((b - z) / l)) ** 1.35; // it takes the round of the tyre
-  const n = 5; for (let k = 0; k < n; k++) { const z0 = mix(a, b, k / n), z1 = mix(a, b, (k + 1) / n), c = k & 1 ? D : Y; quad([-x, hollow(z0), z0], [-x, hollow(z1), z1], [x, hollow(z1), z1], [x, hollow(z0), z0], c); quad([x, 0, z0], [x, hollow(z0), z0], [x, hollow(z1), z1], [x, 0, z1], R); quad([-x, 0, z1], [-x, hollow(z1), z1], [-x, hollow(z0), z0], [-x, 0, z0], R); }
-  quad([-x, 0, b], [x, 0, b], [x, h, b], [-x, h, b], R); quad([-0.035, h, b - 0.012], [0.035, h, b - 0.012], [0.035, h + 0.05, b - 0.008], [-0.035, h + 0.05, b - 0.008], D); quad([0.035, h, b], [-0.035, h, b], [-0.035, h + 0.05, b - 0.004], [0.035, h + 0.05, b - 0.004], D);
+  const { w, h, l } = WEDGE, x = w / 2, a = -l / 2, b = l / 2, at = [], col = [], worn = (k) => 0.62 + 0.38 * Math.abs(Math.sin(k * 12.9898) * 43758.5453 % 1);
+  const quad = (p, q, r, s, c, k = 1) => { for (const v of [p, q, r, p, r, s]) { at.push(...v); const dirt = k * mix(0.55, 1, clamp(v[1] / 0.05, 0, 1)); col.push(c[0] * dirt, c[1] * dirt, c[2] * dirt); } };
+  const Y = [0.46, 0.235, 0.012], GRIP = [0.13, 0.095, 0.045], IN = [0.035, 0.028, 0.018], ROPE = [0.20, 0.17, 0.12];
+  const ramp = (z) => 0.012 + (h - 0.012) * (1 - (b - z) / l) ** 1.35, n = 7, rib = 0.007; // it takes the round of the tyre
+  for (let k = 0; k < n; k++) { // a rib and the groove behind it
+    const z0 = mix(a, b, k / n), zm = mix(a, b, (k + 0.55) / n), z1 = mix(a, b, (k + 1) / n), y0 = ramp(z0), y1 = ramp(zm), y2 = ramp(z1), i = x - 0.012, t = worn(k + 1);
+    quad([-i, y0 + rib, z0], [-i, y1 + rib, zm], [i, y1 + rib, zm], [i, y0 + rib, z0], GRIP, t); quad([-i, y1, zm], [-i, y2, z1], [i, y2, z1], [i, y1, zm], Y, t * 0.7);
+    quad([i, y0, z0], [-i, y0, z0], [-i, y0 + rib, z0], [i, y0 + rib, z0], GRIP, 0.8); quad([-i, y1, zm], [i, y1, zm], [i, y1 + rib, zm], [-i, y1 + rib, zm], Y, 0.6);
+    for (const s of [1, -1]) { const f = (p, q, r, u, c, m) => s > 0 ? quad(p, q, r, u, c, m) : quad(u, r, q, p, c, m), e0 = y0 + rib, e2 = y2 + rib; // the rim along each side stands proud, the web below it lies back
+      f([s * i, e0, z0], [s * i, e2, z1], [s * x, e2, z1], [s * x, e0, z0], Y, worn(k + 9)); f([s * x, Math.max(0, e0 - 0.022), z0], [s * x, e0, z0], [s * x, e2, z1], [s * x, Math.max(0, e2 - 0.022), z1], Y, worn(k * 3 + s));
+      f([s * (x - 0.014), 0, z0], [s * (x - 0.014), e0, z0], [s * (x - 0.014), e2, z1], [s * (x - 0.014), 0, z1], k === 3 ? Y : IN, k === 3 ? 0.6 : 1); f([s * x, 0, z0], [s * x, 0.016, z0], [s * x, 0.016, z1], [s * x, 0, z1], Y, 0.7); }
+  }
+  quad([-x, 0, b], [x, 0, b], [x, h + rib, b], [-x, h + rib, b], Y, 0.8); quad([-x + 0.018, 0.018, b + 0.001], [x - 0.018, 0.018, b + 0.001], [x - 0.018, h - 0.02, b + 0.001], [-x + 0.018, h - 0.02, b + 0.001], IN);
+  const m = 7, way = (k) => { const u = k / m * Math.PI; return [Math.cos(u) * 0.045, h - 0.035 - Math.sin(u) * 0.055, b + 0.006 + Math.sin(u) * 0.060]; }; // the rope hangs down from two holes
+  for (let k = 0; k < m; k++) { const p = way(k), q = way(k + 1), r = 0.0055, o = (c, i) => { const g = i / 4 * 2 * Math.PI; return [c[0] + Math.cos(g) * r * 0.7, c[1] + Math.sin(g) * r, c[2] + Math.cos(g) * r]; }; for (let i = 0; i < 4; i++) { quad(o(p, i), o(q, i), o(q, i + 1), o(p, i + 1), ROPE, 1.4); quad(o(p, i + 1), o(q, i + 1), o(q, i), o(p, i), ROPE, 1.4); } }
   const g = new T.BufferGeometry(); g.setAttribute("position", new T.Float32BufferAttribute(at, 3)); g.setAttribute("color", new T.Float32BufferAttribute(col, 3)); g.computeVertexNormals(); return g;
 }
 
@@ -102,7 +112,7 @@ export class Approach {
     rd._arg = this._lower(sc);
     return T_WEDGE;
   }
-  _clear(c, sc) { const rd = this.rd, r = sc.still; rd._p = c.prop === "BAG" || c.prop === "EXTINGUISHER" ? c.prop : ""; rd._sp = r.moving && r.gap(c.px, c.pz) < 7 ? 4.2 : 1.9; return T_CLEAR; }
+  _clear(c, sc) { const rd = this.rd, r = sc.still; rd._p = c.prop === "BAG" || c.prop === "EXTINGUISHER" ? c.prop : ""; rd._sp = r.v > 0.1 && r.gap(c.px, c.pz) < 7 ? 4.2 : 1.9; return T_CLEAR; }
   /** The one who goes to it alone: a marshal of the post, else of the fire crew, the nearest that is free. */
   _first(sc) {
     const J = sc.jobs, now = J[sc.checker]; if (now && now.phase === C_WORK && !(now.skip === T_CHECK && now.skipT > 0)) return now;
@@ -138,14 +148,20 @@ export class Approach {
     if (j <= 6) { // behind a vehicle, the bonnet or the tail
       const v = c.veh?.state === KIND_PARKED ? c.veh : null; if (!v) return 2;
       const w = (j & 1 ? 1 : -1) * (j > 4 ? -1 : 1), dx = r.x - v.x, dz = r.z - v.z, cy = Math.cos(v.yaw), sy = Math.sin(v.yaw), side = dx * cy - dz * sy > 0 ? -1 : 1, l = (j > 2 ? 0.55 : 0.2) * v.spec.L * w, o = side * (v.spec.W / 2 + 0.75);
-      return this._try(sc, v.x + cy * o + sy * l, v.z - sy * o + cy * l, j <= 4);
+      return this._past(c, sc, v.x + cy * o + sy * l, v.z - sy * o + cy * l) ? 2 : this._try(sc, v.x + cy * o + sy * l, v.z - sy * o + cy * l, j <= 4);
     }
     if (j > 90) return 0;
     // along the verge they are on, as near to the barrier as there is room, the nearest place first
     const k = j - 7, step = ((k >> 1) + 1 >> 1) * (k >> 1 & 1 ? 1 : -1) * 1.7, s = c.s + step, g = c.lat > 0 ? 1 : 0, edge = P.read(P.half, s) + 0.75, room = P.read(P.room[g], s) - 0.5;
     const lat = k & 1 ? mix(edge, Math.max(edge, room), 0.45) : Math.max(edge, room);
     P.at(s, (g ? 1 : -1) * lat);
-    return this._try(sc, P.x, P.z, false);
+    return j < 60 && this._past(c, sc, P.x, P.z) ? 2 : this._try(sc, P.x, P.z, false);
+  }
+  /** It rolls, and the way there leads past it: whoever stands near it goes away from it first of all. */
+  _past(c, sc, x, z) {
+    const r = sc.still; if (r.v < 0.1 || r.gap(c.px, c.pz) > 7) return false;
+    const ax = c.px - r.x, az = c.pz - r.z, dx = x - c.px, dz = z - c.pz; // the first four metres of the way count: does it bring him nearer?
+    const l = Math.hypot(dx, dz) || 1, q = Math.min(4, l) / l, now = Math.hypot(ax, az); return Math.hypot(ax + dx * q * 0.5, az + dz * q * 0.5) < now + 0.4 || Math.hypot(ax + dx * q, az + dz * q) < now + 1;
   }
   /** shield: behind something big nobody has to be ten metres away. */
   _try(sc, x, z, shield) {
