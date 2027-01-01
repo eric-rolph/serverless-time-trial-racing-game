@@ -295,6 +295,16 @@ describe("who is drawn", () => {
     expect(part).toBeLessThan(shade.geometry.getAttribute("aDark").array[0]);
   });
 
+  it("uses increasing smoothstep edges for seams and trim on every graphics driver", () => {
+    const { near } = stage();
+    const shader = { uniforms: {}, vertexShader: "", fragmentShader: "#include <common>" };
+    near.mesh.material.onBeforeCompile(shader);
+    // GLSL leaves the result undefined when the first edge meets or passes the second.
+    const pairs = [...shader.fragmentShader.matchAll(/smoothstep\(\s*(-?[\d.]+)\s*,\s*(-?[\d.]+)\s*,/g)];
+    expect(pairs.length).toBeGreaterThan(0);
+    for (const [expr, lo, hi] of pairs) expect(+lo, expr).toBeLessThan(+hi);
+  });
+
   it("builds its small shaders while the game loads, before any file is there, and only once", () => {
     const { near } = stage(), seen = [], home = { name: "picture" }, renderer = {
       at: home, getRenderTarget() { return this.at; }, setRenderTarget(t) { this.at = t; }, getActiveCubeFace: () => 0, getActiveMipmapLevel: () => 0,
