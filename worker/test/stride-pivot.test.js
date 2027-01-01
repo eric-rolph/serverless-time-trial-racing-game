@@ -75,6 +75,17 @@ describe("braking and pushing off around a tight corner", () => {
     expect(samples(edge)).toBe(4);
     g.held = false; g.walkRoute = false;
     expect(samples(edge)).toBe(4);
+    // An idle boot on curved ground only needs its extra sample
+    // once a route starts. It should not repeat it every frame.
+    g.U[0] = -1;
+    expect(samples(edge)).toBe(4);
+    let toes = 0;
+    const ground = { under(x, z) { if (z > .17) toes++; return edge(x, z); } };
+    g.walkRoute = true;
+    g._feet(0, ground, 1 / 60);
+    expect(toes).toBe(1);
+    g._feet(0, ground, 1 / 60);
+    expect(toes).toBe(1);
   });
 
   for (const [role, seed, hz, degrees, pace, jitter, length = 4, ground = level] of [
@@ -90,6 +101,9 @@ describe("braking and pushing off around a tight corner", () => {
     [0, 43, 21, -176, 1.53, null, 2.25],
     [0, 212, 25, -179, 1.39],
     [0, 93, 25, -179, .95],
+    // Begin with both feet planted on the curved edge before the
+    // spectator has a route. The trailing toe still has to roll over it.
+    [8, 109423, 48, 179, .9, null, 1.25, lip(.057, -.94, .16)],
     // A long frame on toe-off and an ordinary bend on a short stride.
     [1, 93, 20, 112, 1.89],
     [0, 39, 24, 72, 1.55],
