@@ -239,6 +239,7 @@ export class Gait {
     const b = ground.under(x + s * 0.13 * k, z + c * 0.13 * k), h = ground.under(x - s * 0.05 * k, z - c * 0.05 * k), l = ground.under(x + c * 0.05 * k, z - s * 0.05 * k), r = ground.under(x - c * 0.05 * k, z + s * 0.05 * k);
     let up = (b - h) / (0.18 * k), over = (l - r) / (0.10 * k);
     if (Math.abs(up) > 0.75) up = 0; if (Math.abs(over) > 0.5) over = 0; // more than that is an edge, not a slope
+    if (!air) this.SET[i] = 0;
     // Boarding supplies the road contact in world space. The surrounding
     // samples inherit the pelvis height over the step, so use their tilt only.
     if (up && !this.held) {
@@ -248,8 +249,12 @@ export class Gait {
       // the toe at push-off. Probe once at the final footprint.
       // Skip planes and sharp steps using the midsole samples.
       const bend = Math.abs(h + climb - (l + r) * .5);
-      if (this.walkRoute && (!air || this.SET[i] === 2) &&
-          bend > 1e-6 && bend < .5 * TIP * k) {
+      const curved = bend > 1e-6 && bend < .5 * TIP * k;
+      // A bystander can be given a route after both boots are down.
+      // Defer the toe check until departure (-1). In flight the
+      // two passes are the approach (1) and the landing (2).
+      if (curved && !air && !this.walkRoute) this.SET[i] = -1;
+      if (curved && this.walkRoute && (!air || this.SET[i] === 2)) {
         const toe = ground.under(x + s * TOE * k, z + c * TOE * k);
         const span = (TOE + .05) * k, rise = toe - (h + up * span);
         // Keep the heel anchored and share support between ball
@@ -600,6 +605,10 @@ export class Gait {
     if (this.settle > 0) this.settle -= dt;
     if (this.calm > 0) this.calm -= dt;
     for (let i = 0; i < 2; i++) {
+      if (this.SET[i] < 0 && this.walkRoute && !this.held) {
+        this.Y[i] = ground.under(this.X[i], this.Z[i]);
+        this._slope(i, ground);
+      }
       this.AGE[i] += dt;
       const p = this._phase(i), duty = this.DUTY[i], j = 1 - i;
       if (this.U[i] >= 0) {
