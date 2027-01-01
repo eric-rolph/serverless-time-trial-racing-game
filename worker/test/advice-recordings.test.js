@@ -17,7 +17,7 @@ async function rig(compact = false) {
     const length = Math.round(ADVICE[key].frames / 3);
     const samples = new Float32Array(length).fill(.1);
     return { key, sampleRate: 16000, length, duration: length / 16000,
-      numberOfChannels: 2, getChannelData: () => samples };
+      numberOfChannels: ADVICE[key].channels, getChannelData: i => { expect(i).toBe(0); return samples; } };
   } };
   const advice = new AdviceRecordings({ compact, decoder, get: async url => {
     requests.push(url);
@@ -156,9 +156,23 @@ it("selects all 124 additional recordings through the director, keeping the prev
   for (const row of routed)
     expect(ADVICE[row.raceBank].clips[row.id]).toEqual([row.raceStart, row.raceFrames]);
   expect(routed).toHaveLength(124);
+  // Cover whole phrases while both banks are warm and the individual number
+  // fallback heard before they arrive. These use the same telemetry.
+  for (let n = 1; n < 40; n++) if (n % 10) {
+    const call = query("gap", { playerPos: 2, gapAheadSec: n / 10 });
+    expect(call.words).toContain("v_tenths_" + String(n).padStart(2, "0"));
+  }
+  for (let t = 68; t <= 108; t++) {
+    const call = query("tires", { ...tyres, frontTireTemp: t, rearTireTemp: 176 - t });
+    expect(call.words).toEqual(["v_timing_tfront", "v_temperature_" + t, "v_timing_trear", "v_temperature_" + (176 - t)]);
+  }
+  advice.banks.cache.delete("intervals");
+  advice.banks.cache.delete("temperatures");
+  for (const gapAheadSec of [.1, 1.1, 2.1, 3.1]) query("gap", { playerPos: 2, gapAheadSec });
+  for (const frontTireTemp of [75, 81, 96, 101]) query("tires", { ...tyres, frontTireTemp });
   expect([...advice.banks.cuts.keys()].filter(k => !heard.has(k))).toEqual([]);
   expect(heard.delete("v_strategy_plan_off_b")).toBe(true); // already deployed in the original order bank
-  expect(heard.size).toBe(124);
+  expect(heard.size).toBe(124 + 36 + 41);
 });
 
 it("drops late or unsafe congratulations and keeps immediate safety messages", async () => {
@@ -188,6 +202,8 @@ it("rounds the displayed interval, identifies only the measured rival, and never
   d.recordLapGap(1, 4, 4, "B", "C"); d.recordLapGap(2, 2, 7, "B", "C");
   const ev = d.query("gap", ctx, 10);
   expect(ev.message).toContain("1.3");
+  expect(record(ev).words).toEqual(["v_timing_gap_front", "v_tenths_13", "v_timing_gap_rear", "v_tenths_23", "v_timing_unit_s"]);
+  advice.banks.cache.delete("intervals");
   expect(record(ev).words).toEqual(timing("gap_front n1 unit_pt n3 gap_rear n2 unit_pt n3 unit_s"));
   expect(gapReport({ ...ctx, gapBehindSec: NaN }, d.getGapTrend())).toEqual(timing("gap_front n1 unit_pt n3 unit_s"));
   expect(gapReport({ ...ctx, drsActive: true }, d.getGapTrend())).toBeNull();

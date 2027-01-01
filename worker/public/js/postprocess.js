@@ -456,7 +456,8 @@ void main() {
   float nightDrive = clamp(uNightLamp, 0.0, 1.0);
   float duskDrive = clamp(max(uHeadlightInt * 0.95, nightDrive * 0.92) + uLowSun * 0.52, 0.0, 1.0);
   float wetRoad = clamp(uWetness, 0.0, 1.0) * (0.24 + 0.76 * fresnel36);
-  float dryDuskRoad = (1.0 - clamp(uWetness, 0.0, 1.0)) * duskDrive * fresnel36 * mix(0.46, 0.78, nightDrive);
+  // Under floodlights dry asphalt mirrors nothing: single bright pixels of paint and lacquer would lie on it as loose white dots
+  float dryDuskRoad = (1.0 - clamp(uWetness, 0.0, 1.0)) * duskDrive * fresnel36 * mix(0.46, 0.78, nightDrive) * (1.0 - smoothstep(0.35, 0.8, nightDrive));
   float roadMask = isRoad * roadRange * max(wetRoad, dryDuskRoad);
 
   float elig = max(bodyMask, roadMask);
@@ -547,8 +548,7 @@ void main() {
   } else {
     // Dry dusk/night tarmac grazing specular sheen strictly driven by glowing taillights, rotors, sparks & floodlights
     float emissiveGate = smoothstep(mix(0.32, 0.20, nightDrive), mix(1.75, 1.15, nightDrive), hitLuma);
-    // Under the floodlights white paint is as bright as a lamp was in the dark. Dry asphalt mirrors nothing that is only
-    // lit: what it shows must outshine the road itself many times, as a rear lamp or a glowing disc does
+    // While the lamps come on white paint is as bright as a lamp was in the dark: what the road shows must outshine it many times
     emissiveGate *= mix(1.0, smoothstep(14.0, 30.0, hitLuma / max(srcLum, 0.02)), nightDrive);
     reflCol = roughGlow * mix(0.95, 1.20, nightDrive) + crispCol * (mix(0.28, 0.42, nightDrive) * smoothstep(0.55, 2.0, hitLuma));
     conf = isRoad * roadRange * dryDuskRoad * emissiveGate * mix(0.36, 0.50, nightDrive);
@@ -848,6 +848,8 @@ uniform float uAdaptRateDark;
 uniform float uBypass;
 uniform float uCockpit;
 uniform float uLocalShade;
+uniform float uNightMeter; // 0..1: a night under floodlights
+uniform vec2 uNightKey; // then: the key against the day's, and how firmly the picture is held to it
 varying vec2 vUv;
 
 void main() {
@@ -858,6 +860,9 @@ void main() {
   float ck = clamp(uCockpit, 0.0, 1.0);
   float logSum = 0.0;
   float wSum = 0.0;
+  float logs[16];
+  float weights[16];
+  float top = -6.1;
   for (int y = 0; y < 4; ++y) {
     float vExt = 0.14 + float(y) * 0.24;
     float vCkp = 0.44 + float(y) * 0.113333;
@@ -873,13 +878,23 @@ void main() {
                  * (1.0 - smoothstep(0.76, 0.86, v));
       float w = mix(wExt, wCkp, ck);
       float logL = clamp(textureLod(uMip5, suv, 0.0).a, -6.1, 3.1);
-      logSum += w * logL;
-      wSum += w;
+      logs[y * 4 + x] = logL;
+      weights[y * 4 + x] = w;
+      top = max(top, logL);
     }
   }
+  // Under floodlights a television camera is set for what the lamps light, not for the black sky and land round it:
+  // only what lies within a few stops of the brightest part counts. How much of that is pale sand or dark grass
+  // differs from circuit to circuit while the road is the same, so the picture follows the meter less than by day
+  float night = clamp(uNightMeter, 0.0, 1.0);
+  for (int i = 0; i < 16; ++i) {
+    float w = weights[i] * mix(1.0, 0.02 + smoothstep(top - 5.0, top - 3.0, logs[i]), night);
+    logSum += w * logs[i];
+    wSum += w;
+  }
   float avgLum = exp2(logSum / max(wSum, 1e-4));
-  float keyRef = 0.26 * (1.0 + clamp(uLocalShade, 0.0, 1.0) * 0.12);
-  float targetMul = clamp(pow(keyRef / max(avgLum, 0.02), 0.38), 0.68, 1.46);
+  float keyRef = 0.26 * (1.0 + clamp(uLocalShade, 0.0, 1.0) * 0.12) * mix(1.0, uNightKey.x, night);
+  float targetMul = clamp(pow(keyRef / max(avgLum, 0.02), mix(0.38, uNightKey.y, night)), 0.68, 1.46);
   float prevMul = clamp(textureLod(uPrevExp, vec2(0.5), 0.0).r, 0.68, 1.46);
   float rate = targetMul < prevMul ? clamp(uAdaptRate, 0.0, 1.0) : clamp(uAdaptRateDark, 0.0, 1.0);
   float adapted = clamp(mix(prevMul, targetMul, rate), 0.68, 1.46);
@@ -1214,10 +1229,12 @@ uniform float uSsrStrength;
 uniform vec2 uSunUv;
 uniform float uVisorSun;
 uniform float uVisorSpray;
+uniform float uVisorDrops; // 0 where the driver wants no visor: no rain on it either
 uniform float uVisorGrime;
 uniform float uTearOffProgress;
 uniform float uHelmetCam;
 uniform vec3 uHelmetLag;
+uniform vec4 uSeat; // the driver's own eyes: edge of the visor, narrowed attention (0 to 1), and how far the edge has slid (share of the picture)
 uniform vec3 uShiftGlowCol;
 uniform float uLocalShade;
 uniform float uHeadlightInt;
@@ -1399,6 +1416,7 @@ void main() {
     float dPeel = vUv.x - peelFront;
     float dPeelN = dPeel / 0.022;
     float peelBand = exp(-(dPeelN * dPeelN));
+    peelBand *= mix(0.33, 1.0, smoothstep(0.22, 0.36, abs(vUv.x - 0.5))); // faint where the road is
     if (peelBand > 0.004) {
       // Crisp refractive polycarbonate tear-off peel ridge + specular film edge glint
       sampleUv.x += dPeel * 0.42 * peelBand;
@@ -1408,7 +1426,7 @@ void main() {
   }
   float effVisorSpray = clamp(uVisorSpray, 0.0, 1.0) * (1.0 - visorWiped);
   float effVisorGrime = clamp(uVisorGrime, 0.0, 1.0) * (1.0 - visorWiped);
-  float effVisorWet = max(uWetness, effVisorSpray * 0.85);
+  float effVisorWet = max(uWetness * uVisorDrops, effVisorSpray * 0.85);
   float latShear = clamp(uLatG, -2.5, 2.5) * 0.22;
   float minDropR2 = uHelmetCam > 0.5 ? 0.010 : 0.08;
   if (visorActive > 0.5 && effVisorWet > 0.25 && r2 > minDropR2) {
@@ -1964,8 +1982,12 @@ void main() {
     const vec3 gradeLw = vec3(0.2126, 0.7152, 0.0722);
     float gLum = dot(col, gradeLw);
     float shMask = 1.0 - smoothstep(0.05, 0.45, gLum);
-    col = max(col + uGradeLift * (shMask * (0.28 + 0.72 * smoothstep(0.0, 0.08, gLum))), vec3(0.0));
+    // A night is graded deep. What glows faintly in it gets fainter and does not end: cut off, the halo of a lamp is a disc
+    col = max(col + uGradeLift * (shMask * (0.28 + 0.72 * smoothstep(0.0, 0.08, gLum))), col * (0.4 * smoothstep(0.015, 0.03, -uGradeLift.g)));
     col *= mix(vec3(1.0), uGradeGain, 0.08 + 0.92 * smoothstep(0.02, 0.5, gLum));
+    // A camera set for a lit road by night lets paint, boards and lamps burn: the road stays where it is, what is lighter climbs to white
+    float hiLum = dot(col, gradeLw), hiNight = smoothstep(0.015, 0.03, -uGradeLift.g) * smoothstep(0.12, 0.37, hiLum);
+    if (hiNight > 0.0) col *= mix(hiLum, 1.0 - pow(max(1.0 - hiLum, 0.0), 2.5), hiNight) / max(hiLum, 1e-4);
     float postLum = dot(col, gradeLw);
     // Blue and purple fade in the shade, as they do for the eye; paint keeps its colour
     float cool = clamp((col.b - col.g) / max(col.b, 1e-4) * 4.0, 0.0, 1.0) * (1.0 - smoothstep(1.1, 1.8, col.r / max(col.b, 1e-4)));
@@ -2004,7 +2026,29 @@ void main() {
   // Optical cinema-lens cos-4 vignette (gentle, deepens slightly at high speed)
   // (the small wide lens of a camera at the driver's eye darkens its corners more)
   float vig = 1.0 - smoothstep(0.20, 0.98, r2) * (0.19 + 0.08 * speedFactor + 0.12 * clamp(uCockpit, 0.0, 1.0));
+  // The edge of the visor's opening, far too near to the eye to be sharp: a shadow at the brow, less in the lower right corner
+  // and hardly any in the left one, because a helmet never sits quite straight before the eyes
+  float brow = 0.0;
+  #ifndef LIGHT
+  if (uSeat.x > 0.001) {
+    vec2 e = (centered - uSeat.zw) * vec2(2.0, 2.12) + vec2(0.0, 0.04);
+    e *= e;
+    brow = smoothstep(0.80, 2.30, dot(e, e)) * mix(mix(0.30, 0.80, smoothstep(-0.2, 0.3, centered.x)), 1.0, smoothstep(-0.2, 0.25, centered.y));
+  }
+  #endif
+  // At speed a driver attends to the road far ahead and hardly to what lies beside him: a hint of dusk at the edges, no blur,
+  // and not once more where the visor is dark already
+  vig *= 1.0 - 0.26 * uSeat.y * smoothstep(0.12, 0.60, r2) * (1.0 - uSeat.x * brow);
   col *= vig;
+
+  #ifndef LIGHT
+  // The visor's edge itself: in a low sun it glows
+  if (uSeat.x > 0.001) {
+    vec2 sunWay = uSunUv - vUv;
+    float glow = uVisorSun * exp(-dot(sunWay, sunWay) * 2.0) * brow * (1.0 - 0.6 * brow);
+    col = col * (1.0 - 0.50 * uSeat.x * brow) + max(uSunColor, vec3(0.0)) * (0.22 * uSeat.x * glow);
+  }
+  #endif
 
   // Analytic Curved 3D Helmet Visor Aperture with Shallow-DoF Optical Blur & Sleek Perimeter Tear-Off Tab (0 ms when uHelmetCam <= 0.01)
   #ifndef LIGHT
@@ -2597,6 +2641,8 @@ export class PostProcessPipeline {
         uBypass: { value: 1.0 },
         uCockpit: { value: 0.0 },
         uLocalShade: { value: 0.0 },
+        uNightMeter: { value: 0.0 },
+        uNightKey: { value: new THREE.Vector2(0.80, 0.3) },
       },
       vertexShader: FULLSCREEN_VERT,
       fragmentShader: AUTO_EXPOSURE_FRAG,
@@ -2632,10 +2678,12 @@ export class PostProcessPipeline {
         uSunColor: { value: new THREE.Color(0xffbe6c) },
         uVisorSun: { value: 0.0 },
         uVisorSpray: { value: 0.0 },
+        uVisorDrops: { value: 1.0 },
         uVisorGrime: { value: 0.0 },
         uTearOffProgress: { value: 0.0 },
         uHelmetCam: { value: 0.0 },
         uHelmetLag: { value: new THREE.Vector3(0, 0, 0) },
+        uSeat: { value: new THREE.Vector4() },
         uShiftGlowCol: { value: new THREE.Vector3(0, 0, 0) },
         uLocalShade: { value: 0.0 },
         uHeadlightInt: { value: 0.0 },
@@ -2940,12 +2988,13 @@ export class PostProcessPipeline {
   }
 
   /** Set dynamic cockpit helmet visor spray (0..1), stint grime (0..1) & interactive tear-off peel progress (0..1). */
-  setVisorState(spray = 0, grime = 0, tearOff = 0) {
+  setVisorState(spray = 0, grime = 0, tearOff = 0, drops = 1) {
     this._visorSpray = Number.isFinite(spray) ? Math.max(0, Math.min(1, spray)) : 0;
     this._visorGrime = Number.isFinite(grime) ? Math.max(0, Math.min(1, grime)) : 0;
     this._tearOffProgress = Number.isFinite(tearOff) ? Math.max(0, Math.min(1, tearOff)) : 0;
     if (this._compMat) {
       this._compMat.uniforms.uVisorSpray.value = this._visorSpray;
+      this._compMat.uniforms.uVisorDrops.value = drops;
       this._compMat.uniforms.uVisorGrime.value = this._visorGrime;
       this._compMat.uniforms.uTearOffProgress.value = this._tearOffProgress;
     }
@@ -3260,6 +3309,7 @@ export class PostProcessPipeline {
     tearOffProgress,
     helmetCam,
     helmetLag,
+    seat,
     shiftGlowCol,
     localShade,
     mistDensity,
@@ -3581,6 +3631,8 @@ export class PostProcessPipeline {
       eU.uBypass.value = expBypass ? 1.0 : 0.0;
       eU.uCockpit.value = effectiveCockpit;
       eU.uLocalShade.value = liveLocalShade;
+      // the dusk is still metered as the day is
+      eU.uNightMeter.value = THREE.MathUtils.smoothstep((WORLD_ATMO?.uNightLampStrength?.value ?? 0) * (WORLD_ATMO?.uNightDarken?.value ?? 0), 0.7, 0.92);
       this._runFullscreenPass(this._expMat, this._expCurrRT);
       const swapExp = this._expPrevRT;
       this._expPrevRT = this._expCurrRT;
@@ -3609,6 +3661,7 @@ export class PostProcessPipeline {
       cU.uVisorGrime.value = isStill ? 0.0 : (Number.isFinite(visorGrime) ? Math.max(0, Math.min(1, visorGrime)) : this._visorGrime);
       cU.uTearOffProgress.value = isStill ? 0.0 : (Number.isFinite(tearOffProgress) ? Math.max(0, Math.min(1, tearOffProgress)) : this._tearOffProgress);
       cU.uHelmetCam.value = helmetVal;
+      if (seat && cockpitFlag && !isStill) cU.uSeat.value.copy(seat); else cU.uSeat.value.set(0, 0, 0, 0);
       if (helmetLag) {
         if (Array.isArray(helmetLag)) {
           cU.uHelmetLag.value.set(helmetLag[0] || 0, helmetLag[1] || 0, helmetLag[2] || 0);

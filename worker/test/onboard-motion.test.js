@@ -68,18 +68,19 @@ describe("head and hands of a real driver", () => {
     return out;
   };
   it("tilt the head into the corner and look there before the hands turn", () => {
-    const left = run({ steer: 0.2, latG: 2, apexCurv: 0.02 }), before = run({ apexCurv: 0.02 }), right = run({ steer: -0.2, latG: -2, apexCurv: -0.02 });
-    expect(left.eyeRoll * DEG).toBeGreaterThan(1); // + = head to the left
-    expect(left.eyeRoll * DEG).toBeLessThan(2.5); // the horizon stays the horizon
-    expect(left.eyeYaw * DEG).toBeGreaterThan(4);
+    const speed = 24, left = run({ speed, steer: 0.2, latG: 2, apexCurv: 0.02 }), before = run({ speed, apexCurv: 0.02 }), right = run({ speed, steer: -0.2, latG: -2, apexCurv: -0.02 });
+    expect(left.eyeRoll * DEG).toBeGreaterThan(0.4); // + = head to the left
+    expect(left.eyeRoll * DEG).toBeLessThan(1); // the horizon stays the horizon, also in the rawest seat
+    expect(left.eyeYaw * DEG).toBeGreaterThan(1.2); // the exit of a slow bend comes into the picture
+    expect(left.eyeYaw * DEG).toBeLessThan(2.6);
     expect(right.eyeRoll).toBeCloseTo(-left.eyeRoll, 3);
-    expect(before.eyeYaw * DEG).toBeGreaterThan(3);
+    expect(before.eyeYaw * DEG).toBeGreaterThan(1.2);
     expect(Math.abs(before.eyeRoll * DEG)).toBeLessThan(0.5);
   });
   it("keep the world calm when the car changes direction at speed", () => {
     const wheels = Array.from({ length: 4 }, () => ({ compression: 0.04, slip_angle: 0, slip_ratio: 0 })), spread = a => (Math.max(...a) - Math.min(...a));
     // speed (m/s), wheel (share of full), times a second: a lane change, fast esses, small corrections, a chicane
-    for (const [speed, wheel, often, g, roll, yaw] of [[70, 0.058, 0.7, 3.2, 2, 3], [61, 0.11, 0.45, 3.4, 3, 6], [78, 0.022, 1.5, 1.5, 0.6, 0.6], [33, 0.267, 0.4, 2.2, 3, 11]]) {
+    for (const [speed, wheel, often, g, roll, yaw] of [[70, 0.058, 0.7, 3.2, 1.6, 0.01], [61, 0.11, 0.45, 3.4, 1.7, 0.01], [46, 0.15, 0.3, 3, 1.7, 0.01], [78, 0.022, 1.5, 1.5, 0.6, 0.01], [33, 0.267, 0.4, 2.2, 1.6, 5]]) {
       const feel = new CockpitFeel(), tilt = [], look = []; let most = 0;
       for (let i = 0; i < 720; i++) {
         const now = Math.sin(2 * Math.PI * often * i / 60), load = g * now;
@@ -87,7 +88,7 @@ describe("head and hands of a real driver", () => {
         if (i > 240) { most = Math.max(most, Math.abs(o.eyeRoll * DEG - tilt.at(-1)) * 60 || 0); tilt.push(o.eyeRoll * DEG); look.push(o.eyeYaw * DEG); }
       }
       expect(spread(tilt)).toBeLessThan(roll);
-      expect(spread(look)).toBeLessThan(yaw);
+      expect(spread(look)).toBeLessThan(yaw); // in a left-right above 160 km/h wheel, mirrors and halo stand still in the picture
       expect(most).toBeLessThan(8); // deg/s
     }
     const calm = run({ steer: 0.2, latG: 2, apexCurv: 0.02, stableView: true });

@@ -7,10 +7,10 @@ import { COLLIDER_KIND, COLLIDER_MAT } from "../public/js/world-colliders.js";
 
 const dt = 1 / 30;
 const A = CROWD_LIFE_LIMITS.acts;
-function audience({ seed = 137, effects = {}, worldColliders = [], displacedObjects = null, mesh = null } = {}) {
+function audience({ seed = 137, effects = {}, worldColliders = [], displacedObjects = null, mesh = null, pitLane = null } = {}) {
   const ground = () => 0, scene = new THREE.Scene();
   const layout = { sampleGroundHeight: ground, worldColliders };
-  const ambience = { userData: { layout, sampleGroundHeight: ground, displacedObjects, setCrowdReaction: mesh?.setReaction } };
+  const ambience = { userData: { layout, sampleGroundHeight: ground, displacedObjects, pitLane, setCrowdReaction: mesh?.setReaction } };
   const cl = new CrowdLife({ scene, ambience, layout, THREE, effects, seed });
   cl.externalRescue = true;
   cl._dirTimer = cl._pitCd = 1e8;
@@ -385,8 +385,10 @@ describe("local cover from a flying part", () => {
 describe("seeing an event together", () => {
   it("lets pit wall celebrations spread, taper and stop for danger", () => {
     for (const win of [true, false]) {
-      const { cl, run } = audience();
-      cl._pit = { boxes: [0], playerIdx: 0, bx: 0, bz: 0, by: 0, tx: 1, tz: 0, fx: 0, fz: 1, wallShift: 0, walkwayY: 0, trackYaw: 0 };
+      const { cl, run } = audience({ pitLane: {
+        base: [0, 0, 0], th0: [1, 0, 0], fwdOut: [0, 0, 1],
+        pitL: 62, wallShift: 0, boxes: [{ along: 0, isPlayer: true }],
+      } });
       const wall = () => {
         const v = cl._vigs[cl._startPitCheer(win)];
         return Array.from(v.a.subarray(0, v.n), id => cl._actors[id]);
@@ -415,6 +417,7 @@ describe("seeing an event together", () => {
       if (!win) cl.notify("caution", { on: false });
       run(2);
       expect(interrupted.every(a => !a.act)).toBe(true);
+      cl.dispose();
     }
   });
 
