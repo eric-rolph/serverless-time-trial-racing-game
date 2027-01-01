@@ -2280,6 +2280,7 @@ const _tvFocusOpts = { manualFocusIdx: null, trackLength: 0, atStationBoundary: 
 
 // Multi-car AI Race Replay recorder + playback state
 const raceReplayRec = new LocalRaceRecorder();
+raceReplayRec.roadPicture = track.trackEvoTex?.image.data ?? null;
 const raceReport = new RaceReport();
 const _raceReplaySamplePool = RaceReplayRecorder.createSamplePool(9);
 const _raceReplayPlayerSnap = {
@@ -6973,6 +6974,8 @@ function openRaceReplay(review = null, incident = null) {
     duration,
     rate: 1,
     crowdTimeSec: startTime,
+    road: review || !raceReplayRec.roadPicture ? null : { at: aiRace.raceElapsedMs * 0.001, picture: raceReplayRec.roadPicture.slice() },
+    roadAt: NaN,
     fromMenu, returnFocus,
     seat: cameraMode,
     carCount: Math.max(1, sampleCount),
@@ -7060,7 +7063,8 @@ function openRaceReplay(review = null, incident = null) {
 
 function exitRaceReplay() {
   if (!raceReplayViewer) return;
-  const { fromMenu, returnFocus, seat, inspector: panel, rivalMeta, liveTyres } = raceReplayViewer;
+  const { fromMenu, returnFocus, seat, inspector: panel, rivalMeta, liveTyres, road } = raceReplayViewer;
+  if (road) { raceReplayRec.roadPicture.set(road.picture); track.trackEvoTex.needsUpdate = true; }
   if (panel) {
     trackGroup.userData.setOnlineGrid(netField?.world.sims.length ?? 0);
     document.body.classList.remove("netReview");
@@ -10530,6 +10534,10 @@ function drawRaceReplayFrame(now, dtMs) {
     }
   }
   syncRaceReplayTransport();
+  if (rv.road && !(Math.abs(rv.timeSec - rv.roadAt) < 0.25)) { // the road as it was then
+    rv.roadAt = rv.timeSec;
+    if (raceReplayRec.roadTape.show(rv.timeSec, raceReplayRec.roadPicture, rv.road)) track.trackEvoTex.needsUpdate = true;
+  }
 
   const count = rv.recording.sampleAt(rv.timeSec, _raceReplaySamplePool);
   // Slot zero drives the full local car model. The saved evidence remains

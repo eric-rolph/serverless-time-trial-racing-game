@@ -1,6 +1,7 @@
 import { RaceReplayRecorder } from "./replay.js";
 import { LocalRaceFrames } from "./local-race-motion.js";
 import { RoadPasses } from "./road-state.js";
+import { RoadTape } from "./road-tape.js";
 
 // Contact rulings can take six seconds. Keep the approach as well as the
 // decision, then a few seconds for the consequence. 364 frames includes the
@@ -26,10 +27,13 @@ export class LocalRaceRecorder extends LocalRaceFrames {
   _slots = [];
   _due = Infinity;
   road = new RoadPasses(); // where the rivals drove, as the kernel was told
+  roadTape = new RoadTape(); // how the road looked
+  roadPicture = null;        // the picture it is painted with, if the page has one
 
   reset() {
     super.reset();
     this.road.reset();
+    this.roadTape.reset();
     this._due = Infinity;
     this._reserve();
     for (const slot of this._slots) {
@@ -45,8 +49,16 @@ export class LocalRaceRecorder extends LocalRaceFrames {
   recordFrame(time, player, rivals, state, sim, input, rim) {
     if (!super.recordFrame(time, player, rivals, state, sim, input, rim)) return false;
     if (time >= this._due) this._capture(time);
+    this.roadTape.record(time, this.roadPicture, this._watchable);
     return true;
   }
+
+  /** The times a replay can show: the rolling tail and the clips, also those that are still to be cut. */
+  _watchable = () => {
+    const all = [[this.getStartTime(), Infinity]];
+    for (const { event } of this._slots) if (event) all.push([event.at - BEFORE, event.at + AFTER]);
+    return all;
+  };
 
   decision(d, cars) {
     this._mark(decisionInfo(d, cars));
