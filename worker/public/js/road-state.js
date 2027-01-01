@@ -71,18 +71,44 @@ export function applyPasses(sim, log, tick, at = 0) {
   return at;
 }
 
+// A narrow pair of tracks at a rejoin can fit entirely between the
+// rubber samples. Preserve the strongest deposit inside each smaller
+// interval. Interpolate laterally first, so two sides never add up.
+function deposit(grid, first, end, col, t) {
+  let value = 0;
+  for (let row = first; row < end; row++) {
+    const i = 120 * row + 3 * col + 2;
+    value = Math.max(value, grid[i] * (1 - t) + grid[i + 3] * t);
+  }
+  return Math.round(255 * value);
+}
+
 /** The kernel's grid as a picture of `w` places along the lap by `h` across the road from edge to edge: red is the rubber
  *  laid since the start (`fresh` holds that, -1 = not read yet), blue the marbles as they lie. `half`: half the road's
- *  width at each place along (m). Paints the places from `from` on, every `step`-th. */
-export function paintRoad(grid, samples, half, fresh, out, w, h, from = 0, step = 1) {
+ *  width at each place along (m). Paints the places from `from` on, every `step`-th. When supplied, `fine`
+ *  is the second half of the same texture. Keep its soil independent of the drying and brake channels. */
+export function paintRoad(grid, samples, half, fresh, out, w, h, from = 0, step = 1, fine = null) {
   for (let x = from; x < w; x += step) {
     const row = 120 * Math.min(samples - 1, Math.floor((x + 0.5) / w * samples)), scale = 40 / (2 * half[x] + 6);
+    const start = Math.floor(x * samples / w);
+    const mid = Math.floor((3 * x + 1) * samples / (3 * w));
+    const late = Math.floor((3 * x + 2) * samples / (3 * w));
+    const end = Math.floor((x + 1) * samples / w);
     for (let y = 0; y < h; y++) {
       const c = (2 * half[x] * (y + 0.5) / h + 3) * scale - 0.5, k = Math.floor(c), t = c - k, a = row + 3 * k, o = y * w + x;
       const rubber = grid[a] * (1 - t) + grid[a + 3] * t, loose = grid[a + 1] * (1 - t) + grid[a + 4] * t;
       if (fresh[o] < 0) fresh[o] = rubber;
       out[4 * o] = Math.max(0, Math.min(255, 255 * 6 * (rubber - fresh[o])));
       out[4 * o + 2] = Math.min(255, 255 * 1.7 * loose);
+      if (fine) {
+        // RGB are consecutive positions. Copy R into the previous
+        // texel's alpha so linear interpolation needs just one lookup,
+        // including at the finish line and between partial updates.
+        const prev = x ? o - 1 : o + w - 1;
+        fine[4 * prev + 3] = fine[4 * o] = deposit(grid, start, Math.max(mid, start + 1), k, t);
+        fine[4 * o + 1] = deposit(grid, mid, Math.max(late, mid + 1), k, t);
+        fine[4 * o + 2] = deposit(grid, late, Math.max(end, late + 1), k, t);
+      }
     }
   }
 }

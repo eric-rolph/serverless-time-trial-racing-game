@@ -6,6 +6,7 @@ import { roadTwin } from "../../tools/road-check.mjs";
 import { AIRaceManager, buildLocalFallbackGrid } from "../public/js/ai-race.js";
 import { LocalRaceRecorder } from "../public/js/race-incidents.js";
 import { applyPasses, hasRoadState, paintRoad, passWork, RoadPasses } from "../public/js/road-state.js";
+import { TirePickup } from "../public/js/surface-geometry.js";
 import { Sim, TICK_RATE } from "../public/js/sim.js";
 import { surfaceGuide, parseTrack } from "../public/js/track.js";
 import { buildWorldLayout } from "../public/js/world-colliders.js";
@@ -22,6 +23,69 @@ async function open(b = bytes) {
 }
 
 describe("the road that changes", () => {
+  it("keeps interpolated dust in its own layer without overwriting drying or brake marks", () => {
+    const w = 3, h = 1, grid = new Float32Array(w * 120);
+    // The centre of the ribbon falls half way between columns 19 and 20.
+    for (let x = 0; x < w; x++) {
+      grid[120*x + 3*19 + 2] = .25;
+      grid[120*x + 3*20 + 2] = .75;
+    }
+    const road = new Uint8Array(4*w*h).fill(56), fine = new Uint8Array(4*w*h);
+    const fresh = new Float32Array(w*h).fill(-1);
+    paintRoad(grid, w, [5,6,7], fresh, road, w, h, 1, 2, fine);
+    expect(Array.from(road)).toEqual([56,56,56,56, 0,56,0,56, 56,56,56,56]);
+    expect([fine[0],fine[4],fine[8]]).toEqual([0,128,0]);
+    grid.fill(0);
+    paintRoad(grid, w, [5,6,7], fresh, road, w, h, 0, 1, fine);
+    expect(fine.every(v => v === 0)).toBe(true);
+  });
+
+  it("preserves a single station in the middle of a texel and joins the lap in both update orders", () => {
+    const w = 3, n = 12, grid = new Float32Array(n * 120);
+    const fine = new Uint8Array(4 * w), road = new Uint8Array(4 * w);
+    const paint = start => paintRoad(grid, n, [6,6,6], new Float32Array(w), road, w, 1, start, 3, fine);
+    // Each texel holds three stations and its neighbour’s first.
+    for (let i = 0; i < n; i++) {
+      grid[120*i + 3*19 + 2] = grid[120*i + 3*20 + 2] = i === 5 ? .75 : i === 0 ? .25 : 0;
+    }
+    paint(1); paint(2); paint(0);
+    expect([...fine]).toEqual([64,0,0,0, 0,191,0,0, 0,0,0,64]);
+    grid.fill(0);
+    paint(0);
+    expect(fine[0]).toBe(0);
+    expect(fine[11]).toBe(0);
+    expect(fine[5]).toBe(191);
+    paint(1);
+    expect(fine.every(v => v === 0)).toBe(true);
+  });
+
+  it("keeps the kernel deposit in hub order through unloading and gives a seek priority", () => {
+    const p = new TirePickup(), state = { speed: 42 };
+    const sim = { features: () => 32, tireDirt: (i, k) => (i + 4*k + 1)/16 };
+    p.begin(state, .25, 0, false, null, sim);
+    for (let i = 0; i < 4; i++) {
+      const loose = p.contact(i, i !== 2, .7, 0);
+      expect(loose).toBe(i === 2 ? 0 : (i+1)/16);
+      expect(p.dirt[i]).toBe((i+5)/16);
+      expect(p.tread[i]).toBe((i+9)/16);
+    }
+    expect(p.body).toBe(7/64);
+    const replay = { dirt: [.25,0,0,.5], tread: [.75,0,0,1] };
+    p.begin(state, 0, 0, false, replay, sim);
+    expect(Array.from(p.dirt)).toEqual(replay.dirt);
+    expect(Array.from(p.tread)).toEqual(replay.tread);
+    p.begin(state, 0, 0, false, null, sim);
+    expect(p.dirt[0]).toBe(5/16);
+    p.begin(state, .03, 0, true, null, sim);
+    expect(p.contact(0, true, .3, 0)).toBe(0);
+    p.begin(state, .03, 0, false, null, { ...sim, tireDirt: () => 0 });
+    expect(Array.from(p.dirt)).toEqual([0,0,0,0]);
+    expect(Array.from(p.tread)).toEqual([0,0,0,0]);
+    p.begin(state, .1, 0, false, null, { ...sim, features: () => 0 });
+    p.contact(0, true, .2, 2);
+    expect(p.dirt[0]).toBeGreaterThan(0);
+  });
+
   it("starts from the file, the same each time, with the line where the picture draws it", async () => {
     const sim = await open(), fresh = sim.roadHash(), road = sim.roadState(), { lineOff } = surfaceGuide(track);
     expect(hasRoadState(sim)).toBe(true);
