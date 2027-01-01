@@ -2604,6 +2604,8 @@ body.ai-race-mode #event { scroll-padding-block:clamp(44px,16vh,70px) }
 }
 /* Larger grids have room for the rules beside the car. */
 @media (min-width:821px) and (min-height:1200px) and (pointer:fine) {
+  body.ai-race-mode h1 { font-size:42px }
+  body.ai-race-mode #event:has(#rcKept:not([hidden])) #layout { display:none }
   #raceConfig { position:relative }
   .rcMore[open] .rcMoreBody { position:absolute; left:calc(100% + 10px); bottom:-1px; z-index:3; width:min(440px,42vw); padding:12px 14px; border:1px solid #ffffff26; border-radius:6px; background:#0a1322f5; box-shadow:0 14px 40px #000a }
   .rcMore[open] summary::after { transform:none }
@@ -2653,6 +2655,7 @@ body.practice-page :is(#event,#vehicle,#drive,#howTo) { display:none!important }
 #entries li.armed { padding-left:10px; background:#59e1d633 }
 #entries li.armed .race { background:var(--accent); color:#07141c; border-color:transparent }
 #ghostHelp { margin:8px 0 0; font-size:14px }
+#boardPlace { margin:8px 0 0; font-size:16px; font-weight:600; color:var(--accent) } #boardPlace:empty { display:none }
 #boardBar { display:flex; flex-wrap:wrap; gap:8px; margin-top:10px }
 #boardBar button { min-height:38px; padding:4px 14px; font-size:15px; border:var(--rule); border-radius:4px; background:#ffffff0d; color:#e8eff8 }
 #board .claimBox { margin:10px 0 0 }
@@ -2903,6 +2906,8 @@ body:has(#board:not([hidden])) #drive { font-size:clamp(19px,1.72vw,30px); white
 .keyBox { display:flex; flex-wrap:wrap; align-items:center; gap:10px; font-size:15px } .keyBox p { flex:1 1 260px; margin:0; color:var(--muted); line-height:1.4 } .keyBox button { min-height:40px }
 .empty { font-size:16px; line-height:1.45; color:var(--muted); margin:0 }
 .season { width:100%; border-collapse:collapse; font-size:15px } .season td, .season th { padding:6px 8px; border-bottom:1px solid #ffffff1c; text-align:left } .season :is(td,th):last-child { text-align:right; font-family:var(--mono) } .season .you { color:var(--accent) }
+.rounds :is(b,small) { overflow-wrap:anywhere } .cup :is(td,th):nth-child(n+3) { text-align:right } .cup td:nth-child(2) { overflow-wrap:anywhere } .cupRule { color:#a9b8cb; font-size:14px }
+.ratingNow { display:flex; align-items:baseline; gap:12px; margin:0 } .ratingNow b { font:700 34px var(--mono); color:#fff } .ratingNow span { font-size:18px; font-weight:700; color:var(--accent) } .rating .bar { max-width:320px }
 .seasonNotice { padding:8px 12px; border-left:3px solid #ffd038; background:#ffd0380d }
 .pastSeasons { margin-top:12px; font-size:15px }
 .pastSeasons summary { cursor:pointer; padding:10px 0; font-weight:700 }

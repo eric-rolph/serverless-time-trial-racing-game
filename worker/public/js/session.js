@@ -4,7 +4,7 @@ import { turnNote } from "./corner-names.js";
 import { cornerPractice, stationMetres } from "./corner-practice.js";
 import { DT_MS, Sim } from "./sim.js";
 import { resultView } from "./result-view.js";
-import { medalTimes, medalOf, nextGoal, goalLine, ghostPlan, drawBoard } from "./next-goal.js";
+import { medalTimes, medalOf, nextGoal, goalLine, ghostPlan, drawBoard, placeLine } from "./next-goal.js";
 import { Career, ACHIEVEMENTS, packOutline } from "./career.js";
 import { firstSteps, device, keyLine, coarse } from "./first-steps.js";
 import { challenge } from "./challenge.js";
@@ -860,7 +860,15 @@ export const screens = {
     if (game.guide || game.turns) this.practicePage();
     if (place.id) briefing.start(game, place, untilText);
     $("ghostChoice").addEventListener("ghostchoice", () => { picked = false; this.armGhost(); });
-    $("boardMe").onclick = () => $("entries").querySelector(".you,.mine")?.scrollIntoView({ block: "center", behavior: "smooth" });
+    const showMe = (behavior) => $("entries").querySelector(".you,.mine")?.scrollIntoView({ block: "center", behavior });
+    $("boardMe").onclick = async () => {
+      const { ownAt } = this.data, size = 100;
+      if ($("entries").querySelector(".you,.mine") || !ownAt) return showMe("smooth");
+      await app.boardPage?.(Math.ceil(ownAt.rank / size));
+      showMe("auto");
+    };
+    $("boardPrev").onclick = () => app.boardPage?.(this.data.page - 1);
+    $("boardNext").onclick = () => app.boardPage?.(this.data.page + 1);
     $("boardTop").onclick = () => $("entries").scrollTo({ top: 0, behavior: "smooth" });
     $("entries").addEventListener("scroll", () => { $("boardTop").hidden = $("entries").scrollTop < 40; }, { passive: true });
     $("boardRetry").onclick = () => app.reload?.();
@@ -883,10 +891,14 @@ export const screens = {
   board(news) {
     Object.assign(this.data, news);
     const { entries, house, ownKey, bestMs } = this.data, offline = Boolean(this.data.offline); // until a board arrives, whatever else is new
-    drawBoard($("entries"), { ...this.data, armedKey: app?.armed?.() ?? null });
+    const { view = null, page = 1, total = entries.length, ownAt = null } = this.data;
+    drawBoard($("entries"), { ...this.data, ...view, armedKey: app?.armed?.() ?? null });
+    $("boardPlace").textContent = offline ? "" : placeLine(total, ownAt);
+    $("boardPrev").hidden = offline || page < 2;
+    $("boardNext").hidden = offline || total <= page * 100;
     const rows = $("entries").querySelectorAll("li").length, mine = $("entries").querySelector(".you,.mine");
     $("boardHead").hidden = !rows || offline;
-    $("boardMe").hidden = !mine || rows < 9;
+    $("boardMe").hidden = (!mine || rows < 9) && !(ownAt && !mine);
     $("boardTop").hidden = $("entries").scrollTop < 40;
     $("boardRetry").hidden = !offline;
     $("ghostHelp").hidden = !entries.length;

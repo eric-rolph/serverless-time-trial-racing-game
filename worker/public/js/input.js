@@ -1393,6 +1393,8 @@ export class Input {
       const error = tcTarget - tel.rearLon;
       gasStep = Math.min(gasStep, error * 65 * dtSec - 13.0 * hold.rise * dRear);
       if (tel.speed > 5) gasStep = Math.min(gasStep, ((wet ? 0.075 : 0.092) + hold.angle + rearRoom(tel.speed) - Math.abs(tel.rearSlip)) * 75 * dtSec);
+      // Away from a standstill, as on a pad (pedal-guard.js): slip is a large number there for a small thing. Not in a room.
+      if (!this._deferPedals && tel.speed < 3) gasStep = Math.max(gasStep, this.kThrottle < (wet ? 0.25 : 0.55) || tel.rearLon < 0.5 * tcTarget ? gasRise * dtSec : 0);
       if (error < 0 || dRear > 0.004) tcRelease = 48 * hold.fall;
     }
     this.kPriorRear = afterShift(rear, this.kPriorRear, dtSec);

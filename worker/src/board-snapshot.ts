@@ -7,7 +7,8 @@ export const BOARD_FRESH_MS = 60_000;
 const MAX_AGE_MS = 300_000;
 export const BOARD_RETRY_S = 15;
 
-type Standings = { entries: LeaderboardEntry[]; chainHead: string | null };
+/** `total`: how many drivers have posted a lap, also those who are not among the entries. */
+type Standings = { entries: LeaderboardEntry[]; total: number; chainHead: string | null };
 type Snapshot = Standings & {
   generatedAtMs: number;
   event: string;
@@ -26,6 +27,27 @@ async function cacheStore() {
   catch { return null; }
 }
 
+const shared = new Map<string, Promise<unknown>>();
+/** Something everybody may see, worked out once in `seconds` at each location. Throws what `load` throws. */
+export async function sharedJson<T>(key: string, seconds: number, load: () => Promise<T>): Promise<T> {
+  const running = shared.get(key);
+  if (running) return running as Promise<T>;
+  const job = (async () => {
+    const cache = await cacheStore();
+    try {
+      const body = await (await cache?.match(key))?.json<{ at: number; value: T }>();
+      if (body && Math.abs(Date.now() - body.at) < seconds * 1000) return body.value;
+    } catch { /* work it out again */ }
+    const value = await load();
+    try {
+      await cache?.put(key, Response.json({ at: Date.now(), value }, { headers: { "cache-control": `public, max-age=${seconds}` } }));
+    } catch { /* it can still be served */ }
+    return value;
+  })().finally(() => { shared.delete(key); });
+  shared.set(key, job);
+  return job;
+}
+
 export class BoardSnapshots {
   // Share plain data only, never a stream tied to a different request.
   private readonly pending = new Map<string, Promise<Snapshot | null>>();
@@ -34,8 +56,8 @@ export class BoardSnapshots {
 
   constructor(private readonly live: Snapshot["live"]) {}
 
-  private key(origin: string, event: string, epoch: number) {
-    return `${origin}/_apex/standings/${epoch}/${this.live.track}/${event}.json`;
+  private key(origin: string, event: string, epoch: number, page = 1) {
+    return `${origin}/_apex/standings/${epoch}/${this.live.track}/${event}${page > 1 ? `-p${page}` : ""}.json`;
   }
 
   /** Invalidate here immediately on publication. Other locations have the short TTL. */
@@ -48,13 +70,13 @@ export class BoardSnapshots {
     catch { /* publication must still succeed when the cache is unavailable */ }
   }
 
-  read(origin: string, track: string, event: string, load: () => Promise<Standings>) {
+  read(origin: string, track: string, event: string, load: () => Promise<Standings>, page = 1) {
     const rotation = currentRotationInfo();
-    const key = this.key(origin, event, rotation.epoch);
+    const key = this.key(origin, event, rotation.epoch, page);
     const found = this.pending.get(key);
     if (found) return found;
     // A stream of unrelated historical track IDs must not grow the map indefinitely.
-    if (this.pending.size >= 32 && track !== this.live.track) return Promise.resolve(null);
+    if (this.pending.size >= 32 && (track !== this.live.track || page > 1)) return Promise.resolve(null);
     const job = this.get(key, track, event, rotation, load).finally(() => {
       if (this.pending.get(key) === job) this.pending.delete(key);
     });
@@ -83,10 +105,10 @@ export class BoardSnapshots {
 
     if ((this.retry.get(key) ?? 0) <= Date.now()) {
       try {
-        const { entries, chainHead } = await load();
+        const { entries, total, chainHead } = await load();
         const digest = await computeLeaderboardDigest(event, entries);
         const snapshot = {
-          event, track, sim: this.live.sim, live: this.live, rotation, entries, chainHead,
+          event, track, sim: this.live.sim, live: this.live, rotation, entries, total, chainHead,
           generatedAtMs: Date.now(), digest, stale: false,
         };
         this.retry.delete(key);

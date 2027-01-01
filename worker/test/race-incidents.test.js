@@ -134,3 +134,41 @@ describe("solo incident clips", () => {
     expect(rows[0]).toMatchObject({ at: 30, kind: "barrier", focus: -1, clip: { startTime: 22, endTime: 34 } });
   });
 });
+
+describe("the road of a race replay", () => {
+  /** A road whose every spot says how late it is, over `hours` of racing, with a contact now and then. */
+  function race(seconds, contacts = []) {
+    const tape = newRace(), road = new Uint8Array(131072);
+    tape.roadPicture = road;
+    const left = contacts.slice();
+    for (let t = 0; t <= seconds; t += 0.25) {
+      road.fill(Math.round(200 * t / seconds));
+      tape.recordFrame(t, player, cars);
+      if (left[0] <= t) tape.contact(left.shift(), 1, "R1", 11);
+    }
+    return { tape, road };
+  }
+  it("shows each moment as it was, in the rolling tail and in old clips, and little memory for two hours", () => {
+    const contacts = Array.from({ length: 30 }, (_, i) => 60 + 200 * i), { tape, road } = race(7200, contacts);
+    // 4 frames a second: the ring holds 900 s here, so the tail is longer than in the game
+    expect(tape.roadTape.size).toBeLessThan(tape.getDuration() / 4 + 8 * 6 + 3); // and one on each side
+    const out = new Uint8Array(road.length), at = (t) => { expect(tape.roadTape.show(t, out, { at: 7200, picture: road })).toBe(true); return out[77]; };
+    for (const t of [52, 60, 64, 260, 7200 - 100, 7200 - 3, 7200]) expect(Math.abs(at(t) - 200 * t / 7200), `${t} s`).toBeLessThanOrEqual(1);
+    const own = tape.roadTape._pictures.length + tape.roadTape._spare.length;
+    expect(own * road.length).toBeLessThan(40e6);
+    tape.reset();
+    expect(tape.roadTape.size).toBe(0);
+    expect(tape.roadTape.show(5, out)).toBe(false);
+  });
+  it("keeps about ten megabytes in a full race at the game's own frame rate", () => {
+    const tape = newRace(), road = new Uint8Array(131072);
+    tape.roadPicture = road;
+    for (let i = 0; i < 30 * 1800; i++) { // half an hour: after two minutes nothing grows but the eight clips
+      tape.recordFrame(i / 30, player, null);
+      if (i % 3000 === 2999) tape.contact(i / 30, 1, "R1", 11);
+    }
+    const all = tape.roadTape._pictures.length + tape.roadTape._spare.length;
+    expect(all).toBeLessThanOrEqual(85);
+    expect(all * road.length).toBeLessThan(11.5e6);
+  });
+});

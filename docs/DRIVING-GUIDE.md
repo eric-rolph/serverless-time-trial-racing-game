@@ -209,7 +209,7 @@ In the long races, and in every race with pit rules, penalties are served in the
 | **Drive-through** | Drive through the pit lane without stopping, within the next two full laps | 40 seconds added |
 | **Stop and go** | Stand 10 seconds in your box, within the next two full laps. Nobody works on the car | 60 seconds added |
 
-- The usual offences cost five seconds: a jump start, speeding in the pit lane, leaving the track too often, passing under yellow, and a hit from behind that costs the other driver time. Passing the safety car costs ten.
+- The usual offences cost five seconds: a jump start (letting go of the brake on the gas while the lights are on; the gas alone only raises the revs), speeding in the pit lane, leaving the track too often, passing under yellow, and a hit from behind that costs the other driver time. Passing the safety car costs ten.
 - In these races a hit from behind that puts the other car out costs a drive-through, and a stop and go if you do it again.
 - Laps behind a safety car do not count towards the two laps, and you cannot serve a drive-through or a stop and go there.
 - Given in the last three laps, or still open at the flag, a drive-through adds 20 seconds and a stop and go 30.

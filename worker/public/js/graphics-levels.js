@@ -99,7 +99,7 @@ export class AutoLevel {
   }
   read() { try { const all = JSON.parse(this.store.get(KEY)); return Array.isArray(all) ? all.filter((e) => e && typeof e.place === "string") : []; } catch { return []; } }
   keep() {
-    const entry = { place: this.place, level: this.level, scale: this.scale, firm: this.firm, ...(this.level !== this.first ? { good: this.good, need: this.need, busy: this.busy } : {}), ...(this.fine > 1 || this.fineFirm ? { fine: this.fine, fineFirm: this.fineFirm } : {}) };
+    const entry = { place: this.place, level: this.level, scale: this.scale, firm: this.firm, ...(this.level !== this.first || this.need > 2 ? { good: this.good, need: this.need, busy: this.busy } : {}), ...(this.fine > 1 || this.fineFirm ? { fine: this.fine, fineFirm: this.fineFirm } : {}) };
     this.store.set(KEY, JSON.stringify([entry, ...this.read().filter((e) => e.place !== this.place)].slice(0, KEPT)));
   }
   learnScale(scale) { if (scale !== this.scale) { this.scale = scale; this.keep(); } }
