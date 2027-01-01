@@ -131,7 +131,7 @@ import { DISPLAY_PAGES } from "./cockpit-display.js";
 import { GamepadHaptics, DualSenseHaptics, RoadSample, roadContactMask, triggerGrip, signal } from "./haptics.js";
 import { parseSurfaceMap } from "./surface-map.js";
 import { RoadWatch, kerbBelow } from "./road-things.js";
-import { recordedCaption } from "./radio-recordings.js";
+import { recordedCaption, recordedSpeaker, radioRole, gridBriefing } from "./radio-recordings.js";
 import { RaceEngineerDirector, ENGINEER_PRIORITY, readRaceGaps } from "./race-engineer.js";
 import { isHandheldPad, padGlyphs } from "./gamepad-profiles.js";
 import { PadMenu } from "./pad-menu.js";
@@ -2545,7 +2545,7 @@ function showRaceRadio(text, source = "", opts = null) {
   const isGo = opts?.urgency === "go" || code === "pit_go" || code === "pit_complete" || code === "go";
   const priority = opts?.priority ?? (isUrgent ? 3 : isSpotter ? 2 : source === "pit-crew" ? 2 : 1);
   // Urgent spotter calls preempt routine engineer notes; routine chatter never cuts off an active spotter call.
-  if (priority < raceRadioPriority && now < raceRadioUntilMs && code !== "unsafe_hold" && code !== "red_flag") return;
+  if (priority < raceRadioPriority && now < raceRadioUntilMs && !opts?.interrupt && code !== "unsafe_hold" && code !== "red_flag") return;
   clearTimeout(raceRadioTimer);
   clearTimeout(raceRadioHideTimer);
   raceRadioPriority = priority;
@@ -2556,11 +2556,11 @@ function showRaceRadio(text, source = "", opts = null) {
   rrTextEl.textContent = text;
   const tagEl = raceRadioEl.querySelector(".rrTag");
   if (tagEl) {
-    tagEl.textContent = isSpotter ? "Spotter"
+    tagEl.textContent = opts?.speaker ?? (isSpotter ? "Spotter"
       : source === "driver" ? "You"
         : source === "pit-crew" || source === "pit-wall" ? "Pit wall"
           : source === "cloudflare-ai" || source === "local" || source === "engineer" ? "Engineer"
-            : "Race control";
+            : "Race control");
   }
   if (rrDirEl) {
     const dirTxt = (code === "car_left" || code === "left") ? "◀"
@@ -2570,7 +2570,7 @@ function showRaceRadio(text, source = "", opts = null) {
     rrDirEl.textContent = dirTxt;
     rrDirEl.hidden = !dirTxt;
   }
-  raceRadioEl.classList.toggle("spotter", isSpotter && !isUrgent);
+  raceRadioEl.classList.toggle("spotter", !isUrgent && (opts?.speaker ? opts.speaker === "Spotter" : isSpotter));
   raceRadioEl.classList.toggle("urgent", isUrgent);
   raceRadioEl.classList.toggle("purple", !isUrgent && isPurple);
   raceRadioEl.classList.toggle("go", !isUrgent && !isPurple && isGo);
@@ -2595,22 +2595,26 @@ let engineerOn = false; // set by the radio choice on the Sound page
 const engineer = new RaceEngineerDirector({
   enabled: engineerOn,
   voiceEnabled: engineerOn,
-  ttsEndpoint: "", // bundled clips and browser speech, no per-cue Worker requests
+  ttsEndpoint: "", // Only the bundled race crew may speak on this radio.
   onRadio: (msg, src, ev) => {
     if (!engineerOn) return;
-    let caption, spokenSec;
-    // The director owns one transmission (recording, tone or speech). The
+    let caption, spokenSec, speaker;
+    // The director owns one transmission (recording or tone). The
     // caption must never trigger a second click or queue another warning.
     if (!audio.muted && !viewer && !raceReplayViewer && (!engineer.still || ev.preview)) {
       if (engineer.voiceEnabled) {
-        engineer.speakCue(msg, ev.priority, ev, (id, seconds) => { caption = recordedCaption(id); spokenSec = seconds; });
+        engineer.speakCue(msg, ev.priority, ev, (id, seconds) => {
+          caption = recordedCaption(id);
+          speaker = recordedSpeaker(id);
+          spokenSec = seconds;
+        });
       } else if (voiceClips.mode === "text") {
         const cue = voiceClips.select(ev);
         if (cue?.tone) voiceClips.play(cue.tone, ev.pan);
       }
     }
     showRaceRadio(caption?.text ?? msg, caption?.source ?? src, {
-      code: ev.code, spokenSec,
+      code: ev.code, spokenSec, speaker: speaker ?? radioRole(ev), interrupt: ev.interrupt,
       priority: ev.priority,
       pan: ev.pan,
       suppressAudioClick: true,
@@ -5349,6 +5353,12 @@ function startAIQualifying() {
   towerRowsByKey.clear();
   renderRaceTower(true);
 }
+function gridRadioMs() {
+  return countdownMs > 0 && started && isLiveAiRace() && running() && !document.hidden &&
+    !viewer && !raceReplayViewer && !frozen && !photo.active && !drill && !carGivenUp
+    ? countdownMs : 0;
+}
+
 async function startAIRace({ qualifyingLapMs = null } = {}) {
   if (graphicsLost || config.open || stagingGrid || balanceTest) return;
   if (menu.open) menu.close();
@@ -5435,10 +5445,11 @@ async function startAIRace({ qualifyingLapMs = null } = {}) {
   syncFfbHighRatePump();
   syncTimingBottom?.();
   renderRaceTower(true);
-  const gridCallout = aiRace.getGridRadioCallout?.(setup.playerGridPos)
+  const briefing = gridBriefing(setup.playerGridPos);
+  const gridCallout = briefing?.text || aiRace.getGridRadioCallout?.(setup.playerGridPos)
     || `Alright, starting P${setup.playerGridPos} on the grid — keep your eye on the lights and get a clean launch.`;
-  engineer.emitExternal?.(`${gridCallout} ${season.rivalLine(aiRace.cars.map((c) => c.profile))}`.trim(),
-    "engineer", ENGINEER_PRIORITY.STRATEGY, performance.now() * 0.001, { category: "grid_briefing", emotion: "focused" });
+  engineer.briefGrid(`${gridCallout} ${season.rivalLine(aiRace.cars.map((c) => c.profile))}`.trim(),
+    briefing?.code, gridRadioMs(), performance.now() * 0.001);
   if (goalNotice) setStatus(goalNotice, "bad");
   else setStatus(`You start in place ${setup.playerGridPos}. ${raceSettings.laps} laps`, "ok");
 }
@@ -12396,7 +12407,7 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
 
   // RaceEngineerDirector live tactical & thermal telemetry update (zero-GC)
   const engStill = idle || !started || !!viewer || !!raceReplayViewer || frozen || photo.active || hold || !!drill || carGivenUp;
-  engineer.setStill(engStill);
+  engineer.setStill(engStill, gridRadioMs() > 0);
   // Drain on pause as well, so resuming cannot trigger an old message.
   const frontLock = audioRotors.takeFrontLock();
   if (!engStill) {

@@ -1,4 +1,5 @@
 import { RecordingBanks } from "./recording-banks.js";
+import { phrasedReport } from "./radio-report.js";
 import { ADVICE } from "./advice-catalog.js";
 
 // Only verified director events enter these pools. Never infer commands from caption text.
@@ -35,8 +36,8 @@ const limit = 22 * 1024 * 1024;
 const decodeRate = 16000;
 const gapNumber = /^v_timing_(?:n\d+|unit_pt)$/;
 
-// pack_advice.py leaves 25 ms after the last active sample. Check the
-// decoded stereo tail against the same gate, retaining 4 ms before the
+// The cut has 25 ms of tail. Check both channels when decoding an older
+// stereo bank and keep at least 4 ms of space before the
 // 2 ms fade. Never cut the next word's attack or overlap consonants.
 function quietTail(left, right, first, count, rate) {
   const keep = Math.round(.006 * rate);
@@ -79,7 +80,7 @@ export class AdviceRecordings {
       });
       this.compact = compact;
     }
-    for (const key of ["values", "readouts", "lane", "rubber", "alerts", "pace", "finish"]) {
+    for (const key of ["values", "readouts", "lane", "rubber", "alerts", "pace", "finish", "intervals", "temperatures"]) {
       if (this.compact && (key === "rubber" || key === "alerts" || key === "pace")) break;
       if ((key === "pace" || key === "finish") && !library.race) continue;
       this.banks.warm(key);
@@ -90,6 +91,9 @@ export class AdviceRecordings {
   // answer on the normal fallback path. No loading callback can speak a stale gap.
   join(ids) {
     if (!ids?.length || ids.length > 14) return null;
+    // Optional phrases can arrive later than the individual numbers. Take
+    // one snapshot, never queue a spoken answer to an old question.
+    ids = phrasedReport(ids, this.banks.cache?.has("intervals"), this.banks.cache?.has("temperatures"));
     const parts = ids.map(id => this.banks.clip(id));
     if (parts.some(c => !c)) return null;
     if (parts.length === 1) return parts[0];
@@ -103,8 +107,8 @@ export class AdviceRecordings {
     let length = 0;
     for (const [i, part] of parts.entries()) {
       const src = part.buffer;
-      if (src.sampleRate !== rate || src.numberOfChannels !== 2) return null;
-      const left = src.getChannelData(0), right = src.getChannelData(1);
+      if (src.sampleRate !== rate || (src.numberOfChannels !== 1 && src.numberOfChannels !== 2)) return null;
+      const left = src.getChannelData(0), right = src.numberOfChannels === 1 ? left : src.getChannelData(1);
       const first = Math.round(part.offset * rate);
       let count = Math.round(part.duration * rate);
       if (!(first >= 0 && count > 0 && first + count <= Math.min(left.length, right.length))) return null;
