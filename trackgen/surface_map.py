@@ -42,6 +42,7 @@ FEATURE_CONTROLS, FEATURE_SURFACE, FEATURE_CAR2, FEATURE_TYRE2 = 1, 2, 4, 8
 FEATURE_TYRELIFE = 64     # wear by zone, graining, blistering (package 7); needs the tyre
 FEATURE_RELIEF = 16       # the living road: unevenness by material and age, single things, four kinds of kerb (package 4)
 FEATURE_ROADSTATE = 32    # the road that changes: rubber, marbles and dust on a grid (package 6); needs the map
+FEATURE_DRIVELINE = 512   # launch revs held on the grid, a clutch that slips until the speeds meet, upshifts without a pause
 # The road every ranked lap of a circuit with that bit starts on (docs/DRIVING-NEXT.md section 9): rubbered in as late
 # in a weekend, so that its line grips as the fixed groove did, and as dusty as the land around it [choices].
 RUBBER_LEVEL = 0.58
@@ -618,9 +619,9 @@ def version2(name):
     return kept if kept.exists() else ROOT / "assets" / "tracks" / name / "track.bin"
 
 
-def request(features=("surface", "controls", "car2", "tyre2", "relief", "life", "road")):
+def request(features=("surface", "controls", "car2", "tyre2", "relief", "life", "road", "driveline")):
     """What circuit_build.export puts into track.json so that pack_track writes version 3: every circuit made from now on
-    has the surfaces, the controls on the wheel, the car and the tyre of 2026 with its life, and the road that changes.
+    has the surfaces, the controls on the wheel, the car and the tyre of 2026 with its life, the road that changes, and the launch and gear changes of a racing gearbox.
     APEX_TRACK_VERSION=2 makes an old one."""
     import os
     return {} if os.environ.get("APEX_TRACK_VERSION") == "2" else {"surface": {"features": list(features)}}
@@ -630,7 +631,7 @@ def feature_bits(names):
     bits = {"surface": FEATURE_SURFACE, "controls": FEATURE_CONTROLS, "car2": FEATURE_CAR2, "tyre2": FEATURE_TYRE2,
             "relief": FEATURE_SURFACE | FEATURE_RELIEF,
             "road": FEATURE_SURFACE | FEATURE_ROADSTATE,
-            "life": FEATURE_TYRE2 | FEATURE_TYRELIFE}
+            "life": FEATURE_TYRE2 | FEATURE_TYRELIFE, "driveline": FEATURE_DRIVELINE}
     out = 0
     for x in set(names):
         out |= bits[x]
@@ -717,6 +718,7 @@ def main():
     u.add_argument("--life", action="store_true", help="the life of that tyre: wear, graining, blistering (sets --tyre2 too)")
     u.add_argument("--relief", action="store_true", help="the living road: unevenness, single things, four kinds of kerb")
     u.add_argument("--road", action="store_true", help="the road that changes: rubber, marbles and dust")
+    u.add_argument("--driveline", action="store_true", help="launch revs, slipping clutch, upshifts without a pause")
     s = sub.add_parser("show"); s.add_argument("src", type=pathlib.Path)
     f = sub.add_parser("folds"); f.add_argument("src", type=pathlib.Path); f.add_argument("--depth", type=float, default=30.0)
     x = sub.add_parser("fixture"); x.add_argument("names", nargs="+")
@@ -735,7 +737,8 @@ def main():
     if a.cmd == "upgrade":
         out = upgrade(blob, FEATURE_SURFACE | (FEATURE_CONTROLS if a.controls else 0) | (FEATURE_CAR2 if a.car2 else 0) |
                       (FEATURE_TYRE2 if a.tyre2 or a.life else 0) | (FEATURE_TYRELIFE if a.life else 0) |
-                      (FEATURE_RELIEF if a.relief else 0) | (FEATURE_ROADSTATE if a.road else 0))
+                      (FEATURE_RELIEF if a.relief else 0) | (FEATURE_ROADSTATE if a.road else 0) |
+                      (FEATURE_DRIVELINE if a.driveline else 0))
         a.out.parent.mkdir(parents=True, exist_ok=True)
         a.out.write_bytes(out)
         print(f"{a.src} ({len(blob)} bytes) -> {a.out} ({len(out)} bytes, version 3, track_hash={_fnv(out):016x})")

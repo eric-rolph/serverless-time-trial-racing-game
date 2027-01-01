@@ -96,8 +96,10 @@ In trackside view (`6`), the TV director follows the racing. Tap the camera labe
 | Step | Traction control and ABS | Stability help | Braking help | Gears | Wings and battery |
 | --- | --- | --- | --- | --- | --- |
 | **Easy** | On | Full | On | Automatic | Work by themselves |
-| **Normal** | On | Half | Off | Automatic, `G` for manual | Yours |
+| **Normal** | On, but late | Half | Off | Automatic, `G` for manual | Yours |
 | **Pro** | Off | Off | Off | Manual | Yours |
+
+On **Normal** a wheel can spin or lock for a moment before the help steps in. Stamp on the gas out of a slow corner and the rear slides a little. Stamp on the brake and the front wheels lock for about half a second, which costs distance and tyre. Feed both pedals in and you are quicker. With keys it is only a hint of that, because a key has no travel. In online rooms the help holds tightly, as on Easy.
 
 The **braking help** steps on the brake when you are about to be too fast for the next corner, the brake bar turns yellow and the turn sign says **Braking for you**. It waits until the last moment, and after it had to step in it keeps you slower through that corner. Brake for yourself and you are much quicker.
 

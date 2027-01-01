@@ -145,8 +145,22 @@ export class BrakeFeedback {
   }
 }
 
+/** How tightly the pedals are held. Easy lets no wheel go. Normal catches it late: who stamps on a pedal spins or locks a
+ *  wheel for a moment and loses time by it, who feeds it in does not. slip: of the tyre's best; rise: how early a growing slip
+ *  is answered; fall: how fast the pedal is taken back; turn: what cornering takes off; angle: more slide of the rear, rad. */
+export const TIGHT = Object.freeze({ slip: 1, rise: 1, fall: 1, turn: 1, angle: 0, lock: 1, unlock: 1 });
+export const LOOSE = Object.freeze({ slip: 1.55, rise: 0.3, fall: 0.45, turn: 0.4, angle: 0.04, lock: 1.2, unlock: 0.7 });
+/** The same under a key, which is either up or fully down: only a hint of it, or the rear would snap round in a bend. */
+export const LOOSE_KEY = Object.freeze({ slip: 1.1, rise: 0.85, fall: 0.9, turn: 1, angle: 0, lock: 1.06, unlock: 0.9 });
+
+/** The slip that a new rise is measured from. A gear change takes the drive away for some hundredths of a second, and the
+ *  tyre then comes back to the slip it had: that is no wheelspin, so the level from before is forgotten slowly. */
+export const afterShift = (slip, before, dt) => Math.max(slip, before - 0.05 * dt);
+
 export class PedalGuard {
-  constructor() {
+  /** online: both computers of a room work the help out for both cars, and recordings are driven again. It stays as it was. */
+  constructor(online = false) {
+    this.online = online;
     this.feedback=new BrakeFeedback();
     this.reset();
   }
@@ -157,24 +171,29 @@ export class PedalGuard {
     this.gasShare = this.brakeShare = 1;
   }
 
-  limitGas(want, tel, wet, dt, use, heat) {
+  limitGas(want, tel, wet, dt, use, heat, hold = TIGHT) {
     // The tyres pull hardest at this much slip; sideways force takes its part of it.
-    const target = (wet ? 0.085 : 0.105) * (0.65 + 0.35 * (finite(tel.rearGrip) || 1)) * heat * (1 - 0.4 * use);
+    const target = (wet ? 0.085 : 0.105) * hold.slip * (0.65 + 0.35 * (finite(tel.rearGrip) || 1)) * heat * (1 - 0.4 * hold.turn * use);
     const rear = Math.max(0, tel.rearLon), rise = Math.max(0, rear - this.rear);
-    this.rear = rear;
-    let step = (target - tel.rearLon) * 60 * dt - 12 * rise;
-    const angle = (wet ? 0.064 : 0.09) + rearRoom(tel.speed) * (wet ? 0.6 : 1);
+    this.rear = this.online ? rear : afterShift(rear, this.rear, dt);
+    let step = (target - tel.rearLon) * 60 * dt - 12 * hold.rise * rise;
+    const angle = (wet ? 0.064 : 0.09) + hold.angle + rearRoom(tel.speed) * (wet ? 0.6 : 1);
     if (tel.speed > 5) step = Math.min(step, (angle - Math.abs(tel.rearSlip)) * 70 * dt);
     step = Math.min(step, (9 - 7 * unit((use - 0.4) / 0.35)) * dt);
-    const fall = (tel.rearLon > target || rise > 0.004 ? 48 : 14) * dt;
+    // Away from a standstill the tyres are still quiet: the gas comes as fast as the foot gave it.
+    if (!this.online && tel.speed < 3 && tel.rearLon < 0.5 * target && use < 0.4) step = Math.max(step, 14 * dt);
+    const fall = (tel.rearLon > target || rise > 0.004 ? 48 * hold.fall : 14) * dt;
     this.gas = Math.max(0, Math.min(1, want + 0.1, this.gas + Math.max(-fall, step)));
+    // At walking pace slip is a large number for a small thing: never let go of the gas altogether.
+    if (!this.online && tel.speed < 3) this.gas = Math.max(this.gas, Math.min(want, wet ? 0.25 : 0.55));
     const out = Math.min(want, this.gas);
     this.gasShare = want > 0.05 ? out / want : 1;
     return out;
   }
 
-  limitBrake(want, tel, wet, dt, use) {
-    const base = (wet ? 0.074 : 0.105) * (0.65 + 0.35 * (finite(tel.frontGrip) || 1));
+  limitBrake(want, tel, wet, dt, use, hold = TIGHT) {
+    if (tel.soft) hold = TIGHT; // a tyre that is losing air asks for the careful foot
+    const base = (wet ? 0.074 : 0.105) * hold.lock * (0.65 + 0.35 * (finite(tel.frontGrip) || 1));
     const side = Math.min(1, Math.abs(tel.frontSlip) / 0.145);
     const target = base * Math.sqrt(Math.max(0.35, 1 - 0.5 * side * side));
     const lock = tel.rearLock > target + 0.012 ? Math.max(tel.frontLock, tel.rearLock - 0.012) : tel.frontLock;
@@ -182,8 +201,8 @@ export class PedalGuard {
     this.front = front;
     const room = target - lock;
     const step = room >= 0
-      ? Math.min(14 * dt, (4 + room * 95) * dt - 5.5 * Math.max(0, rise))
-      : Math.max(-14.5 * dt, room * 65 * dt - 2.8 * rise);
+      ? Math.min(14 * dt, (4 + room * 95) * dt - 5.5 * hold.unlock * Math.max(0, rise))
+      : Math.max(-14.5 * hold.unlock * dt, room * 65 * dt - 2.8 * hold.unlock * rise);
     const least = lock < 0.26 ? Math.min(want, wet ? 0.1 : 0.15) : 0;
     const before=this.brake;
     this.brake = Math.max(least, Math.min(1, want + 0.12, this.brake + step));
@@ -255,6 +274,7 @@ export class PedalGuard {
       low2 = lowTyre(bar(2), 2); low3 = lowTyre(bar(3), 3);
     }
 
+    out.soft = Math.max(low0, low1, low2, low3) > 0;
     if (simState?.wheels?.length === 4) {
       const w = simState.wheels;
       const a = w[0], b = w[1], c = w[2], d = w[3];

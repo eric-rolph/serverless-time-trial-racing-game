@@ -20,6 +20,11 @@ const FINE = [1, 1.25, 1.5], IDLE = [0.38, 0.42];
 const WINDOW_MS = 6000, LEAST_FRAMES = 90;
 const KEY = "sttr-picture-learned", KEPT = 6;
 
+/** Whether the pictures are loaded at half their size: a card with little memory gains by it, a busy processor does not. */
+export const halves = (entry, first) => keptLevel(entry, first) === "low" && !entry?.busy;
+/** Until January 2027 a level could only sink, so a lower one from that time (it has no `need`) proves nothing: start afresh. */
+const keptLevel = (entry, first) => (!LEVELS.includes(entry?.level) || LEVELS.indexOf(entry.level) > LEVELS.indexOf(first) && !entry.need ? first : entry.level);
+
 /** Judges a drive. One frame at a time, no allocation. */
 export class Judge {
   constructor(targetFps = 60) { this.setTarget(targetFps); }
@@ -39,6 +44,8 @@ export class Judge {
   get mean() { return this.allFrames ? this.allMs / this.allFrames : 0; }
   /** How much of the time for one picture the card has worked, 0 where nobody knows it. */
   get cardShare() { return this.allGpuFrames > 20 && this.budget ? this.allGpu / this.allGpuFrames / this.budget : 0; }
+  /** A drive of some length in which nothing was late and the card, where it tells, had room. */
+  get calm() { return this.windows >= 3 && !this.lateWindows && this.cardShare < .6; }
   /** What was too slow for at least half of the drive: "processor", "card" or null. */
   get cause() {
     const slow = this.processor + this.card;
@@ -80,16 +87,19 @@ export class AutoLevel {
   move(place) {
     this.place = place;
     const all = this.read(), own = all.find((e) => e.place === place);
-    this.level = LEVELS.includes(own?.level) ? own.level : this.first;
+    this.level = keptLevel(own, this.first);
+    this.busy = own?.busy === true; // the processor was the reason, not the card
     this.scale = own?.scale >= 0.5 && own.scale <= 1 ? own.scale : 1;
     this.before = 0; // time of a frame before the last step down
     this.firm = own?.firm === true; // going lower has been tried and did not help
     this.fine = this.level === "high" && FINE.includes(own?.fine) ? own.fine : 1;
     this.fineFirm = own?.fineFirm === true; // finer was too much once
+    this.good = own?.good > 0 ? own.good : 0; // calm drives in a row on a simpler picture
+    this.need = own?.need >= 1 && own.need <= 8 ? own.need : 2; // and how many it takes before the better one is tried again
   }
   read() { try { const all = JSON.parse(this.store.get(KEY)); return Array.isArray(all) ? all.filter((e) => e && typeof e.place === "string") : []; } catch { return []; } }
   keep() {
-    const entry = { place: this.place, level: this.level, scale: this.scale, firm: this.firm, ...(this.fine > 1 || this.fineFirm ? { fine: this.fine, fineFirm: this.fineFirm } : {}) };
+    const entry = { place: this.place, level: this.level, scale: this.scale, firm: this.firm, ...(this.level !== this.first ? { good: this.good, need: this.need, busy: this.busy } : {}), ...(this.fine > 1 || this.fineFirm ? { fine: this.fine, fineFirm: this.fineFirm } : {}) };
     this.store.set(KEY, JSON.stringify([entry, ...this.read().filter((e) => e.place !== this.place)].slice(0, KEPT)));
   }
   learnScale(scale) { if (scale !== this.scale) { this.scale = scale; this.keep(); } }
@@ -110,8 +120,25 @@ export class AutoLevel {
       this.before = 0;
       if (!gained && at > 0) { this.level = LEVELS[at - 1]; this.firm = true; this.keep(); judge.clear(); return this.level; }
     }
+    // A busy hour of the computer must not cost the good picture for ever. After a calm drive the better one gets its chance
+    // again; each time that fails, twice as many calm drives are asked for.
+    if (at > LEVELS.indexOf(this.first)) {
+      if (judge.calm) this.good++; else if (judge.windows) this.good = 0;
+      if (this.good >= this.need) {
+        this.level = LEVELS[at - 1];
+        this.good = 0;
+        this.need = Math.min(8, this.need * 2);
+        this.firm = false;
+        this.keep();
+        judge.clear();
+        return this.level;
+      }
+      if (judge.windows) this.keep();
+    }
     if (judge.cause && !this.firm && at < LEVELS.length - 1) {
       this.before = mean;
+      this.good = 0;
+      this.busy = judge.cause === "processor";
       this.level = LEVELS[at + 1];
       this.fine = 1;
       this.keep();

@@ -215,6 +215,13 @@ target_include_directories(test_roadstate PRIVATE src)
 set_target_properties(test_roadstate PROPERTIES C_STANDARD 17 C_STANDARD_REQUIRED YES)
 add_test(NAME roadstate COMMAND test_roadstate)
 
+# Feature bit 9: the revs of the grid, the clutch, upshifts of 30 ms.
+add_executable(test_driveline tests/test_driveline.c tests/make_test_track.c)
+target_link_libraries(test_driveline PRIVATE sim)
+target_include_directories(test_driveline PRIVATE src)
+set_target_properties(test_driveline PROPERTIES C_STANDARD 17 C_STANDARD_REQUIRED YES)
+add_test(NAME driveline COMMAND test_driveline)
+
 # What a stint does to that tyre (docs/DRIVING-NEXT.md §8, package 7): wear by
 # zone, graining, blistering, flat spots, the carcass, the life factor.
 add_executable(test_tyre2_life tests/test_tyre2_life.c tests/make_test_track.c)
@@ -275,6 +282,7 @@ if (UNIX)
     target_link_libraries(test_damage PRIVATE m)
     target_link_libraries(test_track_v2 PRIVATE m)
     target_link_libraries(test_drivetrain PRIVATE m)
+    target_link_libraries(test_driveline PRIVATE m)
     target_link_libraries(harness_launch PRIVATE m)
     target_link_libraries(harness_skidpad PRIVATE m)
 endif()

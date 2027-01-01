@@ -327,6 +327,7 @@ static void sBuildWorld( void )
 	b3Vec3 spawn_pos = b3MulAdd( spawn->pos, 0.9f, spawn->up );
 	vehicle_create( g_sim.world, &g_sim.vehicle, spawn_pos, t->spawn_yaw );
 	g_sim.vehicle.features = t->features;
+	vehicle_grid_revs( &g_sim.vehicle );
 	if ( ( t->features & SIM_FEATURE_TYRELIFE ) != 0u )
 	{
 		// Real tyre life, until the session says otherwise: what ranked laps use.

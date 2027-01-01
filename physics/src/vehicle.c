@@ -685,11 +685,22 @@ void vehicle_reset( b3WorldId world, Vehicle* v, b3Vec3 pos, float yaw )
 	v->throttle_plenum = 0.0f;
 	v->brake_pressure = 0.0f;
 	v->prev_flags = 0;
+	vehicle_grid_revs( v );
 	// A reset run must replay identically: crash damage back to pristine.
 	sClearDamage( v );
 	v->draft_drag_scale = 1.0f;
 	v->draft_front_aero_scale = 1.0f;
 	v->in_pit_lane = 0;
+}
+
+// A driver on the grid holds the engine at its launch revs with the clutch in.
+// Without the feature the lights go out with the engine at idle.
+void vehicle_grid_revs( Vehicle* v )
+{
+	if ( ( v->features & SIM_FEATURE_DRIVELINE ) != 0u )
+	{
+		v->engine_omega = kTuning.clutch_hold_omega;
+	}
 }
 
 void vehicle_seed_wheel_centers( Vehicle* v )
@@ -1849,6 +1860,7 @@ static float sGearTorque( const Vehicle* v, float rpm )
 // Shift timing (400 Hz ticks, docs/DRIVETRAIN.md §1): upshift ignition cut,
 // downshift engagement delay, downshift driveline-shock duration.
 #define SIM_SHIFT_UP_TICKS 28	// 70 ms
+#define SIM_SHIFT_SEAMLESS_TICKS 12 // 30 ms with SIM_FEATURE_DRIVELINE [C]: real gearboxes of the class change without a pause
 #define SIM_SHIFT_DOWN_TICKS 48 // 120 ms
 #define SIM_SHIFT_SHOCK_TICKS 8 // 20 ms
 // Reverse engages from 1st only below this forward speed (m/s).
@@ -2045,7 +2057,7 @@ static void sShiftMachine( Vehicle* v, uint32_t flags, float v_fwd )
 		else if ( v->gear < 8 )
 		{
 			v->shift_target = v->gear + 1;
-			v->shift_ticks = SIM_SHIFT_UP_TICKS;
+			v->shift_ticks = ( v->features & SIM_FEATURE_DRIVELINE ) != 0u ? SIM_SHIFT_SEAMLESS_TICKS : SIM_SHIFT_UP_TICKS;
 			v->shift_is_down = 0;
 		}
 	}
@@ -2402,6 +2414,19 @@ static void sDrivetrainAndRearSpin( Vehicle* v, int handbrake, float throttle, f
 	float w_c = w_mean * ratio;
 	float w_c_pos = w_c > 0.0f ? w_c : 0.0f;
 	float beta = sSmoothstep( t->idle_omega, 1.35f * t->clutch_omega, w_c_pos );
+	int driveline = ( v->features & SIM_FEATURE_DRIVELINE ) != 0u;
+	if ( driveline )
+	{
+		// On the throttle the clutch goes on slipping until the gearbox has
+		// nearly caught the engine. Closing by road speed alone dropped the
+		// flywheel's energy into the tyres and left the engine bogged at 2400.
+		// Spinning wheels are not the road: the driver closes it by speed.
+		float w_road = b3MinFloat( w_c_pos, 1.15f * b3MaxFloat( 0.0f, v_fwd ) * ratio / t->wheel_radius );
+		float meet = b3MaxFloat( sSmoothstep( 0.86f, 0.99f, w_road / b3MaxFloat( v->engine_omega, 1.0f ) ),
+								 sSmoothstep( 0.92f * t->clutch_hold_omega, 1.04f * t->clutch_hold_omega, w_road ) );
+		float pull = sSmoothstep( 0.05f, 0.30f, th_eff );
+		beta = b3MinFloat( beta, 1.0f - pull * ( 1.0f - meet ) );
+	}
 
 	// Limit the combined axle torque in the lower gears. This open-loop map
 	// has no access to tyre slip. Recompute the power and SOC limits at 1600 Hz.
@@ -2438,12 +2463,18 @@ static void sDrivetrainAndRearSpin( Vehicle* v, int handbrake, float throttle, f
 		float flare =
 			b3ClampFloat( ( v->engine_omega - t->idle_omega ) / b3MaxFloat( w_hold - t->idle_omega, 1.0f ), 0.0f, 1.0f );
 		t_slip_launch = flare * th_eff * sGearTorque( v, rpm_now ) * eng_scale;
+		if ( driveline )
+		{
+			// The clutch carries the motor too and bites harder above the launch
+			// revs, so that the engine waits for the gearbox instead of running away.
+			t_slip_launch += flare * t_boost + 3.0f * th_eff * b3MaxFloat( 0.0f, v->engine_omega - t->clutch_hold_omega );
+		}
 	}
 	float t_slip_creep = creep_active * t->creep_throttle * sGearTorque( v, t->idle_omega * W_TO_RPM ) * eng_scale *
 						 ( 1.0f - b3MinFloat( 1.0f, th_eff / 0.10f ) );
 	float tau_slip_fwd = t_slip_launch + t_slip_creep;
 	float slip_excess = v->engine_omega - w_c;
-	float pull_margin = 40.0f + 120.0f * th_eff;
+	float pull_margin = driveline ? 40.0f : 40.0f + 120.0f * th_eff;
 	float pull_excess = b3MinFloat( pull_margin, 15.0f * b3MaxFloat( 0.0f, slip_excess ) );
 	float locked_near = sSmoothstep( 1.0f, 0.1f, slip_excess );
 	float sync_cap = beta * ( t_comb + pull_excess + locked_near * 500.0f );

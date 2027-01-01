@@ -2386,7 +2386,7 @@ let _mfdPage = 0;
 let _mfdPageDirty = false;
 let _prevCarTelTimeSec = 0;
 let _ersSoc = 0.85;
-let _ersMode = "BAL";
+let _ersMode = "BAL", _ersRest = 0, _boostHeld = false;
 let _warnLeft = 0;
 let _warnRight = 0;
 let _warnRear = 0;
@@ -5043,7 +5043,7 @@ async function resetRun({ countdownMs: startCountdownMs = 400, grid = false, exe
   _ffbShiftDir = 0;
   _prevDrsActive = false;
   _ersSoc = 0.85;
-  _ersMode = "BAL";
+  _ersMode = "BAL"; _ersRest = 0; _boostHeld = false;
   _warnLeft = _warnRight = _warnRear = 0;
   syncFlankChevrons();
   _visorSpray = 0;
@@ -8905,7 +8905,7 @@ const _carTelParams = {
 };
 const _postFxParams = {
   exposure: 1, capture: false, focusDistance: 10, aperture: 0,
-  bloomStrength: 0.4, bloomThreshold: 1.05, speedNorm: 0, shutter: 1, panning: false, wetness: 0, timeSec: 0, cockpit: false,
+  bloomStrength: 0.4, bloomThreshold: 1.05, speedNorm: 0, shutter: 1, panning: false, lensTurns: false, wetness: 0, timeSec: 0, cockpit: false,
   latG: 0, dtSec: 0.016, cameraCut: false, heatPlume0: _heatPlume0, heatPlume1: _heatPlume1, heatPlume1Shear: -1, seat: new THREE.Vector4(),
 };
 const _audioExtras = {
@@ -9883,6 +9883,7 @@ function advance(dtMs, frameEndMs = Infinity, betweenFrames = false) {
         const wasOff = lastOffTrack;
         lastOffTrack = (status & STATUS.OFF_TRACK) !== 0;
         lastSteer = own.steer / 32767;
+        _boostHeld = (own.flags & FLAG.BOOST) !== 0;
         prev = rb.prevStates[match.seat];
         curr = pw.states[match.seat];
         if (lastOffTrack && !wasOff && offTrackAt.length < 40) offTrackAt.push(curr.lapProgress);
@@ -9974,6 +9975,7 @@ function advance(dtMs, frameEndMs = Infinity, betweenFrames = false) {
       lastBrake = pwOwn.brake / 65535;
       lastHandbrake = !!(pwOwn.flags & FLAG.HANDBRAKE);
       lastSteer = pwOwn.steer / 32767;
+      _boostHeld = (pwOwn.flags & FLAG.BOOST) !== 0;
       lastOffTrack = (rb.world.status[match.seat] & STATUS.OFF_TRACK) !== 0;
       if (ticks.length > ticksBeforeRb) acc = 0;
     }
@@ -10023,6 +10025,7 @@ function advance(dtMs, frameEndMs = Infinity, betweenFrames = false) {
     lastInputSource = raw.source ?? "keyboard";
     const q = match ? match.world.inputs[match.seat] : quantize(raw,command);
     if (isLiveAiRace()) q.flags = raceFlags(q.flags, raw);
+    _boostHeld = match ? (q.flags & FLAG.BOOST) !== 0 : Boolean(raw.boost);
     lastSteer = q.steer / 32767;
     const status = match ? match.world.status[match.seat] : sim.step(q.steer, q.throttle, q.brake, q.flags);
     const wasOff = lastOffTrack;
@@ -10504,7 +10507,7 @@ function reviewGauges(m, name) {
   }
 }
 
-const _replayRim = [0, 0, -1];
+const _replayRim = [0, 0, -1], _handRim = [0, 0, -1];
 // The hands of a recorded lap turn the wheel as hands do, also where the recording steers in steps
 function steadyReplayRim(t, timeSec) {
   if (t && Number.isFinite(t.rimAngle)) t.rimAngle = steadyRim(_replayRim, t.rimAngle, timeSec);
@@ -11000,6 +11003,7 @@ function drawRaceReplayFrame(now, dtMs) {
     _postFxParams.aperture = Math.min(tvAp, tvBlur(camera.fov, _postFxParams.focusDistance));
     _postFxParams.shutter = tvShutter();
     _postFxParams.panning = cameraMode === "tv" && lighting.darkness < 0.5;
+    _postFxParams.lensTurns = cameraMode === "tv" || cameraMode === "drone";
     _postFxParams.telephotoChroma = tvCh;
     _postFxParams.bloomStrength = lighting.bloomStrength ?? 0.40;
     _postFxParams.bloomThreshold = lighting.bloomThreshold ?? 1.05;
@@ -12505,7 +12509,10 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
   const measured = rotors?.measured ? rotors : null;
   const flow = rotors ? sim.boost() - rotors.recovery : 0;
   if (!idle && !viewer && started) {
-    _ersMode = flow > .01 ? "OTS" : flow < -.01 ? "HARV" : "BAL";
+    // The battery rests at every gear change and when the gas is cut for a moment: the word on the display stays
+    const ersNow = flow > .01 ? "OTS" : flow < -.01 ? "HARV" : "BAL";
+    _ersRest = ersNow === "BAL" && _ersMode !== "BAL" ? _ersRest + dtSec : 0;
+    if (ersNow !== "BAL" || _ersRest > .3) _ersMode = ersNow;
     _ersSoc = sim.energy();
     // Stint bodywork wear accumulator [marbles, brakeDust, mudSplatter, exhaustSoot] (starts 0 on boot/reset/pit)
     if (curr.speed > 5) {
@@ -12579,6 +12586,9 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
     if (viewer) {
       // (its time already counts parts of a tick)
       _carTelParams.rimAngle = steadyRim(_replayRim, _carTelParams.rimAngle, viewer.recording.tape.time * DT_MS * 0.001);
+    } else if (!input.rimActive) {
+      // A thumb on a stick or a key moves faster than hands on a wheel, and trembles. A real wheel is shown as it stands.
+      _carTelParams.rimAngle = steadyRim(_handRim, _carTelParams.rimAngle, timeSec);
     }
     _carTelParams.rackKick = headMotionVal > 0 ? feel.rackKick : 0; // calm: not even the drawn wheel shudders
     _carTelParams.rimHum = feel.rimHum;
@@ -12615,6 +12625,7 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
     _carTelParams.brakeBias = 58 + (setupNow?.bias ?? 0);
     _carTelParams.wheelSettings = readWheelSettings(setupNow);
     _carTelParams.draftLevel = draftLevelNow;
+    _carTelParams.boostHeld = !viewer && !idle && _boostHeld; // a thumb goes to the cap for the button alone, not for the car's own map
     _carTelParams.otsActive = _ersMode === "OTS"; // the tow of a car ahead is no button: draftLevel tells it
     _carTelParams.brakeTempC = _carBrakeTempC;
     _carTelParams.shiftCueRpm = shiftCueRpm;
@@ -12822,6 +12833,7 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
     const inChase = started && !photo.active && cameraMode === "chase";
     _postFxParams.shutter = inChase ? chaseAmount : started && !photo.active ? tvShutter() : 1;
     _postFxParams.panning = started && !photo.active && cameraMode === "tv" && lighting.darkness < 0.5;
+    _postFxParams.lensTurns = cameraMode === "tv" || cameraMode === "drone";
     const filmed = started && !photo.active && cameraMode === "tv" ? _tvTel.speed : curr.speed; // the camera pans with a rival while the own car stands
     _postFxParams.speedNorm = (!started || filmed < 1.0)
       ? 0

@@ -84,9 +84,11 @@ it.each(["normal", "pro"])("starts %s steering progressively from centre, even a
   }
 });
 
+// On Easy the help answers within one tick, on Normal it lets a wheel go for a moment: these tests are about whose lamp it is.
+const tight = input => { for (const device of ["keyboard", "pad", "wheel"]) input.setLevel("easy", { device }); return input; };
 const slip = { ...state, wheels: state.wheels.map((w, i) => i < 2 ? w : { ...w, slipRatio: .57 }) };
 it.each(["centre", "turning", "brake only"])("clears the pad's traction cue on a %s rig", mode => {
-  const input = new Input();
+  const input = tight(new Input());
   if (mode === "brake only") input.cal = { brake: { id: rim.id, axis: 0, rest: 0, ext: 1 } };
   const feedback = new DriverFeedback();
   const tc = q => feedback.read(null, 0, input, q.throttle / 65535, q.brake / 65535, false, 2.5).tc;
@@ -105,7 +107,7 @@ it.each(["centre", "turning", "brake only"])("clears the pad's traction cue on a
 });
 
 it("reports only the current accelerator's traction control when the rig takes over from keys", () => {
-  const input = new Input();
+  const input = tight(new Input());
   rim.axes.push(0, 0);
   input.cal.throttle = { id: rim.id, axis: 1, rest: 0, ext: 1 };
   input.cal.brake = { id: rim.id, axis: 2, rest: 0, ext: 1 };
