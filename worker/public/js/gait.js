@@ -469,11 +469,14 @@ export class Gait {
     // A walk to the door rarely ends exactly on the fitted boarding marks.
     // Finish the last step, then adjust the other foot before climbing in.
     if (this.held && (!this.sat || this.cut)) {
+      // On a longer approach rescue.js already steps both boots in turn.
+      // Only shuffle towards a pair of fully planted marks.
+      const keep = this.entry, at = this.contacts, planted = at[4] === 1 && at[9] === 1;
       for (let i = 0; i < 2; i++) {
-        const o = 5 * i, keep = this.entry, at = this.contacts;
+        const o = 5 * i;
         keep[o + 4] = 0;
-        if (!this.on || this.cut || this.blend < 0.95 || this.leg[31 + i] < 0.95 ||
-            at[o + 4] < 0.95 || Math.hypot(this.X[i] - at[o], this.Z[i] - at[o + 2]) > 0.32 * s ||
+        if (!planted || !this.on || this.cut || this.blend < 0.95 || this.leg[31 + i] < 0.95 ||
+            Math.hypot(this.X[i] - at[o], this.Z[i] - at[o + 2]) > 0.32 * s ||
             Math.abs(this.Y[i] - at[o + 1]) > 0.08 * s) continue;
         keep[o] = this.X[i]; keep[o + 1] = this.Y[i]; keep[o + 2] = this.Z[i];
         keep[o + 3] = this.W[i];
