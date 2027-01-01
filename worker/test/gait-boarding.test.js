@@ -4,7 +4,7 @@ import { Gait } from "../public/js/gait.js";
 import * as F from "../public/js/crew-figures.js";
 import { loadModules, makeRig, measure } from "../../tools/crew_clip.mjs";
 import { depthInVehicle } from "../../tools/crew_solid.mjs";
-import { Feet } from "../../tools/gait_check.mjs";
+import { Feet, soles } from "../../tools/gait_check.mjs";
 
 // Forward kinematics of an ankle before the boot is turned.
 // The step and free ankle move with the cab, the support foot stays on the road.
@@ -15,6 +15,39 @@ function ankle(s, h, pitch, bend, spread) {
 }
 
 describe("standing on one boot at a high door", () => {
+  // GP 3. The other shoe is in the cab. As the knee folds, the ankle
+  // reaches its flexion limit and the heel has to roll off the road.
+  it.each([[0, .11, .50], [1, .11, .50], [0, -.12, .33], [1, -.12, .33]])("keeps the toe of boot %i down on a %f grade while the hip lowers", (side, grade, step) => {
+    const g = new Gait(), fr = new Float64Array(108), fin = new Float64Array(20);
+    const actor = { fr, fin, tread: g }, p = new Float64Array(24);
+    const sign = side ? -1 : 1, o = 12 * side, road = { under: (_, z) => grade * (z + .16) };
+    for (const k of [0, 12, 96]) fr[k] = fr[k + 4] = fr[k + 8] = 1;
+    g.held = g.free = true;
+    g.contacts.set([sign * .20, 0, -.16, 0, 1], 5 * side);
+    g.contacts.set([-sign * .15, step, .29, 0, .93925], 5 * (1 - side));
+    let start, onToe = 0;
+    for (let frame = 0; frame <= 30; frame++) {
+      const h = .80 - .14 * frame / 30;
+      g.clock(0, 0, 0, 1, 1 / 60);
+      g.home(fin, 11, 12, 13, 14, 17, 15);
+      g.solve(0, h, road);
+      fr[22] = fr[106] = h;
+      g.doorSupport(fr, 12);
+      g.legs(fr, 12, fin, 11, 12, 13, 14, 17);
+      soles(F, actor, p);
+      const height = j => p[j + 1] - road.under(p[j], p[j + 2]);
+      expect(g.leg[6 * side + 4]).toBeGreaterThanOrEqual(-.62);
+      expect(Math.abs(Math.min(height(o), height(o + 3), height(o + 6), height(o + 9)))).toBeLessThan(.01);
+      if (height(o) > .05) {
+        start ??= p.slice(o + 9, o + 12);
+        expect(Math.abs(height(o + 9))).toBeLessThan(.01);
+        expect(Math.hypot(p[o + 9] - start[0], p[o + 11] - start[2])).toBeLessThan(.003);
+        onToe++;
+      }
+    }
+    expect(onToe).toBeGreaterThan(10);
+  });
+
   it.each([0, 1])("keeps boot %i loaded without lowering the other ankle", side => {
     for (const s of [.7, 1, 1.13]) {
       const g = new Gait();
