@@ -575,6 +575,8 @@ void nearVertex(out vec3 oPos, out vec3 oNrm) {
 
   vec3 oil = fract(seed * 311.7) < 0.45 ? vec3(0.62, 0.70, 0.76) : fract(seed * 311.7) < 0.75 ? vec3(0.72, 0.52, 0.06) : vec3(0.10, 0.22, 0.46);
   float open = nHas(fl, ${F.OPEN_GROUND}), hgt = (pos.y - iP.w) / max(iP.z, 0.1), ao = mix(mix(0.50, 0.66, open), 1.0, smoothstep(0.0, 1.05, hgt)) * mix(0.93, 1.0, open);
+  float lot = fract(sin((seed * 7.3 + 0.17) * 12.9898 + 0.31 * 78.233) * 43758.5453); // the shade he stands in at night, as in crowd-mesh.js
+  ao *= mix(1.0, 0.40 + 0.80 * lot * lot, 0.85 * uCrowdNight);
   vNA = vec4(nUv.xy, arm, arm > 1.91 ? 0.0 : leg);
   vec2 cell = nUv.xy * vec2(4.0, 2.0), in_ = fract(cell);
   vNFace = vec4(nUv.z, nUv.w * 2.0 - 0.5, in_.x < 0.8 ? (floor(cell) + vec2(in_.x * 1.25, in_.y)) * vec2(0.25, 0.5) : vec2(-1.0));
@@ -583,7 +585,7 @@ void nearVertex(out vec3 oPos, out vec3 oNrm) {
   vNF = vec4(nHas(fl, ${F.SHORTS}), sleeves, nHas(fl, ${F.RAGLAN}), nHas(fl, ${F.APRON}));
   vNS = vec4(seed, coat, iN.z, iN.w);
   vNShirt = vec4(mix(nUnpack(iC.x), oil, coat), ao);
-  vNTrim = vec4(mix(nUnpack(iC.y), oil * 0.85, coat), uCrowdNight * mix(0.075, 0.018, open) * (0.65 + 0.35 * oNrm.y) * ao);
+  vNTrim = vec4(mix(nUnpack(iC.y), oil * 0.85, coat), uCrowdNight * mix(0.045, 0.17, open) * (0.65 + 0.35 * oNrm.y) * ao);
   vNPants = nUnpack(iC.z);
   vNSkin = nUnpack(iC.w);
   vNSkin *= mix(vec3(1.0), vec3(0.94, 0.84, 0.77), smoothstep(0.30, 0.60, vNSkin.g)); // the palest skin is not chalk in the sun
@@ -593,6 +595,7 @@ void nearVertex(out vec3 oPos, out vec3 oNrm) {
 `;
 
 const FRAGMENT = /* glsl */ `
+uniform float uCrowdNight;
 uniform sampler2D uMask;
 uniform sampler2D uFolds;
 uniform sampler2D uFaces;
@@ -813,7 +816,7 @@ function nearMaterial(uniforms, atmosphere) {
       .replace("#include <begin_vertex>", "vec3 transformed = nearPos;");
     shader.fragmentShader = shader.fragmentShader
       .replace("#include <common>", `#include <common>\n${FRAGMENT}`)
-      .replace("#include <color_fragment>", "vec3 nearCol = nearColour();\ndiffuseColor.rgb = nearCol * vNShirt.a;")
+      .replace("#include <color_fragment>", "vec3 nearCol = nearColour();\nnearCol = mix(nearCol, vec3(dot(nearCol, vec3(0.2126, 0.7152, 0.0722))), 0.45 * uCrowdNight);\ndiffuseColor.rgb = nearCol * vNShirt.a;")
       .replace("#include <roughnessmap_fragment>", "#include <roughnessmap_fragment>\nroughnessFactor = nRough;")
       .replace("#include <normal_fragment_maps>", "#include <normal_fragment_maps>\nnormal = nearNormal(normal, -vViewPosition);")
       .replace("#include <emissivemap_fragment>", "totalEmissiveRadiance += nearCol * vNTrim.a;" + (lit ? "\nif (uNightLampStrength > 0.004) totalEmissiveRadiance += nearCol * uNightLampStrength * campLampLight(vAtmoWorldPos, inverseTransformDirection(normal, viewMatrix), 0.70);" : ""));

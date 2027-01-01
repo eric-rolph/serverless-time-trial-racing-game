@@ -152,6 +152,7 @@ pub struct Sim {
     f_load_track: TypedFunc<(u32, u32), i32>,
     f_reset: TypedFunc<(), ()>,
     f_set_setup: Option<TypedFunc<(i32, i32, i32), i32>>,
+    f_set_setup3: Option<TypedFunc<u32, i32>>,
     f_step: TypedFunc<(i32, u32, u32, u32), u32>,
     f_replay: TypedFunc<(u32, u32), u32>,
     f_state_ptr: TypedFunc<(), u32>,
@@ -233,6 +234,7 @@ impl Sim {
             f_load_track: func!("sim_load_track"),
             f_reset: func!("sim_reset"),
             f_set_setup: instance.get_typed_func(&mut store, "sim_set_setup").ok(),
+            f_set_setup3: instance.get_typed_func(&mut store, "sim_set_setup3").ok(),
             f_step: func!("sim_step"),
             f_replay: func!("sim_replay"),
             f_state_ptr: func!("sim_state_ptr"),
@@ -318,9 +320,37 @@ impl Sim {
         Ok(rc)
     }
 
+    /// A buffer of its own that stays as it is, for bytes the kernel may still read while it drives.
+    fn place(&mut self, bytes: &[u8]) -> Result<u32> {
+        let ptr = self.f_alloc.call(&mut self.store, bytes.len() as u32).map_err(werr)?;
+        if ptr == 0 {
+            bail!("sim_alloc({}) returned null", bytes.len());
+        }
+        self.memory
+            .write(&mut self.store, ptr as usize, bytes)
+            .context("writing into wasm memory")?;
+        Ok(ptr)
+    }
+
+    /// The solid things beside the road, packed by the game's own world builder (48 bytes each).
+    /// The referee drives with the same bytes, so a lap that touches one of them still matches.
+    pub fn register_world(&mut self, packed: &[u8]) -> Result<u32> {
+        if packed.is_empty() || packed.len() % WorldCollider::SIZE != 0 {
+            bail!("the circuit's list of solid objects has a wrong length ({})", packed.len());
+        }
+        let register = self.f_register_colliders.clone().context("this kernel knows no solid objects")?;
+        let count = (packed.len() / WorldCollider::SIZE) as u32;
+        let ptr = self.place(packed)?;
+        let rc = register.call(&mut self.store, (ptr, count)).map_err(werr)?;
+        if rc < 0 {
+            bail!("sim_register_colliders rejected the solid objects (rc = {rc})");
+        }
+        Ok(count)
+    }
+
     /// Load the exact track.bin bytes (TRK1) into the kernel.
     pub fn load_track(&mut self, track_bytes: &[u8]) -> Result<()> {
-        let ptr = self.write_blob(track_bytes)?;
+        let ptr = self.place(track_bytes)?;
         let rc = self
             .f_load_track
             .call(&mut self.store, (ptr, track_bytes.len() as u32))
@@ -341,6 +371,16 @@ impl Sim {
         let f = self.f_set_setup.as_ref().context("LAPLOG v2 requires sim_set_setup")?;
         let args = (i32::from(setup.wing), i32::from(setup.bias), i32::from(setup.gearing));
         if f.call(&mut self.store, args).map_err(werr)? != 1 {
+            bail!("physics kernel rejected the recorded car setup");
+        }
+        Ok(())
+    }
+
+    /// The same for the twelve signed bytes of a v3 log.
+    pub fn set_setup3(&mut self, setup: &[u8; 12]) -> Result<()> {
+        let f = self.f_set_setup3.clone().context("LAPLOG v3 requires sim_set_setup3")?;
+        let ptr = self.write_blob(setup)?;
+        if f.call(&mut self.store, ptr).map_err(werr)? != 1 {
             bail!("physics kernel rejected the recorded car setup");
         }
         Ok(())

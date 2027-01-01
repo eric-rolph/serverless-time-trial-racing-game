@@ -44,11 +44,14 @@ const FAR_TURN = Math.cos(0.1 * Math.PI / 180);
 ORDER.push(WEATHER);
 
 // Metres a lamp reaches, and its light on the ground in front of it, for the big masts and the lamps on the fence
-const MAST_REACH = 44, MAST_POWER = 4.4, FENCE_REACH = 33, FENCE_POWER = 2.8, STRIP_REACH = 14, STRIP_POWER = 2.0, STAND_REACH = 17, STAND_POWER = 0.48;
+const MAST_REACH = 44, MAST_POWER = 4.4, FENCE_REACH = 33, FENCE_POWER = 2.8, STRIP_REACH = 14, STRIP_POWER = 2.0, STAND_REACH = 17, STAND_POWER = 1.0;
 // The sum of all lamps preserves floodlight pool contrast: from LAMP_GAIN in the gaps to LAMP_FULL in the pools
 const LAMP_GAIN = 1.9, LAMP_FULL = 8.4;
-// Metres beyond the edge of the road where the shades of the lamps begin to cut the light off, and where only LAMP_SPILL of it is left
-const SHADE_FROM = 11, SHADE_TO = 36, LAMP_SPILL = 0.2;
+// What the lamps of a real circuit give beside the road, as shares of the light on it (FIA floodlighting guide): nearly all
+// of it two metres out, RUNOFF_LIGHT from BESIDE_TO metres on, and LAMP_SPILL once FENCE_TO metres behind the first barrier.
+// A road without a barrier is taken to have one NO_FENCE metres from its edge. SHADE_TO: metres the grid looks out.
+const BESIDE_FROM = 1.5, BESIDE_TO = 4.5, RUNOFF_LIGHT = 0.66, FENCE_TO = 4.5, NO_FENCE = 14, SHADE_TO = 36, LAMP_SPILL = 0.15, BACK_NEAR = 2.2, BACK_FAR = 2.4;
+const GLOWS = 4; // places with a light of their own colour that a circuit may have, beside its stands
 const GROUND_BOUNCE = 0.07; // share of the sunlight that comes back up from the ground
 const DOME_R = 1400;
 const SHADOW_HALF = 24;
@@ -239,6 +242,167 @@ function getFallbackCircuitLightMap() {
   return _fallbackCircuitLightMap;
 }
 
+const ROW_FAR = 150; // m round the place ahead of the car
+const ROW_PIECES = 12, ROW_STEP = 4, ROW_BEND = 1.6; // pieces of the truss that surfaces mirror, and lamps to a piece
+
+/** The row as straight pieces of ROW_STEP lamps, fewer at the end of a run and in a tight bend: { a, b (the lamps at both ends), n (steps from one to the other), last (the run ends with b), x, z (its middle) }. */
+export function rowPieces(lamps, ends) {
+  const out = [];
+  for (let i = 0; i + 1 < lamps.length;) {
+    let n = 0;
+    while (n < ROW_STEP && i + n + 1 < lamps.length && !ends[i + n]) {
+      if (n > 1) {
+        // a piece whose lamps hang more than ROW_BEND beside the straight line between its ends is none
+        const a = lamps[i].pos, b = lamps[i + n + 1].pos, l = Math.hypot(b.x - a.x, b.z - a.z) || 1;
+        let off = 0;
+        for (let k = 1; k <= n; k++) { const p = lamps[i + k].pos; off = Math.max(off, Math.abs((b.x - a.x) * (p.z - a.z) - (b.z - a.z) * (p.x - a.x)) / l); }
+        if (off > ROW_BEND) break;
+      }
+      n++;
+    }
+    if (n) out.push({ a: lamps[i], b: lamps[i + n], n, last: i + n + 1 >= lamps.length || Boolean(ends[i + n]), x: (lamps[i].pos.x + lamps[i + n].pos.x) / 2, z: (lamps[i].pos.z + lamps[i + n].pos.z) / 2, d: 0 });
+    i += Math.max(n, 1);
+  }
+  return out;
+}
+
+/**
+ * Which lamp of the truss stands in the direction `to` over the ground as seen from `from` (both in plan): xyz = its
+ * place, w = strength, 0 where the row does not lie that way. `beside`: how far it stands beside that direction and
+ * half the way to the next lamp, both as the sine of an angle.
+ */
+export const LAMP_ROW_GLSL = /* glsl */ `
+uniform vec4 uLampRow[${ROW_PIECES * 2}];
+vec4 lampOfRow(vec2 from, vec2 to, out vec2 beside) {
+  vec4 best = vec4(0.0);
+  float near = 1e6;
+  beside = vec2(1.0);
+  for (int i = 0; i < ${ROW_PIECES}; i++) {
+    vec4 a = uLampRow[2 * i], b = uLampRow[2 * i + 1];
+    if (a.w < 0.004) continue;
+    vec2 e = b.xz - a.xz, o = a.xz - from;
+    float d = to.x * e.y - to.y * e.x + 1e-6, u = (o.x * to.y - o.y * to.x) / d, s = (o.x * e.y - o.y * e.x) / d;
+    float n = floor(b.w), k = u * n; // half a step beyond the last lamp of a piece the look still belongs to it
+    if (s < 0.5 || s > near || k < -0.5 || k > n + 0.5) continue;
+    near = s;
+    best = vec4(mix(a.xyz, b.xyz, clamp(floor(k + 0.5), 0.0, n) / n), a.w);
+    vec2 way = best.xz - from;
+    float far = max(length(way), 0.5);
+    beside = vec2((to.x * way.y - to.y * way.x) / far, 0.5 * abs(d) / (n * far));
+  }
+  return best;
+}
+`;
+
+/**
+ * Needs LAMP_ROW_GLSL. What a wet ground shows of the string of lamps: under each lamp an upright column of light. The rough
+ * film widens it the nearer it comes to whoever looks, no two lamps are equally bright or white, and far down the row the
+ * columns run together into one soft band. at = the place on the ground, lean = how far the uneven film turns the look aside,
+ * rough = how far the film scatters it up and down. Every piece of the row adds its own, so nothing ends on a ruled line.
+ * A long lens brings the lamps nearer to each other than the film spreads their light, and would show one white sheet: the
+ * columns are as narrow in its picture as in any other (uLampLens).
+ */
+export const LAMP_WET_GLSL = /* glsl */ `
+uniform float uLampLens;
+vec2 rowDice(vec2 lamp) { vec3 q = fract(vec3(lamp.xyx) * 0.1031); q += dot(q, q.yzx + 33.33); return fract((q.xx + q.yz) * q.zy); }
+vec3 lampRowOnWet(vec3 at, float lean, float rough) {
+  vec2 from = cameraPosition.xz, to = at.xz - from;
+  float eye = max(length(to), 0.5);
+  to /= eye;
+  vec3 V = normalize(cameraPosition - at), sum = vec3(0.0);
+  float lens = mix(uLampLens, sqrt(uLampLens), 0.35);
+  to = normalize(to + vec2(-to.y, to.x) * (lean * lens));
+  float wide = (0.0052 + 0.036 * V.y) * lens;
+  for (int i = 0; i < ${ROW_PIECES}; i++) {
+    vec4 a = uLampRow[2 * i], b = uLampRow[2 * i + 1];
+    if (a.w < 0.004) continue;
+    vec2 toA = a.xz - from, toB = b.xz - from, e = toB - toA;
+    if (dot(toA, to) < 0.5 && dot(toB, to) < 0.5) continue;
+    // how far each end of the piece lies beside the look, in widths of a column
+    float endA = to.x * toA.y - to.y * toA.x, endB = to.x * toB.y - to.y * toB.x, aside = 81.0 * wide * wide;
+    if (endA * endB > 0.0 && endA * endA > aside * dot(toA, toA) && endB * endB > aside * dot(toB, toB)) continue;
+    endA /= max(length(toA), 0.5) * wide; endB /= max(length(toB), 0.5) * wide;
+    // A piece that ends where the next begins leaves that lamp to it (its number of lamps comes with a half added)
+    float whole = floor(b.w), most = b.w - whole > 0.25 ? whole : whole - 1.0, d = to.x * e.y - to.y * e.x;
+    float k = endA * endB < 0.0 ? clamp((toA.x * to.y - toA.y * to.x) / (abs(d) < 1e-4 ? 1e-4 : d), 0.0, 1.0) * whole : abs(endA) < abs(endB) ? 0.0 : whole;
+    float k0 = clamp(floor(k + 0.5), 0.0, most), k1 = clamp(k < k0 ? k0 - 1.0 : k0 + 1.0, 0.0, most);
+    vec3 A = mix(a.xyz, b.xyz, k0 / whole), B = mix(a.xyz, b.xyz, k1 / whole), P = mix(a.xyz, b.xyz, k / whole), L = P - at;
+    float far = length(L);
+    // Everything but the columns themselves goes by the place on the truss that is looked at, so nothing steps from lamp to lamp
+    // A lamp this side of the place on the road does not lie in it
+    float beyond = smoothstep(0.0, 3.0, dot(L.xz, to));
+    if (beyond <= 0.0) continue;
+    L /= far;
+    vec3 H = normalize(L + V);
+    float tilt = sqrt(max(1.0 - H.y * H.y, 0.0)) / rough, tall = 1.0 / (1.0 + tilt * tilt);
+    vec2 wayA = A.xz - from, wayB = B.xz - from, way = P.xz - from;
+    vec2 beside = vec2(to.x * wayA.y - to.y * wayA.x, to.x * wayB.y - to.y * wayB.x) / vec2(max(length(wayA), 0.5), max(length(wayB), 0.5)) / wide;
+    float gap = abs(e.x * way.y - e.y * way.x) / (whole * max(dot(way, way), 0.25) * wide); // from one column to the next, in widths
+    vec2 line = exp(-beside * beside), dA = rowDice(floor(A.xz * 3.0)), dB = rowDice(floor(B.xz * 3.0));
+    if (k1 == k0) line.y = 0.0;
+    vec3 one = (line.x * (0.55 + 0.9 * dA.x)) * mix(vec3(0.90, 1.0, 0.965), vec3(1.0, 0.94, 0.85), dA.y) + (line.y * (0.55 + 0.9 * dB.x)) * mix(vec3(0.90, 1.0, 0.965), vec3(1.0, 0.94, 0.85), dB.y);
+    // Closer together than a column is wide: the piece is one stretch of light with soft ends, however it bends away
+    float dense = 1.77 * whole / max(abs(endA - endB), 1e-3) * 0.5 * abs(endA / sqrt(9.0 + endA * endA) - endB / sqrt(9.0 + endB * endB));
+    one = mix(vec3(0.955, 0.97, 0.91) * (0.34 * dense / (1.0 + dense)), one, smoothstep(1.8, 2.8, gap));
+    float mirror = 0.045 + 0.955 * pow(1.0 - max(dot(V, H), 0.0), 5.0);
+    // the light of a lamp far down the row is spread over more road, and that of a wide column too
+    sum += one * (a.w * tall * tall * mirror * beyond / (1.0 + far * far * uLampLens / 3000.0) * min(1.0, 0.0085 * lens / wide + 0.25));
+  }
+  return sum;
+}
+`;
+
+/** What a wet ground shows of the lamps, all of them together, added to the light "on" it: near white, never a burnt sheet. */
+export const LAMP_SHEEN_GLSL = /* glsl */ `
+vec3 lampSheen(vec3 on, vec3 lamps, float most) {
+  float room = max(most - max(on.g, 0.0), 0.12 * most);
+  return on + lamps * (room / (room + max(lamps.g, max(lamps.r, lamps.b))));
+}
+`;
+
+/** Needs uLampLens. The lamps of the masts and fences near by as light on the ground: each lies on the line to whoever looks, as broad as the ground is rough; wet: a narrower column (tight = 1). */
+export const LAMP_GLINT_GLSL = /* glsl */ `
+uniform vec4 uLampGlint[6];
+uniform vec4 uLampGlintLook[6];
+vec3 lampGlints(vec3 at, vec3 n, float rough, float tight) {
+  vec3 V = normalize(cameraPosition - at), sum = vec3(0.0), aside = normalize(vec3(V.z, 0.0, 1e-5 - V.x));
+  float narrow = mix(1.0, 1.5 / uLampLens, tight) - 1.0;
+  for (int k = 0; k < 6; k++) {
+    vec3 to = uLampGlint[k].xyz - at;
+    float far = length(to);
+    vec3 H = normalize(to / far + V);
+    H = normalize(H + aside * (dot(H - n, aside) * narrow));
+    float nh = dot(n, H), a = rough * rough + 0.8 * uLampGlintLook[k].a / (far * far); // the lamp has a size of its own
+    float d = a / (nh * nh * (a - 1.0) + 1.0);
+    sum += uLampGlintLook[k].rgb * (uLampGlint[k].w * d * d * (0.02 + 0.98 * pow(1.0 - max(dot(V, H), 0.0), 5.0)));
+  }
+  return sum;
+}
+`;
+
+/**
+ * The same light on paving, kerbs and painted lines beside the road, which are as wet as the road but rougher: put before
+ * opaque_fragment. wet = 0..1 in the shader. The road's own shader does this with more care (track.js).
+ */
+export const LAMP_WET_PARS = `#ifndef LAMP_WET
+#define LAMP_WET
+uniform float uLampSharp; // 1 on the high step, the only one that pays for this beside the road
+${LAMP_ROW_GLSL}${LAMP_WET_GLSL}${LAMP_GLINT_GLSL}${LAMP_SHEEN_GLSL}
+#endif
+`;
+export const lampsOnWetPaving = (wet, share = "0.5") => /* glsl */ `
+if (uLampSharp > 0.5 && ${wet} > 0.02 && uNightLampStrength > 0.01) {
+  vec3 lwN = normalize(mix(vec3(0.0, 1.0, 0.0), inverseTransformDirection(normal, viewMatrix), 0.35));
+  vec2 lwAt = vAtmoWorldPos.xz;
+  float lwLean = (0.006 * sin(lwAt.x * 2.7 + 1.9 * sin(lwAt.y * 1.3)) + 0.004 * sin(lwAt.y * 5.1 + lwAt.x * 3.3)) * min(1.0, 2.5 * max(cameraPosition.y - vAtmoWorldPos.y, 0.0) / max(distance(cameraPosition.xz, lwAt), 0.5));
+  float lwFlat = smoothstep(0.05, 0.3, (cameraPosition.y - vAtmoWorldPos.y) / max(distance(cameraPosition, vAtmoWorldPos), 0.5)); // seen flat, patches of the film would lie across a column as bars
+  float lwFilm = 0.55 + 0.45 * lwFlat * sin(lwAt.x * 1.9 + 1.7 * sin(lwAt.y * 1.1 + 0.6)) * sin(lwAt.y * 2.3 + 1.3 * sin(lwAt.x * 0.8));
+  vec3 lwRow = lampRowOnWet(vAtmoWorldPos, lwLean, 0.15) * (5.4 * lwFilm);
+  vec3 lwAll = (lwRow + lampGlints(vAtmoWorldPos, lwN, 0.13, 1.0) * (3.0 * smoothstep(0.1, 0.7, uNightDarken))) * (${share} * ${wet});
+  outgoingLight = lampSheen(outgoingLight, lwAll, 0.42); // its stones stand up out of the film: a sheen, never a mirror
+}
+`;
+
 // Shared world-space atmosphere, cloud shadow & directional aerial perspective
 // uniforms. Initialized immediately at module load so samplers are never null.
 export const WORLD_ATMO = {
@@ -252,10 +416,11 @@ export const WORLD_ATMO = {
   uNightDarken: { value: 0.0 },
   uLampAim: { value: 0.0 }, // 0..1: the lamps light from where they stand (Medium and High), not from the moon's side
   // For the shadows cars draw themselves (presentation.js), not for shaders: the way the near shadows come from and how far
-  // they are the lamps' (w), the middle of the ground they cover and half its width (w), and 1 on the high step
+  // they are the lamps' (w), the middle of the ground they cover and half its width (w), and 1 on the high step (this one also for wet paving)
   uLampCast: { value: new THREE.Vector4(0, 1, 0, 0) },
   uLampCastAt: { value: new THREE.Vector4(0, 0, 0, 1) },
   uLampSharp: { value: 0 },
+  uLampLens: { value: 1 }, // how much a long lens narrows the picture: 1 for the camera behind the car, 0.2 for a television camera far away
   uCloudCover: { value: 0.43 },
   uCloudTime: { value: 0.0 },
   uSunDir: { value: new THREE.Vector3(0.95, 0.25, 0.20).normalize() },
@@ -278,13 +443,29 @@ export const WORLD_ATMO = {
   uNearestPoleColor: { value: new THREE.Color(0xf4eee4) },
   uNearestPoleInt: { value: 0.0 },
   uLampGlint: { value: Array.from({ length: 6 }, () => new THREE.Vector4(0, -999, 0, 0)) }, // the lamps whose sheen lies on the road, as streaks when it is wet: place and strength, the strongest first
+  // The truss of a street circuit near by, as straight pieces between two of its lamps: place of the one and its strength,
+  // place of the other and how many lamps further along the row that is, with a half added where the row ends there. For what mirrors the string of lamps (LAMP_ROW_GLSL)
+  uLampRow: { value: Array.from({ length: ROW_PIECES * 2 }, () => new THREE.Vector4(0, -999, 0, 0)) },
+  uLampRowShare: { value: 0.0 }, // share of the light ahead of the car that comes from such a row: it throws no one shadow
+  // Light that is neither the race lamps' nor the stands': the cold glow of a big screen. Place and metres it reaches,
+  // and its colour times its strength. Fixed for a circuit, so nothing comes or goes as the camera moves. A structure and
+  // not two arrays: three.js sends an array to the graphics card again for every material, a structure only when it changes
+  uGlow: { value: Array.from({ length: GLOWS }, () => ({ at: new THREE.Vector4(0, -999, 0, 1), tint: new THREE.Vector3() })) },
+  uLampGlintLook: { value: Array.from({ length: 6 }, () => new THREE.Vector4(1, 1, 1, 1)) }, // and for each its colour and how large it is against the head of a mast (a = that squared)
   uPoleGlow: { value: [new THREE.Vector4(0, -999, 0, 0), new THREE.Vector4(0, -999, 0, 0)] }, // place and strength of the two lamps that light the haze
   uHeroShadowWeight: { value: 1.0 },
   uLocalShade: { value: 0.0 },
   uFastShadow: { value: 0.0 },
 };
 
-const LAMP_NIGHT = 0.7; // how much more the lamps give in the full night than in the dusk, where the sky still helps
+// Colours of light as a camera balanced for the 5,700 K of the race lamps sees them: floodlights of 3,000 K on the stands,
+// the mixed white of a big screen
+const STAND_GLOW = [1.0, 0.85, 0.68], SCREEN_GLOW = [0.55, 0.72, 1.0];
+// The lamps' light in the dusk, where the sky still helps, and what the full night changes. Photographs of night races show the
+// lit road darker than a middle grey: what comes near white is paint, lamps and what they mirror in
+const LAMP_DUSK = 1.02, LAMP_NIGHT = -0.10;
+/** How much of the one drawn shadow is gone under a row of lamps. */
+export const ROW_SOFT = 0.85;
 const LAMP_KEY = 0.55; // share of the lamp light that comes from one side and casts shadows
 
 const DIR_SHADOW_RE =
@@ -335,6 +516,7 @@ export function applyWorldAtmosphere(shader, {
   wetDarken = 0.42,
   wetRoughMin = 0.20,
   wetSplashH = 1.4,
+  lampPoints = true,
 } = {}) {
   if (!shader) return;
   shader.uniforms = shader.uniforms || {};
@@ -428,16 +610,37 @@ uniform float uHeroShadowWeight;
 uniform float uFastShadow;
 uniform vec4 uCloudRun;
 ${needWorldPos && circuitLight ? `// The lamps round the circuit at this place: r = their light on level ground, gba = where it comes from (x, z, y).
-// The longer that arrow, the more of the light comes from one side
+// The longer that arrow, the more of the light comes from one side. It points down where the light is not the race
+// lamps' but the stands' own, which is warmer
 vec4 atmoLampTexel(vec3 wp) {
   if (uNightLampStrength < 0.004 || uCircuitBounds.z <= 0.0) return vec4(0.0);
   vec2 at = (wp.xz - uCircuitBounds.xy) * uCircuitBounds.zw;
   if (at.x < 0.002 || at.x > 0.998 || at.y < 0.002 || at.y > 0.998) return vec4(0.0);
   return textureLod(uCircuitLightMap, at, 0.0);
 }
+${lampPoints ? `#if defined( USE_CLEARCOAT ) && !defined( LAMP_POINTS )
+#define LAMP_POINTS
+${LAMP_ROW_GLSL}uniform vec4 uLampGlint[6];
+uniform vec4 uLampGlintLook[6];
+#endif
+` : ""}struct Glow { vec4 at; vec3 tint; };
+uniform Glow uGlow[${GLOWS}];
+vec4 atmoLampHere = vec4(0.0); // what atmoLamps last read, for the light that comes from one side
 vec3 atmoLamps(vec3 wp) {
-  // Once it is dark the cameras open up for the lit road: it is the brightest thing in the picture, not a grey band
-  return vec3(0.985, 0.985, 0.975) * (atmoLampTexel(wp).r * 8.0 * uNightLampStrength * (1.0 + ${LAMP_NIGHT.toFixed(2)} * uNightDarken) * ${clampScale(circuitLightScale)});
+  if (uNightLampStrength < 0.004) return vec3(0.0);
+  vec4 lamps = atmoLampHere = atmoLampTexel(wp);
+  float race = lamps.r * 8.0;
+  // Stands and screens light what is near them in their own colour, where the race lamps are aimed away
+  vec3 glow = vec3(0.0);
+  if (race < 2.4) for (int i = 0; i < ${GLOWS}; i++) {
+    vec3 d = wp - uGlow[i].at.xyz;
+    float q = 1.0 - dot(d, d) / (uGlow[i].at.w * uGlow[i].at.w);
+    if (q > 0.0) glow += uGlow[i].tint * (q * q);
+  }
+  // Once it is dark the cameras open up for the lit road: it is the brightest thing in the picture, not a grey band.
+  // Under the race lamps their white is all the eye and the camera see: the other colours show where those are aimed away
+  vec3 white = mix(vec3(0.985, 0.985, 0.975), vec3(${STAND_GLOW.map((v) => v.toFixed(2)).join(", ")}), 1.0 - smoothstep(-0.6, -0.05, lamps.a));
+  return (white * (race * (${LAMP_DUSK.toFixed(2)} + ${LAMP_NIGHT.toFixed(2)} * smoothstep(0.4, 1.0, uNightDarken))) + glow * (1.0 - smoothstep(0.4, 2.4, race))) * (uNightLampStrength * ${clampScale(circuitLightScale)});
 }
 ` : ""}float atmoCloudVis(vec3 wp, float strength) {
   float cloudAct = smoothstep(0.06, 0.20, uSunDir.y) * smoothstep(0.05, 0.25, uSunDisc) * smoothstep(0.08, 0.36, uCloudCover);
@@ -634,7 +837,7 @@ float atmoVogelShadowFar( sampler2D shadowMap, vec2 shadowMapSize, float shadowI
 
     // Two thirds of the lamp light come from one side, with the shadows of the moon: a floodlit car needs form
     const lampKey = needWorldPos && circuitLight && shader.fragmentShader.includes("vec3 atmoLamps(")
-      ? `\n\t\t\tdirectLight.color += atmoLamps( vAtmoWorldPos ) * ( ${LAMP_KEY.toFixed(3)} * ( 1.0 - uLampAim ) / max( uSunDir.y, 0.5 ) );` : "";
+      ? `\n\t\t\tif ( uLampAim < 0.999 ) directLight.color += atmoLamps( vAtmoWorldPos ) * ( ${LAMP_KEY.toFixed(3)} * ( 1.0 - uLampAim ) / max( uSunDir.y, 0.5 ) );` : "";
     const patchedDirBlock = `\t\t/*atmoDirLit*/
 \t\t#if UNROLLED_LOOP_INDEX == 0
 \t\t\tdirectLight.color *= mix( 1.0, 0.36, uNightDarken );${lampKey}
@@ -699,20 +902,36 @@ if ( uNightDarken > 0.001 ) {
 
   if (circuitLight && shader.fragmentShader.includes("#include <lights_fragment_end>") && !shader.fragmentShader.includes("atmoClIrr") && shader.fragmentShader.includes("vec3 atmoLamps(")) {
     // The rest comes from all the other lamps, mostly from above
+    // The tyres of car.js know themselves by their state: how far out a place lies towards the shoulder, on the tread and on the wall
+    if (shader.fragmentShader.includes("uniform float uTireTemp")) shader.fragmentShader = "#define LAMP_RUBBER smoothstep( 0.80, 0.93, abs( vMapUv.y - 0.5 ) * 2.0 )\n" + shader.fragmentShader;
+    else if (shader.fragmentShader.includes("uniform float uSweep")) shader.fragmentShader = "#define LAMP_RUBBER smoothstep( 0.90, 0.98, length( vMapUv - 0.5 ) * 2.0 )\n" + shader.fragmentShader;
     const circuitLightBlock = `#include <lights_fragment_end>
 if ( uNightLampStrength > 0.004 ) {
   vec3 atmoClIrr = atmoLamps( vAtmoWorldPos );
-  // The cameras open up for the dark road. White paint, kerbs and pale sand would burn out with it: they keep their shape
-  atmoClIrr *= 1.0 - ${(0.7 * LAMP_NIGHT).toFixed(3)} * uNightDarken * smoothstep( 0.22, 0.65, dot( material.diffuseColor, vec3( 0.333 ) ) ) / ( 1.0 + ${LAMP_NIGHT.toFixed(2)} * uNightDarken );
+  float atmoClLit = smoothstep( 0.25, 2.2, atmoClIrr.g ); // 1 where lamps light this place, 0 out in the night
+  // White paint and kerbs come near white and keep their shape. Pale sand beside a dark road would draw the eye off it: the
+  // lamps are aimed so that it does not, and under their white it is beige and no longer red. It is known by its colour,
+  // between the grey of stone and the full red or yellow of paint
+  float atmoClTop = max( material.diffuseColor.r, 1e-3 ), atmoClTone = ( atmoClTop - material.diffuseColor.b ) / atmoClTop;
+  float atmoClSand = smoothstep( 0.12, 0.26, atmoClTone ) * ( 1.0 - smoothstep( 0.62, 0.80, atmoClTone ) ) * smoothstep( 0.10, 0.24, atmoClTop )
+    * smoothstep( 0.0, 0.08, ( atmoClTop - material.diffuseColor.g ) / atmoClTop ); // grass is greener than red
+  #ifdef LAMP_PAINT
+    atmoClSand *= 1.0 - LAMP_PAINT; // the white line says where it is, however much dust lies on it
+  #endif
+  atmoClIrr *= 1.0 - uNightDarken * max( 0.16 * smoothstep( 0.35, 0.75, dot( material.diffuseColor, vec3( 0.333 ) ) ), 0.76 * atmoClSand * smoothstep( 0.15, 0.55, atmoClTop ) );
+  material.diffuseColor = mix( material.diffuseColor, vec3( 1.05, 1.0, 0.88 ) * dot( material.diffuseColor, vec3( 0.2126, 0.7152, 0.0722 ) ), 0.60 * atmoClSand * uNightDarken );
 
   vec3 atmoViewUp = normalize( ( viewMatrix * vec4( 0.0, 1.0, 0.0, 0.0 ) ).xyz );
-  float atmoClUp = 0.40 + 0.60 * clamp( dot( geometryNormal, atmoViewUp ) * 0.5 + 0.5, 0.0, 1.0 );
+  float atmoClUp = mix( 0.40, 0.18, uNightDarken ) + mix( 0.60, 0.82, uNightDarken ) * clamp( dot( geometryNormal, atmoViewUp ) * 0.5 + 0.5, 0.0, 1.0 ); // a dark road throws little back up
   float atmoClNdv = clamp( abs( dot( geometryNormal, geometryViewDir ) ), 0.0, 1.0 );
   float atmoClFres = 0.025 + 0.095 * pow( 1.0 - atmoClNdv, 3.2 );
   #ifdef STANDARD
     float atmoClSmooth = clamp( 1.12 - material.roughness, 0.08, 1.05 );
   #else
     float atmoClSmooth = 0.25;
+  #endif
+  #ifdef USE_CLEARCOAT
+    atmoClSmooth *= 1.0 - 0.7 * uNightDarken; // lacquer shows the lamps themselves (below), not a veil of them
   #endif
   // A key that stands low reaches the road only in part: what it loses stays with the others, or the road would
   // brighten and dim again while the key climbs over the top in the dusk
@@ -721,14 +940,14 @@ if ( uNightLampStrength > 0.004 ) {
   if ( uLampAim > 0.01 ) {
     // The lamps stand where they stand: the light of the strongest ones comes from their side, with the drawn
     // shadows, and what the others give comes along the row, from ahead and from behind
-    vec4 atmoWay = atmoLampTexel( vAtmoWorldPos );
+    vec4 atmoWay = atmoLampHere;
     // Between two lamps that pull alike one of them still leads: the side the drawn shadows fall from
-    vec3 atmoWayW = vec3( atmoWay.g, atmoWay.a, atmoWay.b );
+    vec3 atmoWayW = vec3( atmoWay.g, abs( atmoWay.a ), atmoWay.b ); // below zero: the stands' own light, from above like the rest
     atmoWayW += uLampCast.xyz * ( uLampCast.w * max( 0.0, 0.6 - length( atmoWayW ) ) * step( 0.004, atmoWay.r ) );
     float atmoWayK = length( atmoWayW );
     if ( atmoWayK > 0.02 ) {
       atmoWayW /= atmoWayK;
-      float atmoWayShare = min( 0.52, atmoWayK * 0.75 ) * uLampAim; // the road and everything pale throw a part of it back from all sides
+      float atmoWayShare = min( mix( 0.62, 0.52, uNightDarken ), atmoWayK * mix( 0.95, 0.75, uNightDarken ) ) * uLampAim; // the road and everything pale throw a part of it back from all sides
       // A drawn shadow belongs to the lamps it was cast from. Where the light comes from another side it is not there:
       // a tree behind the next mast does not lay a bar across the road that swings as the car goes by
       // Nor does a lamp on its mast by the road throw the shadow of a wood that stands twenty metres behind it
@@ -741,7 +960,34 @@ if ( uNightLampStrength > 0.004 ) {
       RE_Direct( atmoLamp, geometryPosition, geometryNormal, geometryViewDir, geometryClearcoatNormal, material, reflectedLight );
       // One way stands for a row of lamps: on water or lacquer its mirror picture would be one white band with a ruled edge
       vec3 atmoGlossNew = max( reflectedLight.directSpecular - atmoGloss, vec3( 0.0 ) );
-      reflectedLight.directSpecular = atmoGloss + atmoGlossNew / ( 1.0 + 1.6 * max( atmoGlossNew.r, max( atmoGlossNew.g, atmoGlossNew.b ) ) );
+      // The smoother the face, the less of that band: standing water shows each lamp as a streak of its own (track.js)
+      #ifdef STANDARD
+        float atmoGlossSoft = 1.6 + 12.0 * ( 1.0 - smoothstep( 0.1, 0.35, material.roughness ) );
+      #else
+        float atmoGlossSoft = 1.6;
+      #endif
+      reflectedLight.directSpecular = atmoGloss + atmoGlossNew / ( 1.0 + atmoGlossSoft * max( atmoGlossNew.r, max( atmoGlossNew.g, atmoGlossNew.b ) ) );
+      #ifdef STANDARD
+        // Bare steel catches the nearest lamps as a thin bright line down its lamp side: posts, rails, wire, a roll hoop
+        vec3 atmoHalf = normalize( atmoLamp.direction + geometryViewDir );
+        float atmoEdge = pow( max( dot( geometryNormal, atmoHalf ), 0.0 ), 64.0 ) * step( 0.0, dot( geometryNormal, atmoLamp.direction ) );
+        reflectedLight.directSpecular += atmoLamp.color * material.specularColor * ( 1.6 * atmoEdge * smoothstep( 0.08, 0.3, max( material.specularColor.r, material.specularColor.g ) ) );
+      #endif
+
+      #ifdef LAMP_RUBBER
+        // A tyre is black but for one crisp line of light along its shoulder, where the rubber turns over from the tread to
+        // the wall, and a broad weak sheen on the tread from the lamps ahead and behind
+        #ifdef USE_MAP
+          float atmoOut = LAMP_RUBBER;
+        #else
+          float atmoOut = 0.0;
+        #endif
+        vec3 atmoAlong = normalize( ( viewMatrix * vec4( - atmoWayW.z, 0.45, atmoWayW.x, 0.0 ) ).xyz );
+        if ( dot( atmoAlong, geometryViewDir ) > 0.0 ) atmoAlong = normalize( ( viewMatrix * vec4( atmoWayW.z, 0.45, - atmoWayW.x, 0.0 ) ).xyz );
+        float atmoLine = pow( max( dot( nonPerturbedNormal, atmoHalf ), 0.0 ), 36.0 ) + 0.55 * pow( 1.0 - atmoClNdv, 3.0 ) * max( dot( nonPerturbedNormal, atmoLamp.direction ) + 0.25, 0.0 );
+        float atmoSheen = pow( max( dot( nonPerturbedNormal, normalize( atmoAlong + geometryViewDir ) ), 0.0 ), 14.0 );
+        reflectedLight.directSpecular += ( RECIPROCAL_PI * ( 0.42 * atmoLine * atmoOut + 0.028 * atmoSheen * ( 1.0 - atmoOut ) ) ) * atmoClIrr;
+      #endif
 
       vec3 atmoWN = inverseTransformDirection( geometryNormal, viewMatrix );
       vec2 atmoRow = normalize( vec2( -atmoWayW.z, atmoWayW.x ) + vec2( 1e-4 ) ) * 0.84;
@@ -760,10 +1006,37 @@ if ( uNightLampStrength > 0.004 ) {
     // One light stands for many lamps here. Lacquer would show all of them as one spark that glows like a lamp of its own
     reflectedLight.directSpecular /= 1.0 + 0.8 * uNightLampStrength * reflectedLight.directSpecular;
     clearcoatSpecularDirect /= 1.0 + 0.8 * uNightLampStrength * clearcoatSpecularDirect;
+    #ifdef LAMP_POINTS
+    if ( uLampAim > 0.01 ) {
+      // Lacquer mirrors the lamps one by one: a line of hard white points under a truss, a small patch for the head of a
+      // mast. They run over the car as it passes below
+      vec3 atmoTo = inverseTransformDirection( reflect( - geometryViewDir, geometryClearcoatNormal ), viewMatrix ), atmoFrom = vAtmoWorldPos;
+      float atmoPx = length( fwidth( atmoTo ) ), atmoDots = 0.0;
+      vec2 atmoBeside;
+      vec4 atmoRowLamp = lampOfRow( atmoFrom.xz, normalize( atmoTo.xz + vec2( 1e-5 ) ), atmoBeside );
+      if ( atmoRowLamp.w > 0.004 ) {
+        vec3 atmoL = normalize( atmoRowLamp.xyz - atmoFrom );
+        float atmoWide = max( 0.030, 0.8 * atmoPx );
+        atmoDots += atmoRowLamp.w * exp( - 2.0 * ( 1.0 - dot( atmoL, atmoTo ) ) / ( atmoWide * atmoWide ) ) * min( 1.0, 0.0014 / ( atmoWide * atmoWide ) );
+      }
+      for ( int k = 0; k < 6; k ++ ) {
+        if ( uLampGlint[ k ].w * uLampGlintLook[ k ].a < 0.3 ) continue; // the small ones are the row's
+        vec3 atmoL = uLampGlint[ k ].xyz - atmoFrom;
+        float atmoFar = length( atmoL ), atmoWide = max( 1.6 / max( atmoFar, 8.0 ), 0.8 * atmoPx );
+        atmoDots += 1.3 * min( uLampGlint[ k ].w, 1.0 ) * exp( - 2.0 * ( 1.0 - dot( atmoL / atmoFar, atmoTo ) ) / ( atmoWide * atmoWide ) ) * min( 1.0, 0.0036 / ( atmoWide * atmoWide ) );
+      }
+      clearcoatSpecularDirect += vec3( 0.97, 0.985, 1.0 ) * atmoDots * smoothstep( 0.3, 1.4, atmoClIrr.g ) * ( 3.0 + 34.0 * pow( 1.0 - clamp( dot( geometryClearcoatNormal, geometryViewDir ), 0.0, 1.0 ), 4.0 ) );
+    }
+    #endif
   #endif
   // lamps ahead and behind draw a bright edge on what stands across their light: on its outline only, a face seen
   // straight on would turn milky
   reflectedLight.directSpecular += atmoClIrr * ( ( atmoClFres + 0.21 * pow( 1.0 - atmoClNdv, 3.2 ) * atmoClRim * atmoClRest ) * atmoClSmooth * RECIPROCAL_PI );
+  // Away from the lamps a camera set for the lit road sees little light and hardly any colour: woods and land are dark
+  // shapes behind the fence, not green ones
+  float atmoClNight = smoothstep( 0.75, 1.0, uNightDarken ) * ( 1.0 - atmoClLit ); // the dusk keeps its colours
+  reflectedLight.directDiffuse = mix( reflectedLight.directDiffuse, vec3( dot( reflectedLight.directDiffuse, vec3( 0.2126, 0.7152, 0.0722 ) ) ) * vec3( 0.94, 0.98, 1.06 ), 0.6 * atmoClNight ) * ( 1.0 - 0.15 * atmoClNight );
+  reflectedLight.indirectDiffuse = mix( reflectedLight.indirectDiffuse, vec3( dot( reflectedLight.indirectDiffuse, vec3( 0.2126, 0.7152, 0.0722 ) ) ) * vec3( 0.94, 0.98, 1.06 ), 0.6 * atmoClNight ) * ( 1.0 - 0.15 * atmoClNight );
 }`;
     shader.fragmentShader = shader.fragmentShader.replace("#include <lights_fragment_end>", circuitLightBlock);
   }
@@ -1135,7 +1408,7 @@ void main() {
     float reach = length(hub), facing = dot(side, hub / max(reach, 1.0)) * min(reach / 450.0, 1.0);
     skyCol += vec3(0.046, 0.047, 0.049) * ((exp(-up * 5.5) + 0.8 * exp(-up * 22.0)) * (0.66 + 0.34 * facing) * lampDome);
     // and a closed sky hangs low enough to take their light on its underside, widest over the circuit
-    skyCol += vec3(0.038, 0.035, 0.032) * (smoothstep(0.3, 0.9, cloudCover) * exp(-up * 3.6) * (0.5 + 0.5 * facing) * lampDome);
+    skyCol += vec3(0.075, 0.069, 0.062) * (smoothstep(0.3, 0.9, cloudCover) * exp(-up * 3.0) * (0.35 + 0.65 * facing) * lampDome);
     skyCol += vec3(0.105, 0.058, 0.026) * (pow(max(dot(side, vec2(-0.56, 0.83)), 0.0), 9.0) * exp(-up * 15.0) * lampDome);
   }
   #endif
@@ -1157,9 +1430,9 @@ void main() {
     skyCol += lampColor * (lamps * exp(-ring*ring) * nightLampVis * 19.0);
     // Subtle overhead 5000K stadium canopy fill (preserves dramatic night shadow contrast)
     float domeWash = smoothstep(0.02, 0.70, d.y);
-    skyCol += vec3(0.62, 0.63, 0.66) * (domeWash * nightLampVis * 0.22);
+    skyCol += vec3(0.62, 0.63, 0.66) * (domeWash * nightLampVis * 0.13);
     // Crisp grazing floodlight rim fill band along the horizon for rear-wing & diffuser silhouette separation
-    skyCol += vec3(0.46, 0.47, 0.49) * (exp(-ring * ring * 0.14) * nightLampVis * 0.22);
+    skyCol += vec3(0.46, 0.47, 0.49) * (exp(-ring * ring * 0.14) * nightLampVis * 0.13);
   }
   #else
   if (uProbeEnvBoost > 0.01) {
@@ -1175,8 +1448,8 @@ void main() {
       vec3 lampColor = mix(vec3(.98,.92,.84), vec3(.84,.92,1.), .5 + .5 * cos(az * 3.0));
       skyCol += lampColor * (lamps * exp(-ring*ring) * nightLampVis * 19.0 * probeW);
       float domeWash = smoothstep(0.02, 0.70, d.y);
-      skyCol += vec3(0.62, 0.63, 0.66) * (domeWash * nightLampVis * 0.22 * probeW);
-      skyCol += vec3(0.46, 0.47, 0.49) * (exp(-ring * ring * 0.14) * nightLampVis * 0.22 * probeW);
+      skyCol += vec3(0.62, 0.63, 0.66) * (domeWash * nightLampVis * 0.13 * probeW);
+      skyCol += vec3(0.46, 0.47, 0.49) * (exp(-ring * ring * 0.14) * nightLampVis * 0.13 * probeW);
     }
   }
   #endif
@@ -1619,37 +1892,69 @@ class PaintProbe {
 }
 
 let _lamps = null; // what _buildPoles found, for lampsNear()
+let _lampCells = new Map(); // and which of them reach a square of LAMP_CELL metres: a street has a thousand, and every car asks for its own in every picture
+const LAMP_CELL = 32, NO_LAMPS = [], lampCell = (x, z) => (Math.floor(x / LAMP_CELL) + 4096) * 8192 + Math.floor(z / LAMP_CELL) + 4096;
+function knowLamps(lamps) {
+  _lamps = lamps;
+  _lampCells = new Map();
+  for (const s of lamps ?? []) {
+    for (let x = Math.floor((s.pos.x - s.reach) / LAMP_CELL); x <= (s.pos.x + s.reach) / LAMP_CELL; x++) for (let z = Math.floor((s.pos.z - s.reach) / LAMP_CELL); z <= (s.pos.z + s.reach) / LAMP_CELL; z++) {
+      const key = lampCell(x * LAMP_CELL, z * LAMP_CELL), list = _lampCells.get(key);
+      if (list) list.push(s); else _lampCells.set(key, [s]);
+    }
+  }
+}
+const _most = new Float64Array(8), _whose = new Array(8).fill(null);
 
 /**
- * The three lamps that count most at a place on the road, for the soft shadows under a car: x, z = metres the shadow
- * runs for each metre of height, w = the lamp's share of the light there. A lamp comes and goes with a share of 0.
+ * The lamps that count most at a place on the road, as many as `out` has places (seven at most), for the soft shadows under a car: x, z = metres the shadow
+ * runs for each metre of height, y = 1 for the lamps of a row, w = how much of the light there goes with the lamp. A lamp comes and goes with a share of 0.
  */
 export function lampsNear(x, y, z, out) {
   for (const o of out) o.set(0, 0, 0, 0);
   const strength = WORLD_ATMO.uNightLampStrength.value;
   if (!_lamps || strength < 0.01) return out;
-  let sum = 0, a = null, b = null, c = null, ea = 0, eb = 0, ec = 0, next = 0;
-  for (let i = 0; i < _lamps.length; i++) {
-    const s = _lamps[i], ox = x - s.pos.x, oz = z - s.pos.z, h2 = ox * ox + oz * oz, r2 = s.reach * s.reach;
+  const n = out.length;
+  let sum = 0, own = 0;
+  _most.fill(0); _whose.fill(null);
+  const near = _lampCells.get(lampCell(x, z)) ?? NO_LAMPS;
+  for (let i = 0; i < near.length; i++) {
+    const s = near[i], ox = x - s.pos.x, oz = z - s.pos.z, h2 = ox * ox + oz * oz, r2 = s.reach * s.reach;
     if (h2 >= r2 || s.level <= 0) continue;
-    const e = lampOnGround(s, ox, oz, h2, r2);
+    let e = lampOnGround(s, ox, oz, h2, r2);
     sum += e;
-    if (e > ea) { next = ec; c = b; ec = eb; b = a; eb = ea; a = s; ea = e; }
-    else if (e > eb) { next = ec; c = b; ec = eb; b = s; eb = e; }
-    else if (e > ec) { next = ec; c = s; ec = e; }
-    else if (e > next) next = e;
+    // A lamp overhead only darkens the ground below the car. Those further up and down the road draw the outlines one can read
+    if (!s.row) e *= 0.35 + Math.min(1.6, Math.sqrt(h2) / Math.max(2, s.pos.y - y));
+    let k = n + 1;
+    while (k > 0 && e > _most[k - 1]) k--;
+    if (k > n) continue;
+    for (let j = n; j > k; j--) { _most[j] = _most[j - 1]; _whose[j] = _whose[j - 1]; }
+    _most[k] = e; _whose[k] = s;
   }
-  for (let k = 0; k < 3; k++) {
-    const s = k === 0 ? a : k === 1 ? b : c, e = k === 0 ? ea : k === 1 ? eb : ec;
+  const next = _most[n];
+  for (let k = 0; k < n; k++) own += Math.max(0, _most[k] - next);
+  // Under a row of many small lamps no single one has a share worth a shadow: the nearest few stand for all of them, and
+  // the car throws a fan of soft shadows that begins at its tyres
+  const all = Math.max(own, sum * 0.35), top = Math.max(_most[0] - next, 1e-6);
+  for (let k = 0; k < n; k++) {
+    const s = _whose[k], e = _most[k];
     if (!s) break;
     const ox = x - s.pos.x, oz = z - s.pos.z, far = Math.hypot(ox, oz), run = Math.min(1.9, far / Math.max(2, s.pos.y - y)) / Math.max(far, 0.01);
-    out[k].set(ox * run, 0, oz * run, strength * Math.max(0, e - next) / sum);
+    // Photographs show two to four faint outlines under masts, the second hardly weaker than the first. The lamps of a row
+    // are one long lamp: what it throws is faint and has no edge (y: how soft)
+    const share = Math.max(0, e - next) / (s.row ? all : top);
+    out[k].set(ox * run, s.row ? 1 : 0, oz * run, strength * (s.row ? 0.55 * share : 0.40 * Math.min(1, sum / 1.2) * Math.pow(share, 0.6)));
   }
   return out;
 }
 
+/** What a high mast and a lamp on the fence give: metres they reach and their light on the ground in front of them. */
+export const mastKit = (height) => ({ reach: MAST_REACH * Math.sqrt(Math.max(1, height / 16.5)), power: MAST_POWER }), FENCE_KIT = Object.freeze({ reach: FENCE_REACH, power: FENCE_POWER });
+/** Light on the road where the lamps together give `sum`, before any shade cuts it. */
+export const litRoad = (sum) => LAMP_FULL * (1 - Math.exp(-LAMP_GAIN * sum / LAMP_FULL));
+
 /** Light of one lamp on the ground beside it, ox and oz metres away. */
-function lampOnGround(s, ox, oz, h2, r2) {
+export function lampOnGround(s, ox, oz, h2, r2) {
   const flat = Math.hypot(s.normal.x, s.normal.z) || 1, fall = 1 - h2 / r2;
   return s.level * s.power * THREE.MathUtils.smoothstep((ox * s.normal.x + oz * s.normal.z) / flat / Math.sqrt(h2 + 6), -1.1, 0.45) * fall * fall;
 }
@@ -1678,36 +1983,48 @@ function lampRise(src, track) {
 export function lampWayAt(x, z, out) {
   out.set(0, 0, 0);
   if (!_lamps) return 0;
-  let sum = 0;
-  for (let i = 0; i < _lamps.length; i++) {
-    const s = _lamps[i], ox = x - s.pos.x, oz = z - s.pos.z, h2 = ox * ox + oz * oz, r2 = s.reach * s.reach;
+  let sum = 0, row = 0;
+  const near = _lampCells.get(lampCell(x, z)) ?? NO_LAMPS;
+  for (let i = 0; i < near.length; i++) {
+    const s = near[i], ox = x - s.pos.x, oz = z - s.pos.z, h2 = ox * ox + oz * oz, r2 = s.reach * s.reach;
     if (h2 >= r2 || s.level <= 0) continue;
     const e = lampOnGround(s, ox, oz, h2, r2), w = e * e / Math.sqrt(h2 + s.rise * s.rise);
     sum += e;
+    if (s.row) row += e;
     out.x -= ox * w; out.y += s.rise * w; out.z -= oz * w;
   }
-  if (sum > 0) out.normalize();
+  if (sum > 0) { out.normalize(); WORLD_ATMO.uLampRowShare.value = row / sum; }
   return sum;
 }
 
 /**
  * How much of the lamp light the shades let through, by the distance from the road: a coarse grid over the same ground
- * as the light map. The lamps are aimed at the track, and a few metres behind the fences the night begins.
+ * as the light map. The lamps are aimed at the track: the run-off gets two thirds of its light, and a few metres behind
+ * the first barrier (`fence.wall`, from lamp-truss.js) the night begins.
  */
-function lampShades(track, minX, minZ, spanX, spanZ, G = 256) {
-  const far = new Float32Array(G * G).fill(SHADE_TO), { center, width } = track, dx = spanX / G, dz = spanZ / G;
+function lampShades(track, minX, minZ, spanX, spanZ, fence = null, G = 512) {
+  // far: metres from the edge of the road, over: metres behind the first barrier of that side
+  const far = new Float32Array(G * G).fill(SHADE_TO), over = new Float32Array(G * G).fill(SHADE_TO - NO_FENCE), { center, width, tangent } = track, dx = spanX / G, dz = spanZ / G;
   for (let i = 0; i < center.length; i++) {
     const half = (width?.[i] ?? 12) / 2, r = half + SHADE_TO, x = center[i][0] - minX, z = center[i][2] - minZ;
     const x0 = Math.max(0, Math.floor((x - r) / dx)), x1 = Math.min(G - 1, Math.ceil((x + r) / dx)), z1 = Math.min(G - 1, Math.ceil((z + r) / dz));
+    const tx = tangent?.[i][0] ?? 0, tz = tangent?.[i][2] ?? 0, walls = [fence?.wall[0][i] ?? 1e9, fence?.wall[1][i] ?? 1e9];
     for (let iz = Math.max(0, Math.floor((z - r) / dz)); iz <= z1; iz++) for (let ix = x0; ix <= x1; ix++) {
-      const d = Math.hypot((ix + 0.5) * dx - x, (iz + 0.5) * dz - z) - half, o = iz * G + ix;
-      if (d < far[o]) far[o] = d;
+      const ox = (ix + 0.5) * dx - x, oz = (iz + 0.5) * dz - z, out = Math.hypot(ox, oz), d = out - half, o = iz * G + ix;
+      if (d >= far[o]) continue;
+      const wall = walls[oz * tx - ox * tz > 0 ? 1 : 0]; // the sides as barrierReach counts them
+      far[o] = d;
+      over[o] = wall < 1e8 ? out - wall : d - NO_FENCE;
     }
   }
-  return (x, z) => {
+  const read = (f, o, a, b) => (f[o] * (1 - a) + f[o + 1] * a) * (1 - b) + (f[o + G] * (1 - a) + f[o + G + 1] * a) * b;
+  return (x, z, out) => {
     const u = Math.max(0, Math.min(G - 1.001, (x - minX) / dx - 0.5)), v = Math.max(0, Math.min(G - 1.001, (z - minZ) / dz - 0.5)), i = Math.floor(u), k = Math.floor(v), a = u - i, b = v - k, o = k * G + i;
-    const d = (far[o] * (1 - a) + far[o + 1] * a) * (1 - b) + (far[o + G] * (1 - a) + far[o + G + 1] * a) * b;
-    return 1 - (1 - LAMP_SPILL) * THREE.MathUtils.smoothstep(d, SHADE_FROM, SHADE_TO);
+    const beside = 1 - (1 - RUNOFF_LIGHT) * THREE.MathUtils.smoothstep(read(far, o, a, b), BESIDE_FROM, BESIDE_TO);
+    const past = read(over, o, a, b);
+    out.cut = beside + (Math.min(beside, LAMP_SPILL) - beside) * THREE.MathUtils.smoothstep(past, -1, FENCE_TO);
+    // The lit road and the walls along it throw light back on what stands behind the fence: boards on it most, the first rows of people a little
+    out.back = THREE.MathUtils.smoothstep(past, -0.6, 0.4) * THREE.MathUtils.smoothstep(read(far, o, a, b), SHADE_TO, SHADE_TO / 2) * (BACK_NEAR * Math.exp(-Math.max(past, 0) / 1.8) + BACK_FAR * Math.exp(-Math.max(past, 0) / 5));
   };
 }
 
@@ -1716,7 +2033,7 @@ function lampShades(track, minX, minZ, spanX, spanZ, G = 256) {
  * fences, the stands and the cars, and no light object for any of it. A lamp throws a wide pool ahead of its panel
  * and hardly any behind it. `relight(i)` works out again what lies under a lamp whose level changed.
  */
-function bakeCircuitLightMap(sources, track = null) {
+function bakeCircuitLightMap(sources, track = null, fence = null) {
   if (!sources || !sources.length) {
     return { tex: getFallbackCircuitLightMap(), minX: 0, minZ: 0, invSpanX: 0, invSpanZ: 0, owned: false };
   }
@@ -1731,11 +2048,11 @@ function bakeCircuitLightMap(sources, track = null) {
   const dx = (maxX - minX) / N, dz = (maxZ - minZ) / N;
   const cell = (v, from, d) => Math.max(0, Math.min(N - 1, Math.floor((v - from) / d)));
   const boxes = sources.map(({ pos, reach }) => [cell(pos.x - reach, minX, dx), cell(pos.x + reach, minX, dx), cell(pos.z - reach, minZ, dz), cell(pos.z + reach, minZ, dz)]);
-  const texels = new Uint16Array(N * N * 4), shade = track?.center?.length ? lampShades(track, minX, minZ, maxX - minX, maxZ - minZ) : () => 1;
-  const FULL = LAMP_FULL * LAMP_SCALE;
+  const texels = new Uint16Array(N * N * 4), shade = track?.center?.length ? lampShades(track, minX, minZ, maxX - minX, maxZ - minZ, fence) : (_x, _z, out) => { out.cut = 1; out.back = 0; };
+  const at = { cut: 1, back: 0 }, FULL = LAMP_FULL * LAMP_SCALE;
   for (const src of sources) src.rise ??= lampRise(src, track);
   const fill = (x0, x1, z0, z1) => {
-    const W = x1 - x0 + 1, sum = new Float32Array(W * (z1 - z0 + 1) * 4);
+    const W = x1 - x0 + 1, sum = new Float32Array(W * (z1 - z0 + 1) * 5); // light of the race lamps, three for where it comes from, light of the stands
     sources.forEach((src, s) => {
       if (src.level <= 0) return;
       const [a, b, c, d] = boxes[s], flat = Math.hypot(src.normal.x, src.normal.z) || 1, nx = src.normal.x / flat, nz = src.normal.z / flat;
@@ -1746,16 +2063,21 @@ function bakeCircuitLightMap(sources, track = null) {
           const ox = minX + (ix + 0.5) * dx - src.pos.x, h2 = ox * ox + oz * oz;
           if (h2 >= r2) continue;
           const ahead = THREE.MathUtils.smoothstep((ox * nx + oz * nz) / Math.sqrt(h2 + 6), -1.1, 0.45), fall = 1 - h2 / r2;
-          const e = power * ahead * fall * fall, o = ((iz - z0) * W + ix - x0) * 4, to = e / Math.sqrt(h2 + up2);
-          sum[o] += e; sum[o + 1] -= ox * to; sum[o + 2] -= oz * to; sum[o + 3] += src.rise * to;
+          const e = power * ahead * fall * fall, o = ((iz - z0) * W + ix - x0) * 5, to = e / Math.sqrt(h2 + up2);
+          if (src.own) sum[o + 4] += e;
+          else { sum[o] += e; sum[o + 1] -= ox * to; sum[o + 2] -= oz * to; sum[o + 3] += src.rise * to; }
         }
       }
     });
-    for (let iz = z0, o = 0; iz <= z1; iz++) for (let ix = x0; ix <= x1; ix++, o += 4) {
-      const top = sum[o], t = (iz * N + ix) * 4;
-      if (top <= 0) { texels[t] = texels[t + 1] = texels[t + 2] = texels[t + 3] = 0; continue; }
-      const even = FULL * (1 - Math.exp(-LAMP_GAIN * top / FULL)) * shade(minX + (ix + 0.5) * dx, minZ + (iz + 0.5) * dz);
-      texels[t] = half(even); texels[t + 1] = half(sum[o + 1] / top); texels[t + 2] = half(sum[o + 2] / top); texels[t + 3] = half(sum[o + 3] / top);
+    for (let iz = z0, o = 0; iz <= z1; iz++) for (let ix = x0; ix <= x1; ix++, o += 5) {
+      const top = sum[o], own = sum[o + 4], t = (iz * N + ix) * 4;
+      shade(minX + (ix + 0.5) * dx, minZ + (iz + 0.5) * dz, at);
+      if (top + own + at.back <= 0) { texels[t] = texels[t + 1] = texels[t + 2] = texels[t + 3] = 0; continue; }
+      // The shades cut the race lamps off behind the barriers, not what a stand has under its own roof. Where that is
+      // the light, the arrow points down: the shader knows it by that, and gives it its warmer colour
+      const cut = at.cut, back = at.back * LAMP_SCALE / LAMP_GAIN, all = top * cut + own + back;
+      const even = FULL * (1 - Math.exp(-LAMP_GAIN * top / FULL)) * cut + FULL * (1 - Math.exp(-LAMP_GAIN * own / FULL)) + back * LAMP_GAIN;
+      texels[t] = half(even); texels[t + 1] = half(sum[o + 1] * cut / all); texels[t + 2] = half(sum[o + 2] * cut / all); texels[t + 3] = half((sum[o + 3] * cut - own) / all);
     }
   };
   fill(0, N - 1, 0, N - 1);
@@ -1874,12 +2196,14 @@ export class Lighting {
     this._envCache = new Map();
     this._activeEnvId = -1;
     this._poleLampPos = [];
-    _lamps = null;
+    this._rowPieces = [];
+    knowLamps(null);
     this._poleLights = [];
     this._circuitLightMap = null;
     WORLD_ATMO.uCircuitLightMap.value = getFallbackCircuitLightMap();
     WORLD_ATMO.uCircuitBounds.value.set(0, 0, 0, 0);
     WORLD_ATMO.uNightLampStrength.value = 0.0;
+    for (const { tint } of WORLD_ATMO.uGlow.value) tint.set(0, 0, 0);
     this._A = COND.golden;
     this._B = COND.golden;
     this._u = 0;
@@ -2422,12 +2746,19 @@ export class Lighting {
     const m = new THREE.Matrix4();
     faces.updateWorldMatrix(true, false);
     const mat = new THREE.ShaderMaterial({
-      uniforms: { strength: { value:0 }, panelNormal: { value:panelNormal } },
+      uniforms: { strength: { value:0 }, moist: { value:0 }, mirrored: { value:0 }, sharp: WORLD_ATMO.uLampSharp, every: { value: small?.userData.lampKit?.every ?? 30 }, panelNormal: { value:panelNormal } },
       vertexShader: /* glsl */ `
         uniform vec3 panelNormal;
+        uniform float moist;
+        uniform float mirrored; // 1 in the picture the wet road mirrors
+        uniform float sharp; // 1 on the high step
+        uniform float every; // metres from one small lamp to the next
         varying vec2 vUV;
         varying vec3 vLamp;
-        varying vec2 vShine; // glare of the panel itself, light in the air round it
+        varying vec2 vRoom; // how much of its halo and of its bead a lamp has room for beside its neighbours
+        varying vec4 vShine; // glare of the panel itself, light in the air round it, how much larger than life it is drawn, and its star
+        varying float vBead;
+        varying float vHaze; // damp air round a small lamp
         void main() {
           vec4 p = modelViewMatrix * instanceMatrix * vec4(0.,0.,0.,1.);
           vUV = uv * 2.0 - 1.0;
@@ -2438,20 +2769,67 @@ export class Lighting {
           vLamp = instanceColor * (1.0 - smoothstep(180., 600., -p.z));
           // Whoever looks into the lamp is dazzled, whoever sees it from the side only sees the air shine
           float look = max(facing, 0.0);
-          vShine = vec2(look * look * look * 1.15, smoothstep(-.12, .55, facing) * (.30 + .70 * look));
-          p.xy += position.xy * length(instanceMatrix[0].xyz);
-          gl_Position = projectionMatrix * p;
+          // A lens draws its star as large for a far lamp as for a near one: far away the sheet grows with the distance
+          // (as large for this lens: a long one brings the lamp nearer and its star with it)
+          float size = length(instanceMatrix[0].xyz), wide = max(1.0, -p.z * 0.0056 / (sqrt(size) * projectionMatrix[1][1]));
+          // a lamp that looks down at the road still shows a lens its face from far along it
+          vShine = vec4(look * look * look * 1.15, smoothstep(-.12, .55, facing) * (.30 + .70 * look), wide, smoothstep(.04, .5, facing));
+          // The small open lamps of a truss or a fence burn white from every side but straight behind: a string of beads.
+          // The bead is drawn just in front of its housing
+          float small = 1.0 - smoothstep(.3, .7, size);
+          // Each is aimed at its own piece of road: a degree or two apart, so that neighbours shine nearly alike
+          vec3 aim = normalize(mat3(modelViewMatrix) * (normalize(mat3(instanceMatrix) * panelNormal) + instanceMatrix[0].xyz / size * (fract(dot(instanceMatrix[3].xz, vec2(.618, .414))) - .5) * .08));
+          float into = max(dot(aim, normalize(-p.xyz)), 0.);
+          vBead = small * smoothstep(-.3, .06, facing) * (.36 + 1.8 * into * into);
+          // One lamp keeps its light to itself: where a long lens or a look along the row brings them close, each halo and
+          // each bead takes the half way to the next one at most, or the string becomes a glowing tube
+          vec4 q = modelViewMatrix * (instanceMatrix * vec4(0.,0.,0.,1.) + vec4(instanceMatrix[0].xyz * (every / size), 0.));
+          float room = q.z < -1. ? length(q.xy / q.z - p.xy / p.z) * -p.z * .5 / (8. * size * wide) : 1.;
+          vRoom = mix(vec2(1.), clamp(vec2(room / .42, room / .13), vec2(.06, .15), vec2(1.)), small);
+          vShine.w = mix(vShine.w, 1.5 * smoothstep(.55, .9, into) * sqrt(vRoom.x), small);
+          vShine.y = max(vShine.y, .10); // from behind only the air round the housing shines
+          // In the rain and under low cloud the air glows wide and dim round every small lamp: a string of them is a band of light
+          vBead *= vRoom.y;
+          // where the row runs away from a long lens its lamps stand before each other
+          vHaze = small * moist;
+          float spread = 1. + 1.6 * vHaze * sharp * smoothstep(8., 30., -p.z);
+          vShine.z *= spread;
+          p.xyz *= 1.0 - small * min(.6 / max(-p.z, 1.), .3);
+          p.xy += position.xy * (size * wide * spread);
+          gl_Position = small * mirrored > .5 ? vec4(2., 2., 2., 1.) : projectionMatrix * p; // the wet road draws the small lamps itself: in its mirror picture each would be one more loose spot
         }`,
       fragmentShader: /* glsl */ `
         uniform float strength;
+        uniform float moist;
         varying vec2 vUV;
         varying vec3 vLamp;
-        varying vec2 vShine;
+        varying vec4 vShine;
+        varying vec2 vRoom;
+        varying float vBead;
+        varying float vHaze;
+        // as thin as a ray is, but never thinner than a pixel can show without flicker
+        float ray(vec2 q, float thin) { return exp(-abs(q.y) / thin) * exp(-abs(q.x) * 4.2) * (.006 / thin); }
         void main() {
-          // The lit air hangs below the lamp, where its light goes
-          vec2 hang = vUV * vec2(1.0, vUV.y > 0. ? 1.45 : .82);
-          float falloff = (exp(-dot(hang,hang) * 6.5) - .0015) * .085 * vShine.y + exp(-dot(vUV,vUV) * 60.) * .46 * vShine.x;
-          gl_FragColor = vec4(vLamp * strength * falloff,1.);
+          vec2 real = vUV * vShine.z; // in the lamp's own size
+          // The lit air hangs below the lamp, where its light goes: wide and soft in damp air, next to nothing in clear air
+          vec2 hang = real * mix(vec2(1.0, real.y > 0. ? 1.45 : 1.02), vec2(1.02), step(.01, vBead)) / vRoom.x;
+          // and damp air shines round a lamp whichever way that looks
+          float far = max(0., 1. - length(hang)), air = far * far * far * (.35 + .65 * far) * .15 * (vShine.y + .5 * moist) * (.45 + 1.9 * moist) * mix(vRoom.x, 1., .12 * moist);
+          // The lamp itself: small and hard when the air is clear
+          float core = exp(-dot(real,real) * mix(130., 52., moist)) * .8 * vShine.x;
+          // A bead is as large as the lamp is, or as small as a picture can hold without flicker, and has an edge
+          float bead = dot(vUV, vUV) / pow(max(min(.075, .09 * vRoom.y) / vShine.z, 1.3 * fwidth(vUV.x)), 2.); // never wider than its place beside the next one
+          core += (exp(-bead * bead) * 9. + exp(-bead * .16) * .22) * vBead;
+          float damp = max(0., 1. - length(vUV));
+          air += damp * damp * damp * .055 * vHaze * mix(.15, 1., vRoom.x);
+          // The star a lens makes of a lamp it looks into: four long rays and four short ones, lost in haze. Below the
+          // lamp of a far mast they are cut short, where the road and its braking points are
+          vec2 turned = vec2(vUV.x * .966 - vUV.y * .259, vUV.x * .259 + vUV.y * .966), cross = vec2(turned.x + turned.y, turned.x - turned.y) * 1.3;
+          float thin = max(.006, 1.4 * fwidth(vUV.x));
+          float star = ray(turned, thin) + ray(turned.yx, thin) + .35 * (ray(cross, thin) + ray(cross.yx, thin));
+          star *= .3 * vShine.w * (1. - .75 * moist) * (1. - smoothstep(.55, 1., length(vUV)));
+          star *= 1. - (1. - 1. / vShine.z) * (1. - smoothstep(-.45, -.08, vUV.y));
+          gl_FragColor = vec4(vLamp * strength * (air + core + star),1.);
           #include <tonemapping_fragment>
           #include <colorspace_fragment>
         }`,
@@ -2460,6 +2838,10 @@ export class Lighting {
     const halos = new THREE.InstancedMesh(new THREE.PlaneGeometry(16,16), mat, all);
     halos.name = "Floodlight glow";
     halos.layers.enable(REFLECT_CAR_LAYER);
+    halos.onBeforeRender = (_renderer, scene) => {
+      const now = scene?.userData?.apexWaterPass ? 1 : 0;
+      if (mat.uniforms.mirrored.value !== now) { mat.uniforms.mirrored.value = now; mat.uniformsNeedUpdate = true; }
+    };
 
     // Single InstancedMesh of downward Gaussian volumetric stadium floodlight beams with
     // soft atmospheric scatter. Permanently visible = true so boot prewarm compiles once
@@ -2520,19 +2902,19 @@ export class Lighting {
     for (let i = 0; i < faces.count; ++i) {
       faces.getMatrixAt(i,m);
       m.premultiply(faces.matrixWorld);
-      const pos = center.clone().applyMatrix4(m);
+      const pos = center.clone().applyMatrix4(m), high = Math.max(1, (pos.y - m.elements[13]) / 16.5); // the beam of a high mast is as much longer
       const color = new THREE.Color(i % 2 ? 0xf5f8ff : 0xfffaf2); // one white, with the small differences of age
       // Set the source just in front of the panel, clear of its housing.
       const normal = panelNormal.clone().transformDirection(m);
       pos.addScaledVector(normal, .38);
-      this._poleLampPos.push({pos, color, normal, distance:Infinity, level:1, down:false, lamp:1, reach:MAST_REACH, power:MAST_POWER, near:1, slot:i, set:0});
+      this._poleLampPos.push({pos, color, normal, distance:Infinity, level:1, down:false, lamp:1, ...mastKit(high * 16.5), near:1, slot:i, set:0, shine:1, wetShine:2.4, size:1}); // from higher up a lamp reaches further
       const own = 0.72 + 0.56 * ((i * 0.618034) % 1); // no two lamps are equally clean
       halos.setMatrixAt(i, m.setPosition(pos));
       halos.setColorAt(i, _haloTint.copy(color).multiplyScalar(own));
 
       beamDir.copy(normal).addScaledVector(coneDown, 0.85).normalize();
       coneQuat.setFromUnitVectors(coneDown, beamDir);
-      coneM.compose(pos, coneQuat, coneScale);
+      coneM.compose(pos, coneQuat, coneScale.setScalar(high));
       floodCones.setMatrixAt(i, coneM);
       floodCones.setColorAt(i, color);
     }
@@ -2541,17 +2923,21 @@ export class Lighting {
       small.updateWorldMatrix(true, false);
       small.geometry.computeBoundingSphere();
       const face = new THREE.Vector3().fromBufferAttribute(small.geometry.getAttribute("normal"), 0), color = new THREE.Color(0xfbfcff);
+      // The lamps of a truss hang close together and are each a small part of the light (lamp-truss.js)
+      const kit = small.userData.lampKit ?? { ...FENCE_KIT, near: 0.32, glow: 0.46, shine: 0.55, size: 0.12 };
       for (let i = 0; i < small.count; i++) {
         small.getMatrixAt(i, m);
         m.premultiply(small.matrixWorld);
         const pos = small.geometry.boundingSphere.center.clone().applyMatrix4(m), normal = face.clone().transformDirection(m);
         pos.addScaledVector(normal, 0.1);
-        this._poleLampPos.push({ pos, color, normal, distance: Infinity, level: 1, down: false, lamp: 1, reach: FENCE_REACH, power: FENCE_POWER, near: 0.32, slot: i, set: 1 });
-        halos.setMatrixAt(faces.count + i, m.scale(coneScale.setScalar(0.46)).setPosition(pos));
+        const lone = small.userData.lone?.[i]; // on a pole of its own, where the row leaves a dark place: a lamp like those on a fence
+        this._poleLampPos.push({ pos, color, normal, distance: Infinity, level: 1, down: false, lamp: 1, reach: small.userData.reach?.[i] ?? kit.reach, power: small.userData.power?.[i] ?? kit.power, near: lone ? 0.32 : kit.near, slot: i, set: 1, shine: lone ? 0.55 : kit.shine, size: lone ? 0.12 : kit.size, wetShine: lone ? 0.55 : kit.wetShine ?? kit.shine, shineTo: lone ? 0 : kit.shineTo ?? 0, row: Boolean(small.userData.ends) && !lone });
+        halos.setMatrixAt(faces.count + i, m.scale(coneScale.setScalar(kit.glow)).setPosition(pos));
         halos.setColorAt(faces.count + i, _haloTint.copy(color).multiplyScalar(0.6 + 0.5 * ((i * 0.618034) % 1)));
       }
+      if (small.userData.ends) this._rowPieces = rowPieces(this._poleLampPos.slice(-small.count), small.userData.ends);
       for (const g of small.userData.gaps ?? []) {
-        this._poleLampPos.push({ pos: new THREE.Vector3(g.x, g.y + 9, g.z), color, normal: new THREE.Vector3(g.tx, -0.5, g.tz).normalize(), distance: Infinity, level: 1, down: false, lamp: 1, reach: FENCE_REACH, power: FENCE_POWER, near: 0, slot: -1, set: -1 });
+        this._poleLampPos.push({ pos: new THREE.Vector3(g.x, g.y + 9, g.z), color, normal: new THREE.Vector3(g.tx, -0.5, g.tz).normalize(), distance: Infinity, level: 1, down: false, lamp: 1, ...FENCE_KIT, near: 0, slot: -1, set: -1 });
       }
     }
     halos.instanceMatrix.needsUpdate = true;
@@ -2568,7 +2954,12 @@ export class Lighting {
       const color = new THREE.Color(0xf4f8ff), normal = new THREE.Vector3(0, 0, -1).transformDirection(roof.matrixWorld);
       for (const at of roof.userData.strips) strips.push({ pos: new THREE.Vector3(...at).applyMatrix4(roof.matrixWorld), color, normal, level: 1, reach: STRIP_REACH, power: STRIP_POWER });
     }
-    // The stands and banks have lamps of their own, soft and all round: a night race is watched by people who can be seen
+    // The stands and banks have lamps of their own, soft and all round: a night race is watched by people who can be seen.
+    // Theirs is an older, warmer light than the race lamps', and the shades of those do not cut it off (`own`)
+    const glows = [];
+    for (const j of (this.scene.children.find((o) => o.userData.layout)?.userData.layout.raceDaySites?.jumbotrons ?? []).slice(0, GLOWS)) {
+      glows.push({ x: j.pos[0], y: j.pos[1] + 5, z: j.pos[2], reach: 32, tint: SCREEN_GLOW, power: 2.6 });
+    }
     for (const venue of this.scene.getObjectByName("Spectators")?.children ?? []) {
       const a = venue.userData.records, cells = new Map();
       if (!a?.length || /^Rail/.test(venue.name)) continue;
@@ -2577,10 +2968,20 @@ export class Lighting {
         c.x += a[o]; c.y += a[o + 1]; c.z += a[o + 2]; c.n++;
         cells.set(key, c);
       }
-      for (const { x, y, z, n } of cells.values()) if (n >= 12) strips.push({ pos: new THREE.Vector3(x / n, y / n + 7, z / n), color: STAND_LIGHT, normal: NO_SIDE, level: 1, reach: STAND_REACH, power: STAND_POWER });
+      for (const { x, y, z, n } of cells.values()) if (n >= 12) strips.push({ pos: new THREE.Vector3(x / n, y / n + 7, z / n), color: STAND_LIGHT, normal: NO_SIDE, level: 1, reach: STAND_REACH, power: STAND_POWER, own: true });
     }
-    _lamps = this._poleLampPos;
-    const bakedMap = bakeCircuitLightMap(this._poleLampPos.concat(strips), track);
+    // The street lamps of a town light the people who stand below them (ground and walls have a map of their own for it, street-city.js)
+    for (const l of this.scene.children.find((o) => o.userData.layout)?.userData.layout.city?.lamps ?? []) {
+      if (!track?.center?.some((c) => Math.abs(c[0] - l.x) < 26 && Math.abs(c[2] - l.z) < 26)) continue; // those by the circuit
+      strips.push({ pos: new THREE.Vector3(l.x + l.nx * 0.7, 0, l.z + l.nz * 0.7), color: STAND_LIGHT, normal: NO_SIDE, level: 1, reach: 12, power: 0.5, own: true });
+    }
+    WORLD_ATMO.uGlow.value.forEach(({ at, tint }, i) => {
+      const g = glows[i];
+      at.set(g?.x ?? 0, g?.y ?? -999, g?.z ?? 0, g?.reach ?? 1);
+      tint.fromArray(g ? g.tint : [0, 0, 0]).multiplyScalar(g?.power ?? 0);
+    });
+    knowLamps(this._poleLampPos);
+    const bakedMap = bakeCircuitLightMap(this._poleLampPos.concat(strips), track, faces.userData.fence);
     this._relightMap = bakedMap.relight ?? null;
     // Every lamp has its own brightness (1 lit, 0 dead) on the panels: a falling mast flickers and dies there
     this._lampSets = [faces, small].map((mesh) => {
@@ -2645,18 +3046,59 @@ export class Lighting {
   _lampGlints(p, cam, brightness) {
     const out = WORLD_ATMO.uLampGlint.value, top = this._glintTop ??= new Float32Array(7), who = this._glintWho ??= new Array(7).fill(null);
     top.fill(0); who.fill(null);
+    const row = WORLD_ATMO.uLampRow.value;
+    for (let k = 0; k < ROW_PIECES; k++) row[2 * k].w = 0;
+    if (cam) WORLD_ATMO.uLampLens.value = THREE.MathUtils.clamp(2 / cam.projectionMatrix.elements[5], 0.12, 1);
+    // A lamp that burns by day in the rain is no more than a speck beside the grey sky: water and lacquer show the sky then
+    const dark = brightness * THREE.MathUtils.smoothstep(WORLD_ATMO.uNightDarken.value, 0.1, 0.7);
     if (brightness > 0.02 && this._qualityTier < 2) {
-      let fx = p.x, fz = p.z;
+      let fx = p.x, fz = p.z, rx = fx, rz = fz; // the place for single lamps, and the one for the row
       if (cam) {
         let x = p.x - cam.position.x, z = p.z - cam.position.z, far = Math.hypot(x, z);
-        if (far < 3) { const e = cam.matrixWorld.elements; x = -e[8]; z = -e[10]; far = Math.hypot(x, z) || 1; }
+        const e = cam.matrixWorld.elements, ahead = Math.hypot(e[8], e[10]) || 1;
+        // A camera that watches somebody else: the road it looks at, not the one round the player's car
+        if (far > 45 && -(x * e[8] + z * e[10]) < 0.9 * far * ahead) { fx = cam.position.x; fz = cam.position.z; far = 0; }
+        if (far < 3) { x = -e[8]; z = -e[10]; far = ahead; }
         fx += x / far * 22; fz += z / far * 22;
+        // What lies on the road between a far camera and the car comes from the lamps between them
+        const on = Math.min(far + 22, 80);
+        rx = cam.position.x + x / far * on; rz = cam.position.z + z / far * on;
+      }
+      const pieces = this._rowPieces ?? [];
+      if (pieces.length) {
+        // the nearest pieces, each with a strength that has run out before another takes its place
+        const nearest = this._rowNear ??= [];
+        nearest.length = 0;
+        // The road shows a lamp straight below where the camera sees it, so those in its view come first, and a long lens sees them further away
+        const e = cam?.matrixWorld.elements, fl = e ? Math.hypot(e[8], e[10]) || 1 : 1, ax = e ? -e[8] / fl : 0, az = e ? -e[10] / fl : 0;
+        const wide = cam ? Math.atan(1 / cam.projectionMatrix.elements[0]) : Math.PI, reach = ROW_FAR / Math.sqrt(cam ? WORLD_ATMO.uLampLens.value : 1);
+        for (const q of pieces) {
+          q.d = Math.hypot(q.x - rx, q.z - rz);
+          if (q.d > reach) continue;
+          if (cam) {
+            const x = q.x - cam.position.x, z = q.z - cam.position.z, off = Math.acos(THREE.MathUtils.clamp((x * ax + z * az) / (Math.hypot(x, z) || 1), -1, 1)) - wide;
+            q.d *= 1 + 1.4 * THREE.MathUtils.smoothstep(off, 0.1, 0.7);
+            if (q.d > reach) continue;
+          }
+          let k = nearest.length;
+          while (k > 0 && nearest[k - 1].d > q.d) k--;
+          if (k > ROW_PIECES) continue;
+          nearest.splice(k, 0, q);
+          if (nearest.length > ROW_PIECES + 1) nearest.length = ROW_PIECES + 1;
+        }
+        const last = nearest[ROW_PIECES]?.d ?? reach;
+        for (let k = 0; k < Math.min(ROW_PIECES, nearest.length); k++) {
+          const q = nearest[k], lit = (q.a.level + q.b.level) / 2;
+          row[2 * k].set(q.a.pos.x, q.a.pos.y, q.a.pos.z, dark * lit * (1 - THREE.MathUtils.smoothstep(q.d, last * 0.72, last)));
+          row[2 * k + 1].set(q.b.pos.x, q.b.pos.y, q.b.pos.z, q.n + (q.last ? 0.5 : 0));
+        }
       }
       for (const s of this._poleLampPos) {
         if (s.level <= 0 || s.set < 0) continue;
         const d = Math.hypot(s.pos.x - fx, s.pos.z - fz);
         if (d > 150) continue;
-        const w = s.level * (s.set === 0 ? 1 : 0.55) * (1 - THREE.MathUtils.smoothstep(d, 55, 150));
+        // the lamps of a truss hang so close that only the nearest few can lie on the road as streaks of their own
+        const w = s.level * (s.wetShine !== undefined ? s.shine + (s.wetShine - s.shine) * this.wetness * (s.wetShine > s.shine ? dark : 1) : s.shine) * (1 - THREE.MathUtils.smoothstep(d, s.set === 1 && s.shineTo ? 2 : 55, s.set === 1 && s.shineTo ? s.shineTo : 150));
         let k = 7;
         while (k > 0 && w > top[k - 1]) k--;
         if (k > 6) continue;
@@ -2665,6 +3107,7 @@ export class Lighting {
       }
     }
     for (let k = 0; k < 6; k++) {
+      if (who[k]) WORLD_ATMO.uLampGlintLook.value[k].set(who[k].color.r, who[k].color.g, who[k].color.b, who[k].size);
       if (who[k]) out[k].set(who[k].pos.x, who[k].pos.y, who[k].pos.z, brightness * (top[k] - top[6]));
       else out[k].w = 0;
     }
@@ -2674,8 +3117,10 @@ export class Lighting {
     if (!this.halos) return;
     this._lampGlints(p, cam, brightness);
     this._followLamps();
-    this.poleHeadMat.emissiveIntensity = brightness * 6.8;
+    this.poleHeadMat.emissiveIntensity = brightness * 12; // burns out wherever the camera sees into it
     this.halos.material.uniforms.strength.value = brightness;
+    // Damp air: rain, or the haze of a warm night
+    this.halos.material.uniforms.moist.value = THREE.MathUtils.clamp(0.8 * this.wetness + 1.5 * Math.max(0, WORLD_ATMO.uHazeBoost.value - 0.3), 0, 1);
     this.halos.visible = brightness > .02;
     if (this.floodCones) this.floodCones.material.opacity = brightness * (0.02 + 0.135 * this.wetness); // clear air shows next to no beam, and never one that ends halfway down
     // Keep all pooled PointLights permanently visible (constant NUM_POINT_LIGHTS
@@ -3002,7 +3447,8 @@ export class Lighting {
     // Between the sun and the night the lamp changes sides, and throws no shadow while it does
     const cast = A.shadows === undefined ? 1 : A.shadows + ((B.shadows ?? 1) - A.shadows) * u;
     this.sunFar.shadow.intensity = cast;
-    this.sun.shadow.intensity = cast + (1 - cast) * WORLD_ATMO.uLampAim.value; // the lamps throw shadows whatever the sky does
+    // The lamps throw shadows whatever the sky does. A row of them throws as many as it has lamps: the drawn one is one of those
+    this.sun.shadow.intensity = (cast + (1 - cast) * WORLD_ATMO.uLampAim.value) * (1 - ROW_SOFT * WORLD_ATMO.uLampRowShare.value * WORLD_ATMO.uLampAim.value);
     if (this.sunHero?.shadow) this.sunHero.shadow.intensity = cast;
     if (this.renderer) this.renderer.toneMappingExposure = this.currentExposure;
     if ("environmentIntensity" in this.scene) this.scene.environmentIntensity = this._f("envInt");
@@ -3022,6 +3468,7 @@ export class Lighting {
     const aim = this._qualityTier < 2 && _lamps ? THREE.MathUtils.smoothstep(this._f("pole"), 0.3, 0.7) : 0;
     this._castDir.copy(this._dir);
     let lampAim = 0;
+    if (aim <= 0) WORLD_ATMO.uLampRowShare.value = 0;
     if (aim > 0) {
       this._focus.set(0, 0, parked ? 0 : 6).applyQuaternion(this.car.quaternion).add(p);
       const lit = lampWayAt(this._focus.x, this._focus.z, this._lampWay);

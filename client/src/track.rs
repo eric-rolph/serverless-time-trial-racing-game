@@ -1,10 +1,10 @@
-//! TRK1 track parser — CONTRACTS.md §8 (v1 & v2). Rendering use only: the kernel
+//! TRK1 track parser — CONTRACTS.md §8 (v1 to v3). Rendering use only: the kernel
 //! parses the same blob itself inside sim.wasm; we never feed it parsed data.
 //!
 //! ```text
 //! offset  size  field
 //! 0       4     magic "STRK"
-//! 4       2     version = 1 | 2
+//! 4       2     version = 1 | 2 | 3
 //! 6       2     checkpoint_count C
 //! 8       8     seed (u64)
 //! 16      4     centerline sample count S
@@ -15,9 +15,11 @@
 //! …       12·V  terrain vertices f32[3]
 //! …       12·T  triangle indices u32[3]
 //! …       12    spawn pose: position index u32, yaw f32, reserved f32
-//! (v2 only)
+//! (v2 and v3)
 //! …       4     prop_count P (0..=4096)
 //! …       36·P  prop records: kind u16, _pad u16, pos f32[3], yaw f32, half f32[3], _reserved u32
+//! (v3 only)
+//! …             chunks: magic u32, length u32, bytes — the kernel's business (surface, tyres)
 //! ```
 
 use crate::laplog::fnv1a64;
@@ -25,6 +27,7 @@ use crate::laplog::fnv1a64;
 pub const MAGIC: [u8; 4] = *b"STRK";
 pub const VERSION: u16 = 1;
 pub const VERSION_V2: u16 = 2;
+pub const VERSION_V3: u16 = 3;
 pub const MAX_SAMPLES: u32 = 1_000_000;
 pub const MAX_VERTICES: u32 = 4_000_000;
 pub const MAX_TRIANGLES: u32 = 8_000_000;
@@ -61,6 +64,8 @@ pub struct Track {
     pub spawn_yaw: f32,
     /// Static collision props (TRK1 v2; empty for v1).
     pub props: Vec<TrackProp>,
+    /// What else is solid beside the road (live.rs); empty until `add_solids`.
+    pub solids: Vec<TrackProp>,
     /// FNV-1a-64 of the exact track.bin bytes (LAPLOG track_hash).
     pub hash: u64,
 }
@@ -135,6 +140,27 @@ impl<'a> Cursor<'a> {
 }
 
 impl Track {
+    /// Take over the packed world objects, so that whatever stops the car is also drawn. Those that
+    /// repeat a prop of the file are left out.
+    pub fn add_solids(&mut self, packed: &[u8]) {
+        let f = |r: &[u8], at: usize| f32::from_le_bytes(r[at..at + 4].try_into().unwrap());
+        let f3 = |r: &[u8], at: usize| [f(r, at), f(r, at + 4), f(r, at + 8)];
+        for r in packed.chunks_exact(48) {
+            let solid = TrackProp {
+                kind: u16::from_le_bytes([r[4], r[5]]),
+                pos: f3(r, 8),
+                yaw: f(r, 20),
+                half: f3(r, 24),
+            };
+            let drawn = |p: &TrackProp| {
+                p.kind == solid.kind && (0..3).all(|i| (p.pos[i] - solid.pos[i]).abs() < 0.3)
+            };
+            if !self.props.iter().any(drawn) {
+                self.solids.push(solid);
+            }
+        }
+    }
+
     pub fn parse(bytes: &[u8]) -> Result<Track, TrackError> {
         if bytes.len() < 28 {
             return Err(TrackError::TooShort);
@@ -144,7 +170,7 @@ impl Track {
             return Err(TrackError::BadMagic);
         }
         let version = c.u16()?;
-        if version != VERSION && version != VERSION_V2 {
+        if !(VERSION..=VERSION_V3).contains(&version) {
             return Err(TrackError::BadVersion(version));
         }
         let checkpoint_count = c.u16()? as usize;
@@ -217,7 +243,7 @@ impl Track {
             return Err(TrackError::SpawnOutOfRange { index: spawn_pos_index, samples: sample_count });
         }
 
-        let props = if version == VERSION_V2 {
+        let props = if version >= VERSION_V2 {
             let prop_count = c.u32()?;
             if prop_count > MAX_PROPS {
                 return Err(TrackError::BadCounts);
@@ -253,6 +279,7 @@ impl Track {
             spawn_pos_index,
             spawn_yaw,
             props,
+            solids: Vec::new(),
             hash: fnv1a64(bytes),
         })
     }
@@ -391,6 +418,19 @@ mod tests {
             assert!(!t.terrain_triangles.is_empty(), "{rel} has empty terrain");
             assert_eq!(t.hash, fnv1a64(&bytes), "{rel} hash mismatch");
         }
+    }
+
+    #[test]
+    fn reads_v3_and_leaves_its_chunks_to_the_kernel() {
+        let mut bytes = synthetic_track_bytes();
+        bytes[4..6].copy_from_slice(&3u16.to_le_bytes());
+        bytes.extend_from_slice(&0u32.to_le_bytes()); // no props
+        bytes.extend_from_slice(b"SRF1");
+        bytes.extend_from_slice(&8u32.to_le_bytes());
+        bytes.extend_from_slice(&[1, 0, 0, 0, 95, 0, 0, 0]);
+        let t = Track::parse(&bytes).expect("v3 should parse");
+        assert_eq!(t.centerline.len(), 3);
+        assert_eq!(t.hash, fnv1a64(&bytes));
     }
 
     #[test]
