@@ -16,6 +16,8 @@ import { accountWords } from "./race-penalties.js";
 import { clearPitSide, pitTrafficCap } from "./pit-traffic.js";
 import { isLong, lapsOf, limitOf } from "./race-length.js";
 import { habits, STOP_RISK_SEC, StintPlan } from "./rival-strategy.js";
+import { leftKind, newSets, newShelf, RACE_SETS, swapSets } from "./tyre-sets.js";
+import { canGoOn, goAgain, HOLD_SEC, stopOrder, suspend } from "./race-restart.js";
 import {
   ADAPT_MAX, ADAPT_MIN, CAR, adaptPace, authorMs, boostAccel, brakeAccel, cornerShare, cornerSpeed, engineAccel, lapMsOn, levelAfterRace, levelFactor, levelFromSettings,
   STOP_LAPS, nearestLevel, paceOf, pickCast, raceWearRate, racingLine, seeded, solvePace, speedFactor, speedsFor, spread, standingLossMs, straightsAhead, styleOf,
@@ -1177,6 +1179,11 @@ export class AIRaceManager {
     this.playerCompound = this.wet ? "W" : isLong(this.settings.laps) && KIND[this.settings.startTyre] < KIND.W ? this.settings.startTyre : "S";
     this.playerKinds = KIND[this.playerCompound];
     this.playerSets = [{ kind: this.playerCompound, lap: 1 }];
+    this.limitedSets = this.planned && this.rule.kind === "gp" && isLong(this.settings.laps);
+    this.playerShelf = this.limitedSets ? newShelf(this.playerCompound) : null; // the sets that are not on the car (tyre-sets.js)
+    this._halt = null;      // a red flag after which the race goes on (race-restart.js)
+    this.resumed = false;   // the field stands on the grid for that
+    this.gridLap = 1;       // the lap the last standing start began
     const tasteRand = seeded(seed ^ 0x71ce5);
     this.playerPitStops = 0;
     this.playerOutLapTimer = 0;
@@ -1317,6 +1324,8 @@ export class AIRaceManager {
         compound,
         kinds: KIND[compound],
         sets: [{ kind: compound, lap: 1 }],
+        shelf: this.limitedSets ? newShelf(compound) : null,
+        gridAt: 0,     // race distance at the line of his last standing start
         habits: this.planned ? habits(prof, tasteRand) : null,
         stints: null,  // his plan of the race, made when it is first needed
         tireTempC: this.wet ? 48 : 54,
@@ -1592,10 +1601,12 @@ export class AIRaceManager {
   /** The plan of his stops for the tyres of this weather. */
   _stints(c) {
     const P = this._pitPath, wet = this.wet, laps = this.scheduledLaps;
-    if (c.stints?.wet !== wet) {
+    const free = this.limitedSets && Boolean(c.kinds & KIND.W); // after wet tyres two kinds are no longer asked for
+    if (c.stints?.wet !== wet || c.stints.free !== free) {
       const loss = pitLoss(this.pitLane, this.geom.totalLen, c.paceMs / 1000, P.len, 1, 0).green;
-      c.stints = { wet, plan: new StintPlan({ laps, load: P.lapLoad * this.tyreWearRate, tyres: this.tyres, lapSec: c.paceMs / 1000,
-        sens: c.paceSens, lossSec: (loss + STOP_RISK_SEC) * c.habits.stop, rule: this.rule, wet, taste: c.habits.taste }) };
+      c.stints = { wet, free, plan: new StintPlan({ laps, load: P.lapLoad * this.tyreWearRate, tyres: this.tyres, lapSec: c.paceMs / 1000,
+        sens: c.paceSens, lossSec: (loss + STOP_RISK_SEC) * c.habits.stop, rule: free ? pitRule("free") : this.rule, wet, taste: c.habits.taste,
+        sets: this.limitedSets ? RACE_SETS : null }) };
     }
     return c.stints.plan;
   }
@@ -1620,12 +1631,16 @@ export class AIRaceManager {
   }
 
   /** A new set goes on a rival's car. In the box he may have crossed the line already. */
-  _newTyres(c) {
+  _newTyres(c, lap = null) {
     const left = Math.max(1, this.lapsExpected() - c.lap + (c.pitCrossedSF ? 1 : 0));
-    c.compound = this.planned ? this._stints(c).next(left, c.kinds, this.rule.stops - c.pitStops).kind
+    let kind = this.planned ? this._stints(c).next(left, c.kinds, this.rule.stops - c.pitStops, c.shelf && newSets(c.shelf)).kind
       : replacementTyres(c.compound, this.wet, Math.max(0, this.totalLaps - c.lap));
+    let wear = 0;
+    if (c.shelf) ({ kind, wear } = swapSets(c.shelf, kind || leftKind(c.shelf, this.wet), { kind: c.compound, wear: c.tireWear }));
+    c.compound = kind;
+    c.tireWear = wear;
     c.kinds |= KIND[c.compound];
-    c.sets.push({ kind: c.compound, lap: c.pitCrossedSF ? c.lap : c.lap + 1 });
+    c.sets.push({ kind: c.compound, lap: lap ?? (c.pitCrossedSF ? c.lap : c.lap + 1), ...(wear ? { used: true } : {}) });
   }
 
   /** Difficulty from 0 to 100; during a race the field changes its pace from here on. */
@@ -1728,6 +1743,7 @@ export class AIRaceManager {
   /** Release standing start brakes on Lights Out! */
   goGreen() {
     if (!this.active) return;
+    if (this.resumed) { goAgain(this); return; }
     this.phase = "racing";
     this.raceElapsedMs = 0;
     this.playerLapStartMs = 0;
@@ -2095,15 +2111,15 @@ export class AIRaceManager {
   }
 
   /** The real safety car, in a race that is long enough for it. False: only the virtual one is possible. */
-  callSafetyCar() {
-    if (this.vsc.active || this._vscCooldownSec > 0 || !this.sc.call()) return false;
+  callSafetyCar(leads = false) {
+    if (this.vsc.active || this._vscCooldownSec > 0 || !(leads ? this.sc.lead() : this.sc.call())) return false;
     this.vsc.active = true;
     this.vsc.ending = false;
     this.vsc.remainingSec = 0;
     this._vscEndingAnnounced = this._rescueVsc = false;
     this._lapHadVsc = true;
     this._neutralSpotter();
-    this.onRadio?.("Safety car is out. Close up to the queue, no passing.", "race-control", "safety_car");
+    this.onRadio?.(leads ? "It is wet. We start behind the safety car, no passing." : "Safety car is out. Close up to the queue, no passing.", "race-control", "safety_car");
     return true;
   }
 
@@ -2391,6 +2407,7 @@ export class AIRaceManager {
         hexCss: "#" + (towerHex >>> 0).toString(16).padStart(6, "0"),
         mesh: null,
         gridSlot: i,
+        gridAt: 0,
         s: 0,
         lat: 0,
         v: 0,
@@ -2661,6 +2678,7 @@ export class AIRaceManager {
   }
 
   _endRace(lapMs = this._lastLapMs ?? 0) {
+    if (this._halt && suspend(this)) return;
     this.victoryLap = false;
     if (!this._redRows) this._driveHome();
     const red = Boolean(this._redRows);
@@ -2721,19 +2739,21 @@ export class AIRaceManager {
   }
 
   /**
-   * Stops the race for good, for example after a serious accident: everybody slows down and comes back to the pits, and
-   * the order at this moment is the result. `holdSec` is how long the cars are still seen driving.
+   * Stops the race, for example after a serious accident: everybody slows down and comes back to the pits. A long race is
+   * started again (race-restart.js); otherwise the order at this moment is the result. `holdSec` is how long the cars are still seen driving.
    */
   redFlag({ reason = "", holdSec = RED_HOLD_SEC } = {}) {
     if (!this.active || (this.phase !== "racing" && this.phase !== "cooldown")) return false;
+    const story = this.story, kept = (this._halt = canGoOn(this) ? stopOrder(this) : null) && { ...story };
     this._redRows = this._stoppedRows();
     this.phase = "red";
     this.victoryLap = false;
-    this._holdSec = holdSec;
+    this._holdSec = kept ? Math.min(HOLD_SEC, holdSec) : holdSec;
     this._resetVsc(true);
+    if (kept) Object.assign(story, kept); // it goes on
     this._resetSpotter();
-    this.onRadio?.("Red flag, the race is stopped. Slow down and bring the car back to the pits.", "race-control", "red_flag");
-    this.onRedFlag?.({ reason });
+    this.onRadio?.(kept ? "Red flag. Slow down. The race will be started again." : "Red flag, the race is stopped. Slow down and bring the car back to the pits.", "race-control", "red_flag");
+    this.onRedFlag?.({ reason, goesOn: Boolean(kept) });
     return true;
   }
 
@@ -2768,7 +2788,11 @@ export class AIRaceManager {
   }
 
   /** Record a completed service and let nearby rivals consider an undercut. */
-  recordPlayerPitStop(compound = "M") {
+  /** Limited sets: takes one of this kind from the player's shelf for the one that came off, { kind, wear, state }. */
+  takePlayerSet(kind, old) { return this.playerShelf ? swapSets(this.playerShelf, kind, old) : null; }
+
+  /** `used`: the set has been driven on before. */
+  recordPlayerPitStop(compound = "M", used = false) {
     if (this.phase === "racing" || this.phase === "qualifying") this.playerPitStops++; // a set fitted while the race is stopped is no stop
     this._lastPlayerPitLap = this.playerLap;
     this._lastPlayerPitMs = this.raceElapsedMs;
@@ -2784,7 +2808,7 @@ export class AIRaceManager {
     }
     this.playerOutLapTimer = 12.0;
     this.playerKinds |= KIND[this.playerCompound];
-    this.playerSets.push({ kind: this.playerCompound, lap: this.playerLap });
+    this.playerSets.push({ kind: this.playerCompound, lap: this.playerLap, ...(used ? { used } : {}) });
 
     // A close rival can move a worthwhile stop forward to cover the player.
     if (this.phase === "racing" && this.playerLap >= 2 && this.playerLap < this.totalLaps) {
@@ -2990,7 +3014,7 @@ export class AIRaceManager {
     const loss = pitLoss(this.pitLane, length, c.paceMs / 1000, P.len, cap / this.geom.baseDrySpeeds[entry], slowSec);
     if (this.planned) {
       const due = stopsDue(this.rule, c.kinds, c.pitStops), cover = c.reactiveCoverLap > 0 && c.lap >= c.reactiveCoverLap && c.pitStops < this.playerPitStops;
-      const won = this._stints(c).saving({ kind: c.compound, wear: c.tireWear, left, used: c.kinds, due: this.rule.stops - c.pitStops,
+      const won = this._stints(c).saving({ kind: c.compound, wear: c.tireWear, left, used: c.kinds, due: this.rule.stops - c.pitStops, fresh: c.shelf && newSets(c.shelf),
         nowSec: (loss.now + STOP_RISK_SEC) * c.habits.stop + this._pitDelay(c, arrival) });
       // Close behind somebody a little early is worth it: new tyres in clear air win the place (undercut). What the
       // rules ask for is never left to the last lap, where a car in the way could cost the race.
@@ -3048,7 +3072,7 @@ export class AIRaceManager {
   /** Step all AI cars + car-to-car collision solver + slipstream at 400 Hz (dt = 0.0025 s).
    *  Optional 5th arg `litLights` (0..5) drives authentic 5-light standing-grid launch choreography. */
   stepPhysics(dt, playerSim, playerState, isOffTrack = false, litLights = 0) {
-    if (!this.active) return;
+    if (!this.active || this.phase === "suspended") return;
     this._standingsDirty = true;
     this._steppedSec += dt;
     this._stepSec = dt;
@@ -3396,7 +3420,6 @@ export class AIRaceManager {
               if (c.pitWork) {
                 c.damage = 0;
                 c.pitStops++;
-                c.tireWear = 0;
                 c.tireTempC = 66;
                 c.plannedPitLap = 0;
                 c.reactiveCoverLap = 0;
@@ -3593,14 +3616,14 @@ export class AIRaceManager {
       let onLine = true; // still the racing line, or already something else (a pass, a defence, room for a neighbour)?
 
       // Off the grid everybody keeps his column first and joins the line over the next 260 m
-      if (c.lap === 1 && c.totalDist < 260) {
+      if (c.totalDist - c.gridAt < 260) {
         const keep = clamp(1 - Math.max(0, c.totalDist) / 260, 0, 1) * 0.85;
         desiredLat += (clamp(c.startGridLat, -maxLat, maxLat) - desiredLat) * keep;
       }
       if (absKNow > 0.012) c.defendUsedOnStraight = false; // one defensive move per straight
 
       // 3. The cars around him
-      const lap1Pack = c.lap === 1 && c.totalDist < 700;
+      const lap1Pack = c.totalDist - c.gridAt < 700;
       const effCaution = clamp(
         c.baseCaution + (lap1Pack ? 0.22 : 0) + (this.wet ? 0.09 : 0) + c.damage * 0.22 + c.incidentCaution,
         0.45, 0.99,
@@ -4225,14 +4248,14 @@ export class AIRaceManager {
   _crawls(env, ds, oV, c) {
     if (this.sc.on && this.stewards.owes(this.cars.indexOf(c))) return oV < 0.85 * this.sc.v; // the player lets him by again
     if (oV > (this.sc.on ? 6 : 12)) return false;
-    if (c.lap === 1 && c.totalDist < 150) return oV < 2.5 && c.v > 5;
+    if (c.totalDist - c.gridAt < 150) return oV < 2.5 && c.v > 5;
     const base = this.wet ? this.geom.baseWetSpeeds : this.geom.baseDrySpeeds;
     return oV < 0.5 * base[(env.idx + Math.round(ds / this.geom.avgStep)) % this.geom.S];
   }
 
   /** Running, but far below the pace of the place: just out of the pits, or picking up speed after a mistake. */
   _isSlow(env, ds, oV, c) {
-    if (this.vsc.active || (c.lap === 1 && c.totalDist < 400)) return false;
+    if (this.vsc.active || c.totalDist - c.gridAt < 400) return false;
     const base = this.wet ? this.geom.baseWetSpeeds : this.geom.baseDrySpeeds;
     return oV < 0.62 * base[(env.idx + Math.round(ds / this.geom.avgStep)) % this.geom.S];
   }
@@ -4588,7 +4611,7 @@ export class AIRaceManager {
     this.lastAdaptLap = lap;
     // Only a clean lap says how fast somebody is
     const clean = this.lapOffTracks < 0.4 && this.lapContacts === 0 && this._lastPlayerPitLap !== lap && this._lastPlayerPitLap !== lap - 1 && !this._lapHadVsc;
-    const flying = lapMs - (lap === 1 ? standingLossMs(this.track, this.geom, this.wet) : 0);
+    const flying = lapMs - (lap === this.gridLap ? standingLossMs(this.track, this.geom, this.wet) : 0);
     if (clean || !this.playerPaceMs) this.playerPaceMs = flying;
     if (clean && this.settings.skillMode === "adaptive") {
       this.pace = adaptPace(this.pace, flying, this._authorFlyingMs());

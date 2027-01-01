@@ -1,5 +1,6 @@
 // What the player sees and hears of the pit rules during a race and on the result page.
 import { PitDuty, dutyWords, stopsDue } from "./pit-rules.js";
+import { leftKind, hasKind, shelfWords } from "./tyre-sets.js";
 import { due, owedWords, PenaltyRadio, wheelWords } from "./race-penalties.js";
 
 const KIND_NAME = { S: "Soft", M: "Medium", H: "Hard", W: "Wet" };
@@ -7,6 +8,17 @@ const el = (tag, className, text = "") => Object.assign(document.createElement(t
 
 /** The set the crew lays out first: one that counts for the rules. */
 export const firstChoice = (race) => race.playerCompound === "H" ? "M" : race.planned ? "H" : "M";
+
+/** The kind he gets when he asks for `kind`: another one when his sets of it are gone. */
+export const fromShelf = (race, kind) => !race?.playerShelf || hasKind(race.playerShelf, kind) ? kind : leftKind(race.playerShelf, kind === "W") || kind;
+/** How many sets there are, on the button of a tyre. */
+export function showSets(button, race) {
+  const shelf = race?.playerShelf, kind = button.dataset.comp, note = shelf ? shelfWords(shelf, kind) : "", was = button.querySelector("small");
+  if (!note) { was?.remove(); return; }
+  const box = was ?? button.appendChild(el("small", ""));
+  if (box.textContent !== note) box.textContent = note;
+  button.disabled ||= !hasKind(shelf, kind);
+}
 
 /** The line on the strategy page. */
 export function showDuty(line, race, next) {
@@ -61,7 +73,7 @@ export function tyreTable(rows) {
     (r.sets ?? []).forEach((s, i) => {
       const laps = Math.max(0, Math.min(end, r.sets[i + 1]?.lap ?? end) - s.lap), chip = el("span", "ttSet", String(laps));
       chip.dataset.kind = s.kind;
-      chip.title = `${KIND_NAME[s.kind]}, ${laps} ${laps === 1 ? "lap" : "laps"}`;
+      chip.title = `${KIND_NAME[s.kind]}${s.used ? ", used" : ""}, ${laps} ${laps === 1 ? "lap" : "laps"}`;
       chip.prepend(el("b", "", s.kind), " ");
       sets.append(chip);
     });

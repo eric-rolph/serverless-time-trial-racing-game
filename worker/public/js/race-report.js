@@ -33,6 +33,7 @@ export class RaceReport {
     this.closed = false;
     this.frozenDecisions = null;
     this.stoppedAtMs = null;
+    this.suspensions = [];
   }
 
   lap(race, sim, state, number, time, flag = false) {
@@ -49,9 +50,12 @@ export class RaceReport {
     }
   }
 
-  release(race, sim, state, snap) {
+  /** `worn`: the set that went on has been used before; the simulation tells its wear only once the car rolls. */
+  release(race, sim, state, snap, worn = 0) {
     if (this.closed || !this.pending) return;
-    this.services.push({ ...this.pending, after: reading(race, sim, state),
+    const after = reading(race, sim, state);
+    if (worn) for (const k in after.tyreLifePct) after.tyreLifePct[k] = percent(1 - worn);
+    this.services.push({ ...this.pending, after,
       workMs: duration(snap.serviceDuration * 1000), holdMs: ms(Math.max(0, snap.stoppedSeconds - snap.serviceDuration) * 1000) });
     this.pending = null;
   }
@@ -63,12 +67,19 @@ export class RaceReport {
     this.stoppedAtMs ??= ms(race.raceElapsedMs);
   }
 
+  /** The race goes on after all, from a new start in lap `lap`. */
+  resume(lap) {
+    this.suspensions.push({ restartLap: lap, atMs: this.stoppedAtMs });
+    this.closed = false;
+    this.frozenDecisions = this.stoppedAtMs = this.pending = null;
+  }
+
   finish(race, rows, event, red, season) {
     this.closed = true;
     return {
       format: "apex-ai-race-v1", event, wet: race.wet, redFlag: Boolean(red), scheduledLaps: race.scheduledLaps ?? race.totalLaps,
       pitRules: race.rule ? { kind: race.rule.kind, stops: race.rule.stops, named: race.rule.named } : null,
-      stoppedAtMs: this.stoppedAtMs ?? null,
+      stoppedAtMs: this.stoppedAtMs ?? null, suspensions: this.suspensions ?? [],
       start: this.start?.report() ?? null,
       laps: this.laps ?? [], services: this.services ?? [], interruptedService: this.pending ?? null,
       classification: rows.map(r => ({

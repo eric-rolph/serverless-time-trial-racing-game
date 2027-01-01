@@ -97,7 +97,10 @@ import { HostedServiceVisit, JACK_DROP_LEAD } from "./service-visit.js";
 import { playerPitRejoin, playerPitWindowSec, playerStopWindow } from "./pit-strategy.js";
 import { isLong, longTime } from "./race-length.js";
 import { canKeep, gridOf, keepRace, RaceKeeper, resumeRace } from "./race-save.js";
-import { DutyRadio, firstChoice, laneWords, showDuty, showOwed, tyreTable, wheelPenalty } from "./race-pits-view.js";
+import { DutyRadio, firstChoice, fromShelf, laneWords, showDuty, showOwed, showSets, tyreTable, wheelPenalty } from "./race-pits-view.js";
+import { endHere, lineUp, placeCar } from "./race-restart.js";
+import { RestartPage, restartTyres } from "./race-restart-view.js";
+import { readSet, writeSet } from "./tyre-sets.js";
 import { syncRaceSetup, wireRaceSetup } from "./race-setup-page.js";
 import { Lighting, WORLD_ATMO, applyWorldAtmosphere, askForSkyMap } from "./lighting.js";
 import { SEASON_ROUNDS, SEASON_TRIES, Season, fastestFinisher, periodOf } from "./season.js";
@@ -2875,6 +2878,8 @@ const aiRace = new AIRaceManager(track, {
       keepLongRace();
     } else if (ev.type === "last_call" && !carGivenUp) {
       if (!_hurtShown) setStatus(`${ev.home ? "The winner is home" : "The others are out"}. Your race ends in ${ev.seconds} s unless you drive on`, "warn");
+    } else if (ev.type === "race_suspended") {
+      void askForRestart(ev);
     } else if (ev.type === "race_finished") {
       onAIRaceFinished(ev.standings, ev.red);
     }
@@ -2913,6 +2918,67 @@ function penaltyDone() {
   dutyRadio.penalties(aiRace);
   syncPitMfdUI();
 }
+let _oldSet = null; // the tyres that come off at a stop
+const restartPage = new RestartPage();
+const KIND_WORD = { S: "soft", M: "medium", H: "hard", W: "wet" };
+/** The cars have slowed down after a red flag, and the race goes on (race-restart.js). */
+async function askForRestart(ev) {
+  if (carGivenUp || after.out.cut || after.out.over) return endHere(aiRace);
+  holdSession();
+  hideLaunchPill();
+  hideSectorBanner();
+  togglePitMfd(false);
+  const wear = Math.max(...[0, 1, 2, 3].map((i) => sim.tireWear(i)));
+  const kind = await restartPage.ask({ ...ev, wet }, restartTyres(aiRace, wear), wear < 0.15 ? "" : wet ? "W" : fromShelf(aiRace, plannedPitCompound()));
+  if (kind === null) { endHere(aiRace); releaseSession(); return; }
+  effects.reset();
+  destruction.reset();
+  forgetMovedObjects();
+  resetAftermath(true);
+  resetCrowd(150);
+  audioRotors.reset();
+  mendCar();
+  pitMgr.reset();
+  pitMgr.setServiceEnabled(pitServiceAllowed());
+  const at = lineUp(aiRace), on = placeCar(aiRace, sim, at, kind);
+  if (!wet) _playerActiveCompound = on;
+  for (const wheel of wheelMeshes) wheel.userData.setCompound?.(KIND_WORD[wet ? "W" : on]);
+  startCarSetup();
+  prev = curr = gridState(sim);
+  raceLapStartTicks = ticks.length;
+  sectorTicks = [];
+  prevCpMask = 0;
+  renderSectors([]);
+  launchArmed = gridHeldBrakeDuringBuild = gridEarlyClutchRelease = aiJumpStartFlagged = gantryFadedForLap = false;
+  gridNoBrakeGasMs = 0;
+  countdownLitN = 0;
+  countdownMs = countdownTotalMs = 3950 + Math.round(Math.random() * 1450);
+  snapCamera = true;
+  raceReport.resume(at.lap);
+  engineer.goOn();
+  dutyRadio.check(aiRace);
+  syncPitMfdUI();
+  releaseSession();
+  setStatus(`New start in lap ${at.lap} of ${aiRace.totalLaps}. You are in place ${at.slot}`, "ok");
+}
+/** The pictures of a car that has been repaired and has other tyres. */
+function mendCar() {
+  audioRotors.service();
+  crumple.reset();
+  destruction.repairCarParts?.();
+  car.userData.setWindscreenCrack?.(0);
+  wheelContact.reset();
+  effects.resetTires();
+  for (let i = 0; i < wheelMeshes.length; i++) wheelMeshes[i].userData.setFlatSpot?.(0, 0);
+  _raceWear.fill(0);
+  car.userData.setRaceWear?.(0, 0, 0, 0);
+  _visorGrime = 0;
+  _tearOffActive = false;
+  _tearOffProgress = 0;
+  lastPartFlags = 0;
+  lastCrackLevel = 0;
+  audio.setDamageState?.(0, 0, 0, 0, 0);
+}
 const pitMgr = new PitLaneManager(ambience.userData.pitLane, {
   serviceEnabled: practice,
   onLaneEntry: () => {
@@ -2940,6 +3006,7 @@ const pitMgr = new PitLaneManager(ambience.userData.pitLane, {
   },
   onServiceStart: (snap) => {
     if (isLiveAiRace()) raceReport.box(aiRace, sim, curr);
+    _oldSet = isLiveAiRace() && aiRace.playerShelf ? readSet(sim, aiRace.playerCompound) : null;
     wheelWork.reset();
     _pitDropFired = false;
     // Immediately dismiss any lingering launch gantry / LIGHTS OUT banner during Box #27 servicing
@@ -2975,30 +3042,18 @@ const pitMgr = new PitLaneManager(ambience.userData.pitLane, {
   onServiceComplete: (snap) => {
     // A long frame can skip the last quarter second of the animation.
     if (!_pitDropFired) audio.playPitDrop?.(isCockpitLike(cameraMode));
-    audioRotors.service();
-    crumple.reset();
-    destruction.repairCarParts?.();
-    car.userData.setWindscreenCrack?.(0);
-    wheelContact.reset();
-    effects.resetTires();
-    for (let i = 0; i < wheelMeshes.length; i++) wheelMeshes[i].userData.setFlatSpot?.(0, 0);
-    _raceWear.fill(0);
-    car.userData.setRaceWear?.(0, 0, 0, 0);
-    _visorGrime = 0;
-    _tearOffActive = false;
-    _tearOffProgress = 0;
-    lastPartFlags = 0;
-    lastCrackLevel = 0;
-    audio.setDamageState?.(0, 0, 0, 0, 0);
+    mendCar();
     audio.triggerCrowdCheer?.("sector", 0.65, 0);
     const nextComp = snap.nextCompound;
     if (nextComp !== "W") _playerActiveCompound = nextComp;
     syncPitBox3D(true, false, true, 1, pitMgr.getCornerProgress?.(), nextComp);
     const nextCompFull = nextComp === "W" ? "wet" : nextComp === "H" ? "hard" : nextComp === "M" ? "medium" : "soft";
     for (let i = 0; i < wheelMeshes.length; i++) wheelMeshes[i].userData.setCompound?.(nextCompFull);
-    if (isLiveAiRace() && aiRace.phase === "racing") {
-      aiRace.recordPlayerPitStop?.(nextComp);
-      raceReport.release(aiRace, sim, curr, snap);
+    if (isLiveAiRace() && (aiRace.phase === "racing" || aiRace.phase === "red")) {
+      const set = aiRace.takePlayerSet(nextComp, _oldSet);
+      writeSet(sim, set);
+      aiRace.recordPlayerPitStop?.(nextComp, set?.wear > 0);
+      raceReport.release(aiRace, sim, curr, snap, set?.wear);
       dutyRadio.check(aiRace);
     }
     syncPitMfdUI();
@@ -3455,7 +3510,7 @@ function canSelectCompound() {
 function plannedPitCompound() {
   if (pitMgr.state === "servicing" && pitMgr.serviceCompound) return pitMgr.serviceCompound;
   if (wet || lighting.wetness > 0.35) return "W";
-  return canSelectCompound() ? pitMgr.nextCompound : _playerActiveCompound;
+  return canSelectCompound() ? fromShelf(aiRace, pitMgr.nextCompound) : _playerActiveCompound;
 }
 
 function syncPitRepairs() {
@@ -3484,6 +3539,7 @@ function syncPitMfdUI() {
     pmCompPillsEl.parentElement.hidden = !canSelectCompound();
     for (const b of pmCompPillsEl.querySelectorAll("button[data-comp]")) {
       b.disabled = committed;
+      showSets(b, isLiveAiRace() ? aiRace : null);
       b.setAttribute("aria-pressed", String(b.dataset.comp === curComp));
     }
   }
@@ -5712,7 +5768,7 @@ function holdSession() {
 function releaseSession() {
   // A dialog's close event can arrive after the next dialog has opened.
   // Never re-arm steering torque or advance the car underneath a pause.
-  if (config.open || menu.open || gridPause.open || turnsDialog.open || $("circuits").open || $("fault").open) return;
+  if (config.open || menu.open || restartPage.open || gridPause.open || turnsDialog.open || $("circuits").open || $("fault").open) return;
   if (online?.race?.practice) online.race.resume();
   hold = false;
   last = performance.now();
@@ -5770,7 +5826,7 @@ function showMenu(reason = "Paused", message = "") {
     return;
   }
   if (online?.race) return setStatus("Online races cannot pause. Choose Retire to stop.", "warn");
-  if (config.open || menu.open || !started) return;
+  if (config.open || menu.open || !started || restartPage.open) return;
   holdSession();
   document.body.classList.remove("cleanView");
   $("resume").hidden = frozen && !carGivenUp || Boolean(after.out.end); // the crew works on: one can go back to watching them
@@ -9108,6 +9164,11 @@ function pollGamepadUI(dtMs = 16.67) {
     return;
   }
 
+  if (restartPage.open) {
+    if (navX || navY) padMenu.move(restartPage.dialog, navX, navX ? 0 : navY);
+    else if (southEdge) padMenu.press(restartPage.dialog, restartPage.dialog.querySelector(".primary"));
+    return;
+  }
   if (gridPause.open) {
     if (navY) padMenu.move(gridPause, 0, navY, $("gridContinue"));
     else if (southEdge && padMenu.at(gridPause) === $("gridLeave")) $("gridLeave").click();
