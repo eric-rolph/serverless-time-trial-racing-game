@@ -4,6 +4,7 @@ import { guideLap } from "./guide-lap.js";
 import { packLog } from "./lap-store.js";
 import { ReplayTape } from "./replay.js";
 import { parseTrack, fnv1a64 } from "./track.js";
+import { LapChannels, ldFile } from "./motec.js";
 
 // Both paths run the same controller and verifier. The worker gets a clone
 // of the compiled module, track bytes and inputs, never the live instance.
@@ -31,6 +32,28 @@ export async function buildTrace({ module, trackBuffer, practice, wet, log, unch
     book.replay(log, hash, { module, background: true, tape: false }, unchecked), packLog(log),
   ]);
   return { reference, pack };
+}
+
+/** A lap driven again and written down for MoTeC i2: { bytes } of an .ld file. facts: driver, venue, session and the like. */
+export async function buildMotec({ module, trackBuffer, practice, wet, log, facts }, progress, signal, background = false) {
+  const { center } = parseTrack(trackBuffer), book = new PaceBook("", trackBuffer, practice, wet);
+  const length = center.reduce((sum, p, i) => sum + Math.hypot(...p.map((x, k) => x - center[(i + 1) % center.length][k])), 0);
+  const ticks = new DataView(log.buffer ?? log, log.byteOffset ?? 0).getUint32(16, true), channels = new LapChannels(ticks, length);
+  await book.replay(log, fnv1a64(book.track), {
+    module, background, signal, progress, tape: false, each: (...tick) => channels.take(...tick),
+  });
+  return { bytes: ldFile({ ...facts, channels: channels.list }) };
+}
+
+/** The same in a worker, or on the page where there is none. */
+export async function motecLap(job, signal = new AbortController().signal) {
+  let made = null;
+  if (typeof Worker !== "undefined") {
+    try { made = await runWorker({ ...job, source: "motec" }, () => {}, signal); }
+    catch (error) { if (error.name !== "SecurityError") throw error; }
+  }
+  signal.throwIfAborted();
+  return (made ?? await buildMotec(job, () => {}, signal)).bytes;
 }
 
 /** Null when this browser gives us no worker: then the caller does the same on the page. Errors are about the lap. */

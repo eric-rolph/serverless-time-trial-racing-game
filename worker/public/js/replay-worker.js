@@ -1,10 +1,15 @@
-import { buildRecording, buildTrace } from "./replay-job.js";
+import { buildMotec, buildRecording, buildTrace } from "./replay-job.js";
 
 self.onmessage = async ({data}) => {
   try {
     if (data.source === "trace") {
       const {reference, pack} = await buildTrace(data);
       self.postMessage({reference, pack}, [reference.progress.buffer, reference.path, pack.buffer]);
+      return;
+    }
+    if (data.source === "motec") {
+      const made = await buildMotec(data, () => {}, undefined, true);
+      self.postMessage(made, [made.bytes.buffer]);
       return;
     }
     const {tape, ...reference} = await buildRecording(data,
