@@ -201,6 +201,14 @@
           </div>
         </div>
 
+        <div class="rcInline" id="rcTyreRow" hidden>
+          <span class="rcLbl">Start on</span>
+          <div class="rcPills" id="rcTyre" role="group" aria-label="Tyres at the start">
+            <button type="button" data-val="S" aria-pressed="true">Soft</button>
+            <button type="button" data-val="M">Medium</button>
+            <button type="button" data-val="H">Hard</button>
+          </div>
+        </div>
         <div class="rcPills" id="rcGearQuick" role="group" aria-label="Transmission mode" hidden>
           <button type="button" data-val="auto" aria-pressed="true">Auto</button>
           <button type="button" data-val="manual">Manual</button>
@@ -213,9 +221,9 @@
           <button type="button" data-val="5" aria-label="5 laps">5</button>
           <button type="button" data-val="10" aria-label="10 laps">10</button>
           <button type="button" data-val="sprint" title="Just over 100 km">Sprint</button>
-          <button type="button" data-val="quarter" aria-label="Quarter Grand Prix" title="A quarter of a Grand Prix">¼ GP</button>
-          <button type="button" data-val="half" aria-label="Half Grand Prix" title="Half a Grand Prix">½ GP</button>
-          <button type="button" data-val="full" aria-label="Full Grand Prix" title="A full Grand Prix, just over 305 km">Full GP</button>
+          <button type="button" data-val="quarter" aria-label="Quarter Grand Prix" title="A quarter of a Grand Prix">Quarter</button>
+          <button type="button" data-val="half" aria-label="Half Grand Prix" title="Half a Grand Prix">Half</button>
+          <button type="button" data-val="full" aria-label="Full Grand Prix" title="A full Grand Prix, just over 305 km">Full</button>
         </div>
       </div>
       <p id="rcLapsNote" class="rcNote" role="status" hidden></p>
@@ -230,14 +238,7 @@
         </div>
       </div>
       <p id="rcPitNote" class="rcNote" role="status" hidden></p>
-      <div class="rcRow" id="rcTyreRow" hidden>
-        <span class="rcLbl">Tyres</span>
-        <div class="rcPills" id="rcTyre" role="group" aria-label="Tyres at the start">
-          <button type="button" data-val="S" aria-pressed="true">Soft</button>
-          <button type="button" data-val="M">Medium</button>
-          <button type="button" data-val="H">Hard</button>
-        </div>
-      </div>
+
       <div class="rcRow">
         <span class="rcLbl">Format</span>
         <div class="rcPills" id="rcFormat" role="group" aria-label="Race format">

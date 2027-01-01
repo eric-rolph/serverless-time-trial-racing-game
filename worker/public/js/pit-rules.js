@@ -62,9 +62,9 @@ export function verdict(rule, used, stops, red = false) {
 export function ruleWords(rule, wet = false) {
   if (rule.kind === "gp") {
     return wet ? "Two kinds of tyre are not asked for in a wet race."
-      : `Use at least two kinds of dry tyre, ${either(rule.named)} among them. If you do not, you are disqualified.`;
+      : `Use two kinds of dry tyre, ${either(rule.named)} among them, or be disqualified.`;
   }
-  if (rule.kind === "stops") return `The game's own rule: change tyres at least ${rule.stops === 1 ? "once" : rule.stops === 2 ? "twice" : "three times"}. Each missing stop adds ${STOP_PENALTY_SEC} seconds.`;
+  if (rule.kind === "stops") return `The game's own rule, not Formula 1's: stop ${rule.stops === 1 ? "once" : rule.stops === 2 ? "twice" : "three times"}. Each missing stop adds ${STOP_PENALTY_SEC} s.`;
   return "Stop when you like, or not at all.";
 }
 

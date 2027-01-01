@@ -868,6 +868,7 @@ const houseReady = wet || (!pastCircuit && globalThis.apexNoHouse) ? Promise.res
   const reference = await pace.ghostOf(await lap.log(), trackHash);
   houseGhost = Object.assign(reference, { driver: lap.name, medal: lap.medal });
 })().catch(() => { /* then there is no ghost, as before */ });
+houseReady.then(() => setTimeout(() => syncRaceConfigUI?.(), 0)); // the field goes by the author's lap, and so does the estimate
 
 /** Null when this run counts for the standings, otherwise why it does not. */
 let runChanged = false; // the next circuit was live already when this lap began
@@ -4357,7 +4358,8 @@ function onAIRaceFinished(standings, red = false) {
 
   const fastest = fastestFinisher(rows);
 
-  const thrownOut = Boolean(myRow?.disqualified), ruling = myRow?.ruling ?? "";
+  const thrownOut = Boolean(myRow?.disqualified);
+  const ruling = (myRow?.ruling ?? "").replace(/^Disqualified: ./, (s) => s.at(-1).toUpperCase()); // the headline says it
   const headline = thrownOut ? "Disqualified" : out ? "Not finished" : myPos === 1 ? "You win" : `Finished P${myPos}`;
   const bannerText = solemn ? "Race stopped" : headline;
 
@@ -4420,7 +4422,7 @@ function onAIRaceFinished(standings, red = false) {
       const isFl = r === fastest;
       const bestTxt = r.bestLapMs ? fmtMs(r.bestLapMs) : "—";
       const penTag = r.penaltySec > 0 ? `<span class="penTag">+${r.penaltySec} s</span>` : "";
-      const gapTxt = r.disqualified ? "Disqualified" : r.retired ? "Out" : i === 0 ? winningTime : r.gapLabel || `+${r.gapSec.toFixed(2)}s`;
+      const gapTxt = r.disqualified ? "DSQ" : r.retired ? "Out" : i === 0 ? winningTime : r.gapLabel || `+${r.gapSec.toFixed(2)}s`;
       tbody += `<tr${r.isPlayer ? ' class="you"' : ""}><td>P${r.pos}</td><td><span style="display:inline-block;width:7px;height:7px;border-radius:50%;background:${r.hexCss};margin-right:6px"></span>${sanitizeName(r.name)}${isFl ? '<span class="flTag">Fastest lap</span>' : ""}${penTag}</td><td>P${gPos}${dHtml}</td><td${isFl ? ' class="flCell"' : ""}>${bestTxt}</td><td style="text-align:right">${gapTxt}</td></tr>`;
     }
     tbody += `</tbody>`;

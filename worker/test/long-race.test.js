@@ -55,11 +55,11 @@ describe("the length of a race", () => {
     expect(aboutTime(95 * 60_000)).toBe("about 1 h 35 min");
     expect(aboutTime(60 * 60_000)).toBe("about 1 h");
     expect(aboutTime(4.6 * 60_000)).toBe("about 5 min");
-    expect(lengthWords("full", 74, 4158, estimateMs("full", 74, 77_000, 2))).toBe("74 laps, 308 km, about 1 h 40 min");
+    expect(lengthWords("full", 74, 4158, estimateMs("full", 74, 77_000, 2))).toBe("Grand Prix: 74 laps, 308 km, about 1 h 40 min");
     const slow = estimateMs("full", 91, 90_000, 2);
     expect(slow).toEqual({ ms: 7_200_000 + 135_000, cut: true });
     expect(lengthWords("full", 91, 3372, slow)).toContain("after two hours");
-    expect(longTime(98 * 60_000 + 31_082)).toBe("1:38:31.082");
+    expect(longTime(98 * 60_000 + 31_082)).toBe("1:38:31.1");
     expect(longTime(1_471_082)).toBe("24:31.082");
   });
 });
@@ -99,7 +99,7 @@ describe("the pit rules", () => {
     expect(verdict(two, S, 1)).toMatchObject({ seconds: 30, reason: "1 required stop missing: 30 seconds added." });
     expect(verdict(two, S, 2)).toBeNull();
     expect(verdict(two, S, 0, true)).toBeNull();
-    expect(ruleWords(two)).toMatch(/own rule.*twice.*30 seconds/);
+    expect(ruleWords(two)).toMatch(/own rule.*twice.*30 s/);
   });
   it("tells the player what is missing and by when", () => {
     expect(dutyWords(gp, S, 0, 74, "S")).toBe("Still needed: medium or hard tyres, by the end of lap 73. Soft does not count");

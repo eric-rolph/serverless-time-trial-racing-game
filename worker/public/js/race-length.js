@@ -41,13 +41,13 @@ export function aboutTime(ms) {
 /** "74 laps, 308 km, about 1 h 35 min" */
 export function lengthWords(length, laps, lapMetres, estimate) {
   const km = laps * lapMetres / 1000, time = aboutTime(estimate.ms);
-  return `${laps} laps, ${km < 20 ? km.toFixed(1) : Math.round(km)} km, ${time}` +
+  return `${isLong(length) ? `${LONG_RACES[length].name}: ` : ""}${laps} laps, ${km < 20 ? km.toFixed(1) : Math.round(km)} km, ${time}` +
     (estimate.cut ? `. Slower cars see the flag after ${limitOf(length) / HOUR === 1 ? "one hour" : "two hours"} and a last lap` : "");
 }
 
-/** A race time: 24:31.082, and 1:38:31.082 from an hour on. */
+/** A race time: 24:31.082, and 1:38:31.1 from an hour on. */
 export function longTime(ms) {
-  const t = Math.max(0, Math.round(ms || 0)), two = (n, len = 2) => String(n).padStart(len, "0");
+  const long = ms >= 3_600_000, t = Math.max(0, long ? 100 * Math.round(ms / 100) : Math.round(ms || 0)), two = (n, len = 2) => String(n).padStart(len, "0");
   const h = Math.floor(t / 3_600_000), m = Math.floor(t / 60_000) % 60;
-  return `${h ? `${h}:${two(m)}` : m}:${two(Math.floor(t / 1000) % 60)}.${two(t % 1000, 3)}`;
+  return `${h ? `${h}:${two(m)}` : m}:${two(Math.floor(t / 1000) % 60)}.${long ? t % 1000 / 100 : two(t % 1000, 3)}`;
 }
