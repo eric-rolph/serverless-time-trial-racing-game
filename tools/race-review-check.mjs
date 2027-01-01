@@ -156,7 +156,7 @@ try {
     assert.ok(await $("reviewBrake").isVisible());
     assert.ok(await $("flagErs").isHidden());
     assert.ok(await $("reviewTelemetry").isHidden());
-    assert.equal(await $("revs").textContent(), "5600 RPM");
+    assert.equal(await $("revs").textContent(), "8960 RPM"); // 5600 of the physics, shown as the real car turns (rev-display.js)
     const gear = async expected => page.waitForFunction(g => document.getElementById("gear").textContent === g, expected);
     const pedal = async (id, expected) => assert.ok(await $(id).evaluate((el, wanted) =>
       Math.abs(parseFloat(el.style.transform.slice(7)) - wanted) < .001, expected), id + " pressure");
