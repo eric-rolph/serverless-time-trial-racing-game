@@ -34,7 +34,7 @@ const SPECS = {
   rescueTruck: { L: 6.80, W: 2.22, H: 3.03, wheelbase: 3.90, track: 1.75, wheelR: 0.375, axF: 2.15, axR: -1.75, mass: 6200, vmax: 22, accel: 1.8, brake: 4.4, ayMax: 3.6, spring: 1.15, build: rescueTruck, bones: 9, roll: 1.25 },
   craneFlatbed: { L: 8.60, W: 2.40, H: 2.95, wheelbase: 4.60, track: 1.95, wheelR: 0.40, axF: 3.05, axR: -1.55, mass: 9000, vmax: 20, accel: 1.5, brake: 4, ayMax: 3.2, spring: 1.05, build: craneFlatbed, bones: 24, roll: 1.1, crane: CRANE },
   telehandler: { L: 4.90, W: 1.86, H: 2.02, wheelbase: 2.39, track: 1.53, wheelR: 0.485, axF: 1.22, axR: -1.17, mass: 5400, vmax: 8, accel: 1.4, brake: 3, ayMax: 2.5, spring: 1.6, build: telehandler, bones: 13, roll: 0.5, boom: BOOM, tools: [12] },
-  courseCar: { L: 4.88, W: 1.90, H: 1.58, wheelbase: 2.85, track: 1.61, wheelR: 0.345, axF: 1.46, axR: -1.39, mass: 1850, vmax: 45, accel: 6, brake: 9, ayMax: 9, spring: 2.0, build: courseCar, bones: 9, roll: 0.55 },
+  courseCar: { L: 4.88, W: 1.90, H: 1.58, wheelbase: 2.85, track: 1.66, wheelR: 0.345, axF: 1.46, axR: -1.39, mass: 1850, vmax: 45, accel: 6, brake: 9, ayMax: 9, spring: 2.0, build: courseCar, bones: 9, roll: 0.55 },
   marshalBuggy: { L: 3.02, W: 1.50, H: 2.00, wheelbase: 2.02, track: 1.24, wheelR: 0.32, axF: 0.98, axR: -1.04, mass: 720, vmax: 14, accel: 2.5, brake: 5, ayMax: 4, spring: 1.8, build: marshalBuggy, bones: 9, roll: 0.8 },
 };
 /**
@@ -124,8 +124,8 @@ export function createParkedVehicle(kind, { applyWorldAtmosphere = null, lights 
   if (!k) return null;
   let geo = _parked.geo.get(k);
   if (!geo) _parked.geo.set(k, (geo = vehicleGeometry(k)));
-  let mat = own ? createVehicleMaterial(applyWorldAtmosphere, { lights }) : _parked.mat.get(lights);
-  if (!mat) _parked.mat.set(lights, (mat = createVehicleMaterial(applyWorldAtmosphere, { lights })));
+  let mat = own ? createVehicleMaterial(applyWorldAtmosphere, { lights, axles: SPECS[k] }) : _parked.mat.get(k + lights);
+  if (!mat) _parked.mat.set(k + lights, (mat = createVehicleMaterial(applyWorldAtmosphere, { lights, axles: SPECS[k] })));
   const mesh = new THREE.Mesh(geo, mat);
   mesh.name = "Parked " + k;
   mesh.renderOrder = -1;

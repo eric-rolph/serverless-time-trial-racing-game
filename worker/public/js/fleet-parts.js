@@ -272,7 +272,8 @@ export function bars(M, face, u, v, w, h, c1, c2, size = 0.14, o = {}) {
 /** Two rows of alternating reflective blocks. */
 export function battenburg(M, face, u0, u1, v0, h, c1, c2, w = 0.30, o) { const n = Math.max(1, Math.round((u1 - u0) / w)), d = (u1 - u0) / n; M.decals(1, () => { for (let k = 0; k < n * 2; k++) M.rect(face, u0 + d * ((k >> 1) + 0.5), v0 + h * ((k & 1) + 0.5), d, h, (k + (k >> 1)) & 1 ? c2 : c1, o); }); }
 /** Spray of mud behind a wheel. dir: the way the car drives, in reading direction of the face. */
-export function mud(M, face, u, v, w, h, dir, o = {}) { if (!M.far) M.decals(4, () => M.rect(face, u, v, w, h, C.mudCol, { cell: "mud", flip: dir > 0, cut: 3, cutV: 2, stay: 0.1, ...o })); }
+/** A splash where the wheels do not explain it: what they throw up is drawn by fleet-surface.js. */
+export function mud(M, face, u, v, w, h, dir, o = {}) { if (!M.far && face !== "L" && face !== "R") M.decals(4, () => M.rect(face, u, v, w, h, C.mudCol, { cell: "mud", flip: dir > 0, cut: 3, cutV: 2, stay: 0.1, ...o })); }
 export function extinguisher(M, x, y, z, k = 1, pt = C.red) {
   if (M.far) { M.flat().box(x, y + 0.25 * k, z, 0.15 * k, 0.5 * k, 0.15 * k, pt); return; }
   M.smooth().lathe(x, y, z, "y", [[0.082 * k, 0], [0.085 * k, 0.39 * k], [0.066 * k, 0.455 * k], [0.028 * k, 0.51 * k]], 10, pt); if (M.far) return;

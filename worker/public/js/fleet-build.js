@@ -5,7 +5,7 @@
 import { AMBER, BLUE, C, CLEAR, GREEN, both, clamp, curve, mix, tinted } from "./fleet-kit.js";
 import { LOOK } from "./fleet-look.js";
 import { bag, bottle, dome, hung, jerry, longTools, sandBoards, sceneLight, wedge } from "./fleet-gear.js";
-import { apron, arch, cabin, doorIron, glazing, grille, grip, headLamp, lid, lining, mirrorPod, rocker, shell, spline, tailLamp, upper } from "./fleet-body.js";
+import { apron, arch, cabin, doorIron, glazing, grille, grip, headLamp, lid, lining, mirrorPod, pocket, rocker, shell, spline, tailLamp, upper } from "./fleet-body.js";
 import { SUIT, aerial, arrows, archFlare, battenburg, beaconPot, bumper, cab, chevrons, doorCard, doorHandle, doorMirror, extinguisher, firstAid, flasher, glasshouse, hull, lampUnit, lightBar, marker, mud, mudFlap, numberPlate, paneSeal, shut, sticker, strapOver, underbody, wheel, wiper, workLight, cones } from "./fleet-parts.js";
 
 const sides = (fn) => { fn("L", -1, 1); fn("R", 1, -1); }; // face, sign of u against z, side
@@ -146,8 +146,8 @@ Object.assign(C, { bagRed: tinted(C.red, { rough: 0.85, dirt: 0 }), bagGreen: ti
 
 // ---------------------------------------------------------------- 7. course car
 export function courseCar(M, S) {
-  M.clean = 0.4; const { body: PACE, letter: INK, band: BAND } = LOOK.pace;
-  const side = spline([[0.18, 0.865], [0.30, 0.905], [0.50, 0.930], [0.60, 0.934], [0.72, 0.936], [0.795, 0.950], [0.815, 0.949], [0.90, 0.918], [1.0, 0.87]]), plan = (z) => (z > 1.0 ? 1 - 0.060 * ((z - 1.0) / 0.98) ** 2 : z < -1.2 ? 1 - 0.050 * ((-1.2 - z) / 0.78) ** 2 : 1);
+  M.clean = 0.55; const { body: PACE, letter: INK, band: BAND } = LOOK.pace;
+  const side = spline([[0.18, 0.865], [0.30, 0.905], [0.50, 0.930], [0.60, 0.930], [0.72, 0.934], [0.795, 0.957], [0.815, 0.956], [0.86, 0.926], [0.90, 0.912], [1.0, 0.865]]), plan = (z) => (z > 1.0 ? 1 - 0.060 * ((z - 1.0) / 0.98) ** 2 : z < -1.2 ? 1 - 0.050 * ((-1.2 - z) / 0.78) ** 2 : 1);
   const hip = (z, a, k) => k * Math.exp(-(((z - a) / 0.46) ** 2)), hw = (y, z) => side(y) * plan(z) + (hip(z, S.axF, 0.016) + hip(z, S.axR, 0.030)) * clamp((y - 0.3) * 3, 0, 1), W = PACE, F = 1.96, B = -1.96;
   const top = spline([[-1.96, 0.958], [-1.2, 0.952], [1.0, 0.910], [1.5, 0.868], [1.96, 0.790]]), line = spline([[-1.96, 0.845], [-1.0, 0.818], [1.0, 0.790], [1.96, 0.690]]), low = (z) => mix(0.21, 0.235, clamp((-z - 1) / 1, 0, 1)), lamp = [0.24, 1.06], tail = [0.14, 1.0];
   const sh = shell(M, {
@@ -155,17 +155,18 @@ export function courseCar(M, S) {
     rows: (z) => { const l = line(z); return [low(z), 0.30, 0.50, Math.min(0.60, l - 0.09), l - 0.055, l, l + 0.018, top(z) - 0.040]; },
     nose: { c: F, z: 2.385, flat: 0.52, bow: 0.105, k: 0.86, prof: spline([[0.18, 0.012], [0.26, 0.020], [0.40, 0.012], [0.50, -0.005], [0.58, -0.045], [0.66, -0.105]]), ts: [0.24, 0.42, 0.60, 0.80, 1.06, 1.5, 2], rows: [[0.20, 0.185, 0.185], [0.285, 0.255, 0.255], [0.45, 0.405, 0.390], [0.545, 0.495, 0.480], [0.592, 0.540, 0.520], [0.660, 0.608, 0.578], [0.675, 0.622, 0.592], [0.705, 0.648, 0.616]] },
     tail: { c: B, z: -2.375, flat: 0.68, bow: 0.050, k: 0.80, prof: spline([[0.25, -0.035], [0.45, 0.012], [0.62, 0.015], [0.75, 0.0], [0.92, 0.008]]), ts: [0.14, 0.40, 0.70, 1, 1.5, 2], rows: [[0.27, 0.27, 0.27], [0.36, 0.36, 0.36], [0.52, 0.52, 0.52], [0.63, 0.63, 0.63], [0.735, 0.735, 0.735], [0.835, 0.835, 0.835], [0.853, 0.853, 0.853], [0.905, 0.900, 0.898]] },
-    paint: (i, j, q) => (!M.far && ((j === 4 && q.u > F + lamp[0] && q.u < F + lamp[1]) || (j === 1 && q.u > F + 0.60) || (j === 4 && q.u < B - tail[0] && q.u > B - tail[1])) ? null : q.arch ? W : j === 0 || (j === 1 && q.u < B) ? C.blackGloss : W),
+    paint: (i, j, q) => (!M.far && ((j === 4 && q.u > F + lamp[0] && q.u < F + lamp[1]) || (j === 1 && (q.u > F + 0.60 || (q.u > F + 0.24 && q.u < F + 0.42))) || (j === 4 && q.u < B - tail[0] && q.u > B - tail[1])) ? null : q.arch ? W : j === 0 || (j === 1 && q.u < B) ? C.blackGloss : W),
   });
-  const bonnet = spline([[0.95, 0.962], [1.5, 0.925], [1.96, 0.840], [2.2, 0.750], [2.38, 0.655]]); lid(M, sh, 1.02, bonnet, W, { crest: 0.014 }); lid(M, sh, -1.39, spline([[-2.38, 0.955], [-2.0, 1.012], [-1.3, 1.020]]), W, { dir: -1, crest: 0.004 }); apron(M, sh, -1.42, 1.06, W);
-  arch(M, sh, 0, { w: 0.030, out: 0.010, pt: W }); arch(M, sh, 1, { w: 0.030, out: 0.010, pt: W }); rocker(M, sh, 1.04, -0.965, { y0: 0.175, y1: 0.292, out: 0.022, pt: C.blackGloss }); underbody(M, 1.1, 0.15, 0.30, -2.2, 2.15, [{ z: S.axF, r: 0.42 }, { z: S.axR, r: 0.42 }], 0.82);
+  const bonnet = spline([[0.95, 0.962], [1.5, 0.925], [1.96, 0.828], [2.2, 0.712], [2.38, 0.622]]); lid(M, sh, 1.02, bonnet, W, { crest: 0.012 }); lid(M, sh, -1.39, spline([[-2.38, 0.955], [-2.0, 1.012], [-1.3, 1.020]]), W, { dir: -1, crest: 0.004 }); apron(M, sh, -1.42, 1.06, W);
+  arch(M, sh, 0, { w: 0.052, out: 0.024, pt: W }); arch(M, sh, 1, { w: 0.056, out: 0.026, pt: W }); rocker(M, sh, 1.04, -0.965, { y0: 0.175, y1: 0.292, out: 0.022, pt: C.blackGloss }); underbody(M, 1.1, 0.15, 0.30, -2.2, 2.15, [{ z: S.axF, r: 0.42 }, { z: S.axR, r: 0.42 }], 0.82);
   const g = { levels: [{ y: 0.885, zF: 1.180, zR: -1.985, w: 0.862 }, { y: 0.955, zF: 1.055, zR: -1.850, w: 0.846 }, { y: 1.12, zF: 0.760, zR: -1.560, w: 0.784 }, { y: 1.272, zF: 0.465, zR: -1.255, w: 0.712 }], glass: [1, 3], roof: { r: 0.115, crown: 0.030, f: 2.4, b: 2.4 }, front: { x: 0.12, z: 0.20 }, rear: { x: 0.15, z: 0.26 }, bow: 0.075, rearGlass: C.tint, posts: [-0.18], post: 0.085, panes: ["glass", "glass"], pillar: C.blackGloss, paint: () => W, frame: W }, up = upper(M, g); M.shell(0);
   if (!M.far) {
     cabin(M, S, { w: 0.80, wf: 0.76, fire: 1.12, dash: { z: 0.62, y: 0.880, h: 0.24 }, foot: [1.06, 0.950], back: -1.50, wall: 0, belt: 0.94, frame: W, drive: 1, reach: 0.40, reachY: 0.34, tilt: 0.36, wheelR: 0.175, hump: 0.2 });
     M.flat().sheet([0, 0.86, -1.62], [1, 0, 0], [0, 0.10, -1], 1.52, 0.70, C.carpet); M.quad([-0.80, 0.24, -1.30], [0.80, 0.24, -1.30], [0.78, 0.86, -1.30], [-0.78, 0.86, -1.30], C.carpet); both((s) => { const q = [[s * 0.80, 0.24, 1.0], [s * 0.80, 0.24, -1.5], [s * 0.84, 0.90, -1.5], [s * 0.84, 0.90, 1.0]]; if (s > 0) q.reverse(); M.quad(...q, C.dashLow); });
     // slim lamps, a wide mouth with a net of bars, a band of light across the tail
-    headLamp(M, sh, [sh.i(F + lamp[1]), sh.i(F + lamp[0]), 4, 5], { depth: 0.045, trim: false, bowls: [[0.20, 0.46, 0.026, 0.62], [0.40, 0.48, 0.026, 0.62], [0.60, 0.50, 0.026, 0.62]], strips: [[0.05, 0.90, 0.95, 0.90, 0.010, C.drl], [0.76, 0.46, 0.93, 0.50, 0.026, C.amberIn, 0.015]] });
-    grille(M, sh, [sh.i(F + 2), sh.i(F + 0.60), 1, 2], { n: 4, h: 0.013, depth: 0.07, pt: C.slats, frame: C.blackGloss, fw: 0.012, posts: 3 });
+    headLamp(M, sh, [sh.i(F + lamp[1]), sh.i(F + lamp[0]), 4, 5], { depth: 0.085, trim: false, bowls: [[0.20, 0.46, 0.026, 0.62], [0.40, 0.48, 0.026, 0.62], [0.60, 0.50, 0.026, 0.62]], strips: [[0.05, 0.90, 0.95, 0.90, 0.010, C.drl], [0.76, 0.46, 0.93, 0.50, 0.026, C.amberIn, 0.015]] });
+    grille(M, sh, [sh.i(F + 2), sh.i(F + 0.60), 1, 2], { n: 4, h: 0.013, depth: 0.12, back: 0.030, pt: C.slats, frame: C.aluDull, fw: 0.022, posts: 3 });
+    pocket(M, sh, [sh.i(F + 0.42), sh.i(F + 0.24), 1, 2], 0.11, C.black, C.slot, { shrink: 0.82 }); // the duct to the brakes at each corner
     tailLamp(M, sh, [sh.i(B - tail[0]), sh.i(B - tail[1]), 4, 5], { depth: 0.035, bars: [[0.05, 0.72, 0.98, 0.72, 0.016, C.bar], [0.05, 0.30, 0.50, 0.30, 0.024, C.bar], [0.52, 0.30, 0.66, 0.30, 0.024, C.amberIn]] });
   }
   M.shell(0); glazing(M, up, g, { wipers: [[[0.55, 0.975], [0.34, 1.075], 0.70], [[-0.10, 0.975], [-0.30, 1.075], 0.70]], cowl: [bonnet, 0.13], missB: 1.6, len: 0.6 });
@@ -182,6 +183,6 @@ export function courseCar(M, S) {
   bumper(M, 2.45, 0.150, 0.190, 0.88, 0.58, C.blackGloss, 1, 0.14); M.flat().box(0, 0.30, -2.36, 1.16, 0.18, 0.10, C.blackGloss, { ch: 0.02 }); for (let k = -2; k <= 2; k++) M.box(k * 0.17, 0.25, -2.40, 0.016, 0.15, 0.12, C.blackGloss);
   M.box(0, 1.235, -2.24, 1.60, 0.028, 0.28, C.blackGloss, { ch: 0.008, rx: -0.12 }); numberPlate(M, "B", 0, 0.60, "S1", { miss: 2.38 }); M.onPlane(2.394, () => chevrons(M, 0.27, 0.62, 0.52, 0.62, C.reflOrange, C.reflYellow, { size: 0.10 })); shut(M, "B", [[-0.86, 0.72], [0.86, 0.72]], { miss: 2.38 }); shut(M, "B", [[-0.60, 0.93], [-0.60, 0.72]], { miss: 2.38 }); shut(M, "B", [[0.60, 0.93], [0.60, 0.72]], { miss: 2.38 });
   lightBar(M, 1.455, -0.30, 1.12, [AMBER, AMBER, GREEN, CLEAR, GREEN, AMBER, AMBER], { d: 0.24 }); aerial(M, 0.42, 1.355, -0.98, 0.12); aerial(M, -0.42, 1.355, -0.98, 0.12); dome(M, 0, 1.335, 0.06, 0.042);
-  if (!M.far) M.onPlane(2.394, () => { M.decals(1, () => M.rect("B", 0, 0.778, 0.86, 0.082, tinted(C.black, { rough: 0.25 }), { lift: 0.002 })); M.decals(3, () => M.text("B", "SAFETY CAR", 0, 0.752, 0.054, C.ledText, { gap: 3, lift: 0.004 })); }); M.fine(() => { M.smooth().tube([[0.50, 0.21, 2.33], [0.50, 0.215, 2.47], [0.50, 0.185, 2.49], [0.50, 0.175, 2.36]], 0.012, C.red, 5); M.flat(); }); mirrorPod(M, { left: 0, right: 0 }, 0.868, 1.020, 0.74, { w: 0.185, h: 0.115, deep: 0.13, arm: 0.05, drop: 0.02, pt: W });
+  if (!M.far) M.onPlane(2.394, () => { M.decals(1, () => M.rect("B", 0, 0.778, 0.86, 0.082, tinted(C.black, { rough: 0.25 }), { lift: 0.002 })); M.decals(3, () => M.text("B", "SAFETY CAR", 0, 0.752, 0.054, C.ledText, { gap: 3, lift: 0.004 })); }); M.fine(() => { M.smooth().tube([[0.50, 0.21, 2.33], [0.50, 0.215, 2.47], [0.50, 0.185, 2.49], [0.50, 0.175, 2.36]], 0.012, C.red, 5); M.flat(); }); mirrorPod(M, { left: 0, right: 0 }, 0.868, 1.020, 0.74, { w: 0.180, h: 0.115, deep: 0.13, arm: 0.105, drop: 0.030, pt: W });
   for (const [b, x, z] of [[1, 1, S.axF], [2, -1, S.axF], [3, 1, S.axR], [4, -1, S.axR]]) wheel(M, b, x * S.track / 2, S.wheelR, z, 0.265, { rimR: 0.248, rim: C.rimDark });
 }

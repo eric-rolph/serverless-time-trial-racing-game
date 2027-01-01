@@ -53,7 +53,7 @@ export class Litter {
   open(sc) { const l = sc.litter; return l.who >= 0 || l.tries <= 5 && !!this.rd.cast && !!this._next(sc) && !!this._bed(sc); }
   place(c, sc, j) {
     const rd = this.rd, l = sc.litter, o = l.item; rd._keep = true; rd._near = true; rd._ck = "hips"; rd._ct = 0.3;
-    if (!c.arg) { if (j > 11 || !o) return 0; const a = Math.atan2(c.px - o.p[0], c.pz - o.p[2]) + (j & 1 ? 1 : -1) * (j + 1 >> 1) * 0.5; rd._cx = o.p[0] + Math.sin(a) * 0.55; rd._cz = o.p[2] + Math.cos(a) * 0.55; rd._cw = a + Math.PI; return 1; }
+    if (!c.arg) { if (j > 11 || !o) return 0; const a = Math.atan2(c.px - o.p[0], c.pz - o.p[2]) + (j & 1 ? 1 : -1) * (j + 1 >> 1) * 0.5; rd._cx = o.p[0] + Math.sin(a) * 0.55; rd._cz = o.p[2] + Math.cos(a) * 0.55; rd._cw = a + Math.PI; return rd.space.hit?.(rd._cx - Math.sin(a) * 0.45, rd._cz - Math.cos(a) * 0.45, 0.30) || rd.space.hit?.(rd._cx - Math.sin(a) * 0.15, rd._cz - Math.cos(a) * 0.15, 0.34) ? 2 : 1; /* his head comes down over it: not into the barrier */ }
     const v = this._bed(sc); if (!v || j > 7) return 0; const crane = !!v.spec.crane, near = (c.px - v.x) * Math.cos(v.yaw) - (c.pz - v.z) * Math.sin(v.yaw) > 0 ? 1 : -1, s = j > 3 ? -near : near, z = (crane ? 1.05 : -1.55) + SIDE[j & 3];
     v.toWorld(rd._v0, s * (v.spec.W / 2 + 0.42), 0, z); rd._cx = rd._v0.x; rd._cz = rd._v0.z; rd._cw = v.yaw - s * Math.PI / 2; c.bedSide = s; return 1;
   }

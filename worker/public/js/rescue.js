@@ -39,7 +39,7 @@ import { DONE as STRAP_ON, HOOK_UP, LiftRig } from "./rescue-rig.js";
 import { CraneCrew, T_GETW, T_GUIDE, T_LASH, T_SETW, T_SIGNAL, T_STANDBY, T_UNHOOK } from "./crane-crew.js";
 import { PostBuggies, buggyPlaces } from "./fleet-posts.js";
 import { planThings } from "./trackside-things.js";
-import { NGLOW, RescueLights } from "./rescue-lights.js";
+import { LAMPS, NGLOW, RescueLights } from "./rescue-lights.js";
 import { WreckRest } from "./wreck-rest.js";
 import { Approach, T_CHECK, T_CLEAR, T_WEDGE } from "./rescue-approach.js";
 import { Haul, T_HAUL } from "./rescue-haul.js";
@@ -330,7 +330,7 @@ class Vehicle {
     this.pivots = vehicleBones(kind);
     const nb = this.spec.bones;
     this.bones = Array.from({ length: nb }, () => { const b = new T.Bone(); b.matrixAutoUpdate = b.matrixWorldAutoUpdate = false; return b; });
-    this.mat = createVehicleMaterial(dir.applyWorldAtmosphere);
+    this.mat = createVehicleMaterial(dir.applyWorldAtmosphere, { axles: this.spec });
     this.lamps = this.mat.userData.uLamps.value;
     this.beacon = this.mat.userData.uBeacon.value;
     this.beacon.z = (index * 0.37) % 1; this.turned = ((index * 0.61) % 1 - 0.5) * 0.5; // nobody leaves a vehicle with its wheels dead straight
@@ -639,7 +639,7 @@ class Vehicle {
   _lights(dt) {
     const moving = this.state === V_IN || this.state === V_OUT, D = this.dir;
     const night = D.night;
-    this.lamps.x = mix(this.lamps.x, moving ? 0.55 + 0.45 * night : 0.18 + 0.25 * night, Math.min(1, dt * 6));
+    this.lamps.x = mix(this.lamps.x, moving ? 0.55 + 0.45 * night : 0.18 + 0.47 * night, Math.min(1, dt * 6));
     this.lamps.y = mix(this.lamps.y, moving && this.a < -0.8 ? 1 : this.state === V_PARKED && this.stopT < 1 ? 1 : 0.12 + 0.25 * night, Math.min(1, dt * 14));
     this.lamps.w = mix(this.lamps.w, this.state === V_PARKED && night > 0.25 ? 1 : 0, Math.min(1, dt * 2));
     const parked = this.state === V_PARKED && this.stopT > 2.5;
@@ -902,7 +902,7 @@ export function triage(o) {
 }
 /** Who gets help first: the triage above, within it fire, the roof and the harder crash; and nobody waits for ever. */
 const urgency = (q) => 10 * (4 - triage(q)) + (q.fire ? 3 : 0) + (q.overturned ? 2 : 0) + clamp(q.severity || 0, 0, 2) + (q.byPlayer ? 0.5 : 0) + Math.min(8, q.age / 20);
-const NBLOB = 40, SEES = 72; // metres a driver looks ahead: a lorry at 20 m/s needs fifty to stop
+const SIDES = [1, -1], NBLOB = 110, SEES = 72; // metres a driver looks ahead: a lorry at 20 m/s needs fifty to stop
 const GREY = { r: 0.4, g: 0.4, b: 0.4 }, PAINTS = { firePickup: () => LOOK.fire.body, rescueTruck: () => LOOK.truck.body, craneFlatbed: () => LOOK.crane.body, ambulance: () => LOOK.ambulance.body, medicalCar: () => PAINT.white };
 
 // ================================================================ the director
@@ -1023,7 +1023,8 @@ export class RescueDirector {
       transparent: true, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -4,
       // the last row of the matrix has nothing to do in a flat piece: it brings a colour
       vertexShader: "varying vec2 vP;\nvarying vec3 vTone;\nvarying vec3 vCol;\nvoid main() { vP = uv * 2.0 - 1.0; vTone = instanceColor; mat4 m = instanceMatrix; vCol = vec3( m[ 0 ][ 3 ], m[ 1 ][ 3 ], m[ 2 ][ 3 ] ); m[ 0 ][ 3 ] = m[ 1 ][ 3 ] = m[ 2 ][ 3 ] = 0.0; gl_Position = projectionMatrix * viewMatrix * m * vec4( position, 1.0 ); }",
-      // tone.x: how dark; tone.y: 0 vehicle footprint (tone.z: where the axles are), 1 patch of absorbent powder, 2 what a wet road mirrors of the body
+      // tone.x: how dark; tone.y: 0 vehicle footprint (tone.z: half the way between the axles, vCol.x: where its middle lies), 1 patch of absorbent powder,
+      // 2 what a wet road mirrors of the body (tone.z: how much of it is side), 3 the streak of a lamp on the water, 4 the two tracks the tyres leave in it
       uniforms: { uDay: { value: this.dayLight } },
       fragmentShader: `uniform vec3 uDay;
 varying vec2 vP;
@@ -1031,16 +1032,28 @@ varying vec3 vTone;
 varying vec3 vCol;
 void main() {
   vec2 q = abs( vP );
-  if ( vTone.y > 1.5 ) {
-    float along = 0.5 + 0.5 * vP.y, a = vTone.x * ( 1.0 - smoothstep( 0.45, 1.0, q.x ) ) * smoothstep( 0.0, 0.10, along ) * pow( 1.0 - along, 2.6 ) * ( 0.86 + 0.14 * sin( vP.x * 23.0 + sin( vP.y * 9.0 ) ) );
+  if ( vTone.y > 3.5 ) { // tyres press the water away: darker, with a soft bright rim where it runs back
+    float d = abs( q.x - 0.70 ) / 0.13, a = vTone.x * ( 1.0 - smoothstep( 0.55, 1.0, d ) ) * smoothstep( 1.0, 0.1, 0.5 + 0.5 * vP.y ) * ( 0.8 + 0.2 * sin( vP.y * 31.0 + q.x * 9.0 ) );
+    if ( a < 0.004 ) discard; gl_FragColor = vec4( vec3( 0.0 ), a ); return;
+  }
+  if ( vTone.y > 2.5 ) { // broken into ripples, longest toward the eye
+    float y = 0.5 + 0.5 * vP.y, a = vTone.x * exp( - q.x * q.x * 5.5 ) * smoothstep( 0.0, 0.14, y ) * pow( 1.0 - y, 1.5 ) * ( 0.72 + 0.28 * sin( vP.y * 41.0 + sin( vP.x * 5.0 + vP.y * 13.0 ) * 1.6 ) );
+    if ( a < 0.004 ) discard; gl_FragColor = vec4( vCol, a ); return;
+  }
+  if ( vTone.y > 1.5 ) { // from its feet up: the dark under the sill and the tyres, the paint, the band of windows, the roof, more and more blurred
+    float y = 0.5 + 0.5 * vP.y, wob = 0.030 * sin( vP.x * 19.0 + sin( vP.y * 17.0 ) * 1.4 ) * ( 0.3 + y ), t = y + wob, s = 0.05 + 0.10 * y;
+    float wheel = vTone.z * smoothstep( 0.20, 0.10, abs( q.x - 0.62 ) ) * ( 1.0 - smoothstep( 0.27 - s, 0.27 + s, t ) );
+    float sill = 1.0 - smoothstep( 0.15 - s, 0.15 + s, t ), pane = smoothstep( 0.55 - s, 0.55 + s, t ) * ( 1.0 - smoothstep( 0.84 - s, 0.84 + s, t ) ) * ( 1.0 - smoothstep( 0.55, 0.85, q.x ) );
+    vec3 c = mix( vCol * uDay, vec3( 0.022 ) * uDay, max( max( sill, wheel ), 0.72 * pane ) );
+    float a = vTone.x * ( 1.0 - smoothstep( 0.80 - 0.25 * y, 1.0, q.x ) ) * smoothstep( 0.0, 0.03, y ) * ( 1.0 - 0.62 * y ) * ( 1.0 - smoothstep( 0.72, 1.0, y ) );
     if ( a < 0.004 ) discard;
-    gl_FragColor = vec4( vCol * uDay, a ); return;
+    gl_FragColor = vec4( c, a ); return;
   }
   float box = ( 1.0 - smoothstep( 0.62, 1.0, q.x ) ) * ( 1.0 - smoothstep( 0.80, 1.0, q.y ) );
   float r = length( vP ) + 0.16 * sin( atan( vP.y, vP.x ) * 5.0 + vTone.z * 9.0 ) * vTone.y;
   float patchy = ( 1.0 - smoothstep( 0.35, 0.95, r ) );
   float a = mix( box, patchy, vTone.y ) * vTone.x;
-  if ( vTone.y < 0.5 ) { vec2 w = vec2( ( q.x - 0.62 ) * 5.5, ( q.y - vTone.z ) * 9.0 ); a = max( a, vTone.x * 1.75 * exp( - dot( w, w ) ) ); } // where the tyres stand there is no light at all
+  if ( vTone.y < 0.5 ) { a *= 0.45 + 0.55 * smoothstep( 1.0, 0.55, max( q.x, q.y ) ); vec2 w = vec2( ( q.x - 0.62 ) * 5.5, ( abs( vP.y + vCol.x ) - vTone.z ) * 9.0 ); a = max( a, vTone.x * 1.75 * exp( - dot( w, w ) ) ); } // where the tyres stand there is no light at all
   if ( a < 0.01 ) discard;
   gl_FragColor = vec4( mix( vec3( 0.0 ), vec3( 0.42, 0.38, 0.31 ) * uDay, vTone.y ), a );
 }`,
@@ -2177,8 +2190,8 @@ void main() {
     this._feetIn(c, t > 0 || !c.mid && !c.sat ? 0 : 1);
     if (c.ofT > 0) {
       const k = smooth(c.ofT / 0.45); O4[0] += c.ofx * k; O4[2] += c.ofz * k; O4[3] += c.ofy * k;
-      const F = c.feet; if (F?.on) for (let i = 0; i < 2; i++) { // one small step with each foot to where the way in begins, instead of sliding there
-        const u = clamp((0.45 - c.ofT) / 0.2 - (i === F.first ? 0 : 1.1), 0, 1), q = smooth(u), o = i * 5; if (q >= 1) continue;
+      const F = c.feet; if (F?.on && F.far) for (let i = 0; i < 2; i++) { // one small step with each foot to where the way in begins, instead of sliding there
+        const u = clamp((0.40 - c.ofT) / 0.18 - (i === F.first ? 0 : 1.1), 0, 1), q = smooth(u), o = i * 5; if (q >= 1) continue;
         doorFeet[o] = mix(F.at[i * 3], doorFeet[o], q); doorFeet[o + 1] = mix(F.at[i * 3 + 1], doorFeet[o + 1], q) + 0.12 * Math.sqrt(Math.sin(Math.PI * u)); doorFeet[o + 2] = mix(F.at[i * 3 + 2], doorFeet[o + 2], q); doorFeet[o + 3] += wrapPi(F.turn[i] - doorFeet[o + 3]) * (1 - q); doorFeet[o + 4] = 1 - 0.15 * smooth(Math.min(u, 1 - u) * 4);
       }
     }
@@ -2241,6 +2254,7 @@ void main() {
       const c = b.id < MAX_CREW ? this.crew[b.id] : null, far = b.f > 0.55 && b.yaw === b.yaw ? b.f - 0.12 : 0;
       if (c && c.veh === v && c.door === k && (c.phase === C_OUT || c.phase === C_IN || c.phase === C_BACK && c.there && c.first)) continue;
       if (this._swing(v, k, b.x, b.z, opens) || far && this._swing(v, k, b.x + Math.sin(b.yaw) * far, b.z + Math.cos(b.yaw) * far, opens)) return true; // the body, and a hand held out
+      if (opens && v.doors[k] < 0.3 && b.vx * b.vx + b.vz * b.vz > 0.25) for (let u = 0.5; u < 1.6; u += 0.5) if (this._swing(v, k, b.x + b.vx * u, b.z + b.vz * u, true)) return true; // or somebody who is about to walk past it
     }
     return false;
   }
@@ -2400,10 +2414,13 @@ void main() {
     if (gone || c.turns < 3 && Math.abs(wrapPi(c.yaw - c.my)) > 0.5) { c.turns = gone ? 0 : c.turns + 1; c.mx = c.px; c.mz = c.pz; c.my = c.yaw; c.stall = 0; return false; }
     c.stall += dt;
     if (c.stall > 3 && c.stall - dt <= 3) c.plan = 0;
-    if (c.stall < (c.task === T_HOME ? 4 : 8)) return false; // on the way back nobody waits for long, any other place will do
+    if (c.stall < (c.task === T_HOME ? 4 : (c.task === T_WAIT || c.task === T_STANDBY) && c.phase === C_WORK && this._facing(c) ? 1.5 : 8)) return false; // on the way back nobody waits for long, any other place will do; nor does one who only looks for a place to stand, chest to chest with somebody
     this._stuck(c);
     return true;
   }
+
+  /** Does somebody stand right before him? */
+  _facing(c) { const s = Math.sin(c.yaw), k = Math.cos(c.yaw); for (const o of this.crew) if (o !== c && o.phase === C_WORK) { const dx = o.px - c.px, dz = o.pz - c.pz; if (dx * dx + dz * dz < 0.9 && dx * s + dz * k > 0.4) return true; } return false; }
 
   /** Hand one step to crowd-life.js. face NaN: the way they go; slip: small steps sideways or back are fine. */
   _step(c, vx, vz, face, dt, slip) {
@@ -2820,6 +2837,12 @@ void main() {
   /** Does somebody else still have to get in by this door? */
   _another(c) { for (const o of this.crew) if (o !== c && o.veh === c.veh && o.door === c.door && !o.sat && o.phase !== C_FREE) return true; return false; }
 
+  /** Do both boots stand, and have they for a moment? Nobody takes hold of a cab in the middle of a step. */
+  _planted(c, dt) {
+    if (!this.cast._castFrame?.(c.h, 72, O12) || !this.cast._castFrame(c.h, 84, O13)) return true;
+    const A = c.ankles ??= new Float64Array(5), d = Math.max(Math.hypot(O12[9] - A[0], O12[11] - A[1]), Math.hypot(O13[9] - A[2], O13[11] - A[3])); A[0] = O12[9]; A[1] = O12[11]; A[2] = O13[9]; A[3] = O13[11];
+    const low = (Q) => { const g = this.ground(Q[9], Q[11]); return g !== g || Q[10] - g < 0.125; }; A[4] = d < 0.004 && low(O12) && low(O13) ? A[4] + dt : 0; return A[4] > 0.06;
+  }
   /** Out of the seat and clear of the door (1), or back in (-1). c.t: how far they are on the way of rescue-boarding.js. True at the end of it. */
   _through(c, way, dt) {
     const v = c.veh, b = boardWay(v.kind, c.door, c.mid, way < 0);
@@ -2838,10 +2861,13 @@ void main() {
       if (d > 0.05 && c.stall < (d > 0.3 ? 25 : 6)) { const k = Math.min(1.05, d / dt * 0.98, 0.3 + 2 * d); this._step(c, dx / d * k, dz / d * k, d < 0.2 ? h : NaN, dt, d < 0.2); return false; }
       this._step(c, 0, 0, h, dt, false);
       if (Math.abs(wrapPi(h - c.yaw)) > 0.06 && c.stall < 8) return false;
+      if (!this._planted(c, dt) && c.stall < 9) return false;
       c.wayI = 1; c.t = b.time;
       boardAt(b, v.body, v.yaw, c.door, b.time, c.scale, this.ground, c.P, O4); c.ofx = c.px - O4[0]; c.ofz = c.pz - O4[2]; c.ofy = wrapPi(c.yaw - O4[3]); c.ofT = 0.45; // from where they stand, not from where they should
       const F = c.feet ??= { at: new Float64Array(6), turn: new Float64Array(2), on: false, first: 0 }; F.on = !!(this.cast._castFrame?.(c.h, 72, O12) && this.cast._castFrame(c.h, 84, O13)); // the ankles
-      if (F.on) for (let i = 0; i < 2; i++) { const Q = i ? O13 : O12, g = this.ground(Q[9], Q[11]); F.at[i * 3] = Q[9]; F.at[i * 3 + 1] = g === g ? g : O4[1]; F.at[i * 3 + 2] = Q[11]; F.turn[i] = Math.atan2(Q[6], Q[8]); } F.first = c.door & 1 ? 1 : 0;
+      if (F.on) for (let i = 0; i < 2; i++) { const Q = i ? O13 : O12, g = this.ground(Q[9], Q[11]); F.at[i * 3] = Q[9]; F.at[i * 3 + 1] = g === g ? g : O4[1]; F.at[i * 3 + 2] = Q[11]; F.turn[i] = Math.atan2(Q[6], Q[8]); }
+      boardAt(b, v.body, v.yaw, c.door, b.time, c.scale, this.ground, c.P, O4, doorFeet); F.far = F.on && Math.max(Math.hypot(F.at[0] - doorFeet[0], F.at[2] - doorFeet[2]), Math.hypot(F.at[3] - doorFeet[5], F.at[5] - doorFeet[7])) > 0.28; // gait.js takes the small step by itself
+      F.first = c.door & 1 ? 1 : 0;
     }
     if (c.wayI === 1) {
       c.t = clamp(c.t + way * dt, 0, b.time); c.ofT = way < 0 ? Math.max(0, c.ofT - dt) : 0;
@@ -4076,11 +4102,33 @@ void main() {
   _mirrored(v, nb, m, tone) {
     const dx = this.camPos.x - v.x, dz = this.camPos.z - v.z, d = Math.hypot(dx, dz) || 1, h = this.camPos.y - v.y; if (d > 90 || h < 0.3) return nb;
     const ux = dx / d, uz = dz / d, c = Math.cos(v.yaw), s = Math.sin(v.yaw), S = v.spec, along = Math.abs(ux * s + uz * c), across = Math.abs(ux * c - uz * s), wide = S.L * across + S.W * along, near = Math.min(S.L / 2 / Math.max(along, 1e-3), S.W / 2 / Math.max(across, 1e-3)) * 0.92;
-    const long = Math.min(d - near - 0.5, S.H * (d - near) / (h + S.H) * 1.1); if (long < 0.4) return nb; // the mirrored roof lies so far before the car
-    const e = m.elements, q = near + long / 2, x = v.x + ux * q, z = v.z + uz * q, g = this.ground(x, z), g0 = v.y, paint = PAINTS[v.kind]?.() ?? GREY, k = (1 - v.fade) * clamp((this.wet - 0.15) / 0.5, 0, 1) * (0.30 + 0.45 * d / (d + 4 * h));
+    const long = Math.min(d - near - 0.5, S.H * (d - near) / (h + S.H) * 1.1); nb = this._tracks(v, nb, m, tone); if (long < 0.4) return nb; // the mirrored roof lies so far before the car
+    const e = m.elements, q = near + long / 2, x = v.x + ux * q, z = v.z + uz * q, g = this.ground(x, z), g0 = v.y, paint = PAINTS[v.kind]?.() ?? GREY, k = (1 - v.fade) * clamp((this.wet - 0.15) / 0.5, 0, 1) * (0.34 + 0.56 * d / (d + 3 * h)); // the flatter one looks at the water, the more it mirrors
     const wx = -uz * wide * 0.525, wz = ux * wide * 0.525, tilt = this.ground(x + wx, z + wz) - this.ground(x - wx, z - wz), fall = this.ground(v.x + ux * near, v.z + uz * near) - this.ground(v.x + ux * (near + long), v.z + uz * (near + long)); // it lies on the road, which leans and bends
-    e[0] = 2 * wx; e[1] = tilt || 0; e[2] = 2 * wz; e[3] = paint.r * 0.55; e[4] = 0; e[5] = 1; e[6] = 0; e[7] = paint.g * 0.55; e[8] = -ux * long; e[9] = fall || 0; e[10] = -uz * long; e[11] = paint.b * 0.55; e[12] = x; e[13] = (g === g ? g : g0) + 0.045; e[14] = z; e[15] = 1;
-    this.blobs.setMatrixAt(nb, m); tone[nb * 3] = 0.42 * k; tone[nb * 3 + 1] = 2; tone[nb * 3 + 2] = 0; return nb + 1;
+    e[0] = 2 * wx; e[1] = tilt || 0; e[2] = 2 * wz; e[3] = paint.r * 0.62; e[4] = 0; e[5] = 1; e[6] = 0; e[7] = paint.g * 0.62; e[8] = -ux * long; e[9] = fall || 0; e[10] = -uz * long; e[11] = paint.b * 0.62; e[12] = x; e[13] = (g === g ? g : g0) + 0.045; e[14] = z; e[15] = 1;
+    this.blobs.setMatrixAt(nb, m); tone[nb * 3] = 0.80 * k; tone[nb * 3 + 1] = 2; tone[nb * 3 + 2] = across; nb++;
+    // lamps: two in front or two behind, and whatever flashes on the roof
+    const M = v.body.elements, ahead = (dx * s + dz * c) > 0 ? 1 : -1, H = LAMPS[v.kind]?.head, lit = ahead > 0 ? v.lamps.x : v.lamps.y, face = Math.abs(ux * s + uz * c);
+    if (H && lit > 0.05 && face > 0.25) for (const q of SIDES) nb = this._streak(M, q * H[0], H[1], ahead * H[2], 0.30, ahead > 0 ? 1.0 : 0.95, ahead > 0 ? 0.95 : 0.05, ahead > 0 ? 0.84 : 0.03, k * face * Math.min(1, lit * (ahead > 0 ? 1.0 : 0.9)), nb, m, tone);
+    const roof = LAMPS[v.kind]?.lamps; if (roof) for (let i = 0; i < 2; i++) { const L = roof[i], f = this.lights.flash(v, L[4]); if (f > 0.05) nb = this._streak(M, L[0], L[1], L[2], 0.42, L[3] ? 1.5 : 0.08, L[3] ? 0.62 : 0.30, L[3] ? 0.05 : 1.9, k * Math.min(1, f) * 0.8, nb, m, tone); }
+    return nb;
+  }
+  /** Where a lamp mirrors on the water: a long streak toward the eye. */
+  _streak(M, lx, ly, lz, w, r, g, b, a, nb, m, tone) {
+    if (a < 0.02 || nb >= NBLOB - 6) return nb;
+    const x = M[0] * lx + M[4] * ly + M[8] * lz + M[12], y = M[1] * lx + M[5] * ly + M[9] * lz + M[13], z = M[2] * lx + M[6] * ly + M[10] * lz + M[14], g0 = this.ground(x, z), up = Math.max(0.2, y - (g0 === g0 ? g0 : y - 0.8)), h = this.camPos.y - (y - up), dx = this.camPos.x - x, dz = this.camPos.z - z, d = Math.hypot(dx, dz) || 1;
+    if (h < 0.3 || d < 2) return nb; const far = d * up / (up + h), from = far * 0.55, to = Math.min(d * 0.85, far * 1.55 + 0.4), ux = dx / d, uz = dz / d, n = (from + to) / 2, long = to - from, X = x + ux * n, Z = z + uz * n, G = this.ground(X, Z), e = m.elements; if (G !== G) return nb;
+    const fall = this.ground(x + ux * from, z + uz * from) - this.ground(x + ux * to, z + uz * to), W = w * (0.8 + d * 0.012);
+    e[0] = -uz * W; e[1] = 0; e[2] = ux * W; e[3] = r; e[4] = 0; e[5] = 1; e[6] = 0; e[7] = g; e[8] = -ux * long; e[9] = fall || 0; e[10] = -uz * long; e[11] = b; e[12] = X; e[13] = G + 0.05; e[14] = Z; e[15] = 1;
+    this.blobs.setMatrixAt(nb, m); tone[nb * 3] = a; tone[nb * 3 + 1] = 3; tone[nb * 3 + 2] = 0; return nb + 1;
+  }
+  /** The tracks behind it on the wet road; the rain closes them within half a minute once it stands. */
+  _tracks(v, nb, m, tone) {
+    const S = v.spec, a = 0.34 * clamp((this.wet - 0.15) / 0.5, 0, 1) * (1 - v.fade) * (v.state === V_PARKED ? Math.exp(-v.stopT / 22) : 1); if (a < 0.02) return nb;
+    const s = Math.sin(v.yaw), c = Math.cos(v.yaw), long = 9, z0 = S.axR - 0.1, mid = z0 - long / 2, x = v.x + s * mid, z = v.z + c * mid, e = m.elements, w = S.track / 0.70, G = this.ground(x, z); if (G !== G) return nb;
+    const fall = this.ground(v.x + s * z0, v.z + c * z0) - this.ground(v.x + s * (z0 - long), v.z + c * (z0 - long)), tilt = this.ground(x + c * 0.8, z - s * 0.8) - this.ground(x - c * 0.8, z + s * 0.8);
+    e[0] = c * w; e[1] = (tilt || 0) * w / 1.6; e[2] = -s * w; e[3] = 0; e[4] = 0; e[5] = 1; e[6] = 0; e[7] = 0; e[8] = -s * long; e[9] = -(fall || 0); e[10] = -c * long; e[11] = 0; e[12] = x; e[13] = G + 0.03; e[14] = z; e[15] = 1;
+    this.blobs.setMatrixAt(nb, m); tone[nb * 3] = a; tone[nb * 3 + 1] = 4; tone[nb * 3 + 2] = 0; return nb + 1;
   }
   // ---------------------------------------------------------------- what the rest of the game needs to know
   _report(dt) {
@@ -4159,10 +4207,10 @@ void main() {
       draws++;
       const e = m.elements, r = v.root.elements, w = v.spec.W * 1.32, l = v.spec.L * 1.10;
       for (let q = 0; q < 3; q++) { e[q] = r[q] * w; e[4 + q] = r[4 + q]; e[8 + q] = r[8 + q] * l; }
-      e[3] = e[7] = e[11] = 0; e[15] = 1;
+      e[3] = (v.spec.axF + v.spec.axR) / l; e[7] = e[11] = 0; e[15] = 1;
       e[12] = r[12] + r[4] * 0.025; e[13] = r[13] + r[5] * 0.025; e[14] = r[14] + r[6] * 0.025;
-      bm.setMatrixAt(nb, m); tone[nb * 3] = 0.50 * (1 - v.fade); tone[nb * 3 + 1] = 0; tone[nb * 3 + 2] = (v.spec.axF - v.spec.axR) / (v.spec.L * 1.1); nb++;
-      if (this.hasCam && this.wet > 0.15 && nb < NBLOB - 6) nb = this._mirrored(v, nb, m, tone);
+      bm.setMatrixAt(nb, m); tone[nb * 3] = (0.50 + 0.26 * this.wet) * (1 - v.fade); tone[nb * 3 + 1] = 0; tone[nb * 3 + 2] = (v.spec.axF - v.spec.axR) / (v.spec.L * 1.1); nb++;
+      if (this.hasCam && this.wet > 0.15 && nb < NBLOB - 14) nb = this._mirrored(v, nb, m, tone);
       if (this.hasCam) { L.add(v, this.ground); const d = Math.hypot(this.camPos.x - v.x, this.camPos.y - v.y, this.camPos.z - v.z) * Math.tan(this.camHalf) * 0.85, near = v.mesh.geometry === v.full; if (near ? d > 44 : d < 38) v.mesh.geometry = near ? v.less : v.full; } // through a long lens it is close
     }
     for (const p of this._powder) {
