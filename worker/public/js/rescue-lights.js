@@ -89,7 +89,7 @@ varying float vKind;
 void main() {
   int net = int( aAt.z + 0.5 ); vAt = aAt.xy; vCol = uTint[ net ]; vKind = mod( aAt.z, 2.0 );
   // the same point of the picture, but as near as if the ground were a hand higher (round the vehicle less, or its tyres would be lit from outside): small bumps between the knots do not cut the light
-  vec3 p = position, d = cameraPosition - p; p += d * min( 0.12, ( vKind < 0.5 ? 0.10 : 0.045 ) / max( d.y, 0.4 ) );
+  vec3 p = position, d = cameraPosition - p; p += d * min( 0.12, ( vKind < 0.5 ? 0.10 : 0.025 ) / max( d.y, 0.4 ) );
   gl_Position = dot( vCol, vec3( 1.0 ) ) > 0.0 ? projectionMatrix * viewMatrix * vec4( p, 1.0 ) : vec4( 2.0, 2.0, 2.0, 1.0 );
 }`,
       fragmentShader: `varying vec2 vAt;

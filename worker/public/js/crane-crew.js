@@ -112,7 +112,7 @@ export class CraneCrew {
   strapThere(sc) { const a = this.worker(sc, 0), b = this.worker(sc, 1); return sc.rig.state === 1 && !!a && a.there && a.task === T_STRAP && !a.arg && this.rd.space.beyond(sc.index, a.px, a.pz) < 0.8 && (this.closed(sc, 1) || !!b && b.there && b.task === T_STRAP || sc.liftT > 16); }
   /** Everybody has stepped back, and the ropes are in the hands of those who hold them. */
   clear(sc) {
-    const rd = this.rd, G = sc.rig, near = sc.readyT > 14 ? 0.45 : 0.75; sc.barring = -1; // at first it goes up by a hand only, straight, and the signal to go on is not given while anybody stands there
+    const rd = this.rd, G = sc.rig, near = sc.readyT > 18 ? 0.24 : sc.readyT > 14 ? 0.45 : 0.75; /* in the end he presses himself against the lorry, and the car goes up past him */ sc.barring = -1; // at first it goes up by a hand only, straight, and the signal to go on is not given while anybody stands there
     for (const c of rd.crew) if (c.phase > 1 && !c.sat && !(c.task === T_GUIDE && c.there && G.handsOn(c.arg)) && rd.space.beyond(sc.index, c.px, c.pz) < near) { sc.barring = c.id; return false; }
     for (let k = 0; k < 2; k++) { const c = this.worker(sc, k + 2), s = G.guides[k].state; if (c && c.task !== T_WAIT && !(c.there && s === 2) && sc.readyT < (s === 1 ? 12 : 9)) return false; }
     return true;

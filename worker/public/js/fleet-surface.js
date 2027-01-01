@@ -122,14 +122,14 @@ if ( flCode == 1.0 && flPane > 0.985 ) diffuseColor.rgb *= 0.30; // clear glass 
 if ( flTex && flLamp > 1.5 && flLamp < 2.5 && diffuseColor.r > 1.5 * diffuseColor.b ) diffuseColor.rgb *= vec3( 0.50, 0.05, 0.045 ); // the red of a tail lamp is deep, on or off
 if ( flCode != 1.0 ) { // road dirt
   vec3 d = textureGrad( uFlDirt, flQ * 0.9, flQx * 0.9, flQy * 0.9 ).rgb; float a = vFleet.w / 255.0;
-  float fan = 0.0, film = 0.0;
-  if ( uAxle.z > 0.0 && flAn.x > 0.45 && vFleet.w > 0.5 ) { // each wheel throws its own fan along the side: dense behind the tyre, rising and thinning out toward the tail
+  float fan = 0.0, film = 0.0, tyre = uAxle.z > 0.0 && flAn.y < 0.95 && min( length( vFlP.zy - vec2( uAxle.x, uAxle.z ) ), length( vFlP.zy - vec2( uAxle.y, uAxle.z ) ) ) < uAxle.z * 1.03 ? 1.0 : 0.0;
+  if ( uAxle.z > 0.0 && tyre < 0.5 && flAn.x > 0.45 && vFleet.w > 0.5 ) { // each wheel throws its own fan along the side: dense behind the tyre, rising and thinning out toward the tail
     for ( float s = 0.0; s < 1.5; s += 1.0 ) { float back = ( s < 0.5 ? uAxle.x : uAxle.y ) - vFlP.z - uAxle.z * 0.86, top = 0.30 + 0.34 * smoothstep( 0.0, 1.1, back ) + 0.30 * ( d.g - 0.5 );
       fan = max( fan, smoothstep( 0.0, 0.16, back ) * exp( - back * 1.5 ) * smoothstep( top + 0.30, top - 0.16, vFlP.y ) ); }
     a = max( a, uAxle.w * fan * ( 0.50 + 0.50 * d.r ) );
   }
-${wet ? `  film = uWetness * ( 0.55 * smoothstep( -0.45, -0.85, vFlN.z ) * smoothstep( 1.9, 0.5, vFlP.y ) + 0.24 * smoothstep( 0.95, 0.35, vFlP.y ) * step( 0.5, flAn.x + flAn.z ) ); // what the wheels throw up hangs on the tail as a grey skin
-` : ""}  float dust = smoothstep( 1.0 - a * 0.95, 1.25 - a * 0.55, 1.0 - d.r + a * 0.25 + ( d.g - 0.5 ) * 0.5 * a ) * 0.85, k = min( 0.92, ( dust + a * ( 0.20 + 0.28 * d.g ) ) * step( 0.004, a ) );
+${wet ? `  film = uWetness * ( 0.55 * smoothstep( -0.45, -0.85, vFlN.z ) * smoothstep( 1.9, 0.5, vFlP.y ) + 0.24 * smoothstep( 0.95, 0.35, vFlP.y ) * step( 0.5, flAn.x + flAn.z ) ) * ( 1.0 - tyre ); a *= 1.0 - 0.72 * uWetness * tyre; // the road washes the tyres; what the wheels throw up hangs on the tail as a grey skin
+` : ""}  float dust = smoothstep( 1.0 - a * 0.95, 1.25 - a * 0.55, 1.0 - d.r + a * 0.25 + ( d.g - 0.5 ) * 0.5 * a ) * 0.85, k = max( min( 0.92, ( dust + a * ( 0.20 + 0.28 * d.g ) ) * step( 0.004, a ) ), uAxle.w * fan * ( 0.25 + 0.75 * d.g ) );
   if ( flAn.y < 0.6 && flCoat > 0.5 ) { vec2 u = vec2( 2.3, 0.12 ); float run = textureGrad( uFlDirt, flQ * u + 0.37, flQx * u, flQy * u ).g; k = max( k, ( 0.07 + 0.55 * a ) * smoothstep( 0.50, 0.74, run ) ); } // what the last rain washed down
   float bend = length( dFdx( vNormal ) ) / max( 1e-4, length( flPx ) ), chip = flCoat * smoothstep( 12.0, 42.0, bend ) * smoothstep( 0.42, 0.66, d.b + 0.35 * ( d.g - 0.5 ) ) * ( 1.0 - smoothstep( 4.0, 11.0, length( vViewPosition ) ) ); // stones and boots find the edges first
   diffuseColor.rgb = mix( diffuseColor.rgb, vec3( 0.23, 0.225, 0.215 ), chip * 0.8 ); flRough = mix( flRough, 0.6, chip ); flCoat *= 1.0 - chip;

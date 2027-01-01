@@ -417,7 +417,7 @@ describe("a whole incident with people", () => {
       if (sc.on && sc.loaded === 1) {
         seen++; const v = sc.vehicles[4]; wide = Math.max(wide, Math.hypot(sc.P.x - v.crane.tipX, sc.P.z - v.crane.tipZ)); G.hook(v, hook); // the hoop lies half a metre behind the middle
         for (const [q, s] of [[G.a, 1], [G.b, -1]]) { // both halves: from the hook to the slot
-          slot.set(s * G.side * 0.135, 0.69, -0.46).applyQuaternion(sc.Q).add(sc.P); slot.y += 0.30; const k = q === G.a ? 33 : 0; worst = Math.max(worst, Math.hypot(q.p[k] - slot.x, q.p[k + 1] - slot.y, q.p[k + 2] - slot.z), Math.hypot(q.p[33 - k] - hook[0], q.p[34 - k] - hook[1], q.p[35 - k] - hook[2]));
+          slot.set(s * G.side * 0.135, 0.69, -0.46).applyQuaternion(sc.Q).add(sc.P); slot.y += 0.30; const e = q.p.length - 3, k = q === G.a ? e : 0, h = e - k; worst = Math.max(worst, Math.hypot(q.p[k] - slot.x, q.p[k + 1] - slot.y, q.p[k + 2] - slot.z), Math.hypot(q.p[h] - hook[0], q.p[h + 1] - hook[1], q.p[h + 2] - hook[2]));
         }
       }
       if (sc.loaded && was && sc.lift < 9) jump = Math.max(jump, last.distanceTo(sc.P));

@@ -4,14 +4,14 @@
  *
  *   const S = new Sidle(director)   S.step(c, dt)   in every frame in which c wants to get on. True: he has moved himself
  */
-const CAR = 1.35, JAM = 3.5, SLIM = 0.20, WIDE = 0.34, V = 0.36, GIVE_UP = 14;  // m from the wreck; s on the spot before it begins; half a body seen from the side [m], and from the front; m/s
+const CAR = 1.35, JAM = 3.5, BODY = 0.20, THIN = 0.155, WIDE = 0.34, V = 0.36, GIVE_UP = 14;  // m from the wreck; s on the spot before it begins; half a body seen from the side [m], with the breath held, and from the front; m/s
 const wrapPi = (a) => { while (a > Math.PI) a -= 2 * Math.PI; while (a < -Math.PI) a += 2 * Math.PI; return a; };
 
 export class Sidle {
   constructor(rd) { this.rd = rd; }
   /** Nobody else there, and no wall: would he fit at (x, z) with his side ahead? No worse than now counts as well. */
   _fits(c, x, z) {
-    const { space: S, plan: P } = this.rd, r = S.thing(x, z, 0.4);
+    const { space: S, plan: P } = this.rd, r = S.thing(x, z, 0.4), SLIM = c.slim || BODY;
     if (r < SLIM - 0.005 && r < S.thing(c.px, c.pz, 0.4) + 0.001 || P.hit(x, z, SLIM - 0.04) && !P.hit(c.px, c.pz, SLIM - 0.04)) return false;
     for (const o of this.rd.crew) if (o !== c && o.phase > 1 && !o.sat) { const a = Math.hypot(o.px - x, o.pz - z); if (a < 0.5 && a < Math.hypot(o.px - c.px, o.pz - c.pz)) return false; }
     return true;
@@ -22,9 +22,10 @@ export class Sidle {
       if (c.jamT < JAM || c.stall < 1.2 || c.phase !== 3 && c.phase !== 4 || S.beyond(sc.index, c.px, c.pz) > CAR || S.room(c.px, c.pz, c.id) > 0.75) return false;
       if ((c.sidleT = (c.sidleT || 0) - dt) > 0) return false; c.sidleT = 1.5;
       if (rd._ways <= 0) return false; rd._ways--;
+      const SLIM = c.slim = c.slimT > 2 ? THIN : BODY; c.slimT = (c.slimT || 0) + 1;
       let n = S.path(c.px, c.pz, c.x, c.z, SLIM, c.id, c.way);
       if (!n) { const a = Math.atan2(c.px - sc.pos.x, c.pz - sc.pos.z); for (let k = 0; k < 8 && !n; k++) { const b = a + (k & 1 ? 1 : -1) * ((k + 1) >> 1) * 0.55; n = S.path(c.px, c.pz, sc.pos.x + Math.sin(b) * 4.5, sc.pos.z + Math.cos(b) * 4.5, SLIM, c.id, c.way); } } // not there, but out of here
-      if (!n) return false;
+      if (!n) return false; c.slimT = 0;
       c.wayN = n; c.wayI = 0; c.sidle = 1e-3; if (c.prop === "BAG" || c.prop === "EXTINGUISHER") { rd._prop(c, ""); c.carry = ""; }
       c.side = 0;
     }

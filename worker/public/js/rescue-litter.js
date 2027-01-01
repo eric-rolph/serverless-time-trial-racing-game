@@ -34,7 +34,16 @@ export class Litter {
       if (!p.v.state || p.v.fade > 0.5 || !p.o.on) { p.o.on = false; p.o = null; continue; }
       p.v.toWorld(this.v, p.x, p.y, p.z); p.o.p[0] = this.v.x; p.o.p[1] = this.v.y; p.o.p[2] = this.v.z; this.q.setFromRotationMatrix(rd._m0.copy(p.v.body)); this._turn(p.o, this.q, 0);
     }
+    const P = this._props(sc); if (P) for (const n of NAMES) { const o = P[n]; if (o?.on && o.f === 0 && !o.fall && o !== l.held && !l.put.some((p) => p.o === o)) this._swept(sc, o, dt); }
     l.look -= dt;
+  }
+  /** A lorry that rolls in does not stop on top of it: the apron under its bumper shoves the light thing out to the side, where somebody can get at it. */
+  _swept(sc, o, dt) {
+    for (const v of sc.vehicles) {
+      if (!v || !v.state || v.v < 0.2) continue;
+      const s = Math.sin(v.yaw), k = Math.cos(v.yaw), dx = o.p[0] - v.x, dz = o.p[2] - v.z, x = dx * k - dz * s, z = dx * s + dz * k, out = v.spec.W / 2 + 0.75 - Math.abs(x); if (out <= 0 || Math.abs(z) > v.spec.L / 2 + 0.35) continue;
+      const g = x < 0 ? -1 : 1, d = Math.min(out, Math.max(1.2, v.v * 0.9) * dt) * g; o.p[0] += k * d; o.p[2] -= s * d; const y = this.rd.ground(o.p[0], o.p[2]), was = this.rd.ground(o.p[0] - k * d, o.p[2] + s * d); if (y === y && was === was) o.p[1] += y - was;
+    }
   }
   _turn(o, q, tip) { const e = rd_(this, tip); q.multiply(e); o.q[0] = q.x; o.q[1] = q.y; o.q[2] = q.z; o.q[3] = q.w; }
   /** He has to go: down with it where he stands. */

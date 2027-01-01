@@ -34,6 +34,7 @@ function pair(M, a, b, c, d, pt) { M.quad(a, b, c, d, pt); M.quad(flipX(a), flip
 // ---------------------------------------------------------------- lower body
 /**
  * o: hw(y, z) half width; z: stations along the side; rows(z): heights from the sill to where the shoulder begins to roll in; rx, ry: size of that roll;
+ * rollF: how much of the quarter circle the roll goes at the nose, so that the bonnet rises out of it without a step;
  * nose, tail: { c: z where the corner begins, z: the end of the car, flat: share of the width that is flat, bow, prof(y): how far each height stands out,
  *   ts: stations, 0..1 round the corner and 1..2 on to the middle, rows: for each row its height half way round the corner, at its end and in the middle };
  * arches [{ z, y, r }]; doors [{ front, rear, row, left, right }]; paint(i, j, q) of one cell, null for a hole, q = { u, z, y }.
@@ -57,7 +58,7 @@ export function shell(M, o) {
     const Y = heights(u), ys = Y[base - 1], e = 1e-3, a = pos(u - e, ys), b = pos(u + e, ys), l = Math.hypot(b[0] - a[0], b[1] - a[1]) || 1; let n = [-(b[1] - a[1]) / l, (b[0] - a[0]) / l];
     if (F && u > zf + 1.999) n = [0, -1]; if (T && u < zr - 1.999) n = [0, 1]; nrm.push(n);
     const out = Y.map((y) => { const p = pos(u, y); return [p[0], y, p[1]]; }), rx = typeof o.rx === "function" ? o.rx(u) : o.rx, ry = typeof o.ry === "function" ? o.ry(u) : o.ry, q = out[base - 1];
-    for (const k of K.slice(1)) out.push([Math.max(0, q[0] + n[0] * rx * (1 - Math.cos(k * DEG))), q[1] + ry * Math.sin(k * DEG), q[2] + n[1] * rx * (1 - Math.cos(k * DEG))]);
+    const end1 = F && o.rollF && u > zf ? mix(1, o.rollF, clamp(u - zf, 0, 1)) : 1; for (const k1 of K.slice(1)) { const k = k1 * end1; out.push([Math.max(0, q[0] + n[0] * rx * (1 - Math.cos(k * DEG))), q[1] + ry * Math.sin(k * DEG), q[2] + n[1] * rx * (1 - Math.cos(k * DEG))]); }
     return out;
   });
   const sh = { U, cols, nrm, J: base, N: cols[0].length, xAt, pos, zf, zr, arcs: [], holes: [] };

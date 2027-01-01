@@ -100,7 +100,7 @@ describe("light of the vehicles", () => {
     const p = L.pools.geometry.attributes.position, at = L.pools.geometry.attributes.aAt; let n = 0, off = 0;
     for (let i = 0; i < p.count; i++) if (Math.floor(at.getZ(i) / 2) === v.index) { n++; off = Math.max(off, Math.abs(p.getY(i) - 0.02 - hill(p.getX(i), p.getZ(i)))); }
     expect(n).toBe(176); expect(off).toBeLessThan(0.02);
-    expect(L.pools.material.fragmentShader).toContain("smoothstep( 1.4, 3.4, abs( vAt.x ) )"); // dark at the rim of the net, so no edge can be seen
+    expect(L.pools.material.fragmentShader).toContain("smoothstep( 2.6, 4.7, abs( vAt.x ) )"); // dark at the rim of the net, so no edge can be seen
     L.dispose();
   });
 });

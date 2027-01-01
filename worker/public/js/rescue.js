@@ -1037,7 +1037,7 @@ void main() {
     if ( a < 0.004 ) discard; gl_FragColor = vec4( vec3( 0.0 ), a ); return;
   }
   if ( vTone.y > 2.5 ) { // broken into ripples, longest toward the eye
-    float y = 0.5 + 0.5 * vP.y, a = vTone.x * exp( - q.x * q.x * 5.5 ) * smoothstep( 0.0, 0.14, y ) * pow( 1.0 - y, 1.5 ) * ( 0.72 + 0.28 * sin( vP.y * 41.0 + sin( vP.x * 5.0 + vP.y * 13.0 ) * 1.6 ) );
+    float y = 0.5 + 0.5 * vP.y, a = vTone.x * exp( - q.x * q.x * 5.5 ) * smoothstep( 0.0, 0.34, y ) * pow( 1.0 - y, 1.25 ) * ( 0.72 + 0.28 * sin( vP.y * 41.0 + sin( vP.x * 5.0 + vP.y * 13.0 ) * 1.6 ) );
     if ( a < 0.004 ) discard; gl_FragColor = vec4( vCol, a ); return;
   }
   if ( vTone.y > 1.5 ) { // from its feet up: the dark under the sill and the tyres, the paint, the band of windows, the roof, more and more blurred
@@ -4105,7 +4105,7 @@ void main() {
     const long = Math.min(d - near - 0.5, S.H * (d - near) / (h + S.H) * 1.1); nb = this._tracks(v, nb, m, tone); if (long < 0.4) return nb; // the mirrored roof lies so far before the car
     const e = m.elements, q = near + long / 2, x = v.x + ux * q, z = v.z + uz * q, g = this.ground(x, z), g0 = v.y, paint = PAINTS[v.kind]?.() ?? GREY, k = (1 - v.fade) * clamp((this.wet - 0.15) / 0.5, 0, 1) * (0.34 + 0.56 * d / (d + 3 * h)); // the flatter one looks at the water, the more it mirrors
     const wx = -uz * wide * 0.525, wz = ux * wide * 0.525, tilt = this.ground(x + wx, z + wz) - this.ground(x - wx, z - wz), fall = this.ground(v.x + ux * near, v.z + uz * near) - this.ground(v.x + ux * (near + long), v.z + uz * (near + long)); // it lies on the road, which leans and bends
-    e[0] = 2 * wx; e[1] = tilt || 0; e[2] = 2 * wz; e[3] = paint.r * 0.62; e[4] = 0; e[5] = 1; e[6] = 0; e[7] = paint.g * 0.62; e[8] = -ux * long; e[9] = fall || 0; e[10] = -uz * long; e[11] = paint.b * 0.62; e[12] = x; e[13] = (g === g ? g : g0) + 0.045; e[14] = z; e[15] = 1;
+    e[0] = 2 * wx; e[1] = tilt || 0; e[2] = 2 * wz; e[3] = paint.r * 0.9; e[4] = 0; e[5] = 1; e[6] = 0; e[7] = paint.g * 0.9; e[8] = -ux * long; e[9] = fall || 0; e[10] = -uz * long; e[11] = paint.b * 0.9; e[12] = x; e[13] = (g === g ? g : g0) + 0.045; e[14] = z; e[15] = 1;
     this.blobs.setMatrixAt(nb, m); tone[nb * 3] = 0.80 * k; tone[nb * 3 + 1] = 2; tone[nb * 3 + 2] = across; nb++;
     // lamps: two in front or two behind, and whatever flashes on the roof
     const M = v.body.elements, ahead = (dx * s + dz * c) > 0 ? 1 : -1, H = LAMPS[v.kind]?.head, lit = ahead > 0 ? v.lamps.x : v.lamps.y, face = Math.abs(ux * s + uz * c);
@@ -4117,7 +4117,7 @@ void main() {
   _streak(M, lx, ly, lz, w, r, g, b, a, nb, m, tone) {
     if (a < 0.02 || nb >= NBLOB - 6) return nb;
     const x = M[0] * lx + M[4] * ly + M[8] * lz + M[12], y = M[1] * lx + M[5] * ly + M[9] * lz + M[13], z = M[2] * lx + M[6] * ly + M[10] * lz + M[14], g0 = this.ground(x, z), up = Math.max(0.2, y - (g0 === g0 ? g0 : y - 0.8)), h = this.camPos.y - (y - up), dx = this.camPos.x - x, dz = this.camPos.z - z, d = Math.hypot(dx, dz) || 1;
-    if (h < 0.3 || d < 2) return nb; const far = d * up / (up + h), from = far * 0.55, to = Math.min(d * 0.85, far * 1.55 + 0.4), ux = dx / d, uz = dz / d, n = (from + to) / 2, long = to - from, X = x + ux * n, Z = z + uz * n, G = this.ground(X, Z), e = m.elements; if (G !== G) return nb;
+    if (h < 0.3 || d < 2) return nb; const far = d * up / (up + h), from = far * 0.30, to = Math.min(d * 0.9, far * 2.1 + 0.6), ux = dx / d, uz = dz / d, n = (from + to) / 2, long = to - from, X = x + ux * n, Z = z + uz * n, G = this.ground(X, Z), e = m.elements; if (G !== G) return nb;
     const fall = this.ground(x + ux * from, z + uz * from) - this.ground(x + ux * to, z + uz * to), W = w * (0.8 + d * 0.012);
     e[0] = -uz * W; e[1] = 0; e[2] = ux * W; e[3] = r; e[4] = 0; e[5] = 1; e[6] = 0; e[7] = g; e[8] = -ux * long; e[9] = fall || 0; e[10] = -uz * long; e[11] = b; e[12] = X; e[13] = G + 0.05; e[14] = Z; e[15] = 1;
     this.blobs.setMatrixAt(nb, m); tone[nb * 3] = a; tone[nb * 3 + 1] = 3; tone[nb * 3 + 2] = 0; return nb + 1;

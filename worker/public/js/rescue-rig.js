@@ -93,7 +93,7 @@ export class LiftRig {
     const g = this.guides[k], S = this.rd.space, i = this.sc.index, s = this.outer(v), e = k ? -1 : 1;
     const x = s * (k ? 1.01 : 0.965); const y = k ? 0.48 : 0.47; S.toWorld(i, x, y, e * 1.30 + 0.13, T0); S.toWorld(i, x + s * k * 0.02, y + k * 0.035, e * 1.30 - 0.13, T1); // the shoulder of the tyre, a hand on each side of its top
     if (dt < 0) { // letting go: the palms leave it straight toward himself, whatever the tyre does next
-      const f = g.free ??= new Float64Array(7); if (!f[6]) { f.set(T0); f.set(T1, 3); f[6] = 1; } const u = 1 - g.hold, back = 0.10 + 0.22 * u, sx = Math.sin(c.yaw) * back, sz = Math.cos(c.yaw) * back; for (let j = 0; j < 2; j++) { const o = j ? T1 : T0; o[0] = f[j * 3] - sx; o[1] = f[j * 3 + 1] + 0.05 * u; o[2] = f[j * 3 + 2] - sz; }
+      const f = g.free ??= new Float64Array(7); if (!f[6]) { f.set(T0); f.set(T1, 3); f[6] = 1; } const u = 1 - g.hold, back = 0.14 + 0.26 * u, sx = Math.sin(c.yaw) * back, sz = Math.cos(c.yaw) * back; for (let j = 0; j < 2; j++) { const o = j ? T1 : T0; o[0] = f[j * 3] - sx; o[1] = f[j * 3 + 1] + 0.03 + 0.07 * u; o[2] = f[j * 3 + 2] - sz; }
     } else if (g.free) g.free[6] = 0;
     const q = Math.cos(c.yaw), n = -Math.sin(c.yaw), l = (T0[0] - T1[0]) * q + (T0[2] - T1[2]) * n > 0; g.hold = Math.min(1, Math.max(0, (g.hold || 0) + dt / 0.45));
     if (dt > 0) { this._onto(c, "L", l ? T0 : T1, dt); this._onto(c, "R", l ? T1 : T0, dt); }
@@ -105,7 +105,7 @@ export class LiftRig {
     const S = this.rd.space, F = c.palm ??= new Float64Array(2), k = side === "L" ? 0 : 1, N = Q4; if (c.t < dt * 1.5) F[k] = 0;
     if (c.t > 0.5 && this.guides[c.arg]?.hold > 0.9 && this.rd.cast.castHand?.(c.h, side, H) && Math.hypot(H[9] - c.px, H[11] - c.pz) < 1.3) {
       const d = S.surface(this.sc.index, H[9] - H[3] * 0.085, H[10] - H[4] * 0.085, H[11] - H[5] * 0.085, N);
-      if (Math.abs(d) < 0.3) F[k] = clamp(F[k] + clamp(0.006 - d, -0.1, 0.1) * (1 - Math.exp(-dt / 0.15)), -0.10, 0.12);
+      if (Math.abs(d) < 0.3) F[k] = clamp(F[k] + clamp(0.006 - d, -0.1, 0.1) * (1 - Math.exp(-dt / 0.15)), this.sc.lift === 5 ? -0.03 : -0.10, 0.12); // a tyre that rises away from the hands is not followed with the arms
     }
     o[0] -= Math.sin(c.yaw) * F[k] * 0.9; o[1] += Math.max(0, F[k]) * 0.35; o[2] -= Math.cos(c.yaw) * F[k] * 0.9;
   }
