@@ -8,7 +8,7 @@
 // Browser quirk: a device only appears in navigator.getGamepads() after you
 // interact with it once (press/turn it) — the setup panel says so.
 
-import { PedalGuard, BrakeFeedback, afterShift, cornerUse, rearHeat, pedalShare, rearRoom } from "./pedal-guard.js";
+import { PedalGuard, BrakeFeedback, LOOSE, LOOSE_KEY, TIGHT, afterShift, cornerUse, rearHeat, pedalShare, rearRoom } from "./pedal-guard.js";
 export { computeAxleLock } from "./pedal-guard.js";
 import { TICK_RATE } from "./sim.js";
 import { ABS, TC, STEER_SOFT, STEER_FULL } from "./online-pedals.js";
@@ -1387,12 +1387,13 @@ export class Input {
     const gasRise = direct ? BUTTON_GAS : 3.6 - 1.8 * unit((use - 0.35) / 0.3);
     let gasStep = gasRise * dtSec;
     let tcRelease = 12;
+    const hold = soft ? LOOSE_KEY : TIGHT;
     if (enabled && traction && gas && !hbHeld) {
-      const tcTarget = (wet ? 0.080 : 0.095) * (0.65 + 0.35 * rearGrip) * rearHeat(this.sim()) * (1 - 0.35 * use);
+      const tcTarget = (wet ? 0.080 : 0.095) * hold.slip * (0.65 + 0.35 * rearGrip) * rearHeat(this.sim()) * (1 - 0.35 * hold.turn * use);
       const error = tcTarget - tel.rearLon;
-      gasStep = Math.min(gasStep, error * 65 * dtSec - 13.0 * dRear);
-      if (tel.speed > 5) gasStep = Math.min(gasStep, ((wet ? 0.075 : 0.092) + rearRoom(tel.speed) - Math.abs(tel.rearSlip)) * 75 * dtSec);
-      if (error < 0 || dRear > 0.004) tcRelease = 48;
+      gasStep = Math.min(gasStep, error * 65 * dtSec - 13.0 * hold.rise * dRear);
+      if (tel.speed > 5) gasStep = Math.min(gasStep, ((wet ? 0.075 : 0.092) + hold.angle + rearRoom(tel.speed) - Math.abs(tel.rearSlip)) * 75 * dtSec);
+      if (error < 0 || dRear > 0.004) tcRelease = 48 * hold.fall;
     }
     this.kPriorRear = afterShift(rear, this.kPriorRear, dtSec);
     this.kThrottleDemand = pedalStep(this.kThrottleDemand, gasTarget, gasRise, 12, dtSec);
@@ -1401,7 +1402,7 @@ export class Input {
     this.kTcEnv = gas && this.kThrottleDemand ? this.kThrottle / this.kThrottleDemand : 1;
 
     const brakeRise = direct ? BUTTON_BRAKE : 11.5;
-    const baseTarget = (wet ? 0.070 : 0.087) * (0.65 + 0.35 * frontGrip);
+    const baseTarget = (wet ? 0.070 : 0.087) * hold.lock * (0.65 + 0.35 * frontGrip);
     const latFrac = Math.min(1, Math.abs(tel.frontSlip) / 0.145);
     const targetLock = baseTarget * Math.sqrt(Math.max(0.32, 1 - 0.52 * latFrac * latFrac));
     const rearLock = tel.rearLock;
@@ -1421,9 +1422,9 @@ export class Input {
       const err = targetLock - effLock;
       if (err >= 0) {
         // A wet tyre lets go sooner: come up to the limit with less swing.
-        brakeStep = Math.min(brakeRise * dtSec, (3.2 + err * (wet ? 55 : 95)) * dtSec - (wet ? 8 : 5.5) * Math.max(0, dFront));
+        brakeStep = Math.min(brakeRise * dtSec, (3.2 + err * (wet ? 55 : 95)) * dtSec - (wet ? 8 : 5.5) * hold.unlock * Math.max(0, dFront));
       } else {
-        brakeStep = Math.max(-14.5 * dtSec, err * 65 * dtSec - 2.8 * dFront);
+        brakeStep = Math.max(-14.5 * hold.unlock * dtSec, err * 65 * dtSec - 2.8 * hold.unlock * dFront);
         absRelease = 16;
       }
     } else if (!direct && brHeld && tel.speed > 2.5) {
@@ -1553,14 +1554,14 @@ export class Input {
       }
       return;
     }
-    if (helped && aids.traction && !handbrake) this.stickGas = guard.limitGas(gas, tel, wet, dt, use, rearHeat(this.sim()));
+    if (helped && aids.traction && !handbrake) this.stickGas = guard.limitGas(gas, tel, wet, dt, use, rearHeat(this.sim()), aids.soft ? LOOSE : TIGHT);
     else {
       this.stickGas = gas;
       guard.gas = gas;
       guard.gasShare = 1;
     }
     if (helped && aids.abs && speed > 2.5) {
-      this.stickBrake = guard.limitBrake(brake, tel, wet, dt, use);
+      this.stickBrake = guard.limitBrake(brake, tel, wet, dt, use, aids.soft ? LOOSE : TIGHT);
       this.brakeFeedback=guard.feedback;
     }
     else {
@@ -1710,13 +1711,13 @@ export class Input {
               if (wheel.traction && rigThrottle !== null && !out.handbrake) {
                 const demand = Math.min(rigThrottle, help.gas);
                 if (this._deferPedals) { out.throttle = demand; out.onlineAids |= TC; }
-                else out.throttle = this.guard.limitGas(demand, tel, wet, dtSec, use, rearHeat(this.sim()));
+                else out.throttle = this.guard.limitGas(demand, tel, wet, dtSec, use, rearHeat(this.sim()), wheel.soft ? LOOSE : TIGHT);
               }
               if (wheel.abs && rigBrake !== null && (this._deferPedals || tel.speed > 2.5)) {
                 const demand = Math.max(rigBrake, help.brake);
                 if (this._deferPedals) { out.brake = demand; out.onlineAids |= ABS; }
                 else {
-                  out.brake = this.guard.limitBrake(demand, tel, wet, dtSec, use);
+                  out.brake = this.guard.limitBrake(demand, tel, wet, dtSec, use, wheel.soft ? LOOSE : TIGHT);
                   this.brakeFeedback=this.guard.feedback;
                 }
               }

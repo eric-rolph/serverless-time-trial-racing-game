@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { PedalGuard } from "../public/js/pedal-guard.js";
+import { LOOSE, PedalGuard, TIGHT } from "../public/js/pedal-guard.js";
 
 const DT = 1 / 400, tel = { speed: 40, rearLon: 0.04, rearSlip: 0, rearGrip: 1 };
 const settled = () => { const g = new PedalGuard(); for (let k = 0; k < 200; k++) g.limitGas(1, tel, false, DT, 0, 1); return g; };
@@ -28,5 +28,12 @@ describe("traction control", () => {
     expect(g.gas).toBeLessThan(0.56);
     for (let k = 0; k < 30; k++) g.limitGas(1, { ...still, speed: 6, rearLon: 0.25 }, false, DT, 0, 1);
     expect(g.gas).toBeLessThan(0.1);
+  });
+  it("lets a wheel go for a moment on Normal, and holds it on Easy", () => {
+    const after = (hold) => { const g = settled(); let gas = 1; for (let k = 1; k <= 10; k++) gas = g.limitGas(1, { ...tel, rearLon: 0.04 + 0.01 * k }, false, DT, 0, 1, hold); return gas; };
+    expect(after(LOOSE)).toBeGreaterThan(after(TIGHT) + 0.2);
+    const g = settled();
+    for (let k = 0; k < 120; k++) g.limitGas(1, { ...tel, rearLon: 0.3 }, false, DT, 0, 1, LOOSE);
+    expect(g.gas).toBeLessThan(0.05); // but never for long
   });
 });
