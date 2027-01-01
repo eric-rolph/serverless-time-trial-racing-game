@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { AutoLevel, firstLevel, Judge } from "../public/js/graphics-levels.js";
+import { AutoLevel, firstLevel, halves, Judge } from "../public/js/graphics-levels.js";
 import { FrameBudget, LOWEST } from "../public/js/frame-budget.js";
 
 const drive = (judge, frameMs, gpuMs, scale, seconds = 20) => { for (let t = 0; t < seconds * 1000; t += frameMs) judge.add(frameMs, gpuMs, scale, LOWEST); return judge; };
@@ -90,6 +90,20 @@ describe("the picture of a first visit", () => {
     expect(new AutoLevel(store, "card A", "low").level).toBe("low");
     store.set("sttr-picture-learned", JSON.stringify([{ place: "card A", level: "medium", scale: 1 }]));
     expect(new AutoLevel(store, "card A", "low").level).toBe("medium");
+  });
+});
+
+describe("a level from the time when it could only sink", () => {
+  it("is forgotten, one from today is kept", () => {
+    const store = memory();
+    store.set("sttr-picture-learned", JSON.stringify([{ place: "card A", level: "low", scale: 0.76 }, { place: "card B", level: "low", scale: 1, need: 2 }]));
+    expect(new AutoLevel(store, "card A").level).toBe("high");
+    expect(new AutoLevel(store, "card B").level).toBe("low");
+  });
+  it("halves the pictures for a small card and not for a busy processor", () => {
+    expect([halves(undefined, "high"), halves(undefined, "low"), halves({ level: "low" }, "high")]).toEqual([false, true, false]);
+    expect([halves({ level: "low", need: 2 }, "high"), halves({ level: "low", need: 2, busy: true }, "high")]).toEqual([true, false]);
+    expect(halves({ level: "medium", scale: 1 }, "low")).toBe(false);
   });
 });
 

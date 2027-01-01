@@ -20,6 +20,11 @@ const FINE = [1, 1.25, 1.5], IDLE = [0.38, 0.42];
 const WINDOW_MS = 6000, LEAST_FRAMES = 90;
 const KEY = "sttr-picture-learned", KEPT = 6;
 
+/** Whether the pictures are loaded at half their size: a card with little memory gains by it, a busy processor does not. */
+export const halves = (entry, first) => keptLevel(entry, first) === "low" && !entry?.busy;
+/** Until January 2027 a level could only sink, so a lower one from that time (it has no `need`) proves nothing: start afresh. */
+const keptLevel = (entry, first) => (!LEVELS.includes(entry?.level) || LEVELS.indexOf(entry.level) > LEVELS.indexOf(first) && !entry.need ? first : entry.level);
+
 /** Judges a drive. One frame at a time, no allocation. */
 export class Judge {
   constructor(targetFps = 60) { this.setTarget(targetFps); }
@@ -82,7 +87,8 @@ export class AutoLevel {
   move(place) {
     this.place = place;
     const all = this.read(), own = all.find((e) => e.place === place);
-    this.level = LEVELS.includes(own?.level) ? own.level : this.first;
+    this.level = keptLevel(own, this.first);
+    this.busy = own?.busy === true; // the processor was the reason, not the card
     this.scale = own?.scale >= 0.5 && own.scale <= 1 ? own.scale : 1;
     this.before = 0; // time of a frame before the last step down
     this.firm = own?.firm === true; // going lower has been tried and did not help
@@ -93,7 +99,7 @@ export class AutoLevel {
   }
   read() { try { const all = JSON.parse(this.store.get(KEY)); return Array.isArray(all) ? all.filter((e) => e && typeof e.place === "string") : []; } catch { return []; } }
   keep() {
-    const entry = { place: this.place, level: this.level, scale: this.scale, firm: this.firm, ...(this.level !== this.first ? { good: this.good, need: this.need } : {}), ...(this.fine > 1 || this.fineFirm ? { fine: this.fine, fineFirm: this.fineFirm } : {}) };
+    const entry = { place: this.place, level: this.level, scale: this.scale, firm: this.firm, ...(this.level !== this.first ? { good: this.good, need: this.need, busy: this.busy } : {}), ...(this.fine > 1 || this.fineFirm ? { fine: this.fine, fineFirm: this.fineFirm } : {}) };
     this.store.set(KEY, JSON.stringify([entry, ...this.read().filter((e) => e.place !== this.place)].slice(0, KEPT)));
   }
   learnScale(scale) { if (scale !== this.scale) { this.scale = scale; this.keep(); } }
@@ -132,6 +138,7 @@ export class AutoLevel {
     if (judge.cause && !this.firm && at < LEVELS.length - 1) {
       this.before = mean;
       this.good = 0;
+      this.busy = judge.cause === "processor";
       this.level = LEVELS[at + 1];
       this.fine = 1;
       this.keep();
