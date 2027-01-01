@@ -56,6 +56,23 @@ describe("wheel materials", () => {
     d.map(1,0,{surfaceMaterial:"paint"},null,null,true,.9);
     expect(a._kerbHit[1]).toBe(0);
   });
+  it("lets quiet asphalt settle after the last audible stone", () => {
+    const {a,d} = tapRig(), w = d.wheels[0];
+    w.road = {bands:[{q:{setTargetAtTime(){}}}], play(){}, quiet(){}};
+    const frame=(i,material)=>{
+      a.ctx.currentTime=i/10;
+      d.wheel(0,{...input,material},i/10,.1,1,1);
+    };
+    frame(0,"gravel");
+    for(let i=1;i<=22;i++) frame(i,"freshAsphalt");
+    expect(w.carried).toBeCloseTo(Math.exp(-2.2*(.76+input.speed*.018)),6);
+    expect(w.carried).toBeGreaterThan(.045);
+    frame(23,"freshAsphalt");
+    expect(w.carried).toBe(0);
+    frame(24,"gravel");
+    expect(w.carried).toBe(1);
+    expect(w.next).toBeGreaterThan(2.4);
+  });
   it("sheds stones on return and clears them on a seek", () => {
     const d = new Detail({ctx:{currentTime:0},roadStereo:[{},{}],burst(){}});
     const w = d.wheels[0];

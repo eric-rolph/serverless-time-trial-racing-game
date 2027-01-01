@@ -2,6 +2,8 @@ import {Field} from "./sound-field.js";
 import {FieldVoice} from "./field-sound.js";
 import {materialOf} from "./surface-map.js";
 
+const STONE_FLOOR = .045;
+
 // Loaded after audio unlock. Native nodes work with or without the road worklet.
 // Low band, grain band, strength, grain share, repeating ridge pitch (m), loose share.
 const beds = {
@@ -305,8 +307,8 @@ export class Detail {
   refillRoad() {
     const a = this.a, ctx = a.ctx, road = a.channels.road;
     const spare = road._roadVoices?.[49];
-    if (!(spare?.length < 4) && (this.wheels[2].carried <= .045 || this.wheels[2].knock) &&
-        (this.wheels[3].carried <= .045 || this.wheels[3].knock)) return;
+    if (!(spare?.length < 4) && (this.wheels[2].carried <= STONE_FLOOR || this.wheels[2].knock) &&
+        (this.wheels[3].carried <= STONE_FLOOR || this.wheels[3].knock)) return;
     if (this.filling || ctx.startRendering || !globalThis.scheduler?.postTask ||
         globalThis.navigator?.connection?.saveData) return;
     this.filling = true;
@@ -316,7 +318,7 @@ export class Detail {
       if (spare?.length < 4) spare.push(new FieldVoice(ctx,road,null,{highpass:49}));
       for (let c=2;c<4;c++) {
         const w = this.wheels[c];
-        if (w.carried > .045 && !w.knock && ctx.createOscillator) {
+        if (w.carried > STONE_FLOOR && !w.knock && ctx.createOscillator) {
           const source = ctx.createOscillator(), envelope = ctx.createGain();
           envelope.gain.value = 0;
           const dest = a.roadStereo[c%2];
@@ -441,12 +443,17 @@ export class Detail {
     if (b.level && rubble) {
       // The first loaded tyre strikes immediately. Offset simultaneous
       // pickups so four tyres never sound like a single amplified stone.
-      if (w.carried <= .045 && b.loose > .045) {
+      if (w.carried <= STONE_FLOOR && b.loose > STONE_FLOOR) {
         w.next = Math.max(t, this.stoneAt || 0);
         this.stoneAt = w.next + .017 / rate;
       }
       w.carried = Math.max(w.carried, b.loose);
-    } else w.carried *= Math.exp(-dt * (.76 + travel(x.speed) * .018));
+    } else if (w.carried) {
+      // Below the last audible pickup the steady road can settle again.
+      // An exponential alone would keep every wheel on the full path.
+      w.carried *= Math.exp(-dt * (.76 + travel(x.speed) * .018));
+      if (w.carried <= STONE_FLOOR) w.carried = 0;
+    }
     if (b.level && w.last && w.last !== m && (m === "sausageKerb" || m === "rampedKerb")) {
       const tall = m === "sausageKerb";
       const side = a.roadStereo[c%2];
@@ -460,8 +467,8 @@ export class Detail {
       if (c<2) a.knock(124, b.level * mix * .63, .047, a.roadStereo[c%2]);
       w.joint = t + 1 / (b.hz * rate);
     }
-    if (w.carried <= .045 && w.road?.taps) w.road.clearTaps();
-    if (b.level && w.carried > .045 && t >= w.next) {
+    if (w.carried <= STONE_FLOOR && w.road?.taps) w.road.clearTaps();
+    if (b.level && w.carried > STONE_FLOOR && t >= w.next) {
       w.seed = Math.imul(w.seed, 1664525) + 1013904223 >>> 0;
       const u = w.seed / 4294967296;
       const gain = (rubble ? .59 : .74) * mix * w.carried * (.4 + u) * unit(x.speed / 12);
@@ -671,7 +678,7 @@ export class Detail {
       }
       w.tyre?.play(patch, t, (1-.3*x.lock) * ground * (tv ? .24 : cockpit ? 1 : .75));
     }
-    if (!light && (a.channels.road?._roadVoices || this.wheels[2].carried > .045 || this.wheels[3].carried > .045))
+    if (!light && (a.channels.road?._roadVoices || this.wheels[2].carried > STONE_FLOOR || this.wheels[3].carried > STONE_FLOOR))
       this.refillRoad();
     this.field.finish(t);
   }
