@@ -24,7 +24,7 @@ const pedal = value => Math.round(65535 * value);
 export class OnlinePedals {
   constructor(revision = RACE_REVISION) {
     this.steering = hasSteeringAids(revision) ? new OnlineSteering() : null;
-    this.guard = new PedalGuard();
+    this.guard = new PedalGuard(true);
     this.tel = {};
   }
 
