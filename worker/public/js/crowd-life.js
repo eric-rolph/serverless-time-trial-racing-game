@@ -866,7 +866,10 @@ function signingBeat(v, d, kid) {
   const raise = give * (1 - tuck);
   // Wait until the new grip bears weight before the old one lets go.
   a.take = phase === 0 ? smooth01((t - .24) / .8) : phase === 3 ? 1 - smooth01((t - .06) / .55) : phase > 3 ? 0 : 1;
-  a.offer = phase === 1 ? 1 - smooth01((t - .06) / .55) : phase === 2 ? smooth01((t - .08) / .67) : 1;
+  a.offer = phase === 1 ? 1 - smooth01((t - .18) / .55) : phase === 2 ? smooth01((t - .04) / .54) : 1;
+  // Withdraw along the cover before lowering the hand. On the return,
+  // lift the spread thumb clear of the edge before sliding back in.
+  a.slide = phase === 1 ? smooth01((t - .016) / .16) : phase === 2 ? 1 - smooth01((t - .575) / .17) : 0;
   // Bend ahead of returning the page, giving both heels time to settle.
   const returnBend = phase === 1 ? smooth01((t - 3.68) / .89) : phase === 2 ? smooth01((t + .32) / .89) : 0;
   a.lean = (phase === 0 ? smooth01(t / .8) : phase === 3 ? 1 - smooth01(t / .65) : phase > 3 ? 0 : 1)
@@ -877,7 +880,8 @@ function signingBeat(v, d, kid) {
   a.wave = phase === 3 ? smooth01((t - .34) / .61) * (1 - smooth01((t - 1.86) / .61)) : 0;
   a.answer = phase === 3 && kid.act === A_JUMP ? smooth01((t - .74) / .36) * (1 - smooth01((t - 1.58) / .59)) : 0;
   const c = Math.cos(v.yaw), s = Math.sin(v.yaw);
-  const h = kid.scale, x = mix(.34 * h, .385, raise), z = mix(.19 * h, .138, raise);
+  // Hold the book beside the ribs to leave room for the tucked elbow.
+  const h = kid.scale, x = mix(.34 * h, .385, raise), z = mix(.19 * h, .138, raise) + .052;
   const y = kid.y + (1.12 + .20 * raise) * h + .073 * raise;
   const f = a.page;
   fInit(f, 0, 1, mix(kid.x + c * x + s * z, d.x - c * .37 + s * .036, read),
@@ -886,8 +890,8 @@ function signingBeat(v, d, kid) {
   // Once the driver lets go, the book rocks on the child's palm.
   // Follow the previous leg compression so the wrist trails the push.
   const rock = tuck * kid.spring;
-  fRotZ(f, 0, mix(mix(.16 + .08 * tuck, -.04, raise), -.21, read) + .79 * rock);
-  if (rock) fRotX(f, 0, -.29 * rock);
+  fRotZ(f, 0, mix(mix(.16 + .08 * tuck, -.04, raise), -.21, read) + .88 * rock);
+  fRotX(f, 0, -.29 * rock - .43 * (1 - raise));
   a.ink = phase === 0 ? 0 : phase === 1 ? smooth01((t - 1.30) / 1.95) : 1;
   signature(a, a.ink);
   a.py = .011 + .069 * (1 - smooth01((t - 1.07) / .23) + smooth01((t - 3.25) / .28));
@@ -917,7 +921,7 @@ function signingPose(a, v, P, thrust) {
     // Lead with the elbow. Give two small waves from the forearm and
     // let the fingers come down last, before resuming the conversation.
     const wave = e.wave * Math.sin((t - .79) * 9.2);
-    P[RR] = .15 + .54 * e.lean + .22 * e.take + 1.25 * e.wave + .13 * chat;
+    P[RR] = .15 + .54 * e.lean + (.22 + .14 * e.ink) * e.take + 1.25 * e.wave + .13 * chat;
     P[RA] = .16 + .15 * e.take + .17 * e.wave + .07 * wave;
     P[RE] = .59 + 1.55 * e.take + .47 * e.wave + .54 * chat;
     P[RT] = .27 + .13 * e.take - .12 * e.wave - .22 * wave + .24 * chat;
@@ -951,7 +955,10 @@ function signingLook(a, v, other, out) {
   return true;
 }
 
-const PEN_GRIP = [.10, -.06, 1.17, 1.12, 1.11];
+// The driver pinches lower on the barrel. Turn the hand out to leave
+// room for the little finger above the page and raise the elbow on exit.
+const PEN_GRIP = [.34, -.37, 1.17, 1.12, 1.11];
+const BOOK_PAD = .0255, BOOK_COARSE = .12;
 const signShoulder = new Float64Array(3), signWrist = new Float64Array(12);
 
 // From the forearm to a marker pinched between the thumb and index
@@ -966,7 +973,7 @@ function penFrame(a, f) {
   fTrans(f, 0, .068, -.074 - .0475 * fit, .025 - .014 * fit);
   for (let i = 0; i < 9; i++) f[i] /= a.scale;
   fRotX(f, 0, 1.095); fRotZ(f, 0, .34);
-  fTrans(f, 0, 0, -.106, 0);
+  fTrans(f, 0, 0, -.072, 0);
 }
 
 function reachPage(a, page, side, x, y, z, w, twist, pen = false, rise = 0) {
@@ -979,10 +986,12 @@ function reachPage(a, page, side, x, y, z, w, twist, pen = false, rise = 0) {
   const tx = page[9] + x * page[0] + y * page[3] + z * page[6];
   const ty = page[10] + x * page[1] + y * page[4] + z * page[7] + rise;
   const tz = page[11] + x * page[2] + y * page[5] + z * page[8];
-  let px = tx, py = ty, pz = tz, roll = 0, bend = 0;
+  const edge = side < 0 && !pen ? a.signFit : 0;
+  const start = edge * .034;
+  let px = tx - start * page[0], py = ty - start * page[1], pz = tz - start * page[2], roll = 0, bend = 0;
   // Follow the final shoulder after the stance solver. Turning the
   // wrist moves the tip of the pen, or the pads supporting the book.
-  for (let i = 0; i < (pen ? 7 : 3); i++) {
+  for (let i = 0; i < (pen ? 7 : edge ? 5 : 3); i++) {
     armTo(P, side, root[0], root[1], root[2], a.yaw, s, px, py, pz, twist, true);
     wristFrame(a, P, side, flatWrist, hand);
     if (pen) {
@@ -994,9 +1003,22 @@ function reachPage(a, page, side, x, y, z, w, twist, pen = false, rise = 0) {
       const ny = (hand[3] * page[3] + hand[4] * page[4] + hand[5] * page[5]) / s;
       const nz = (hand[6] * page[3] + hand[7] * page[4] + hand[8] * page[5]) / s;
       roll = side * Math.min(1.73, Math.atan2(Math.max(0, nz), -side * nx));
-      bend = -side * Math.asin(clamp(ny, -.73, .73));
+      bend = -side * Math.asin(clamp(ny, side < 0 ? -.85 : -.73, .80));
       const drop = .049 * s * ny;
-      px = tx - drop * page[3]; py = ty - drop * page[4]; pz = tz - drop * page[5];
+      let inwards = 0;
+      if (edge) {
+        // Bring the web of the thumb up to the short edge. Project its
+        // offset along the book as the elbow and palm change direction.
+        hand[9] = hand[10] = hand[11] = 0;
+        fTrans(hand, 0, 0, .049, 0);
+        fRotY(hand, 0, roll);
+        fRotZ(hand, 0, bend);
+        fTrans(hand, 0, BOOK_PAD, -.104, .024);
+        inwards = edge * (hand[9] * page[0] + hand[10] * page[1] + hand[11] * page[2]);
+      }
+      px = tx - drop * page[3] - inwards * page[0];
+      py = ty - drop * page[4] - inwards * page[1];
+      pz = tz - drop * page[5] - inwards * page[2];
     }
   }
   if (!pen) {
@@ -1027,11 +1049,13 @@ function holdProgramme(a, v) {
   const e = v.signing, f = e.page;
   if (a.i === v.a[0]) {
     const angle = e.ink * 7.6 * Math.PI;
-    a.cupWrist[2] = PEN_GRIP[0] + .09 * Math.sin(angle) * e.write + 1.42 * e.wave;
-    a.cupWrist[3] = -PEN_GRIP[1] + .08 * Math.cos(angle) * e.write - .78 * e.wave;
+    a.cupWrist[2] = PEN_GRIP[0] + .09 * Math.sin(angle) * e.write + 1.18 * e.wave;
+    a.cupWrist[3] = -PEN_GRIP[1] + .08 * Math.cos(angle) * e.write - 1.09 * e.wave;
     a.cupWrist[4] |= 2 | 4; // Right palm and the marker pinch.
     const pad = mix(.027, .057 + .019 * a.skinGirth, a.signFit);
-    reachPage(a, f, 1, .057, -.006 - pad * a.scale, .047, e.take, mix(.14, .52, e.read));
+    // Take the far corner so the two sets of fingertips pass each
+    // other underneath. Centre the page only after the child lets go.
+    reachPage(a, f, 1, .057, -.006 - pad * a.scale, mix(-.048, .047, e.read), e.take, mix(.42, .52, e.read));
     reachPage(a, f, -1, e.px, e.py, e.pz, e.write, .85, true);
   } else if (a.i === v.a[1]) {
     if (e.answer) {
@@ -1039,8 +1063,17 @@ function holdProgramme(a, v) {
       a.cupWrist[1] = .15 * e.answer;
       a.cupWrist[4] |= 1;
     }
-    const pad = mix(.027, .0605, a.signFit);
-    reachPage(a, f, -1, -.049, -.006 - pad * a.scale, .015, e.offer, .055, false, bookLift(a, e));
+    if (e.offer > 0) {
+      a.cupWrist[4] |= 8;
+      a.cupWrist[5] = smooth01(e.offer / .75);
+    }
+    // The coarse palm ends in a single fan. The detailed fingers lie
+    // flatter so the thumb can press against the other side.
+    const pad = a.signFit <= BOOK_COARSE ? mix(.027, .031, a.signFit / BOOK_COARSE) :
+      mix(.031, BOOK_PAD, (a.signFit - BOOK_COARSE) / (1 - BOOK_COARSE));
+    const edge = mix(-.062, -.075 - .026 * e.slide, a.signFit);
+    const clear = a.signFit * .043 * smooth01((1 - e.offer) / .11);
+    reachPage(a, f, -1, edge, -.006 - pad * a.scale - clear, .022, e.offer, -.29 - .09 * a.signFit, false, bookLift(a, e));
   }
 }
 
@@ -1184,7 +1217,8 @@ class Prop {
   constructor(kind, idx) {
     this.kind = kind;
     this.lens = kind === P_CAMERA ? { frame: new Float64Array(12), lift: 0, speed: 0, eye: .2, depth: .133, grip: 0 } : null;
-    this.grasp = kind === P_KIT ? new Float64Array(16) : null;
+    // Programme transform relative to the arm, then wrist roll and bend.
+    this.grasp = kind === P_KIT ? new Float64Array(18) : null;
     this.sub = 0;    // which shape of a shared mesh
     this.bite = 0; this.restOn = null;
     this.idx = idx;  // slot inside its InstancedMesh
@@ -4315,7 +4349,7 @@ export class CrowdLife {
       // The phone stays in hand after the group stops posing.
       // Clear the grip on reuse, including by a different vignette.
       if (kind === P_PHONE) p.portrait = false;
-      if (kind === P_KIT && sub === T_BOOK) p.grasp[15] = 0;
+      if (kind === P_KIT && (sub === T_BOOK || sub === T_PEN)) p.grasp[15] = 0;
       this._setKit(p, 0, kind === P_FLAG ? 1 : 0, 0);
       p.sim = 0;
       p.scale = 1;
@@ -6802,7 +6836,7 @@ export class CrowdLife {
     // On the coarse models the pads reach 18 mm (driver) and 4 mm
     // (child) farther than the basic hand, before body scaling.
     gripProgramme(d, amount, .557);
-    gripProgramme(kid, amount, .12);
+    gripProgramme(kid, amount, BOOK_COARSE);
     signingBeat(v, d, kid);
     return this._watched(v);
   }
@@ -8673,6 +8707,11 @@ export class CrowdLife {
         if (!o.active) return false;
         if (a.role === R_SECURITY && o.posed && a.vig >= 0 && this._vigs[a.vig].type === V_SECURITY_RUN) {
           out.set(o.fr[F_HEAD + 9], o.fr[F_HEAD + 10], o.fr[F_HEAD + 11]);
+        } else if (a.role === R_PARENT && a.busy && this._vigs[a.vig]?.type === V_AUTOGRAPH) {
+          const scene = this._vigs[a.vig], e = scene.signing, page = e.page;
+          const frame = smooth01((scene.total - .66) / .5) * e.take;
+          out.set(mix(o.x, page[9], frame), mix(o.y + 1.45 * o.scale, page[10] - .11, frame),
+            mix(o.z, page[11], frame));
         } else out.set(o.x, o.y + 1.45 * o.scale, o.z);
         return true;
       }
@@ -8879,6 +8918,13 @@ export class CrowdLife {
           tg[RR] = mix(.06, 1.27, lift);
           tg[RE] = .18 + 1.09 * smooth01(age / .49) - .30 * smooth01((age - .43) / .26);
           tg[RT] *= lift;
+          // Take in the page once both hands support it, settle down
+          // for the stroke and lift the framing again for the wave.
+          const e = scene.signing, frame = smooth01((age - .68) / .59) * e.take;
+          tg[RR] += -.067 * frame - .064 * e.read + .045 * e.answer;
+          tg[RE] += .084 * e.read - .04 * frame;
+          tg[RT] += .09 * frame + .085 * e.ink * e.read;
+          tg[SY] += .042 * frame;
         }
         osc[RR] = 0.02 * Math.sin(t * 1.7);
         break;
@@ -10110,6 +10156,11 @@ export class CrowdLife {
         r = e.offer > .06 ? HANDS.PALM : HANDS.LOOSE;
         if (e.answer > .05) l = HANDS.OPEN;
       }
+    } else if (!a.taken && !a.dodge && (a.role === R_KID || a.role === R_DRIVER)) {
+      const left = this._props[a.propL], right = this._props[a.propR];
+      if (left?.kind === P_KIT && left.sub === T_BOOK) l = HANDS.PALM;
+      if (right?.kind === P_KIT && right.sub === T_BOOK) r = HANDS.PALM;
+      if (right?.kind === P_KIT && right.sub === T_PEN) r = PEN_GRIP;
     }
     if (exchange?.response?.take && a.i === exchange.a[1]) r = HANDS.GRIP;
     if (a.sale && !a.panicStage && !a.dodge) r = a.sale.grip(a);
@@ -10414,6 +10465,20 @@ export class CrowdLife {
       this.medical?.supportHelmet?.(a, F_TORSO);
     }
     a.cupWrist.fill(0);
+    // The arm can recoil on a warning. Keep only the wrist of a prop
+    // still in hand. A released book or marker no longer drives a grip.
+    if ((a.role === R_DRIVER || a.role === R_KID) && !a.taken && !a.dodge && !a.own && !a.cast &&
+        (a.panicStage || this._vigs[a.vig]?.type !== V_AUTOGRAPH)) {
+      const left = this._props[a.propL], right = this._props[a.propR], w = a.cupWrist;
+      if (left?.kind === P_KIT && left.sub === T_BOOK && left.grasp[15]) {
+        w[0] = left.grasp[16]; w[1] = left.grasp[17]; w[4] = 1;
+      }
+      if (right?.kind === P_KIT && (right.sub === T_BOOK || right.sub === T_PEN) && right.grasp[15]) {
+        w[2] = right.grasp[16]; w[3] = right.grasp[17];
+        w[4] |= 2 | (right.sub === T_BOOK ? 8 : 4);
+        if (right.sub === T_BOOK) w[5] = 1;
+      }
+    }
     // The cup and palms follow the last frame of the torso and head.
     // Injury and evasion always take priority over carrying or reaching.
     if (!a.taken && !a.dodge && !a.panicStage && !a.own && !a.cast) {
@@ -10488,9 +10553,9 @@ export class CrowdLife {
         this._palm.array[palm] = -sg * a.cupWrist[2 * side];
         // The simple hand mirrors its bend and has a thinner shutter pad.
         const bend = !side ? a.cupWrist[1] : a.camera ? -a.cupWrist[3] - .12 :
-          this._vigs[a.vig]?.type === V_AUTOGRAPH ? -a.cupWrist[3] : a.cupWrist[3];
+          (a.cupWrist[4] & 12) ? -a.cupWrist[3] : a.cupWrist[3];
         this._palm.array[palm + 1] = (a.cupWrist[4] & (1 << side) ? 0 : 4) + bend;
-        if (side && a.cupWrist[5] && a.releasePalm === a.pairPalm) {
+        if (side && a.cupWrist[5] && a.releasePalm && a.releasePalm === a.pairPalm) {
           this._palm.array[palm + 1] = -bend;
           this._palm.array[palm + 2] = -2 - a.cupWrist[5];
         }
@@ -10838,6 +10903,9 @@ export class CrowdLife {
         else if (p.sub === T_BAG) { upright = true; oy = -0.03; }
         else if (p.sub === T_PEN) {
           fCopy(tmp, 0, fr, F_HANDR);
+          if (a.cupWrist[4] & 4) {
+            p.grasp[15] = 1; p.grasp[16] = a.cupWrist[2]; p.grasp[17] = a.cupWrist[3];
+          }
           penFrame(a, tmp);
           fWrite(tmp, 0, arr, o);
           p.x = tmp[9]; p.y = tmp[10]; p.z = tmp[11];
@@ -10853,6 +10921,8 @@ export class CrowdLife {
             this._setKit(p, e.ink, 0, 0);
             // Keep the book in this hand if a warning interrupts the pass.
             this._m4.invert().multiply(this._grip.fromArray(arr, o)).toArray(p.grasp);
+            const k = a.i === v.a[1] ? 2 : 0;
+            p.grasp[16] = a.cupWrist[k]; p.grasp[17] = a.cupWrist[k + 1];
           } else if (p.grasp[15]) this._m4.multiply(this._grip.fromArray(p.grasp)).toArray(arr, o);
           else { oy = -.05; oz = .03; break; }
           p.x = arr[o + 12]; p.y = arr[o + 13]; p.z = arr[o + 14];
