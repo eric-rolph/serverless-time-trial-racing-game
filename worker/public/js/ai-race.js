@@ -11,7 +11,10 @@ import { RivalWheels } from "./rival-wheels.js";
 import { DEFAULT_TEAM_ID, getRivalTeamLiveries, resolveTeamLivery } from "./liveries.js";
 import { boxTeams, pitRepairs } from "./pit-lane.js";
 import { pitLoss, replacementTyres, RIVAL_STOP_SEC, stopSavings } from "./pit-strategy.js";
+import { KIND, pitRule, stopsDue, verdict } from "./pit-rules.js";
 import { clearPitSide, pitTrafficCap } from "./pit-traffic.js";
+import { isLong, lapsOf, limitOf } from "./race-length.js";
+import { habits, STOP_RISK_SEC, StintPlan } from "./rival-strategy.js";
 import {
   ADAPT_MAX, ADAPT_MIN, CAR, adaptPace, authorMs, boostAccel, brakeAccel, cornerShare, cornerSpeed, engineAccel, lapMsOn, levelAfterRace, levelFactor, levelFromSettings,
   STOP_LAPS, nearestLevel, paceOf, pickCast, raceWearRate, racingLine, seeded, solvePace, speedFactor, speedsFor, spread, standingLossMs, straightsAhead, styleOf,
@@ -88,7 +91,7 @@ const SLIP_WIDE = 1, SLIP_APEX = 2, SLIP_SPIN = 3;
 const MISTAKES_PER_LAP = 1 / 11;
 const COOLDOWN_SEC = 20;              // the others drive on this long after the player's flag
 const RED_HOLD_SEC = 30;
-const LAPS_DOWN = ["", "+1 lap", "+2 laps", "+3 laps", "+4 laps", "+5 laps"];
+const lapsDownLabel = (n) => n > 0 ? `+${n} ${n === 1 ? "lap" : "laps"}` : "";
 const FIELD_CLOSE = 0.75;             // over a race the drivers are closer together than on their best day
 const NEW_TYRES = 0.989;              // a qualifying lap against a race lap: new softs and an empty road
 /** The tow behind another car, 0..1: full right behind it, gone TOW_FAR metres back. */
@@ -319,7 +322,9 @@ export const DEFAULT_RACE_SETTINGS = Object.freeze({
   placementMode: "random",    // "random" | "choose"
   chosenSlot: 4,              // 1-indexed P1..gridSize
   gridSize: 6,                // 4 | 6 | 8 total cars (player + 3..7 AI)
-  laps: 3,                    // 3 | 5 | 10
+  laps: 3,                    // 3 | 5 | 10 | "sprint" | "quarter" | "half" | "full" (race-length.js)
+  pitRules: null,             // "free" | "gp" | "1" | "2" | "3" stops; null: the usual one of the length (pit-rules.js)
+  startTyre: "S",             // the player's first set in a long dry race: "S" | "M" | "H"
   skillMode: "adaptive",      // "adaptive" | "rookie" | "club" | "pro" | "alien"
   aggressionPreset: "realistic", // "realistic" | "clean" | "balanced" | "aggressive"
   level: null,                // 0..100; wins over skillMode unless that is "adaptive"
@@ -706,6 +711,12 @@ export class AIRaceManager {
     this.settings = { ...DEFAULT_RACE_SETTINGS };
     this.gridMeta = null;
     this.totalLaps = 3;
+    this.scheduledLaps = 3;     // before the clock shortened the race
+    this.limitMs = Infinity;    // race time after which the leader gets his last lap
+    this.rule = pitRule("free", 3, 3);
+    this.planned = false;       // the rivals plan their stops ahead (rival-strategy.js)
+    this.playerKinds = 0;       // the kinds of tyre used so far (pit-rules.js, KIND)
+    this.playerSets = [];       // [{ kind, lap }]: every set and the lap it went on
     this.playerGridSlot = 0; // 0-indexed (0 = P1 Pole)
     this.playerLap = 1;
     this.playerProgress = 0;
@@ -1100,21 +1111,25 @@ export class AIRaceManager {
   }
 
   /** Prepare an AI grid (uses Cloudflare Workers AI response or fallback) and compute standing grid poses. */
-  setupRace(gridResponse, settings = {}, { wet = false, qualifyingLapMs = null, playerTeamId = DEFAULT_TEAM_ID, playerBestMs = null, referenceMs = null, tyreLife = false } = {}) {
+  setupRace(gridResponse, settings = {}, { wet = false, qualifyingLapMs = null, playerTeamId = DEFAULT_TEAM_ID, playerBestMs = null, referenceMs = null, tyreLife = false, grid = null } = {}) {
     this.settings = { ...DEFAULT_RACE_SETTINGS, ...settings };
     this.wet = !!wet;
-    this.totalLaps = Math.max(1, Math.min(20, Number(this.settings.laps) || 3));
+    this.totalLaps = this.scheduledLaps = lapsOf(this.settings.laps, this.geom.totalLen);
+    this.limitMs = limitOf(this.settings.laps);
+    this.rule = pitRule(this.settings.pitRules, this.settings.laps, this.totalLaps);
+    this.planned = Boolean(this._pitPath) && (isLong(this.settings.laps) || this.rule.kind !== "free");
     this.playerTeam = resolveTeamLivery(playerTeamId);
     this._planWet = this.wet;
     const seed = Number.isFinite(this.settings.seed) ? this.settings.seed : Math.floor(Math.random() * 4294967296);
     this._rand = seeded(seed);
+    this.settings.seed = seed;
     // Now and then an engine gives up in a longer race: whose and where is settled before the start
     const luck = seeded(seed ^ 0x5fa11);
     this._failCar = this.totalLaps >= FAIL_LAPS && this.settings.failures !== false && luck() < Math.min(0.5, 0.12 + 0.03 * this.totalLaps) ? Math.floor(luck() * 7) : -1;
     this._failAt = this.totalLaps * this.geom.totalLen * (0.2 + 0.45 * luck());
     for (let i = 0; i < LINE_COUNT; i++) this._lineSeq[i] = Math.imul(seed + i, 0x9e3779b1) >>> 24; // not the same words first in every race
     this.gridMeta = gridResponse ?? buildLocalFallbackGrid({ ...this.settings, playerTeamId: this.playerTeam.id, wet: this.wet });
-    const quali = qualifyingLapMs > 15_000 && this._qualiField?.key === this._fieldKey() ? this._qualiField : null;
+    const quali = grid ?? (qualifyingLapMs > 15_000 && this._qualiField?.key === this._fieldKey() ? this._qualiField : null);
     if (quali) this.basePace = quali.basePace;
     const rivals = quali?.rivals ?? this._field(this.gridMeta.rivals, qualifyingLapMs ?? playerBestMs, referenceMs);
     const totalCars = rivals.length + 1;
@@ -1130,6 +1145,7 @@ export class AIRaceManager {
     } else {
       this.playerGridSlot = Math.floor(this._rand() * totalCars);
     }
+    if (grid) this.playerGridSlot = grid.slot; // a race that is driven on (race-save.js)
 
     this.ensureFleetPool(rivals);
     for (const mesh of this._meshPool.values()) mesh.visible = false;
@@ -1156,7 +1172,10 @@ export class AIRaceManager {
     this._playerWears = false;
     this.sessionSectorBestsMs.fill(Infinity);
     this.playerSectorStates.fill(0);
-    this.playerCompound = this.wet ? "W" : "S";
+    this.playerCompound = this.wet ? "W" : isLong(this.settings.laps) && KIND[this.settings.startTyre] < KIND.W ? this.settings.startTyre : "S";
+    this.playerKinds = KIND[this.playerCompound];
+    this.playerSets = [{ kind: this.playerCompound, lap: 1 }];
+    const tasteRand = seeded(seed ^ 0x71ce5);
     this.playerPitStops = 0;
     this.playerOutLapTimer = 0;
     let rCursor = 0;
@@ -1294,6 +1313,10 @@ export class AIRaceManager {
         lastSectors: new Float64Array(3),
         sectorStates: new Uint8Array(3),
         compound,
+        kinds: KIND[compound],
+        sets: [{ kind: compound, lap: 1 }],
+        habits: this.planned ? habits(prof, tasteRand) : null,
+        stints: null,  // his plan of the race, made when it is first needed
         tireTempC: this.wet ? 48 : 54,
         tireWear: 0,
         pitStops: 0,
@@ -1484,6 +1507,15 @@ export class AIRaceManager {
     });
   }
 
+  /** A fast lap of the field these settings would make (ms), for the estimate on the setup page. */
+  fieldLapMs(settings, bestMs = null, referenceMs = null, wet = this.wet) {
+    const level = levelFromSettings(settings), own = this.referenceMs;
+    if (referenceMs > 15_000) this.referenceMs = referenceMs;
+    const author = this._authorFlyingMs(wet);
+    this.referenceMs = own;
+    return author / (level !== null ? 1 / levelFactor(level) : bestMs > 15_000 ? paceOf(bestMs - standingLossMs(this.track, this.geom, wet), author) : 1 / 1.18);
+  }
+
   /** What a qualifying field was made for; the race takes it over if nothing of this has changed. */
   _fieldKey() {
     const s = this.settings;
@@ -1550,6 +1582,45 @@ export class AIRaceManager {
       c.slipAt = (0.08 + 0.8 * rand()) * this.geom.totalLen;
     }
     this._mixPace(c);
+  }
+
+  /** The plan of his stops for the tyres of this weather. */
+  _stints(c) {
+    const P = this._pitPath, wet = this.wet, laps = this.scheduledLaps;
+    if (c.stints?.wet !== wet) {
+      const loss = pitLoss(this.pitLane, this.geom.totalLen, c.paceMs / 1000, P.len, 1, 0).green;
+      c.stints = { wet, plan: new StintPlan({ laps, load: P.lapLoad * this.tyreWearRate, tyres: this.tyres, lapSec: c.paceMs / 1000,
+        sens: c.paceSens, lossSec: (loss + STOP_RISK_SEC) * c.habits.stop, rule: this.rule, wet, taste: c.habits.taste }) };
+    }
+    return c.stints.plan;
+  }
+
+  /** Laps this race will have: the clock can end a long one early. */
+  lapsExpected() {
+    if (!(this.limitMs < Infinity) || this.totalLaps < this.scheduledLaps) return this.totalLaps;
+    let lead = this.playerLap - 1, at = this.playerLapStartMs;
+    for (const c of this.cars) if (!c.retired && c.lap - 1 > lead) { lead = c.lap - 1; at = c.lapStartMs; }
+    if (lead < 2 || !(at > 0)) return this.totalLaps;
+    return Math.min(this.totalLaps, Math.floor(this.limitMs * lead / at) + 2);
+  }
+
+  /** The time is up: whoever leads finishes his lap and drives one more. */
+  _timeUp() {
+    let lap = this._ghostPlayer ? 0 : this.playerLap;
+    for (const c of this.cars) if (!c.retired) lap = Math.max(lap, c.lap);
+    this.limitMs = Infinity;
+    if (lap + 1 >= this.totalLaps) return;
+    this.totalLaps = lap + 1;
+    this.onRadio?.("The time is up. One more lap after this one.", "race-control");
+  }
+
+  /** A new set goes on a rival's car. In the box he may have crossed the line already. */
+  _newTyres(c) {
+    const left = Math.max(1, this.lapsExpected() - c.lap + (c.pitCrossedSF ? 1 : 0));
+    c.compound = this.planned ? this._stints(c).next(left, c.kinds, this.rule.stops - c.pitStops).kind
+      : replacementTyres(c.compound, this.wet, Math.max(0, this.totalLaps - c.lap));
+    c.kinds |= KIND[c.compound];
+    c.sets.push({ kind: c.compound, lap: c.pitCrossedSF ? c.lap : c.lap + 1 });
   }
 
   /** Difficulty from 0 to 100; during a race the field changes its pace from here on. */
@@ -2649,7 +2720,7 @@ export class AIRaceManager {
    */
   redFlag({ reason = "", holdSec = RED_HOLD_SEC } = {}) {
     if (!this.active || (this.phase !== "racing" && this.phase !== "cooldown")) return false;
-    this._redRows = this.getStandings().map((r) => ({ ...r, finished: !r.retired, sectorStates: r.sectorStates.slice() }));
+    this._redRows = this._stoppedRows();
     this.phase = "red";
     this.victoryLap = false;
     this._holdSec = holdSec;
@@ -2692,7 +2763,7 @@ export class AIRaceManager {
 
   /** Record a completed service and let nearby rivals consider an undercut. */
   recordPlayerPitStop(compound = "M") {
-    this.playerPitStops++;
+    if (this.phase === "racing" || this.phase === "qualifying") this.playerPitStops++; // a set fitted while the race is stopped is no stop
     this._lastPlayerPitLap = this.playerLap;
     this._lastPlayerPitMs = this.raceElapsedMs;
     if (this.wet) {
@@ -2706,6 +2777,8 @@ export class AIRaceManager {
       }
     }
     this.playerOutLapTimer = 12.0;
+    this.playerKinds |= KIND[this.playerCompound];
+    this.playerSets.push({ kind: this.playerCompound, lap: this.playerLap });
 
     // A close rival can move a worthwhile stop forward to cover the player.
     if (this.phase === "racing" && this.playerLap >= 2 && this.playerLap < this.totalLaps) {
@@ -2882,7 +2955,7 @@ export class AIRaceManager {
     if (this._leaderHome || c.lap >= this.totalLaps) return "";
     if (c.damage > 0.30) return "damage";
     if (this.wet ? c.compound !== "W" : c.compound === "W") return "weather";
-    if (this.wet) return "";
+    if (this.wet && !this.planned) return "";
     // Honour an explicit short stint, but never copy a rival's repair stop.
     const planned = c.plannedPitLap > 0 && c.lap >= c.plannedPitLap && !c.pitStops;
     // Where a tyre that is worn through comes apart (the player's does), nobody stays out on one that will not
@@ -2891,7 +2964,7 @@ export class AIRaceManager {
       const lap = (this._pitPath?.lapLoad ?? 0) * (this._playerWears ? this.tyreWearRate : 1) * (this.tyres[c.compound]?.wear ?? 0);
       if (lap > 0 && c.tireWear + 1.1 * lap >= LIFE_WORN_THROUGH && c.tireWear + (this.totalLaps - c.lap) * lap >= LIFE_WORN_THROUGH) return "strategy";
     }
-    if (this.totalLaps < STOP_LAPS) return planned ? "strategy" : "";
+    if (this.totalLaps < STOP_LAPS && !this.planned) return planned ? "strategy" : "";
     if (c.lap < 2) return "";
     // One forecast on the approach, and one more if the field slows in
     // time to turn in. Still check flags, damage and weather every tick.
@@ -2901,13 +2974,23 @@ export class AIRaceManager {
     const length = this.geom.totalLen, P = this._pitPath;
     let first = this._alone || this.playerCarTaken ? c.totalDist : this.playerTotalDist;
     for (const o of this.cars) if (!o.retired) first = Math.max(first, o.totalDist);
-    const left = this.totalLaps - c.lap - Math.floor(Math.max(0, first - c.totalDist) / length);
+    const left = this.lapsExpected() - c.lap - Math.floor(Math.max(0, first - c.totalDist) / length);
     if (left <= 0) return "";
     const entry = this.pitLane.entryTrackIdx % this.geom.S;
     const cap = neutral ? (this.sc.on ? this.sc.paceFor(c, c.s, c.v, this.idxAt(c.s)) : this._vscSpeedAt(entry)) : Infinity;
     const arrival = Math.max(0, metres) / Math.max(10, Math.min(c.v, cap));
     const slowSec = !neutral ? 0 : this.sc.on ? Infinity : this.vsc.remainingSec - arrival;
     const loss = pitLoss(this.pitLane, length, c.paceMs / 1000, P.len, cap / this.geom.baseDrySpeeds[entry], slowSec);
+    if (this.planned) {
+      const due = stopsDue(this.rule, c.kinds, c.pitStops), cover = c.reactiveCoverLap > 0 && c.lap >= c.reactiveCoverLap && c.pitStops < this.playerPitStops;
+      const won = this._stints(c).saving({ kind: c.compound, wear: c.tireWear, left, used: c.kinds, due: this.rule.stops - c.pitStops,
+        nowSec: (loss.now + STOP_RISK_SEC) * c.habits.stop + this._pitDelay(c, arrival) });
+      // Close behind somebody a little early is worth it: new tyres in clear air win the place (undercut). What the
+      // rules ask for is never left to the last lap, where a car in the way could cost the race.
+      const near = c.tireWear > 0.4 && this._timeGapSec(this._distAhead(c), c.totalDist) < 1.5;
+      if (won < -(cover ? 2 : 0) - (near ? 1 : 0) - c.habits.early && !(due && left <= due + 1)) return "";
+      return cover ? "cover" : loss.now < loss.green ? "vsc" : "strategy";
+    }
     const load = P.lapLoad * (this._playerWears ? this.tyreWearRate : 1);
     const saving = stopSavings(c, left, load, loss.green, loss.now + this._pitDelay(c, arrival), this.tyres);
     const cover = c.reactiveCoverLap > 0 && c.lap >= c.reactiveCoverLap && c.pitStops < this.playerPitStops;
@@ -2915,6 +2998,13 @@ export class AIRaceManager {
     // between two stops, favour a planned lap or covering an undercut.
     if (saving.stay < 0.4 || saving.delay < (cover ? -0.5 : planned ? -0.25 : 0)) return "";
     return cover ? "cover" : loss.now < loss.green ? "vsc" : "strategy";
+  }
+
+  /** Race distance of the next car on the road ahead in the order, Infinity for the one who leads. */
+  _distAhead(c) {
+    let d = this._ghostPlayer || this.playerTotalDist <= c.totalDist ? Infinity : this.playerTotalDist;
+    for (const o of this.cars) if (o !== c && !o.retired && o.pitPhase === "track" && o.totalDist > c.totalDist && o.totalDist < d) d = o.totalDist;
+    return d;
   }
 
   /** Says who comes in, if it matters to the player: somebody near him, or the one who leads. */
@@ -3048,6 +3138,7 @@ export class AIRaceManager {
       this.playerPrevProgress = frac;
       this.playerProgress = frac;
       if (this.phase === "racing" && !this._alone) this._watchForStrandedPlayer(dt, playerState.pos[0], playerState.pos[2], pSpeed);
+      if (this.raceElapsedMs >= this.limitMs && this.phase === "racing" && !this._leaderHome) this._timeUp();
 
       // Advance Virtual Safety Car (VSC) countdown & ending warnings
       if (this._vscCooldownSec > 0) this._vscCooldownSec = Math.max(0, this._vscCooldownSec - dt);
@@ -3292,7 +3383,7 @@ export class AIRaceManager {
               c.tireTempC = 66;
               c.plannedPitLap = 0;
               c.reactiveCoverLap = 0;
-              c.compound = replacementTyres(c.compound, this.wet, Math.max(0, this.totalLaps - c.lap));
+              this._newTyres(c);
               c.pitPhase = "exiting";
             }
           } else {
@@ -4541,6 +4632,7 @@ export class AIRaceManager {
       return [`${ahead.code} pulled away by ${(-won).toFixed(1)}. The gap is ${gap.toFixed(1)}.`, `You lost ${(-won).toFixed(1)} to ${ahead.code} on that lap.`,
         `${ahead.code} is ${gap.toFixed(1)} ahead now, ${(-won).toFixed(1)} more than before.`, `That lap was ${(-won).toFixed(1)} slower than ${ahead.code}.`][v];
     }
+    if (this.totalLaps > 20 && lap % 5) return ""; // nothing new: in a long race that is not worth a call every lap
     if (i === 0) {
       if (!(back < 60)) return "";
       return [`You lead by ${back.toFixed(1)}. ${left} ${left === 1 ? "lap" : "laps"} to go.`, `${back.toFixed(1)} to ${behind.code} behind you. Keep it tidy.`,
@@ -4969,6 +5061,33 @@ export class AIRaceManager {
     return out;
   }
 
+  /** What the pit rules make of somebody who has taken the flag (pit-rules.js). */
+  _judge(row, used, stops) {
+    const v = row.finished && !row.retired && this.phase !== "qualifying" ? verdict(this.rule, used, stops) : null;
+    row.disqualified = Boolean(v?.disqualified);
+    row.ruling = v?.reason ?? "";
+    row.penaltySec += v?.seconds ?? 0;
+  }
+
+  /**
+   * The order of a race that was stopped for good: as it stood, with the time penalties and what the pit rules cost
+   * (30 s instead of a disqualification).
+   */
+  _stoppedRows() {
+    const home = this._leaderHome; // whoever has the flag already is classified as in any race
+    const rows = this.getStandings().map((r) => {
+      const c = r.isPlayer ? null : this._carById.get(r.id);
+      const v = r.retired || r.finished ? null : verdict(this.rule, c ? c.kinds : this.playerKinds, r.pitStops, true);
+      return { ...r, finished: !r.retired, sectorStates: r.sectorStates.slice(), ruling: v?.reason ?? r.ruling, penaltySec: r.penaltySec + (v?.seconds ?? 0) };
+    });
+    if (home || rows.every((r) => !r.penaltySec)) return rows;
+    const at = (r) => r.gapSec + r.penaltySec;
+    rows.sort((a, b) => a.retired || b.retired ? a.retired - b.retired : at(a) - at(b));
+    const first = at(rows[0]);
+    rows.forEach((r, i) => { r.pos = i + 1; if (!r.retired) r.gapSec = at(r) - first; });
+    return rows;
+  }
+
   /** Compute live sorted race standings (P1..P_N) with gaps in seconds (cached & zero-GC!). */
   getStandings(playerName) {
     if (playerName !== undefined && playerName !== this._lastRawPlayerName) {
@@ -5016,6 +5135,8 @@ export class AIRaceManager {
     pRow.penaltySec = this.stewards.player.seconds;
     pRow.retired = this.playerOut;
     pRow.finishTimeMs = this.playerFinishTimeMs;
+    pRow.sets = this.playerSets;
+    this._judge(pRow, this.playerKinds, this.playerPitStops);
     pRow.damage = 0;
     pRow.pos = 1;
     pRow.gapSec = 0;
@@ -5064,6 +5185,8 @@ export class AIRaceManager {
       row.sectorStates[0] = c.sectorStates[0];
       row.sectorStates[1] = c.sectorStates[1];
       row.sectorStates[2] = c.sectorStates[2];
+      row.sets = c.sets;
+      this._judge(row, c.kinds, row.pitStops);
       rows.push(row);
     }
 
@@ -5081,6 +5204,7 @@ export class AIRaceManager {
     } else {
       const L = this.geom.totalLen;
       rows.sort((a, b) => {
+        if (a.disqualified !== b.disqualified) return a.disqualified ? 1 : -1;
         if (a.retired !== b.retired) return a.retired ? 1 : -1;
         if (a.finished && b.finished) return b.lapsDone - a.lapsDone || (a.finishTimeMs - b.finishTimeMs) + 1000 * (a.penaltySec - b.penaltySec);
         return (b.finished ? b.lapsDone * L : b.totalDist) - (a.finished ? a.lapsDone * L : a.totalDist);
@@ -5092,8 +5216,8 @@ export class AIRaceManager {
       const r = rows[i];
       r.pos = i + 1;
       r.lapsDown = r.finished && leader.finished && !r.retired ? Math.max(0, leader.lapsDone - r.lapsDone) : 0;
-      r.gapLabel = LAPS_DOWN[Math.min(r.lapsDown, 5)];
-      if (i === 0 || r.retired) {
+      r.gapLabel = lapsDownLabel(r.lapsDown);
+      if (i === 0 || r.retired || r.disqualified) {
         r.gapSec = 0;
       } else if (this.phase === "qualifying") {
         const lMs = leader.bestLapMs;

@@ -33,10 +33,10 @@ describe("external radio sources", () => {
 
   it("does not block the launch call when the steward decision comes first", () => {
     const { engineer, stewards, events } = rig();
-    stewards.add(race, { reason: "jump_start", text: "Jump start: 2 seconds added.", seconds: 2 });
-    const line = "Jump start, mate. Two seconds added at the flag. Plenty of race left, just drive.";
+    stewards.add(race, { reason: "jump_start", text: "Jump start: 5 seconds added.", seconds: 5 });
+    const line = "Jump start, mate. Five seconds added at the flag. Plenty of race left, just drive.";
     engineer.emit("jump_start", line, ENGINEER_PRIORITY.CRITICAL, 10);
-    expect(stewards.secondsFor("player")).toBe(2);
+    expect(stewards.secondsFor("player")).toBe(5);
     expect(events).toHaveLength(1);
     expect(events[0]).toMatchObject({ code: "jump_start", message: line, priority: ENGINEER_PRIORITY.CRITICAL,
       full: null, spotter: false, text: false });

@@ -6,7 +6,7 @@ const LOOK_SEC = 0.25;
 const LASTS_SEC = 1.6;     // a place is won when it is still held after this
 const CLOSE_SEC = 0.75;    // two cars this near fight each other
 const POINTS_PER_LAP = 12; // of the chart
-const MAX_EVENTS = 160;
+const MAX_EVENTS = 160, EVENTS_PER_LAP = 12; // a full Grand Prix holds more than a short race
 
 const nth = (n) => ["", "first", "second", "third", "fourth", "fifth", "sixth", "seventh", "eighth"][n] ?? `${n}th`;
 const times = (n, one, many = `${one}s`) => `${["no", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine"][n] ?? n} ${n === 1 ? one : many}`;
@@ -42,7 +42,7 @@ export class RaceStory {
   }
 
   _add(type, who, other = "", place = 0, lap = 0, more = null) {
-    if (this.events.length < MAX_EVENTS) this.events.push({ type, who, other, place, lap, t: this.race.raceElapsedMs * 0.001, ...more });
+    if (this.events.length < Math.max(MAX_EVENTS, EVENTS_PER_LAP * this.race.totalLaps)) this.events.push({ type, who, other, place, lap, t: this.race.raceElapsedMs * 0.001, ...more });
   }
 
   /** Called with every step of a running race. */
@@ -210,7 +210,7 @@ export class RaceStory {
     const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);
     let out = `<svg viewBox="0 0 ${width} ${h}" role="img" aria-label="Places over the laps" xmlns="http://www.w3.org/2000/svg">`;
     for (const [a, b] of this.neutral) out += `<rect class="sc" x="${X(a).toFixed(1)}" y="${top}" width="${Math.max(2, X(b) - X(a)).toFixed(1)}" height="${n * rowH}"/>`;
-    const every = laps > 20 ? 5 : laps > 10 ? 2 : 1;
+    const every = laps > 50 ? 10 : laps > 20 ? 5 : laps > 10 ? 2 : 1;
     for (let l = 0; l <= laps; l += every) out += `<path class="grid" d="M${X(l).toFixed(1)} ${top}V${top + n * rowH}"/>${l ? `<text class="ax" x="${X(l).toFixed(1)}" y="${h - 5}" text-anchor="middle">${l}</text>` : `<text class="ax" x="${left}" y="${h - 5}" text-anchor="middle">Lap</text>`}`;
     for (let k = 0; k < n; k++) out += `<text class="ax" x="${left - 9}" y="${Y(k) + 4}" text-anchor="end">${k + 1}</text>`;
     const draw = rows.map((r, k) => ({ r, k, id: r.isPlayer ? PLAYER_ID : r.id })).sort((a, b) => (a.r.isPlayer ? 1 : 0) - (b.r.isPlayer ? 1 : 0));
