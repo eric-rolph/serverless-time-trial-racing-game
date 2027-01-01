@@ -155,6 +155,73 @@ describe("AR-01 sound", () => {
     expect(step(0)).toBeCloseTo(.8);
   });
 
+  it.each(["grid", "pit"])("keeps the motor running without wheel loops in the %s", place => {
+    sound.detail = new Detail(sound);
+    sound.setStill(false);
+    sound.setScene(place === "grid" ? "grid" : "drive");
+    const d = sound.detail, grid = place === "grid";
+    const warm = vi.spyOn(d.motion, "warm").mockImplementation(() => {});
+    const contact = vi.spyOn(d.field, "contact");
+    const motor = vi.spyOn(d.field, "motor");
+    d.field.buffers.contact = {};
+    d.field.wait.contact = true;
+    gear = 1;
+    sim.rpm = () => 900;
+    state.speed = 0;
+    const tick = (camera, gas = 0) => {
+      state.tick += 8;
+      sound.ctx.currentTime += .02;
+      sound.update(state, gas, sim, 20, grid, false, 0, camera, 0, null, 1, null, 0, null,
+        { allowRevOnGrid: grid, gridRpm: 900, pitAsphalt: !grid });
+    };
+    tick("cockpit");
+    const mount = d.field.loops.get("mount"), pipe = d.field.loops.get("rest");
+    expect(mount.tone.value).toBeLessThan(900);
+    expect(mount.level.value).toBeGreaterThan(0);
+    expect(pipe.level.value).toBeGreaterThan(0);
+    tick("cockpit", .18);
+    tick("cockpit");
+    expect(d.field.loops.get("mount")).toBe(mount);
+    expect(d.field.loops.get("rest")).toBe(pipe);
+    expect(motor).toHaveBeenCalledTimes(3);
+    expect(warm).not.toHaveBeenCalled();
+    expect(contact).not.toHaveBeenCalled();
+    tick("chase");
+    expect(motor).toHaveBeenCalledTimes(3);
+    expect(d.tick).toBeNull();
+    expect(d.field.heat).toBe(0);
+    expect(d.field.loops.size).toBe(0);
+    tick("cockpit");
+    expect(d.field.loops.get("rest")).not.toBe(pipe);
+    expect(d.field.loops.get("rest").level.value).toBeGreaterThan(0);
+  });
+
+  it("clears road sounds once at pit entry and resumes them on exit", () => {
+    sound.detail = new Detail(sound);
+    sound.setStill(false);
+    sound.setScene("drive");
+    const d = sound.detail;
+    d.field.buffers.contact = {};
+    d.field.wait.contact = true;
+    vi.spyOn(d.motion, "warm").mockImplementation(() => {});
+    const clear = vi.spyOn(d, "clear"), crowd = vi.spyOn(d.field, "crowd");
+    const tick = pitAsphalt => {
+      state.tick += 8;
+      sound.ctx.currentTime += .02;
+      sound.update(state, .3, sim, 20, false, false, 0, "cockpit", 0, null, 1, null, 0, null, { pitAsphalt });
+    };
+    tick(false);
+    clear.mockClear();
+    expect(crowd).toHaveBeenCalledOnce();
+    for (let i = 0; i < 6; i++) tick(true);
+    expect(crowd).toHaveBeenCalledOnce();
+    expect(clear).toHaveBeenCalledOnce();
+    expect(d.tick).toBe(state.tick);
+    tick(false);
+    expect(crowd).toHaveBeenCalledTimes(2);
+    expect(clear).toHaveBeenCalledOnce();
+  });
+
   it("hears the breathing motor at zero pedal only at cockpit idle with a worklet", () => {
     const crank = new Param(), load = new Param();
     const at = (rpm, camera) => {
@@ -369,6 +436,37 @@ describe("AR-01 sound", () => {
       expect(sound.gearPitch.value).toBeCloseTo(60 * 8.6 * gearTeeth()[1] / (2 * Math.PI));
       expect(sound.gearLevel.value).toBeGreaterThan(0);
     }
+  });
+
+  it("gives each real downshift one blip proportional to the shaft speed jump", () => {
+    const blip = new Param();
+    const start = vi.spyOn(blip, "setValueAtTime");
+    const fall = vi.spyOn(blip, "linearRampToValueAtTime");
+    sound.engine = {parameters: new Map([["shiftBlip", blip]])};
+    sound.setGearRatios([0, 15, 10, 9, 8]);
+    function cut(from, to) {
+      sound.ctx.currentTime += .5;
+      sound._shiftFromGear = from;
+      sound._shiftToGear = to;
+      start.mockClear();
+      fall.mockClear();
+      sound.shiftCut(true);
+      const ramps = fall.mock.calls;
+      expect(ramps).toHaveLength(1);
+      expect(ramps[0][0]).toBe(0);
+      const peak = Math.max(...start.mock.calls.map(([v]) => v));
+      expect(peak).toBeLessThanOrEqual(1);
+      expect(peak).toBeGreaterThan(.5);
+      expect(blip.value).toBe(0);
+      return [peak, ramps[0][1]-sound.ctx.currentTime, sound._shiftLash];
+    }
+    const close = cut(4,3), wide = cut(2,1), skipped = cut(4,1);
+    for (let i=0; i<3; ++i) {
+      expect(wide[i]).toBeGreaterThan(close[i]);
+      expect(skipped[i]).toBeGreaterThanOrEqual(wide[i]);
+    }
+    expect(skipped[1]).toBeLessThan(.07);
+    expect(cut(undefined,undefined)[0]).toBe(1);
   });
 
   it("preserves old replay, stale, incomplete and customized reverse cues", () => {
@@ -1859,6 +1957,7 @@ describe("AR-01 TiresRoadSynth physical DSP & EngineAudio wiring", () => {
     const modules = [];
     const connections = [];
     const trParamNames = [
+      "recordedRoad",
       "speed", "slipFL", "slipFR", "slipRL", "slipRR", "loadFL", "loadFR", "loadRL", "loadRR",
       "lockFL", "lockFR", "lockRL", "lockRR", "preLockFL", "preLockFR", "tempF", "tempR",
       "kerbL", "kerbR", "bumpL", "bumpR", "offTrack", "wetness", "brake", "cockpit", "camWind", "yaw", "doppler",
@@ -1913,6 +2012,22 @@ describe("AR-01 TiresRoadSynth physical DSP & EngineAudio wiring", () => {
     expect(tp.get("offTrack").value).toBe(1);
     expect(tp.get("wetness").value).toBeCloseTo(0.6);
     expect(tp.get("cockpit").value).toBe(1);
+
+    // Delay the handover until both sample banks can cover the road.
+    live.detail = new Detail(live);
+    const field = live.detail.field;
+    vi.spyOn(live.detail.motion, "warm").mockImplementation(() => {});
+    vi.spyOn(field, "warm").mockImplementation(() => {});
+    for (const [contact, ground, active] of [
+      [false,false,0], [true,false,0], [true,true,1], [false,true,0],
+    ]) {
+      field.buffers.contact = contact ? {} : null;
+      field.buffers.ground = ground ? {} : null;
+      state.tick += 7;
+      live.ctx.currentTime += 1/60;
+      live.update(state, 0, sim, 16, false, true, 0.7, "cockpit", 0.6);
+      expect(tp.get("recordedRoad").value).toBe(active);
+    }
 
     // If tires-road.js fails to load, fallback gates open smoothly to 1 (zero silence!)
     vi.stubGlobal("AudioContext", class extends SilentContext {
@@ -2000,6 +2115,19 @@ describe("AR-01 TiresRoadSynth physical DSP & EngineAudio wiring", () => {
     expect(stats(straightChase.tL, straightChase.tR).peak).toBe(0);
     expect(stats(straightChase.rL, straightChase.rR).rms).toBeGreaterThan(0.025);
     expect(stats(straightCock.rL, straightCock.rR).rms).toBeGreaterThan(0.040);
+    // The contact recordings replace part of the steady floor noise.
+    // The tyre output must remain independent of that handover.
+    const overlay = render({ speed: [50], cockpit: [1], camWind: [.78], recordedRoad: [1] }, .8);
+    const floor = stats(overlay.rL, overlay.rR).rms;
+    expect(floor).toBeGreaterThan(.018);
+    expect(floor).toBeLessThan(.75 * stats(straightCock.rL, straightCock.rR).rms);
+    const slip = {speed: [42], cockpit: [1], slipFL: [1.5], slipRL: [2]};
+    const plain = render(slip, .25);
+    const blended = render({...slip, recordedRoad: [1]}, .25);
+    expect(stats(plain.tL, plain.tR).peak).toBeGreaterThan(.001);
+    expect(blended.tL.every((v,i) => v === plain.tL[i])).toBe(true);
+    expect(blended.tR.every((v,i) => v === plain.tR[i])).toBe(true);
+
     // Cockpit carbon tub is warmer (less >2.5 kHz air than open-air chase)
     expect(hfRatio(straightCock.rL, SR, 2500)).toBeLessThan(hfRatio(straightChase.rL, SR, 2500) * 0.75);
 

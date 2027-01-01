@@ -1,7 +1,7 @@
 // Short attacks only. Continuous synthesis owns the pitch, sustained load and release.
 import { RecordingBanks } from "./recording-banks.js";
 import { FieldVoice, clamp, inside, side } from "./field-sound.js";
-import { CRASH_STRUCT as S } from "./crash-audio.js";
+import { CRASH_STRUCT as S } from "./incident-audio.js";
 import { EVENTS } from "./event-catalog.js";
 
 const surfaces = new Map([

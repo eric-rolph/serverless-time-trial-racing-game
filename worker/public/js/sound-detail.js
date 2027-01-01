@@ -327,6 +327,7 @@ export class Detail {
     },{priority:"background"}).catch(()=>{this.filling=false;});
   }
   clear() {
+    this.motorOnly = false;
     const t = this.a.ctx.currentTime;
     for (const w of this.wheels) {
       w.road?.quiet(t);
@@ -480,7 +481,7 @@ export class Detail {
     }
     w.last = b.level ? m : null;
   }
-  drive(state, order, sim, extras, speed, wet, dt, rate, cockpit, tv) {
+  drive(state, order, sim, extras, speed, wet, dt, rate, cockpit, tv, motorOnly = false) {
     const a = this.a, g = a.surfaces, t = a.ctx.currentTime;
     if (!a.noiseBuf || !a.ctx.createStereoPanner) return;
     // Under sustained dropouts remove optional loops first. Preserve
@@ -498,10 +499,12 @@ export class Detail {
       }
       this.light = light;
     }
-    if (this.tick != null && (state.tick < this.tick || state.tick - this.tick > 100)) this.clear();
+    if (this.tick != null && (state.tick < this.tick || state.tick - this.tick > 100 ||
+        motorOnly && !this.motorOnly)) this.clear();
+    this.motorOnly = motorOnly;
     this.tick = state.tick;
     if (!light) {
-      if (!this.motion.loading) this.motion.warm();
+      if (!motorOnly && !this.motion.loading) this.motion.warm();
       if (!this.field.wait.contact) this.field.warm("contact");
     }
     this.depth = light ? .69 : this.field.buffers.contact ? 1.255 : this.motion.buffer ? .84 : .69;
@@ -509,6 +512,7 @@ export class Detail {
     const throttleOff = (1-load)**2, rolling = unit((speed-4)/16);
     const balance = (a._radioDuckActive ? .35 : 1) * (tv ? .6 : 1);
     this.field.motor(t,load,rate,cockpit,tv,balance,dt);
+    if (motorOnly) { this.field.finish(t); return; }
     if (!light) {
       this.field.crowd(t,this.sky,cockpit,tv);
     }
