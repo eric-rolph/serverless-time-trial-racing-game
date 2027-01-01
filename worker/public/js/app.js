@@ -2375,8 +2375,6 @@ let launchArmed = false;
 let launchReactionMs = null;
 let gridTrigger = null;
 let gridHeldBrakeDuringBuild = false;
-let gridNoBrakeGasMs = 0;
-let gridEarlyClutchRelease = false;
 let aiJumpStartFlagged = false;
 let aiPitSpeedingCount = 0;
 let lapTopSpeedMps = 0;
@@ -2976,8 +2974,7 @@ async function askForRestart(ev) {
   sectorTicks = [];
   prevCpMask = 0;
   renderSectors([]);
-  launchArmed = gridHeldBrakeDuringBuild = gridEarlyClutchRelease = aiJumpStartFlagged = gantryFadedForLap = false;
-  gridNoBrakeGasMs = 0;
+  launchArmed = gridHeldBrakeDuringBuild = aiJumpStartFlagged = gantryFadedForLap = false;
   countdownLitN = 0;
   countdownMs = countdownTotalMs = 3950 + Math.round(Math.random() * 1450);
   snapCamera = true;
@@ -5035,8 +5032,6 @@ async function resetRun({ countdownMs: startCountdownMs = 400, grid = false, exe
   launchReactionMs = null;
   gridTrigger = null;
   gridHeldBrakeDuringBuild = false;
-  gridNoBrakeGasMs = 0;
-  gridEarlyClutchRelease = false;
   aiJumpStartFlagged = false;
   aiPitSpeedingCount = 0;
   lapTopSpeedMps = 0;
@@ -9788,22 +9783,10 @@ function advance(dtMs, frameEndMs = Infinity, betweenFrames = false) {
       const dtS = Math.min(0.05, dtMs * 0.001);
       const revTarget = Math.min(7350, 950 + raw.throttle * 6810) + (raw.throttle > 0.72 ? Math.sin(performance.now() * 0.055) * 140 : 0);
       gridLaunchRpm += (revTarget - gridLaunchRpm) * Math.min(1, dtS * (revTarget > gridLaunchRpm ? 9.5 : 5.5));
-      // Jump-start steward monitor: holding throttle with NO brake through Lights 4–5 OR releasing clutch early before Lights Out!
+      // The game holds the clutch on the grid, so the gas alone only raises the revs: no offence. Who holds the car on the
+      // brake himself and lets go of it on the gas while the lights are on has jumped the start.
       if (holdingClutch) gridHeldBrakeDuringBuild = true;
-      if (lit >= 4) {
-        if (raw.throttle > 0.35 && !holdingClutch) {
-          gridNoBrakeGasMs += dtMs;
-          if (gridHeldBrakeDuringBuild) gridEarlyClutchRelease = true;
-        } else {
-          gridNoBrakeGasMs = Math.max(0, gridNoBrakeGasMs - dtMs * 0.5);
-        }
-        if (!aiJumpStartFlagged && (gridNoBrakeGasMs >= 320 || gridEarlyClutchRelease)) {
-          aiJumpStartFlagged = true;
-        }
-      } else if (lit >= 3 && gridHeldBrakeDuringBuild && !holdingClutch && raw.throttle > 0.35) {
-        gridEarlyClutchRelease = true;
-        aiJumpStartFlagged = true;
-      }
+      else if (lit >= 3 && gridHeldBrakeDuringBuild && raw.throttle > 0.35) aiJumpStartFlagged = true;
       aiRace.stepPhysics(dtS, sim, curr, false, lit);
     } else if (!drill) {
       lastThrottle = raw.throttle;
@@ -9852,7 +9835,6 @@ function advance(dtMs, frameEndMs = Infinity, betweenFrames = false) {
       }
       if (isLiveAiRace()) {
         aiRace.goGreen();
-        if (gridTrigger === "early") aiJumpStartFlagged = true;
         if (aiJumpStartFlagged) {
           aiRace.stewards.add(aiRace, { reason: "jump_start", what: "Jump start", seconds: 5 });
           audio.playTelemetryChime?.("pit_speeding");
