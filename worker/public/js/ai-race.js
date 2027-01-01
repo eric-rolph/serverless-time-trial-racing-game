@@ -24,6 +24,7 @@ import { CAR_HALF_W, CAR_HALF_L, driveRival, rivalGear, carContact, strikeRival,
 import { RaceStory } from "./race-story.js";
 import { SafetyCar } from "./safety-car.js";
 import { Stewards } from "./stewards.js";
+import { ClosedLanes } from "./closed-lane.js";
 
 // Match the parts checked by sWingAndMotor. The actuator can still be
 // closing for several ticks after either front half or the rear wing goes.
@@ -638,7 +639,8 @@ const MAX_RETIRED = 2;
 const FAIL_LAPS = 5;                  // from this length on an engine may give up
 const RESCUE_VSC_MAX_SEC = 25; // one retirement must not slow the field for half the race
 const WRECK_NONE = 0, WRECK_COASTING = 1, WRECK_STOPPED = 2, WRECK_REMOVED = 3;
-const MAX_OBSTACLES = 8;
+const MAX_OBSTACLES = 10;
+const STANDS = 3, BACK_V = 1.4, BACK_WAY = 4.5; // s after which nobody waits any longer behind something that does not move; m/s and m he goes back for it
 
 // Drivers and stewards use the same flag zone, even when the car has
 // rolled far enough off the road that nobody needs to steer round it.
@@ -797,7 +799,9 @@ export class AIRaceManager {
     this._rescueS = 0;
     this._rescueVsc = false;
     this._rescueVscSec = 0;
-    this._obstacles = Array.from({ length: MAX_OBSTACLES }, () => ({ s: 0, lat: 0, v: 0, halfW: 1, prevS: NaN, hint: 0 }));
+    this._obstacles = Array.from({ length: MAX_OBSTACLES }, () => ({ s: 0, lat: 0, v: 0, halfW: 1, halfL: 2.6, prevS: NaN, hint: 0 }));
+    this._closed = new ClosedLanes();
+    this._playerStoodSec = 0;
     this._obstacleCount = 0;
     this._obsProj = { idx: 0, s: 0, lat: 0 };
     this._wreckSample = { idx: 0, cx: 0, cy: 0, cz: 0, ux: 0, uy: 1, uz: 0, tx: 0, ty: 0, tz: 1, sx: 1, sy: 0, sz: 0, width: 12, kappa: 0, lineOff: 0 };
@@ -1342,6 +1346,8 @@ export class AIRaceManager {
         wreckLook: 0,
         wreckTight: false,
         wreckPosed: false,
+        stoodSec: 0,      // so long he has not moved
+        backing: 0,       // metres he still goes back
         pitPhase: "track", // "track" | "entering" | "pitting" | "exiting"
         rejoin: 0,         // metres in which he keeps to the side after the pits
         pitTimer: 0,
@@ -1711,6 +1717,8 @@ export class AIRaceManager {
     this._rescueVscSec = 0;
     this._obstacleCount = 0;
     for (const o of this._obstacles) o.prevS = NaN;
+    this._closed.set(null);
+    this._playerStoodSec = 0;
     this.retiredCount = 0;
   }
 
@@ -1766,6 +1774,9 @@ export class AIRaceManager {
     return true;
   }
 
+  /** The stretches where a rescue crew works, and which lane is open there (closed-lane.js). */
+  setClosures(list) { this._closed.set(list); }
+
   /** Rescue vehicles (pooled list of { active, x, z, halfL, halfW, yaw }) for the rivals to steer round. */
   setObstacles(list, dtSec = 0) {
     let n = 0;
@@ -1784,6 +1795,7 @@ export class AIRaceManager {
         const tan = this.track.tangent[pr.idx];
         const rel = (o.yaw || 0) - Math.atan2(tan[0], tan[2]);
         slot.halfW = Math.abs(Math.cos(rel)) * (o.halfW || 1) + Math.abs(Math.sin(rel)) * (o.halfL || 2);
+        slot.halfL = Math.abs(Math.cos(rel)) * (o.halfL || 2) + Math.abs(Math.sin(rel)) * (o.halfW || 1);
         slot.lat = pr.lat;
       }
     }
@@ -2991,6 +3003,7 @@ export class AIRaceManager {
       this.playerPosInit = true;
     }
     this.playerPrevSpeed = pVLon;
+    this._playerStoodSec = pSpeed < 0.5 && this.phase === "racing" ? this._playerStoodSec + dt : 0;
 
     const prevS = wrapS(this.playerTotalDist, this.geom.totalLen);
     let dsPlayer = signedDeltaS(prevS, pProj.s, this.geom.totalLen);
@@ -3489,6 +3502,8 @@ export class AIRaceManager {
       );
       const straight = this.wet ? this._straightsWet : this._straightsDry;
       const env = this._env;
+      c.stoodSec = c.v < 0.3 && c.backing <= 0 && this.phase === "racing" ? c.stoodSec + dt : 0;
+      if (c.backing > 0) { this._backUp(c, sample, halfW, dt); continue; }
       env.idx = sample.idx;
       env.line = baseLine;
       env.maxLat = maxLat;
@@ -3515,6 +3530,7 @@ export class AIRaceManager {
       obs.hasSqueeze = false;
       obs.evadeLat = desiredLat;
       obs.evadeDs = Infinity;
+      obs.standDs = Infinity;
       obs.localYellow = false;
       obs.closeCall = false;
       obs.hunterDs = Infinity;
@@ -3529,7 +3545,7 @@ export class AIRaceManager {
       obs.minGapAheadSec = Infinity;
 
       if (!this._ghostPlayer) {
-        this._see(c, env, PLAYER, pProj.s, pProj.lat, pVLon, this.playerVLat, this.playerAx, false, this.playerTotalDist);
+        this._see(c, env, PLAYER, pProj.s, pProj.lat, pVLon, this.playerVLat, this.playerAx, this._playerStoodSec > STANDS, this.playerTotalDist);
       }
       const playerAlongside = obs.sideBlockedL || obs.sideBlockedR;
 
@@ -3580,7 +3596,7 @@ export class AIRaceManager {
         if (!this.vsc.active && incidentYellowAt(c.s, o, totalLen)) obs.localYellow = true;
         if (o.pitPhase !== "track") continue;
         if (o.retired && (o.wreck === WRECK_REMOVED || Math.abs(o.lat) > halfW + 1.2)) continue; // off the road: the yellow covers it
-        this._see(c, env, j, o.s, o.lat, o.v, o.vLat, o.ax, o.spinTimer > 0 || o.retired, o.retired ? c.totalDist : o.totalDist);
+        this._see(c, env, j, o.s, o.lat, o.v, o.vLat, o.ax, o.spinTimer > 0 || o.retired || o.stoodSec > STANDS, o.retired ? c.totalDist : o.totalDist);
       }
 
       // Rescue vehicles that take part of the road: steer round their inner edge like a stopped car
@@ -3589,7 +3605,9 @@ export class AIRaceManager {
         const inner = Math.abs(o.lat) - o.halfW;
         if (inner > halfW + 0.4) continue;
         const edgeLat = (o.lat >= 0 ? 1 : -1) * (inner + 1.0);
-        this._see(c, env, NOBODY, o.s, edgeLat, Math.max(0, o.v), 0, 0, true, c.totalDist);
+        // A lorry is longer than a car: he sees the end that is nearer to him, as if a car stood there
+        const more = Math.max(0, o.halfL - 2.6), off = clamp(signedDeltaS(o.s, c.s, totalLen), -more, more);
+        this._see(c, env, NOBODY, wrapS(o.s + off, totalLen), edgeLat, Math.max(0, o.v), 0, 0, true, c.totalDist);
       }
       // Rescue scene ahead: lift, hold position, no passing until the car is past it
       if (this._rescueLevel > 0) {
@@ -3700,6 +3718,15 @@ export class AIRaceManager {
       if (obs.sideBlockedR && desiredLat < c.lat) { desiredLat = c.lat; onLine = false; }
       const edge = slip !== 0 || c.shy > 0 ? halfW + 0.7 : maxLat;
       c.targetLat = clamp(desiredLat, -edge, edge);
+      // Where a rescue crew works only one lane is open
+      const closed = this._closed;
+      if (closed.any && closed.look(c.s, c.lat, c.v, c.targetLat, halfW, maxLat, totalLen, obs.sideBlockedL, obs.sideBlockedR)) {
+        c.targetLat = closed.lat; onLine = false;
+        obs.speedCap = Math.min(obs.speedCap, closed.cap);
+        if (!closed.clear && closed.ahead > -2.6) obs.standDs = Math.min(obs.standDs, closed.ahead + 2.6);
+      }
+      // He has stood behind something that does not move, too close to turn out: back a little, then round it
+      if (c.stoodSec > STANDS && obs.standDs < 9.5 && this._roomBehind(c, pProj)) { c.backing = BACK_WAY; c.stoodSec = 0; continue; }
 
       const slipstream = obs.slipstream;
 
@@ -4028,6 +4055,7 @@ export class AIRaceManager {
       if (inLane || Math.abs(dLat + (oVLat - c.vLat) * tLook) < 2.1) {
         const bold = c.stalkIdx === oi && c.stalkDist > 250; // he has studied this gearbox for a while
         const stands = stuck && oV < 1;
+        if (stands && absDLat < 1.9 && ds < obs.standDs) obs.standDs = ds;
         const room = (isPlayer ? 6.4 + env.caution * 2.2 : bold ? 5.1 : 5.4 + env.caution * 1.3)
           + (env.lap1 ? 2.6 : 0) + (this.wet ? 1.8 : 0) + (c.shy > 0 && isPlayer ? 3 : 0)
           + (stands ? 6 : 0) // room to turn out from a standstill
@@ -4038,7 +4066,8 @@ export class AIRaceManager {
         const vSafe = ds > room ? Math.sqrt(oV * oV + 2 * dec * (ds - room)) : isPlayer ? Math.max(0, oV - (room - ds) * 1.4) : oV;
         // Almost stopped behind something that will not move: creep round it. At a speed of nothing no wheel steers, and he
         // would stand there for the rest of the race
-        const creep = !stands || c.v > 4 ? 0 : absDLat > 1.6 ? 2.5 : clamp(0.8 * (ds - 5.4), 0, 3.5);
+        const queues = oi >= 0 && !this.cars[oi].retired && this.cars[oi].stoodSec < 14; // he only waits himself and may want to come back a little: leave him the room
+        const creep = !stands || c.v > 4 ? 0 : absDLat > 1.6 ? 2.5 : clamp(0.8 * (ds - (queues ? 11 : 5.4)), 0, 3.5);
         obs.speedCap = Math.min(obs.speedCap, Math.max(creep, inLane ? vSafe : vSafe + 1.4));
         if (absDLat < (stands && c.v <= 4 ? 1.6 : 2.05)) {
           const close = 5.2, lift = 1.5;
@@ -4357,6 +4386,30 @@ export class AIRaceManager {
     if (effDef < 0.36 || obs.sideBlockedL || obs.sideBlockedR || Math.abs(env.kappa) > 0.006) return false;
     if (env.toCorner < 60 || env.toCorner > 60 + 260 * effDef || !env.turn) return false;
     return obs.hunterDs > 7 && obs.hunterDs < 9 + c.v * 0.42 * effDef && obs.hunterV - c.v > 0.7;
+  }
+
+  /** Nobody within BACK_WAY behind him, neither a rival nor the player. */
+  _roomBehind(c, player) {
+    const L = this.geom.totalLen, far = 2 * CAR_HALF_L + 1.2 + BACK_WAY;
+    for (const o of this.cars) {
+      if (o === c || o.wreck === WRECK_REMOVED || o.pitPhase !== "track") continue;
+      const d = signedDeltaS(o.s, c.s, L);
+      if (d > 0 && d < far + o.v * 4 && Math.abs(o.lat - c.lat) < 3) return false;
+    }
+    const d = signedDeltaS(player.s, c.s, L);
+    return this._ghostPlayer || !(d > 0 && d < far + this.playerPrevSpeed * 4 && Math.abs(player.lat - c.lat) < 3);
+  }
+  /** Backwards at walking pace, the tail a little to the side away from where he wants to go next, so that the nose points there. */
+  _backUp(c, sample, halfW, dt) {
+    const ds = Math.min(BACK_V, 0.4 + (BACK_WAY - c.backing) * 1.5, 0.3 + c.backing * 1.5) * dt, way = clamp((c.targetLat - c.lat) * 0.5, -1, 1);
+    c.backing = Math.max(0, c.backing - ds);
+    c.v = ds / dt; rollWheels(c, -dt); c.v = 0; c.vLat = 0; c.yawRate = 0;
+    c.steerRad += (-0.35 * way - c.steerRad) * Math.min(1, 5 * dt);
+    c.crab += (0.22 * way - c.crab) * Math.min(1, ds * 0.9);
+    c.lat = clamp(c.lat - c.crab * ds, -halfW, halfW);
+    c.s = wrapS(c.s - ds, this.geom.totalLen); c.totalDist -= ds;
+    c.throttle = 0.1; c.brake = c.braking = 0; c.ax = 0; c.rpm = 1700; c.lapDirty = true;
+    this._updateCarWorldPos(c, sample);
   }
 
   _updateCarWorldPos(c, sample) {

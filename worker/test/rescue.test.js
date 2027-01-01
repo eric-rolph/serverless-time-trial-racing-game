@@ -982,7 +982,7 @@ describe("traffic, queues and housekeeping", () => {
     for (const shut of [false, true]) {
       const r = rig("gp"), { rd, ctx, P } = r;
       crash(r, 600, 1);
-      if (shut) rd._goRound = () => false;
+      if (shut) { rd._goRound = () => false; rd._stopped = () => {}; } // neither a way round when it sees the car nor one laid past it from the start
       P.at(570, P.read(P.lanes[1][0], 570));
       ctx.carPos.set(P.x, rd.ground(P.x, P.z), P.z);
       const yaw = Math.atan2(P.fx, P.fz);

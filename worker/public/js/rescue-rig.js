@@ -25,7 +25,8 @@ const THROUGH = 1.55, TAKEN = 2.0, SNAP = 4.95, AWAY = 5.15, FIRST = 3.7; export
 export const TIE = 2.4, CARRY_TIME = 1.7;                     // s: for one knot, at the locker
 const OVER_COM = 1.66;                                       // three straps: the hook so high over the origin of the car
 const NOSE = [0, 0.09, 2.36], NO_NOSE = [0, 0.15, 1.62], TAIL = [0, 0.125, -2.12]; // where the guide ropes are tied: round the nose behind the wing, or what is left of it, and the crash structure at the tail
-const OUT = 2.45, ALONG = [1.7, -1.7], ROPE_LONG = 4.2, NA = 12, NG = 16;
+const OUT = 2.45, ALONG = [1.7, -1.7], ROPE_LONG = 4.2, NA = 20, NG = 24;
+const DRAWN = new Float64Array((NG * 3 + 1) * 3), TAIL_END = new Float64Array(15);
 const H = new Float64Array(12), A3 = new Float64Array(3), B3 = new Float64Array(3), C3 = new Float64Array(3), E1 = new Float64Array(3), E2 = new Float64Array(3), K3 = new Float64Array(3), T0 = new Float64Array(3), T1 = new Float64Array(3), Q4 = new Float64Array(8);
 const set = (o, x, y, z) => { o[0] = x; o[1] = y; o[2] = z; return o; }, lerp = (o, a, b, t) => { for (let i = 0; i < 3; i++) o[i] = mix(a[i], b[i], t); return o; };
 
@@ -33,11 +34,12 @@ export class LiftRig {
   constructor(rd, sc) {
     this.rd = rd; this.sc = sc; this.load = new LiftedLoad(); this.a = new Rope(NA, 0.35); this.b = new Rope(NA, 0.35); this.c = new Rope(NA, 0.35); this.thread = new Float64Array(6); this.hank = new Float64Array(5); this.hand = "R"; this.points = new Float64Array(9);
     this.guides = [0, 1].map(() => ({ rope: new Rope(NG, 0.08), state: 0, who: -1, t: 0, side: 1, x: 0, z: 0, gather: 0, held: 0 })); this.levers = new Float32Array(4); this.lidT = this.lid = 0; this.cmd = { yaw: 0, main: 0, jib: 0, ext: 0, legs: 0 }; this.was = { yaw: 0, main: 0, jib: 0, ext: 0, legs: 0 };
+    for (const r of [this.a, this.b, this.c]) { r.round = 0.93; r.drag = 4; r.quick = 2.6; } for (const g of this.guides) { g.rope.round = 0.80; g.rope.drag = 2.4; }
     this.reset();
   }
   reset() {
     for (const g of this.guides) { g.far = false; g.hold = 0; } this.t = 0; this.from = 1.06; this.close = false; this.state = 0;       // 0 in the locker, 1 over a shoulder, 2 in their hands, 3 on the hook, 4 off the hook and on its way out through the hoop, 5 put away
-    this.side = 1; this.single = false; this.latch = 0; this.pull = 0.2; this.miss = this.gap = 0; this.fetchT = 0; this.sat = 0; this.wait = 0; this.live = false; this.off = 0; this.ratchet = 0; this.levers.fill(0); this.lid = this.lidT = 0; this.landT = 0; this.lidSide = 1; this.sideOk = false; this.three = false; this.hookFree = false; this.ran = false; this.offSide = 1; this.coil = 0; this.stowT = 0; this.a.whole = this.b.whole = this.c.whole = true; this.gap0 = this.gap1 = this.miss0 = this.miss1 = 0; this.seen0 = this.seen1 = -9;
+    this.side = 1; this.single = false; this.latch = 0; this.pull = 0.2; this.miss = this.gap = 0; this.fetchT = 0; this.sat = 0; this.wait = 0; this.live = false; this.off = 0; this.ratchet = 0; this.levers.fill(0); this.lid = this.lidT = 0; this.landT = 0; this.lidSide = 1; this.sideOk = false; this.three = false; this.hookFree = false; this.ran = false; this.offSide = 1; this.coil = 0; this.stowT = 0; this.spare = 0; this.a.whole = this.b.whole = this.c.whole = true; this.gap0 = this.gap1 = this.miss0 = this.miss1 = 0; this.seen0 = this.seen1 = -9;
     for (const g of this.guides) { g.state = 0; g.who = -1; g.t = g.held = 0; g.gather = 0; g.seen = -9; }
     for (const k in this.cmd) this.cmd[k] = this.was[k] = 0; this.load.live = false;
   }
@@ -64,6 +66,10 @@ export class LiftRig {
     else { s = Math.sin(sc.loaded === 2 ? v.yaw + (sc.backward ? Math.PI : 0) : sc.yaw); c = Math.cos(sc.loaded === 2 ? v.yaw + (sc.backward ? Math.PI : 0) : sc.yaw); const p = sc.posed ? sc.P : sc.pos; x = p.x + c * a[0] * g.side + s * a[2]; z = p.z - s * a[0] * g.side + c * a[2]; }
     const w = this.away(v), ox = Math.cos(v.yaw) * w, oz = -Math.sin(v.yaw) * w, l = ALONG[k];
     x += ox * OUT * 0.86 + s * l; z += oz * OUT * 0.86 + c * l;
+    if (held && sc.lift > 4) { // the car has to come round: he goes ahead of his end of it, on the side it has to turn to, and draws it after him
+      const need = clamp(Math.atan2(Math.sin(sc.yaw1 - this.load.yaw), Math.cos(sc.yaw1 - this.load.yaw)) / 0.6, -1, 1), m = Math.abs(need), e = k ? -1 : 1, ys = Math.sin(this.load.yaw), yc = Math.cos(this.load.yaw); this.anchor(k, T1);
+      x = mix(x, T1[0] + e * (yc * Math.sign(need) * 1.9 + ys * 1.0), m); z = mix(z, T1[2] + e * (-ys * Math.sign(need) * 1.9 + yc * 1.0), m);
+    }
     const dx = x - v.x, dz = z - v.z, out = (dx * Math.cos(v.yaw) - dz * Math.sin(v.yaw)) * w, least = v.spec.W / 2 + 1.25; if (out < least) { x += ox * (least - out); z += oz * (least - out); } // never between the load and the truck
     o[0] = x; o[1] = z; return o;
   }
@@ -72,7 +78,7 @@ export class LiftRig {
     const sc = this.sc, g = this.guides[k], L = this.load; if (g.state !== 2 || g.far) return false;
     if (sc.lift > 0 && sc.lift < 5) { const v = sc.vehicles[4]; return this.released || !v || this.side !== this.outer(v); } // if the strap comes from that side as well they stay off with the ropes until it is on
     if (sc.loaded !== 1) return false;
-    return sc.lift === 5 ? L.clear < 0.28 : sc.lift === 7 && L.clear < 0.6;
+    return sc.lift === 5 ? L.clear < 0.28 && g.hold > 0.3 : sc.lift === 7 && L.clear < 0.6;
   }
   /** Beside the front tyre or the rear one, on the side away from the truck; at the deck beside it on the ground. a: 0, a little nearer or further along. */
   handPlace(v, k, o, a = 0) {
@@ -86,9 +92,22 @@ export class LiftRig {
   steady(c, k, v, dt) {
     const g = this.guides[k], S = this.rd.space, i = this.sc.index, s = this.outer(v), e = k ? -1 : 1;
     const x = s * (k ? 1.01 : 0.965); const y = k ? 0.48 : 0.47; S.toWorld(i, x, y, e * 1.30 + 0.13, T0); S.toWorld(i, x + s * k * 0.02, y + k * 0.035, e * 1.30 - 0.13, T1); // the shoulder of the tyre, a hand on each side of its top
+    if (dt < 0) { // letting go: the palms leave it straight toward himself, whatever the tyre does next
+      const f = g.free ??= new Float64Array(7); if (!f[6]) { f.set(T0); f.set(T1, 3); f[6] = 1; } const u = 1 - g.hold, back = 0.10 + 0.22 * u, sx = Math.sin(c.yaw) * back, sz = Math.cos(c.yaw) * back; for (let j = 0; j < 2; j++) { const o = j ? T1 : T0; o[0] = f[j * 3] - sx; o[1] = f[j * 3 + 1] + 0.05 * u; o[2] = f[j * 3 + 2] - sz; }
+    } else if (g.free) g.free[6] = 0;
     const q = Math.cos(c.yaw), n = -Math.sin(c.yaw), l = (T0[0] - T1[0]) * q + (T0[2] - T1[2]) * n > 0; g.hold = Math.min(1, Math.max(0, (g.hold || 0) + dt / 0.45));
+    if (dt > 0) { this._onto(c, "L", l ? T0 : T1, dt); this._onto(c, "R", l ? T1 : T0, dt); }
     this.reach(c, l ? T0 : T1, l ? T1 : T0, g.hold * g.hold * (3 - 2 * g.hold), 0.12, 0.75, 0.08, 0.35); this._fingers(c, "PALM"); c.act = "STEADIES"; c.hold = -1; g.who = c.id; g.seen = this.rd.time;
     g.x = g.tx = T1[0]; g.y = g.ty = T1[1]; g.z = g.tz = T1[2];
+  }
+  /** How far the fingers of that hand, as it is drawn, are off the tyre or in it: learnt from picture to picture, and the place they go to moves by it. */
+  _onto(c, side, o, dt) {
+    const S = this.rd.space, F = c.palm ??= new Float64Array(2), k = side === "L" ? 0 : 1, N = Q4; if (c.t < dt * 1.5) F[k] = 0;
+    if (c.t > 0.5 && this.guides[c.arg]?.hold > 0.9 && this.rd.cast.castHand?.(c.h, side, H) && Math.hypot(H[9] - c.px, H[11] - c.pz) < 1.3) {
+      const d = S.surface(this.sc.index, H[9] - H[3] * 0.085, H[10] - H[4] * 0.085, H[11] - H[5] * 0.085, N);
+      if (Math.abs(d) < 0.3) F[k] = clamp(F[k] + clamp(0.006 - d, -0.1, 0.1) * (1 - Math.exp(-dt / 0.15)), -0.10, 0.12);
+    }
+    o[0] -= Math.sin(c.yaw) * F[k] * 0.9; o[1] += Math.max(0, F[k]) * 0.35; o[2] -= Math.cos(c.yaw) * F[k] * 0.9;
   }
   /** On which side of the truck the car lies: 1 its left. */
   away(v) { if (!this.sat) { const sc = this.sc; this.sat = (sc.pos.x - v.x) * Math.cos(v.yaw) - (sc.pos.z - v.z) * Math.sin(v.yaw) >= 0 ? 1 : -1; } return this.sat; }
@@ -118,6 +137,11 @@ export class LiftRig {
     return miss;
   }
   _gap(c, side, t) { if (!t || !this.rd.cast.castHand?.(c.h, side, H)) return 0; const d = Math.hypot(H[9] - t[0], H[10] - t[1], H[11] - t[2]); return d < 0.9 ? d : 0; } // further off: nobody has drawn him lately
+  /** The middle of a closed fist as it is drawn at this moment; false if nobody has drawn him lately. */
+  _fist(c, side, o) {
+    if (!c || c.h < 0 || !this.rd.cast?.castHand?.(c.h, side, H)) return false; const e = side === "L" ? 1 : -1;
+    for (let n = 0; n < 3; n++) o[n] = H[9 + n] - H[n] * e * 0.034 - H[3 + n] * 0.013; return Math.hypot(o[0] - c.px, o[2] - c.pz) < 1.3 && Math.abs(o[1] - c.py) < 2.4;
+  }
   _fingers(c, name) { if (c.slingHands !== name) { c.slingHands = name; this.rd.cast.castHands?.(c.h, name || null); } }
 
   // ---------------------------------------------------------------- the strap
@@ -201,20 +225,20 @@ export class LiftRig {
     const t = this.t, L = STRAP - 2 * SLOT[0];
     if (this.state === 2 && t < THROUGH) { // still one length: from one of his hands to the other
       S.toWorld(i, s0 * mix(mix(0.62, 0.225, ramp(0.45, 1.35, t)), 0.12, ramp(1.4, THROUGH, t)), mix(0.80, SLOT[1], ramp(0.45, 1.35, t)), mix(-0.50, SLOT[2], ramp(0.45, 1.35, t)), E1); S.toWorld(i, s0 * 0.60, 0.72, -0.70, E2);
-      if (!a.whole) { a.whole = true; a.lay(E2[0], E2[1], E2[2], E1[0], E1[1], E1[2], STRAP); } a.length = STRAP; a.pin(0, true, E2[0], E2[1], E2[2]); a.pin(1, true, E1[0], E1[1], E1[2]); this._round(a, dt); a.step(dt); return;
+      if (!a.whole) { a.whole = true; a.lay(E2[0], E2[1], E2[2], E1[0], E1[1], E1[2], 0.6); } const d = Math.hypot(E1[0] - E2[0], E1[1] - E2[1], E1[2] - E2[2]); a.length = Math.min(STRAP, d * 1.06 + 0.10); this.spare = STRAP - a.length; /* the rest is still folded in his other hand */ a.pin(0, true, E2[0], E2[1], E2[2]); a.pin(1, true, E1[0], E1[1], E1[2]); this._round(a, dt); a.step(dt); return;
     }
     this.slot(s0, A3); this.slot(-s0, B3); // two halves with the slot between them
     const up0 = ramp(2.5, 3.6, t), on = ramp(TAKEN, 2.9, t), up1 = ramp(3.85, 4.70, t);
     if (t < 3.6 && !this.live) { S.toWorld(i, s0 * 0.60, 0.72, -0.70, E2); S.toCar(i, K3[0], K3[1], K3[2], T0); S.toWorld(i, mix(s0 * 0.60, T0[0], up0), mix(0.72, T0[1], up0) + 0.4 * up0 * (1 - up0), mix(-0.70, T0[2], up0), E2); } else set(E2, K3[0], K3[1], K3[2]);
     if (t < 4.70 && !this.live) { S.toCar(i, K3[0], K3[1], K3[2], T0); const x = mix(-0.15 - 0.35 * on, T0[0] * s0, up1); S.toWorld(i, s0 * x, mix(mix(SLOT[1], 0.84, on), T0[1], up1) + 0.4 * up1 * (1 - up1), mix(mix(SLOT[2], -0.54, on), T0[2], up1), E1); } else set(E1, K3[0], K3[1], K3[2]);
-    if (a.whole !== false) { a.whole = false; a.lay(E2[0], E2[1], E2[2], A3[0], A3[1], A3[2], L - 0.1); b.lay(B3[0], B3[1], B3[2], E1[0], E1[1], E1[2], 0.1); }
+    if (a.whole !== false) { a.whole = false; a.lay(E2[0], E2[1], E2[2], A3[0], A3[1], A3[2], Math.min(L - 0.1, Math.hypot(E2[0] - A3[0], E2[1] - A3[1], E2[2] - A3[2]) * 1.06 + 0.08)); b.lay(B3[0], B3[1], B3[2], E1[0], E1[1], E1[2], 0.1); }
     if (this.state === 4) { // both eyes are in his hands, he draws the strap out through the hoop
       const g = this.gripA; b.length = Math.max(0.05, b.length - 0.85 * dt); b.pin(0, true, B3[0], B3[1], B3[2]); b.pin(1, false); a.pin(0, true, g[0], g[1], g[2]);
       if (b.length > 0.06) { a.length = Math.max(0.3, Math.hypot(g[0] - A3[0], g[1] - A3[1], g[2] - A3[2]) * 1.07); a.pin(1, true, A3[0], A3[1], A3[2]); } else { a.pin(1, false); a.length = Math.max(0.55, a.length - dt * 0.9); }
       this.coil = clamp(this.coil + dt * 0.4, 0, 1); this._round(a, dt); this._round(b, dt); a.step(dt); b.step(dt); return;
     }
     const db = Math.hypot(E1[0] - B3[0], E1[1] - B3[1], E1[2] - B3[2]), da = Math.hypot(E2[0] - A3[0], E2[1] - A3[1], E2[2] - A3[2]);
-    if (this.live || t >= 4.70) { a.length += (L / 2 - a.length) * Math.min(1, dt * 5); b.length = L - a.length; } else { b.length = clamp(db * 1.07 + 0.02, 0.06, L - da * 1.02); a.length = L - b.length; }
+    if (this.live || t >= 4.70) { this.spare = 0; a.length += (L / 2 - a.length) * Math.min(1, dt * 5); b.length = L - a.length; } else { b.length = clamp(db * 1.05 + 0.02, 0.06, L - da * 1.02); const all = L - b.length, out = da * 1.06 + 0.08 + Math.max(0, t - 2.4) * 0.45; a.length += clamp(Math.min(all, out) - a.length, -2.5 * dt, 2.5 * dt); a.length = Math.max(a.length, da * 1.01); this.spare = Math.max(0, all - a.length); } // he gives it out of his hand as it is drawn through
     a.pin(0, true, E2[0], E2[1], E2[2]); a.pin(1, true, A3[0], A3[1], A3[2]); b.pin(0, true, B3[0], B3[1], B3[2]); b.pin(1, true, E1[0], E1[1], E1[2]);
     this._round(a, dt); this._round(b, dt); a.step(dt); b.step(dt);
   }
@@ -257,7 +281,7 @@ export class LiftRig {
   guide(c, k, dt, moving) {
     const g = this.guides[k], h = this.load.help[k], f = this.live && h.on ? h.f : 12; this.anchor(k, A3); g.who = c.id;
     const dx = A3[0] - c.px, dz = A3[2] - c.pz, d = Math.hypot(dx, dz) || 1, s = Math.sin(c.yaw), n = Math.cos(c.yaw), ux = dx / d, uz = dz / d, pull = clamp(f / 250, 0, 1), work = 0.03 * Math.sin(this.rd.time * 1.3 + k * 2), up = clamp((A3[1] - c.py - 1.0) / d, -0.5, 0.9);
-    const lead = c.id & 1 ? 1 : -1; // which hand goes ahead
+    const lead = -1; // the right hand goes ahead: the one that has had the end since the knot
     set(T0, c.px + ux * (0.47 + work) + n * 0.03 * lead, c.py + (1.10 + 0.34 * up) * c.scale, c.pz + uz * (0.47 + work) - s * 0.03 * lead); set(T1, c.px + ux * 0.20 - n * 0.10 * lead, c.py + (0.98 + 0.10 * up) * c.scale, c.pz + uz * 0.20 + s * 0.10 * lead);
     const P = c.P; P.fill(0); P[0] = mix(0.03, -0.17, pull); P[2] = -0.24 * lead; P[3] = 0.02 + 0.10 * pull; const kn = moving ? 0.06 : 0.12 + 0.24 * pull; P[11] = kn + (lead > 0 ? 0.20 * pull : 0); P[13] = kn + (lead < 0 ? 0.20 * pull : 0); P[12] = 1.7 * kn; P[14] = 1.7 * kn;
     armTo(P, lead, c.px, c.py, c.pz, c.yaw, c.scale, T0[0], T0[1], T0[2], 0.35); armTo(P, -lead, c.px, c.py, c.pz, c.yaw, c.scale, T1[0], T1[1], T1[2], 0.35);
@@ -268,7 +292,8 @@ export class LiftRig {
     if (this.live) this._plan(v);
     for (let k = 0; k < 2; k++) {
       const g = this.guides[k], r = g.rope, a = this.at(k), h = L.help[k]; if (!g.state) { h.on = false; continue; }
-      const held = g.seen >= this.rd.time - 0.25; if (g.state < 3) this.anchor(k, A3);
+      const held = g.seen >= this.rd.time - 0.25, c = this.rd.crew[g.who], has = !!c && c.phase === 3 && c.scene === this.sc; if (g.state < 3) this.anchor(k, A3); g.tail = has && g.state < 3 && this._fist(c, "R", B3);
+      if (g.tail) { const b = g.fist ??= new Float64Array(3); b.set(B3); } else if (has && g.state < 3) set(B3, c.px + Math.sin(c.yaw) * 0.3, c.py + 1.0, c.pz + Math.cos(c.yaw) * 0.3); // the end is in his right hand from the knot until he lets go of it
       if (this.live) { // how he pulls: toward where the car should be, never more than a man can
         const near = this.handsOn(k), s = near ? this.outer(v) : 0, x = near ? s * 0.9 : a[0] * g.side, y = near ? 0.35 : a[1], z = near ? (k ? -1.45 : 1.3) : a[2];
         if (held && (!h.on || h.rope === near)) L.hold(k, true, x, y, z, !near); else if (!held) h.on = false;
@@ -277,9 +302,9 @@ export class LiftRig {
       if (g.state === 3) { // cast off: it is gathered in, arm over arm
         g.gather += dt; r.length = Math.max(0.35, r.length - dt * 1.5); r.pin(0, false); r.pin(1, true, g.tx ?? r.p[45], g.ty ?? 1, g.tz ?? r.p[47]); if (g.gather > 2.6) { g.state = 4; } }
       else if (g.state === 1 || !held) { // while he ties it, and on his way to where he will stand, it is in his right hand
-        r.pin(0, true, A3[0], A3[1], A3[2]); const c = this.rd.crew[g.who]; if (c && c.phase === 3 && c.task === 19 && this.rd.cast?.castHand?.(c.h, "R", H)) { r.pin(1, true, H[9], H[10], H[11]); const d = Math.hypot(H[9] - A3[0], H[10] - A3[1], H[11] - A3[2]); r.length = Math.max(0.5, Math.min(ROPE_LONG + 1.5, Math.max(r.length - dt, d * 1.10))); } else { r.pin(1, false); r.length = Math.min(ROPE_LONG, r.length + dt * 3); }
+        r.pin(0, true, A3[0], A3[1], A3[2]); if (has) { r.pin(1, true, B3[0], B3[1], B3[2]); const d = Math.hypot(B3[0] - A3[0], B3[1] - A3[1], B3[2] - A3[2]); r.length = Math.max(0.5, Math.min(ROPE_LONG + 1.5, Math.max(r.length - dt, d * 1.10))); } else { r.pin(1, false); r.length = Math.min(ROPE_LONG, r.length + dt * 3); }
       }
-      else { const d = Math.hypot(g.x - A3[0], g.y - A3[1], g.z - A3[2]), f = h.on ? h.f : 0; r.pin(0, true, A3[0], A3[1], A3[2]); r.pin(1, true, g.x, g.y, g.z); r.length += (Math.min(ROPE_LONG + 1.5, d * mix(1.09, 1.002, clamp(f / 70, 0, 1))) - r.length) * Math.min(1, dt * 6); }
+      else { if (!has) set(B3, g.x, g.y, g.z); const d = Math.hypot(B3[0] - A3[0], B3[1] - A3[1], B3[2] - A3[2]), f = h.on ? h.f : 0; r.pin(0, true, A3[0], A3[1], A3[2]); r.pin(1, true, B3[0], B3[1], B3[2]); r.length += (Math.min(ROPE_LONG + 1.5, d * mix(1.09, 1.002, clamp(f / 70, 0, 1))) - r.length) * Math.min(1, dt * 6); }
       r.free(); for (let n = 0; n < NG; n++) { const gy = this.rd.ground(r.p[n * 3], r.p[n * 3 + 2]); if (gy === gy) r.under(n, 0, 1, 0, gy + 0.010); }
       r.step(dt);
     }
@@ -331,19 +356,30 @@ export class LiftRig {
     }
     for (let j = 0; j < 2; j++) { const f = j ? -0.035 : 0.04; for (let n = 0; n < 4; n++) { const d = n / 3; p[n * 3] = q[0] + s * f + k * 0.03 * e + lx; p[n * 3 + 1] = q[1] - 0.30 - 0.20 * d - j * 0.03; p[n * 3 + 2] = q[2] + k * f - s * 0.03 * e + lz; } g.strap(p, 4, k, 0, -s, COLOURS.green, 0.06, 2); }
   }
+  /** What he has not given out yet hangs in loops from the hand at that end. */
+  _spare(g, fx, fz) {
+    const p = this.loop ??= new Float64Array(33), q = this.a.p, n = this.spare > 1.2 ? 3 : this.spare > 0.7 ? 2 : 1, long = Math.min(0.36, this.spare / n / 2.1);
+    for (let j = 0; j < n; j++) { const off = (j - 1) * 0.014; for (let k = 0; k < 11; k++) { const e = k / 10 * Math.PI * 2, d = 0.5 - 0.5 * Math.cos(e), w = Math.sin(e) * (0.028 + 0.010 * j) * (0.4 + 0.9 * d); p[k * 3] = q[0] + fx * w - fz * off; p[k * 3 + 1] = q[1] + 0.01 - (long + 0.03 * j) * d; p[k * 3 + 2] = q[2] + fz * w + fx * off; } g.strap(p, 11, -fz, 0, fx, COLOURS.green, 0.06, 0); }
+  }
   draw(g, v) {
     const sc = this.sc, q = sc.posed ? sc.Q : sc.Q0, fx = 2 * (q.x * q.z + q.w * q.y), fy = 2 * (q.y * q.z - q.w * q.x), fz = 1 - 2 * (q.x * q.x + q.y * q.y); // the car's own way ahead: the flat of the strap lies along it in the slot
     if (this.state === 1) { const c = this.rd.crew[this.carrier]; if (c) this._hank(g, c); }
     else if (this.state >= 2 && this.state < 5) {
-      if (this.three && this.a.whole === false) for (const r of [this.a, this.b, this.c]) g.strap(r.p, NA, fx, fy, fz, COLOURS.green, 0.06, 1);
-      else if (this.a.whole) g.strap(this.a.p, NA, fx, fy, fz, COLOURS.green, 0.06, 3);
+      const woven = (r, eyes) => g.strap(DRAWN, Rope.smooth(r.p, NA, 2, DRAWN), fx, fy, fz, COLOURS.green, 0.06, eyes);
+      if (this.spare > 0.25 && this.state === 2) this._spare(g, fx, fz);
+      if (this.three && this.a.whole === false) for (const r of [this.a, this.b, this.c]) woven(r, 1);
+      else if (this.a.whole) woven(this.a, this.spare > 0.25 ? 2 : 3);
       else {
-        g.strap(this.a.p, NA, fx, fy, fz, COLOURS.green, 0.06, 1);
+        woven(this.a, 1);
         if (this.state === 4 && this.coil > 0.25) { const p = this.loop ??= new Float64Array(33), q = this.gripB; for (let n = 0; n < 11; n++) { const e = n / 10 * Math.PI * 2; p[n * 3] = q[0] + fx * 0.09 * Math.sin(e); p[n * 3 + 1] = q[1] - 0.17 + 0.17 * Math.cos(e); p[n * 3 + 2] = q[2] + fz * 0.09 * Math.sin(e); } g.strap(p, 11, -fz, 0, fx, COLOURS.green, 0.06, 0); }
-        if (this.b.length > 0.07) { g.strap(this.b.p, NA, fx, fy, fz, COLOURS.green, 0.06, 2); const p = this.thread; this.slot(this.side, A3); this.slot(-this.side, B3); p.set(A3); p.set(B3, 3); g.strap(p, 2, fx, fy, fz, COLOURS.green, 0.06, 0); }
+        if (this.b.length > 0.07) { woven(this.b, 2); const p = this.thread; this.slot(this.side, A3); this.slot(-this.side, B3); p.set(A3); p.set(B3, 3); g.strap(p, 2, fx, fy, fz, COLOURS.green, 0.06, 0); }
       }
     }
-    for (const k of this.guides) if (k.state && k.state < 4) g.rope(k.rope.p, NG, 0.0065);
+    for (const k of this.guides) if (k.state && k.state < 4) {
+      g.rope(DRAWN, Rope.smooth(k.rope.p, NG, 2, DRAWN), 0.0065);
+      const c = k.tail ? this.rd.crew[k.who] : null; if (!c) continue; // and what is left over hangs from his fist
+      const t = TAIL_END, e = k.rope.p, l = (NG - 1) * 3, s = Math.sin(c.yaw), q = Math.cos(c.yaw), w = 0.02 * Math.sin(this.rd.time * 2.1 + c.id); for (let n = 0; n < 5; n++) { const u = n / 4; t[n * 3] = e[l] - s * 0.05 * u + q * w * u * u; t[n * 3 + 1] = e[l + 1] + 0.01 - 0.36 * u; t[n * 3 + 2] = e[l + 2] - q * 0.05 * u - s * w * u * u; } g.rope(t, 5, 0.0065);
+    }
     void v; void RED; void STEEL;
   }
 }

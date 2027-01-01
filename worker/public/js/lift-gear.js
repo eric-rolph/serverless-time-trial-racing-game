@@ -8,7 +8,7 @@
  *   g.rope(p, n, r, colour) · g.box(x, y, z, q, w, h, d, colour)
  *   g.end()
  */
-const VERTS = 5200, TRIS = 9000, EDGE = 0.0035;
+const VERTS = 9000, TRIS = 16000, EDGE = 0.0035;
 export const STRAP_WIDE = 0.060;
 const GREEN = [0.045, 0.30, 0.115], DARK = [0.018, 0.115, 0.045], LEATHER = [0.20, 0.105, 0.045], STITCH = [0.62, 0.60, 0.50];
 export const COLOURS = { green: { cloth: GREEN, dark: DARK, eye: LEATHER, stitch: STITCH }, orange: { cloth: [0.62, 0.17, 0.02], dark: [0.34, 0.09, 0.01], eye: [0.05, 0.05, 0.05], stitch: [0.05, 0.05, 0.05] } };

@@ -206,6 +206,10 @@ export class Approach {
   _lay(sc, n, side, end) {
     const w = sc.wedges[n], way = n & 1 ? -1 : 1, s = Math.sin(sc.yaw), c = Math.cos(sc.yaw);
     w.on = 1; w.x = side * TRACK; w.z = end * HUB + way * WEDGE.at; w.way = way; w.yaw = sc.yaw; w.px = sc.pos.x + c * w.x + s * w.z; w.pz = sc.pos.z - s * w.x + c * w.z;
+    // On whatever is drawn there, a kerb as well: as high as its four corners allow, and turned to their slope
+    const rd = this.rd, at = (a, b) => { const x = w.px + c * a + s * b, z = w.pz - s * a + c * b, y = rd.floorAt?.(x, z) ?? rd.ground(x, z); return Number.isFinite(y) ? y : sc.gy; };
+    const a = WEDGE.w / 2, b = WEDGE.l / 2, p = at(a, b), q = at(-a, b), r = at(a, -b), t = at(-a, -b), roll = Math.atan2(p + r - q - t, 4 * a), pitch = Math.atan2(r + t - p - q, 4 * b);
+    w.y = (p + q + r + t) / 4; w.q ??= new rd.T.Quaternion(); this.v.set(pitch, 0, roll); const g = Math.min(0.5, this.v.length()); w.q.identity(); if (g > 1e-3) w.q.setFromAxisAngle(this.v.normalize(), g); w.q.premultiply(this.e.setFromAxisAngle(this.up, w.yaw)); if (way < 0) w.q.multiply(this.e.setFromAxisAngle(this.up, Math.PI));
   }
   /** Palm out, arm up: stay where you are. */
   _halt(c) {
@@ -228,7 +232,7 @@ export class Approach {
     for (const sc of rd.scenes) {
       if (!sc.on || !sc.hasCar || sc.removed) continue;
       if (sc.deckWedges) { for (const w of sc.wedges) if (w.on) { this.v.set(w.x, LOW, w.z).applyQuaternion(sc.Q).add(sc.P); this.v.y += sc.byPlayer ? 0 : 0.30; const { x, y, z } = this.v; put(x, y, z, this.q.copy(sc.Q).multiply(this.e.setFromAxisAngle(this.up, w.way > 0 ? 0 : Math.PI))); } continue; }
-      for (const w of sc.wedges) if (w.on) { const x = w.px, z = w.pz, y = rd.ground(x, z); put(x, y, z, this.q.setFromAxisAngle(this.up, w.yaw + (w.way > 0 ? 0 : Math.PI))); }
+      for (const w of sc.wedges) if (w.on) put(w.px, w.y, w.pz, w.q);
       const f = sc.jobs[sc.checker]; // the ones that are not laid yet he carries by their ropes
       if (f && f.phase === C_WORK && !sc.safe && (f.task === T_CHECK || f.task === T_WEDGE)) for (let k = 0, i = 0; k < 2; k++) if (!sc.wedges[k].on && rd.cast.castHand?.(f.h, k ? "L" : "R", hand)) { const yaw = f.yaw + (i++ ? 0.3 : -0.2); put(hand[9], hand[10] - WEDGE.h - 0.06, hand[11], this.q.setFromAxisAngle(this.up, yaw)); }
     }

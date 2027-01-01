@@ -22,7 +22,7 @@ export const STRAP = 2.6, LINE = 0.36;                     // length of the stra
 export const PULL = 250;                                   // N: what one of them can pull or push for more than a moment
 const HUB = [0.84, 0.03, 1.30], RADIUS = 0.34, K_STRAP = 9e4, C_STRAP = 1100, K_LINE = 1.1e5, C_LINE = 900, HOOK = 30;
 const K_WHEEL = 5.5e4, C_WHEEL = 3200, K_BODY = 9e4, C_BODY = 2600, GRIP = 0.65, KP = 700, KD = 900, BIAS = 110;
-export const TWIST = 70;                                   // Nm for a radian: how much the ropes above the hook turn the car back
+export const TWIST = 30;                                   // Nm for a radian: how much the ropes above the hook turn the car back
 const RADII = [1.12, 1.15, 0.50];                          // of gyration: about the axis across it, the upright one, the one along it [m]
 /** What the parts weigh that a crash takes away, by the bit of destruction.js: [kg, x, y, z]. */
 const PARTS = { 0: [3, 0.5, -0.05, 2.1], 1: [3, -0.5, -0.05, 2.1], 2: [11, 0, 0.05, 1.9], 3: [13, 0, 0.4, -1.8], 4: [16, 0.55, 0.1, 0.1], 5: [16, -0.55, 0.1, 0.1], 8: [9, 0, 0.45, -0.8], 9: [7, 0, -0.08, -1.5], 10: [21, -0.84, 0.03, 1.3], 11: [21, 0.84, 0.03, 1.3], 12: [26, -0.84, 0.03, -1.3], 13: [26, 0.84, 0.03, -1.3] };

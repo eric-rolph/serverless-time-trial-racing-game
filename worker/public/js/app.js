@@ -623,6 +623,7 @@ const lighting = new Lighting(
 const rivalGround = (x, z, station) => trackGroup.userData.ribbonHeight(x, z, station)
   ?? ambience.userData.sampleGroundHeight(x, z);
 const updateShadow = contactPatch(scene, rivalGround, _stationFromXZ);
+if (rescue) rescue.floorAt = (x, z) => rivalGround(x, z, _stationFromXZ(x, z)); // the road as it is drawn, with its kerbs: for what the crews lay on it
 // Pre-allocated AI rival contact shadows (zero runtime geometry/material allocs; layer 0 only).
 const aiContactPatches = Array.from({ length: 8 }, () => {
   const patch = createContactPatch(scene, rivalGround);
@@ -1414,6 +1415,7 @@ function poseHeldWrecks() {
     for (const w of wheelMeshes) rescue.applyWreckPose(w, true);
     updateShadow(wheelMeshes, true, lighting.wetness, mine.lift || 0); // on the ground under it, and gone when it hangs high
   }
+  if (mine?.removed) updateShadow.setVisible(false); // the car has gone, and so has the dark ground under it
   if (!isLiveAiRace()) return;
   if (left?.size) for (const model of left.keys()) emptySeat(model, true);
   for (let i = 0; i < list.length; i++) {
@@ -1547,6 +1549,25 @@ function looseCarParts() {
   return _rsLoose;
 }
 
+const _rescueCars = Array.from({ length: 8 }, () => ({ pos: new THREE.Vector3(), speed: 0, yaw: 0, d2: Infinity })), _rescueCarsOut = [];
+/** The rivals nearest to where the crews work. The crowd's list holds those nearest to the camera, which may be half a lap away from them. */
+function carsNearScenes() {
+  if (!isLiveAiRace() || !rescue.active) return null;
+  for (const q of _rescueCars) q.d2 = Infinity;
+  for (const c of aiRace.cars) {
+    if (c.wreck === 3 || c.retired && c.v < 1) continue; // rescue looks after those itself
+    let d2 = Infinity;
+    for (const s of rescue.scenes) if (s.on) d2 = Math.min(d2, (c.pos[0] - s.pos.x) ** 2 + (c.pos[2] - s.pos.z) ** 2);
+    const last = _rescueCars[_rescueCars.length - 1];
+    if (d2 >= last.d2) continue;
+    last.pos.set(c.pos[0], c.pos[1], c.pos[2]); last.speed = c.v; last.yaw = c.yaw; last.d2 = d2;
+    for (let k = _rescueCars.length - 1; k > 0 && _rescueCars[k].d2 < _rescueCars[k - 1].d2; k--) { const t = _rescueCars[k]; _rescueCars[k] = _rescueCars[k - 1]; _rescueCars[k - 1] = t; }
+  }
+  _rescueCarsOut.length = 0;
+  for (const q of _rescueCars) if (q.d2 < Infinity) _rescueCarsOut.push(q);
+  return _rescueCarsOut;
+}
+
 function stepRescue(dt, c) {
   if (!rescue) return;
   const r = _rescueCtx;
@@ -1555,7 +1576,7 @@ function stepRescue(dt, c) {
   r.camFwd.copy(c.camFwd);
   r.camFovDeg = camera.fov;
   r.camAspect = camera.aspect;
-  r.rivals = c.rivals;
+  r.rivals = carsNearScenes() ?? c.rivals;
   r.carPos.copy(c.carPos);
   r.carQuat.copy(car.quaternion);
   // What a white sheet on the ground sends back: for things the crew spreads out that no lamp model lights
@@ -1583,6 +1604,7 @@ function stepRescue(dt, c) {
     aiRace.setRescueCaution?.(rescue.caution);
     aiRace.playerCarTaken = playerCarTaken();
     aiRace.setObstacles?.(rescue.obstacles, dt);
+    aiRace.setClosures?.(rescue.closures);
     // A wreck that somebody pushed further along: the crew must come to where it is now
     for (let i = 0; i < aiRace.cars.length; i++) {
       const c = aiRace.cars[i];
