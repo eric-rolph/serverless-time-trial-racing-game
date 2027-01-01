@@ -106,12 +106,12 @@ const unpack = async (packed) => new Uint8Array(await new Response(new Blob([pac
 
 export class RaceKeeper {
   constructor() { this.busy = null; this.turn = 0; }
-  /** `take()` makes the copy. Nothing happens while the last one is still being written. */
+  /** `take()` makes the copy; true once it is stored. Nothing happens while the last one is still being written. */
   save(take) {
     if (this.busy) return this.busy;
     const turn = this.turn, { memory, ...rest } = take();
-    this.busy = pack(memory).then((packed) => turn === this.turn ? work("readwrite", (s) => s.put({ ...rest, packed }, KEY)) : null)
-      .catch(() => { /* no room or no storage: the race goes on without a copy */ }).finally(() => { this.busy = null; });
+    this.busy = pack(memory).then(async (packed) => turn === this.turn && (await work("readwrite", (s) => s.put({ ...rest, packed }, KEY)), true))
+      .catch(() => false /* no room or no storage: the race goes on without a copy */).finally(() => { this.busy = null; });
     return this.busy;
   }
   /** The copy without its memory, if it belongs to `page.key`. */

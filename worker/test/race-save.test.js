@@ -5,7 +5,7 @@ import { storedTwin } from "../../tools/v3-twin.mjs";
 import { AIRaceManager, buildLocalFallbackGrid } from "../public/js/ai-race.js";
 import { ClubDriver } from "../public/js/club-driver.js";
 import { guidePace, speedPlan } from "../public/js/guide-lap.js";
-import { canKeep, gridOf, keepRace, resumeRace } from "../public/js/race-save.js";
+import { canKeep, gridOf, keepRace, RaceKeeper, resumeRace } from "../public/js/race-save.js";
 import { RaceReport } from "../public/js/race-report.js";
 import { Sim } from "../public/js/sim.js";
 import { parseTrack } from "../public/js/track.js";
@@ -38,7 +38,7 @@ function driveOn({ sim, race, report }, sec) {
 }
 
 it("drives on after a reload as if nothing had happened", async () => {
-  const before = await page(), settings = { laps: "quarter", gridSize: 6, skillMode: "club", level: 45, placementMode: "choose", chosenSlot: 6, failures: false };
+  const before = await page(), settings = { laps: "quarter", gridSize: 6, skillMode: "club", level: 45, placementMode: "choose", chosenSlot: 6, failures: false, seed: 4 };
   const { playerPose: { pos, yaw } } = before.race.setupRace(buildLocalFallbackGrid(settings), settings, { tyreLife: true });
   before.sim.setCompound(0);
   before.sim.setWear(before.race.tyreWearRate);
@@ -77,3 +77,25 @@ it("drives on after a reload as if nothing had happened", async () => {
   expect(list.decisions.length).toBeGreaterThan(0);
   expect(list.start).toEqual(before.report.finish(before.race, before.race.getStandings(), "x", false, null).start);
 }, 120_000);
+
+it("stores one packed copy for one circuit, and drops it even while it is being written", async () => {
+  const { fakeIndexedDB } = await import("./fake-idb.js"), was = globalThis.indexedDB;
+  globalThis.indexedDB = fakeIndexedDB();
+  try {
+    const keeper = new RaceKeeper(), memory = Uint8Array.from({ length: 3_000_000 }, (_, i) => i % 251);
+    const copy = () => ({ version: 1, page: { key: "a" }, race: { limitMs: Infinity }, memory });
+    expect(await keeper.look("a")).toBeNull();
+    expect(await keeper.save(copy)).toBe(true);
+    expect(await keeper.look("b")).toBeNull(); // another circuit or another build
+    const kept = await keeper.look("a");
+    expect(kept.packed.byteLength).toBeLessThan(200_000);
+    const { memory: back, race } = await keeper.open(kept);
+    expect(back).toEqual(memory);
+    expect(race.limitMs).toBe(Infinity);
+    void keeper.save(copy);
+    await keeper.drop();
+    expect(await keeper.look("a")).toBeNull();
+    globalThis.indexedDB = fakeIndexedDB({ room: 10 });
+    expect(await keeper.save(copy)).toBe(false); // no room: the race goes on
+  } finally { globalThis.indexedDB = was; }
+});
