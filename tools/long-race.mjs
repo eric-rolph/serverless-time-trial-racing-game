@@ -10,8 +10,8 @@
 // --field: without the player's car, for many races in a short time; his place stands beside the road.
 //
 // The circuits are the stored ones with surface, car and tyre life switched on, as the live circuits have them. The
-// player's car is driven by the club driver. He cannot drive into the pit lane: his tyres are changed on the line, which
-// costs him no time, when the strategy page would call him in. The rivals drive their stops.
+// player's car is driven by the club driver. He cannot drive into the pit lane, so he never serves a drive-through: his
+// tyres are changed on the line, which costs him no time, when the strategy page would call him in. The rivals drive their stops.
 //
 // Checked: everybody gets to the flag, nobody stands still, nobody breaks the pit rules, every penalty is served in time
 // or charged, the order after a restart is the one before it, and how much memory it takes.
@@ -178,7 +178,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     all.push(await longRace({ circuit, length: Number(a.length) || a.length, rules: a.rules ?? null, seed: s, cars: +a.cars, level: +a.level, wet: a.wet, field: a.field, neutralAt: +a.neutral || null, red: a.red ? a.red.split(",").map(Number) : [], penalties: a.penalties, out: show }));
     if (a.json) writeFileSync(a.json, JSON.stringify(all));
   }
-  const bad = all.flatMap((r) => [...r.stuck, ...r.wrong, ...r.decisions.filter((d) => d.includes("not served in time")), ...r.rows.filter((p) => p.ruling && p.who !== "YOU").map((p) => `${p.who}: ${p.ruling}`)]);
+  const bad = all.flatMap((r) => [...r.stuck, ...r.wrong, ...r.decisions.filter((d) => d.includes("not served in time") && !d.includes(" you: ")), ...r.rows.filter((p) => p.ruling && p.who !== "YOU").map((p) => `${p.who}: ${p.ruling}`)]);
   console.log(`\n${all.length} races, ${bad.length ? `PROBLEMS: ${bad.join("; ")}` : "nobody stuck, no rival in breach"}`);
   process.exitCode = bad.length ? 1 : 0;
 }

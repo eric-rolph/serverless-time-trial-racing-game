@@ -217,7 +217,7 @@
   #pitMfd .pmDuty[hidden] { display: none; }
   #pitMfd .pmDuty.open { color: #ffd989; }
   #pitMfd .pmPills small { display: block; margin-top: 2px; font: 500 10px/1 "Titillium Web", sans-serif; opacity: .85; white-space: nowrap; }
-  #pitMfd .pmDuty.owed { padding: 4px 6px; border-radius: 4px; background: #ffb624; color: #14100a; font-weight: 700; }
+  #pitMfd .pmDuty.owed { padding: 4px 6px; border-radius: 4px; background: #ffb624; color: #14100a; font-weight: 700; text-shadow: none; }
   #pitMfd #pmWindow { width:100%; color:#8ad8ff; font-weight:700 }
   #pitMfd #pmRejoinPos { font-family:"Titillium Web",sans-serif; font-size:14px; line-height:1.12 }
   #pitMfd .pmRadioRow {
@@ -2270,14 +2270,17 @@ body.touch-pad:has(#touchPad.buttons) #howDrive[data-shows=keystouch] { bottom:c
 }
 
 dialog.panel { zoom:var(--ui,1) }
-.restartTyres { display:grid; grid-template-columns:repeat(auto-fit,minmax(104px,1fr)); gap:8px; margin:0 0 18px }
-.panel .restartTyres button { padding:10px 8px; border:2px solid transparent; border-bottom:4px solid #8fa3bd; text-align:left }
+.restartTyres { display:grid; grid-template-columns:repeat(4,1fr); gap:8px; margin:0 0 18px }
+.panel .restartTyres button { display:flex; flex-direction:column; align-items:flex-start; justify-content:center; gap:3px; min-width:0; padding:9px 10px; border:2px solid transparent; border-bottom:4px solid #8fa3bd; text-align:left }
 .restartTyres button[data-comp="S"] { border-bottom-color:#ff4337 }
 .restartTyres button[data-comp="M"] { border-bottom-color:#ffd038 }
 .restartTyres button[data-comp="H"] { border-bottom-color:#eef3fa }
 .restartTyres button[data-comp="W"] { border-bottom-color:#3d8bff }
 .panel .restartTyres button[aria-pressed="true"] { background:#2f5f6a; box-shadow:0 0 0 2px var(--accent) }
-.restartTyres strong,.restartTyres small { display:block }
+@media (max-width:480px) { .restartTyres { grid-template-columns:1fr 1fr } }
+#restartPage { width:min(560px,94vw) }
+#restartPage .actions { display:flex; flex-wrap:wrap; gap:12px; align-items:center }
+@media (max-height:460px) { #restartPage { padding:12px 18px } #restartPage h2 { font-size:26px } #restartPage h3 { margin:10px 0 6px } .restartTyres { margin-bottom:10px } }
 #restartPage p { margin:10px 0 4px; line-height:1.4 }
 /* Pause menu and result page: the buttons stay, only the details scroll. */
 #menu { padding:0; overflow:hidden; width:min(560px,94vw); max-height:min(calc(94dvh/var(--ui,1)),900px) }
