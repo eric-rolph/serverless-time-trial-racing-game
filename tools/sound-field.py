@@ -76,6 +76,16 @@ def cut(key, number, start, end, lo, hi, blend=0, rate=0, channel=None):
     x = sample(number, start, end, lo, hi, channel)
     if rate:
         x = steady(x, start, rate)
+    if key == "road":
+        # Remove the travelling 218-234 Hz whine and retain broadband
+        # tyre texture. The engine supplies its own rotating orders.
+        from scipy.ndimage import median_filter
+        f, _, z = signal.stft(x, hz, nperseg=6144, noverlap=4608)
+        floor = median_filter(abs(z), size=(25, 1))
+        band = (f > 90) & (f < 540)
+        z[band] *= np.minimum(1, 1.28 * floor[band] / (abs(z[band]) + 1e-9))
+        x = signal.istft(z, hz, nperseg=6144, noverlap=4608)[1][:len(x)]
+        x += 1.8 * signal.sosfiltfilt(signal.butter(2, 690, "highpass", fs=hz, output="sos"), x)
     if key == "drag":
         # A microphone hears a passing car come and go. Flatten that
         # broad swell so wheel load, not the sample loop, sets the level.

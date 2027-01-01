@@ -37,7 +37,7 @@ const WHEEL_M = 0.33; // radius of a tyre
 const TV_NEAR_M = 10;
 const corners = name => ["FL", "FR", "RL", "RR"].map(c => name + c);
 const SURF = corners("surf"), KERB = corners("kerb");
-const SLIP = corners("slip"), LOAD = corners("load"), LOCK = corners("lock");
+const SLIP = corners("slip"), LOAD = corners("load"), LOCK = corners("lock"), DIRT = corners("dirt");
 const PRE = corners("preLock"), BITE = corners("bite"), TEMP = corners("temp"), DCOMP = corners("dComp");
 const RIB = corners("ribHz"), RIB_START = corners("ribStart");
 /** What can be heard in each scene: the car and the world, the quiet circuit behind the menus. */
@@ -5662,8 +5662,9 @@ export class EngineAudio {
     // Grid and pit share the turning engine but neither should fire a
     // kerb, loose material or tread recording under the stationary car.
     const motorOnly = pit || idle;
+    const tread = rotors?.looseKnown && rotors.tick === state.tick && !motorOnly ? rotors : null;
     if (!this._classified && (!motorOnly || cockpit && (allowRevOnGrid || !idle))) {
-      this.detail?.drive(state, order, sim, extras, speed, wet, dtSec, playbackRate, cockpit, tv, motorOnly);
+      this.detail?.drive(state, order, sim, extras, speed, wet, dtSec, playbackRate, cockpit, tv, motorOnly, tread);
     } else if (this.detail?.motorOnly || this.detail?.tick != null) this.detail.clear();
     if (roadVoices) {
       const spray = wet * moving * (.04 + .22 * speedNorm) * (cockpit ? .24 : .78);
@@ -5690,12 +5691,13 @@ export class EngineAudio {
       target(this.kerbFlutter[0].level, kerbGate * left, t, 0.012);
       target(this.kerbFlutter[1].level, kerbGate * right, t, 0.012);
     }
-    // Use the rubber drawn on the asphalt if the circuit is available.
-    // Older captures without positions retain the driver-offset estimate.
+    // Prefer the road sample from this exact physics tick. Older
+    // recordings fall back to the map, then the driver-offset estimate.
     if (idle || pit) {
       this._marbleLevel = 0;
-    } else if (mapped) {
-      this._marbleLevel = ground.marbles(order, speed, wet, dtSec * playbackRate, rotors?.looseKnown && rotors.tick === state.tick ? rotors.loose : null);
+      ground.pickup.fill(0);
+    } else if (mapped || tread) {
+      this._marbleLevel = ground.marbles(order, speed, wet, dtSec * playbackRate, tread);
     } else {
       let latOff = 0;
       if (Number.isFinite(extras?.latOffset)) {
@@ -5742,6 +5744,8 @@ export class EngineAudio {
         const idx = order?.[c] ?? c;
         setParam(tp, SLIP[c], cornerSlips[c], t, .014);
         setParam(tp, LOAD[c], cornerLoads[c], t, .016);
+        const onRoad = cornerLoads[c] > .03 && !ground.off[c] && !ground.kerb[c] && !hit[c];
+        setParam(tp, DIRT[c], onRoad ? tread?.dirt?.[idx] ?? 0 : 0, t, .035);
         setParam(tp, LOCK[c], cornerLocks[c], t, .012);
         setParam(tp, PRE[c], cornerPreLocks[c], t, .006);
         setParam(tp, BITE[c], cornerBite[c], t, .006);
@@ -5776,7 +5780,7 @@ export class EngineAudio {
       setParam(tp, "yaw", yawVal, t, 0.04);
       setParam(tp, "doppler", doppler, t, 0.02);
       setParam(tp, "marble", this._marbleLevel, t, 0.04);
-      setParam(tp, "marblePan", mapped ? ground.balance : 0, t, .022);
+      setParam(tp, "marblePan", mapped || tread ? ground.balance : 0, t, .022);
       setParam(tp, "draft", draft, t, 0.05);
       setParam(tp, "draftPan", draftPan, t, 0.05);
       setParam(tp, "drs", drsVal, t, 0.04);

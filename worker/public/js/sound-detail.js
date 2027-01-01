@@ -488,7 +488,7 @@ export class Detail {
     }
     w.last = b.level ? m : null;
   }
-  drive(state, order, sim, extras, speed, wet, dt, rate, cockpit, tv, motorOnly = false) {
+  drive(state, order, sim, extras, speed, wet, dt, rate, cockpit, tv, motorOnly = false, deposits = null) {
     const a = this.a, g = a.surfaces, t = a.ctx.currentTime;
     if (!a.noiseBuf || !a.ctx.createStereoPanner) return;
     // Under sustained dropouts remove optional loops first. Preserve
@@ -567,7 +567,10 @@ export class Detail {
       x.rear = c >= 2;
       const silent = x.slip <= .34 && !x.bite && !x.preLock && !x.lock && !x.spin &&
         !x.wear && !x.graining && !x.blistering;
-      const ground = 1 - .8 * g.off[c];
+      // A layer of mud between the tyre and the asphalt takes the
+      // edge off the hiss. Keep lock and brake warnings intact.
+      const dirt = unit(deposits?.dirt?.[i]) * (1 - Math.max(unit(x.preLock), unit(x.lock), unit(x.bite)));
+      const ground = (1 - .8 * g.off[c]) * (1 - .72 * dirt);
       const scuff = rolling * unit(x.load/1350) * balance * ground * (1-.49*x.wetness);
       // As a braked wheel picks up speed again, keep only the scrub left
       // by the previous deformation. Never extend lock or pre-lock cues.
@@ -595,7 +598,7 @@ export class Detail {
         // The settled scrub keeps its playhead and gain. Every onset,
         // lift, material change or buffer arrival takes the full path.
         const settled = x.material === "freshAsphalt" && !w.carried && !x.looseness &&
-          !x.recovery && !x.unwind && !x.lock && !x.spin && !x.wear && !x.graining && !x.blistering && x.slip <= .85 &&
+          !dirt && !x.recovery && !x.unwind && !x.lock && !x.spin && !x.wear && !x.graining && !x.blistering && x.slip <= .85 &&
           x.temperature >= 72 && this.field.buffers.contact && this.field.buffers.ground;
         // The quiet road has 21–26 ms smoothing. Coalesce very small
         // speed increments for at most one 60 Hz frame. Preserve all
@@ -676,6 +679,8 @@ export class Detail {
         patch.grit *= 1 + .18*Math.sin(w.ripple*1.2);
         patch.level *= 1 + .94*skid;
       }
+      patch.grit *= 1 - .44 * dirt;
+      patch.body *= 1 - .19 * dirt;
       w.tyre?.play(patch, t, (1-.3*x.lock) * ground * (tv ? .24 : cockpit ? 1 : .75));
     }
     if (!light && (a.channels.road?._roadVoices || this.wheels[2].carried > STONE_FLOOR || this.wheels[3].carried > STONE_FLOOR))

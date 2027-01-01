@@ -62,7 +62,7 @@ These four recordings total 975,588 bytes on disk. At 48 kHz their combined mono
 | File | Bytes | SHA-256 |
 | --- | ---: | --- |
 | contact.mp3 | 282,621 | `f9823deb4f0df24ffd0f53f517967c2c47218d0307a56fecb802191a7d4cf5a3` |
-| ground.mp3 | 278,253 | `c944ae07e7b50073ca60259306f98e1bdfb54df9eb9e7f4323ab72c6907b5766` |
+| ground.mp3 | 278,253 | `69290e0d969715f3aa04f6540fcdb9da28dd37d361be589fac8346c1ec06c9a5` |
 | stands.mp3 | 254,733 | `739b2c03ca6fc693eb925c8ab9dca951244123218a2552740abb5e60f7da0da7` |
 | storm.mp3 | 159,981 | `0debfc173c37fb52b3f7a0639ca747e784ba609d99f74d4e89807e737e476c8c` |
 
