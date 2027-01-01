@@ -63,6 +63,11 @@ describe("braking and pushing off around a tight corner", () => {
     // a second time. Check both directions out of the turn.
     [0, 1031, 120, 179, 3.2],
     [0, 1031, 60, -176, 3.2],
+    // At walking speed the outside toe can block a turn for long
+    // enough that trying to step beyond it forces a straight knee.
+    [0, 43, 21, -176, 1.53, null, 2.25],
+    [0, 212, 25, -179, 1.39],
+    [0, 93, 25, -179, .95],
     // A long frame on toe-off and an ordinary bend on a short stride.
     [1, 93, 20, 112, 1.89],
     [0, 39, 24, 72, 1.55],
@@ -96,7 +101,9 @@ describe("braking and pushing off around a tight corner", () => {
       cl._moveTo(a, 0, ground(0, 0), 0, pace);
       cl._queue(a, x, ground(x, z), z);
       const frames = new Float64Array(31 * 12), points = new Float64Array(24);
+      const hip = 14 * 12 + 9, ankle = 17 * 12 + 9, other = 13 * 12;
       let shins = Infinity, boots = Infinity, stance = Infinity, knee = 0;
+      let width = 0, reach = 0;
       let steps = 0, slide = 0, gap = 0, sink = 0, distance = 0, speed = 0, bad = 0;
       let cruise = 0, contact = 0, duty = 0, arrival = 0;
       const plant = e => {
@@ -121,6 +128,17 @@ describe("braking and pushing off around a tight corner", () => {
         // so a child needs the same clearance relative to shoe size.
         shins = Math.min(shins, separation(frames, 16 * 12 + 9, 17 * 12 + 9, 13 * 12) / a.scale);
         boots = Math.min(boots, separation(points, 0, 9, 12) / a.scale);
+        // Measure across the hips so a long stride forward still fits.
+        // A wide swing can be useful, but a nearly straight supporting
+        // leg should not be stranded far to one side as the hips turn.
+        if (Math.abs(g.w) > 2.1) {
+          const dx = frames[hip] - frames[hip + other], dz = frames[hip + 2] - frames[hip + other + 2];
+          const scale = Math.hypot(dx, dz) * a.scale;
+          const across = (i, j) => ((frames[i] - frames[j]) * dx + (frames[i + 2] - frames[j + 2]) * dz) / scale;
+          width = Math.max(width, across(ankle, ankle + other));
+          if (g.U[0] < 0 && g.leg[3] < .4) reach = Math.max(reach, across(ankle, hip));
+          if (g.U[1] < 0 && g.leg[9] < .4) reach = Math.max(reach, across(hip + other, ankle + other));
+        }
         sink = Math.min(sink, feet.low);
         if (g.run < .35) gap = Math.max(gap, feet.low);
         if (i) for (const k of [0, 12]) {
@@ -158,6 +176,8 @@ describe("braking and pushing off around a tight corner", () => {
       if (length < 2) expect(knee).toBeLessThan(20);
       expect(shins).toBeGreaterThan(.09);
       expect(boots).toBeGreaterThan(.09);
+      expect(width).toBeLessThan(.67);
+      expect(reach).toBeLessThan(.36);
     });
   }
 });
