@@ -8,7 +8,7 @@
 // Browser quirk: a device only appears in navigator.getGamepads() after you
 // interact with it once (press/turn it) — the setup panel says so.
 
-import { PedalGuard, BrakeFeedback, cornerUse, rearHeat, pedalShare, rearRoom } from "./pedal-guard.js";
+import { PedalGuard, BrakeFeedback, afterShift, cornerUse, rearHeat, pedalShare, rearRoom } from "./pedal-guard.js";
 export { computeAxleLock } from "./pedal-guard.js";
 import { TICK_RATE } from "./sim.js";
 import { ABS, TC, STEER_SOFT, STEER_FULL } from "./online-pedals.js";
@@ -1394,7 +1394,7 @@ export class Input {
       if (tel.speed > 5) gasStep = Math.min(gasStep, ((wet ? 0.075 : 0.092) + rearRoom(tel.speed) - Math.abs(tel.rearSlip)) * 75 * dtSec);
       if (error < 0 || dRear > 0.004) tcRelease = 48;
     }
-    this.kPriorRear = rear;
+    this.kPriorRear = afterShift(rear, this.kPriorRear, dtSec);
     this.kThrottleDemand = pedalStep(this.kThrottleDemand, gasTarget, gasRise, 12, dtSec);
     const nextGas = pedalStep(this.kThrottle, gasTarget, gasRise, 12, dtSec);
     this.kThrottle = limitPedal(this.kThrottle, nextGas, gasStep, tcRelease, dtSec);

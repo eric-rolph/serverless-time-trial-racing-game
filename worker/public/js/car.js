@@ -11999,7 +11999,7 @@ export function buildCar(colorOrLivery = SCARLET, opacity = 1, withWheels = fals
     fullLock: false,
     brakeBias: 57.5,
     draftLevel: 0,
-    otsActive: false,
+    otsActive: false, boostHeld: false,
     brakeTempC: 140,
     brakeTempCorners: null,
     tireWear: null, ersFlow: null, harvestedJ: null, lap: null, laps: null, lastMs: null, bestMs: null, aheadCode: "", behindCode: "", gapUnit: "s", settings: null,
@@ -12052,7 +12052,7 @@ export function buildCar(colorOrLivery = SCARLET, opacity = 1, withWheels = fals
     yellowFlag = false,
     brakeBias = 57.5,
     draftLevel = 0,
-    otsActive = false,
+    otsActive = false, boostHeld = false, // the battery pushes; its button is down
     brakeTempC = null,
     rainLightPhase = null,
     shiftCueRpm = 7200,
@@ -12143,7 +12143,7 @@ export function buildCar(colorOrLivery = SCARLET, opacity = 1, withWheels = fals
       // A thumb goes once to boost or wings, the second caps, when those come on, and to every other cap that is pressed;
       // ring and little fingers hold the clutch paddles at the start
       const leftRow = cockpitWheel?.thumbRow(1) ?? -1, rightRow = cockpitWheel?.thumbRow(-1) ?? -1;
-      _driverRigArg.thumbLeft = leftRow >= 0 ? leftRow : otsActive ? 1 : -1;
+      _driverRigArg.thumbLeft = leftRow >= 0 ? leftRow : boostHeld ? 1 : -1;
       _driverRigArg.thumbRight = rightRow >= 0 ? rightRow : (typeof drs === "boolean" ? drs : throttle > 0.85 && speed > 38 && Math.abs(steerAngle) < 0.08) && brake < 0.05 ? 1 : -1;
       _driverRigArg.clutch = launchMode ? 1 : 0;
       const seated = group.userData.seatHands; // after a blow the crash scene says where they are
@@ -12615,7 +12615,7 @@ export function buildCar(colorOrLivery = SCARLET, opacity = 1, withWheels = fals
     // Caps, dials, paddles and lamps of the wheel follow what the driver does
     if (cockpitWheel && wheelRig.visible) {
       const w = _wheelState;
-      w.dt = telDt; w.timeSec = timeSec; w.gear = gear; w.boost = Boolean(otsActive); w.wing = drsLit;
+      w.dt = telDt; w.timeSec = timeSec; w.gear = gear; w.boost = Boolean(boostHeld); w.wing = drsLit;
       w.pitLimiter = pitLim; w.launchMode = lchMode; w.mfdPage = pageIdx; w.ersMode = ersMode; w.brakeBias = brakeBias;
       w.settings = wheelSettings;
       w.yellowFlag = Boolean(yellowFlag); w.wet = isWet; w.pullSide = shiftPullSide; w.pull = shiftPullEnv;

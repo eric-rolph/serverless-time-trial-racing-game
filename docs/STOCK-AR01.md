@@ -38,6 +38,8 @@ Kernel `b250cda5` at `21cda0f5` (31 December 2026) lays the living road of a ver
 
 Kernel `4976e4f3` at `c882e756` (31 December 2026) adds the road that changes: rubber, marbles and dust on a grid over the road, and the dirt each tyre carries ([DRIVING-NEXT](DRIVING-NEXT.md) §9 and §14, package 6). All of it lies behind feature bit 5; on version 1 and 2 tracks, and on a version 3 track without the bit, the kernel takes the path it took, so version 5 keeps its number. Checked with C1, C2, C3, C5, C6 and C7 driven from scratch.
 
+Kernel `6f3e7bf3` (1 January 2027) adds the launch revs, the slipping clutch and the shorter upshift of feature bit 9 ([DRIVETRAIN](DRIVETRAIN.md) §6.10). On a track without the bit the car drives bit for bit as before; the stock corpus is unchanged.
+
 ## Containment and scoring in v4
 
 [World version 6](CONTRACTS.md) includes the wire above the steel fence. Kernel `d26622ba` at `e7e04ac` limits closing speed as a rail folds and preserves the contact side as a wreck slides across a joint. The change starts a fresh leaderboard event.

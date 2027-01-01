@@ -499,11 +499,12 @@ uint32_t sim_limits( uint32_t which );
 #define SIM_FEATURE_TYRELIFE ( 1u << 6 )  // wear by zone, graining, blistering (package 7)
 #define SIM_FEATURE_WATER ( 1u << 7 )	  // water on the road, rain tyres (package 8)
 #define SIM_FEATURE_WEATHER ( 1u << 8 )	  // weather timeline, wind (package 9)
+#define SIM_FEATURE_DRIVELINE ( 1u << 9 ) // revs held on the grid, clutch that slips until the speeds meet, seamless upshifts
 // What this kernel has built. A track that asks for anything else is refused
 // with SIM_ERR_BAD_FEATURES, so a bit can never mean two things.
 #define SIM_FEATURE_READY                                                                                              \
 	( SIM_FEATURE_CONTROLS | SIM_FEATURE_SURFACE | SIM_FEATURE_CAR2 | SIM_FEATURE_TYRE2 | SIM_FEATURE_RELIEF |            \
-	  SIM_FEATURE_ROADSTATE | SIM_FEATURE_TYRELIFE )
+	  SIM_FEATURE_ROADSTATE | SIM_FEATURE_TYRELIFE | SIM_FEATURE_DRIVELINE )
 
 uint32_t sim_features( void ); // of the loaded track, 0 without one
 

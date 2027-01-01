@@ -2386,7 +2386,7 @@ let _mfdPage = 0;
 let _mfdPageDirty = false;
 let _prevCarTelTimeSec = 0;
 let _ersSoc = 0.85;
-let _ersMode = "BAL";
+let _ersMode = "BAL", _ersRest = 0, _boostHeld = false;
 let _warnLeft = 0;
 let _warnRight = 0;
 let _warnRear = 0;
@@ -10023,6 +10023,7 @@ function advance(dtMs, frameEndMs = Infinity, betweenFrames = false) {
     lastInputSource = raw.source ?? "keyboard";
     const q = match ? match.world.inputs[match.seat] : quantize(raw,command);
     if (isLiveAiRace()) q.flags = raceFlags(q.flags, raw);
+    _boostHeld = Boolean(raw.boost);
     lastSteer = q.steer / 32767;
     const status = match ? match.world.status[match.seat] : sim.step(q.steer, q.throttle, q.brake, q.flags);
     const wasOff = lastOffTrack;
@@ -10504,7 +10505,7 @@ function reviewGauges(m, name) {
   }
 }
 
-const _replayRim = [0, 0, -1];
+const _replayRim = [0, 0, -1], _handRim = [0, 0, -1];
 // The hands of a recorded lap turn the wheel as hands do, also where the recording steers in steps
 function steadyReplayRim(t, timeSec) {
   if (t && Number.isFinite(t.rimAngle)) t.rimAngle = steadyRim(_replayRim, t.rimAngle, timeSec);
@@ -12505,7 +12506,10 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
   const measured = rotors?.measured ? rotors : null;
   const flow = rotors ? sim.boost() - rotors.recovery : 0;
   if (!idle && !viewer && started) {
-    _ersMode = flow > .01 ? "OTS" : flow < -.01 ? "HARV" : "BAL";
+    // The battery rests at every gear change and when the gas is cut for a moment: the word on the display stays
+    const ersNow = flow > .01 ? "OTS" : flow < -.01 ? "HARV" : "BAL";
+    _ersRest = ersNow === "BAL" && _ersMode !== "BAL" ? _ersRest + dtSec : 0;
+    if (ersNow !== "BAL" || _ersRest > .3) _ersMode = ersNow;
     _ersSoc = sim.energy();
     // Stint bodywork wear accumulator [marbles, brakeDust, mudSplatter, exhaustSoot] (starts 0 on boot/reset/pit)
     if (curr.speed > 5) {
@@ -12579,6 +12583,9 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
     if (viewer) {
       // (its time already counts parts of a tick)
       _carTelParams.rimAngle = steadyRim(_replayRim, _carTelParams.rimAngle, viewer.recording.tape.time * DT_MS * 0.001);
+    } else if (!input.rimActive) {
+      // A thumb on a stick or a key moves faster than hands on a wheel, and trembles. A real wheel is shown as it stands.
+      _carTelParams.rimAngle = steadyRim(_handRim, _carTelParams.rimAngle, timeSec);
     }
     _carTelParams.rackKick = headMotionVal > 0 ? feel.rackKick : 0; // calm: not even the drawn wheel shudders
     _carTelParams.rimHum = feel.rimHum;
@@ -12615,6 +12622,7 @@ function drawFrame(now, dtMs, sim, prev, curr, alpha, lastBrake, lastThrottle, l
     _carTelParams.brakeBias = 58 + (setupNow?.bias ?? 0);
     _carTelParams.wheelSettings = readWheelSettings(setupNow);
     _carTelParams.draftLevel = draftLevelNow;
+    _carTelParams.boostHeld = !viewer && !idle && _boostHeld; // a thumb goes to the cap for the button alone, not for the car's own map
     _carTelParams.otsActive = _ersMode === "OTS"; // the tow of a car ahead is no button: draftLevel tells it
     _carTelParams.brakeTempC = _carBrakeTempC;
     _carTelParams.shiftCueRpm = shiftCueRpm;
