@@ -621,6 +621,7 @@ class Actor {
     this.lipY = 0.112; this.lipZ = 0.108;
     // Two wrist angles per hand. The last flag turns the left palm up.
     this.cupWrist = new Float32Array(6);
+    this.signFit = 0;
     this.breath = this.effort = 0; this.speaking = false;
     this.fig = -1; this.look = -1; this.hands = null; this.simple = false; this.figT = 0; // the body from crew-figures.js
     this.pose = new Float32Array(NPOSE); this.speeds = new Float32Array(NPOSE); this.aim = new Float32Array(NPOSE); this.eased = false; this.wasV = this.wasYaw = this.wasSpun = 0; this.wasDt = 0; this.worked = -9;
@@ -948,7 +949,7 @@ function penFrame(a, f) {
   fTrans(f, 0, .035, -.092, .012);
   for (let i = 0; i < 9; i++) f[i] /= a.scale;
   fRotX(f, 0, 1.12); fRotZ(f, 0, .19);
-  fTrans(f, 0, 0, a.skinBody < 0 ? -.075 : -.119, 0);
+  fTrans(f, 0, 0, -.075 - .044 * a.signFit, 0);
 }
 
 function reachPage(a, page, side, x, y, z, w, twist, pen = false, rise = 0) {
@@ -1004,7 +1005,7 @@ function holdProgramme(a, v) {
     a.cupWrist[2] = PEN_GRIP[0] + .09 * Math.sin(angle) * e.write + 1.42 * e.wave;
     a.cupWrist[3] = -PEN_GRIP[1] + .08 * Math.cos(angle) * e.write - .78 * e.wave;
     a.cupWrist[4] |= 2;
-    const pad = a.skinBody < 0 ? .027 : .057 + .019 * a.skinGirth;
+    const pad = mix(.027, .057 + .019 * a.skinGirth, a.signFit);
     reachPage(a, f, 1, .057, -.006 - pad * a.scale, .047, e.take, mix(.14, .52, e.read));
     reachPage(a, f, -1, e.px, e.py, e.pz, e.write, .85, true);
   } else if (a.i === v.a[1]) {
@@ -1013,7 +1014,7 @@ function holdProgramme(a, v) {
       a.cupWrist[1] = .15 * e.answer;
       a.cupWrist[4] |= 1;
     }
-    const pad = a.skinBody < 0 ? .027 : .0605;
+    const pad = mix(.027, .0605, a.signFit);
     reachPage(a, f, -1, -.049, -.006 - pad * a.scale, .015, e.offer, .055, false, bookLift(a, e));
   }
 }
@@ -6737,10 +6738,11 @@ export class CrowdLife {
     d.busy = kid.busy = true;
     d.lookMode = L_ACTOR; d.lookRef = kid.i; kid.lookMode = L_ACTOR; kid.lookRef = d.i;
     v.f[0] = 20 + this._rand() * 8; v.f[1] = book;
+    d.signFit = kid.signFit = 0;
     signingBeat(v, d, kid);
     return true;
   }
-  _tAutograph(v) {
+  _tAutograph(v, dt) {
     const d = this._A(v, 0), kid = this._A(v, 1), book = this._props[v.f[1]];
     if (!d || !kid || d.panicStage || kid.panicStage || d.dodge || kid.dodge || d.taken || kid.taken) {
       for (let k = 0; k < v.n; k++) { const q = this._A(v, k); if (q) q.busy = false; }
@@ -6771,6 +6773,12 @@ export class CrowdLife {
         break;
       default: break;
     }
+    // The two skins have different palm depths and pen grips. Move
+    // the wrists between them over a few frames while both the book
+    // and the visible nib continue to follow the same page.
+    const amount = v.total <= dt ? 1 : 11 * dt;
+    d.signFit = clamp(d.signFit + (d.skinBody < 0 ? -amount : amount), 0, 1);
+    kid.signFit = clamp(kid.signFit + (kid.skinBody < 0 ? -amount : amount), 0, 1);
     signingBeat(v, d, kid);
     return this._watched(v);
   }
@@ -6816,7 +6824,7 @@ export class CrowdLife {
         case V_DOG: done = this._tDog(v); break;
         case V_SLEEPER: done = this._watched(v); break;
         case V_MAP: done = this._tMap(v); break;
-        case V_AUTOGRAPH: done = this._tAutograph(v); break;
+        case V_AUTOGRAPH: done = this._tAutograph(v, dt); break;
         case V_PIT: done = this._tPit(v, dt); break;
         case V_EVAC: done = v.total > v.f[0]; break;
         case V_MARSHAL: done = this._tMarshal(v, dt); break;
