@@ -79,7 +79,7 @@ export class EngineVoice {
     this.open = 0; this.rev = 900; this.boost = 0; this.heat = 0.4; this.wander = 0; this.wanderTo = 0; this.wanderIn = 0; this.blip = 0; this.dop = 1; this.spin = 0; this.lash = 0; this.lashPh = 0; this.brake = 0; this.speed = 0;
     this.recentLoad = 0;
     this.residual = 0;
-    this.bankPressure = 0;
+    this.bankPressure = this.casePull = this.cover = this.tension = 0;
     this.takeup = 0; this.catchGain = 1; this.cutRpm = 0; this.charge = 1; this.cutOn = false; this.cutIn = 0; this.unburnt = 0; this.pitPh = 0; this.shiftCut = 0; this.cutAge=0; this.lastUp = 0; this.lastBlip = 0; this.lastGear = -1; this.surge = 0; this.surgePh = 0; this.ventOpen=false; this.clunkEnv = 0;
     this.motor = 0; this.motorPh = 0; this.regen = 0; this.spinPh = 0; this.hp = [0, 0, 0, 0]; this.pre = 0;
     this.t15 = coef(0.015, rate); this.t30 = coef(0.030, rate); this.t4 = coef(0.004, rate); this.t100 = coef(0.1, rate); this.t400 = coef(0.4, rate); this.kHp = coef(1 / (TAU * 32), rate);
@@ -192,7 +192,10 @@ export class EngineVoice {
           // Unequal scavenging persists across neighbouring firings.
           // Change the relative bank strength in slowly varying runs,
           // never the angle, spark count or measured engine speed.
-          if (!k) this.bankPressure += .085*(luck-this.bankPressure);
+          if (!k) {
+            this.bankPressure += .085*(luck-this.bankPressure);
+            this.casePull += .19*(luck-this.casePull);
+          }
           let s;
           if (dead) { s = 0.05; this.unburnt = Math.min(this.shiftCut > 0 ? (.98-.079*gear)*load : 2, this.unburnt + 0.35 * load); }
           else {
@@ -292,11 +295,29 @@ export class EngineVoice {
       // Expose the two banks through the collector when the shafts
       // pick up slack. The charge dies away while the crank keeps turning.
       const release = 1 - open;
-      out += high * (.79 * hard * open + (.72 + .59*this.lash) * rush + .22*open*(a-b));
+      // Share one clutch-speed fade between the intake and crankcase paths.
+      const parked = 1-smooth(1,7,this.speed);
+      out += high * (.79 * hard * open + (.45 + .64*this.lash + parked*(.27 - .05*this.lash)) * rush + .22*open*(a-b));
       if (release > .15 || this.lash > .01)
         out += smooth(.54,.92,rpm/redline)*(a-b)*((.72 + .54*this.recentLoad)*smooth(.15,1,release) + .95*this.lash);
       // The turning crank still shakes the case behind the driver's seat.
       out += this.rock * release * rev * (.32 + 1.24*this.recentLoad);
+      if (rpm < 5550 && redline >= 10000 && !this.even) {
+        // Rotating loads on the crankcase and alternating cam drives.
+        // Keep phase through the throttle transient. The engine has
+        // six firing strokes in one 720-degree cycle.
+        const turn = TAU*this.phase, pull = this.casePull;
+        const crank = sin(turn*2);
+        const torsion = sin(turn*4 + .64*pull);
+        const cam = sin(turn*5 + .7);
+        const turnLoad = 1 - smooth(3660,5550,rpm);
+        const strain = turnLoad*(1 + .56*this.recentLoad - .39*open)*(.134+.185*pull+.083*this.bankPressure);
+        out = out*(1-.23*turnLoad) + strain*(crank + .83*torsion + .46*cam);
+        if (this.speed < 7 && open > 0) {
+          const gulp = Math.max(0,open - this.recentLoad);
+          out += parked*turnLoad*gulp*((a-b)*1.57 + 1.6*hard + this.rock);
+        }
+      }
       this.mouth.step(out); out = this.mouth.lp; // the open end of a pipe lets the highest notes go to the sides
 
       // The bodywork: four delays that feed each other, dull and short
@@ -367,7 +388,9 @@ export class EngineVoice {
       if (this.clunkEnv > 1e-3) { this.clunkEnv *= 1 - 1 / (0.012 * r); small += (this.clunk.step(wA) * 2.2 + this.clack.step(wB) * 1.2) * this.clunkEnv; }
       // Valves and gears of the camshafts: quiet metallic ticks, only to be made out while the engine idles. Each is a knock
       // that rings, not a burst of noise: dozens of those a second run together into static.
-      const knock = this.tap - this.tapWas; this.tapWas = this.tap; this.tap *= 1 - 1 / (0.0004 * r); small += this.valves.step(knock) * (0.03 + 0.15 * idle);
+      const knock = this.tap - this.tapWas; this.tapWas = this.tap; this.tap *= 1 - 1 / (0.0004 * r);
+      const opening = this.speed < 7 && redline >= 10000 && !this.even ? Math.max(0,open-this.recentLoad)*parked*(1-smooth(4000,5500,rpm)) : 0;
+      small += this.valves.step(knock) * (.03 + .042 * idle + .79*opening);
       const measured=at(x.deploy,i,-1), recovered=at(x.recover,i,-1);
       const deploy=measured>=0?Math.min(1,measured):open*smooth(8,25,this.speed)*(1-.8*smooth(68,82,this.speed));
       const harvest=recovered>=0?Math.min(1,recovered):Math.max(this.brake,.45*back)*smooth(10,26,this.speed);
@@ -397,13 +420,44 @@ export class EngineVoice {
         // faster than the low vibration. Keep the cam phase running
         // even between strokes with little or no charge.
         const contact = (.27+.73*open)*this.charge;
-        const lift = sin(7*angle) + (.49+.36*contact)*sin(15*angle);
+        const lift = sin(7*angle) + (.36+.31*contact+parked*(.13+.05*contact))*sin(15*angle);
         small += strain * (secondary * (.48 + .26*this.rock + .22*push + .12*driven - .18*held)
-          + lift*(.17+.07*open+.06*back+.17*this.lash+.07*secondary+.09*driven-.11*held)
+          + lift*(.07+.033*open+.032*back+.1*this.lash+.022*secondary+.047*driven-.051*held
+            + parked*(.10+.037*open+.028*back+.07*this.lash+.048*secondary+.043*driven-.059*held))
           + (.32+.36*this.lash)*hard + 1.68*contact*knock);
         // The first returning pressure pulse also travels through
         // the engine mounts, ahead of the filtered exhaust note.
         small += open*crack*(1-this.charge)*1.65*this.catchGain;
+        // Two paths into the tub. Torque excites the casings quickly,
+        // then the upper mesh rings as load comes off. The driven side
+        // stays coupled through a lift while the crank drops in pitch.
+        if (high > .001 && parked < 1 && redline >= 10000 && !this.even) {
+          const drive = open*this.charge;
+          const connected = smooth(4.4,7,gear)*smooth(26,58,this.speed);
+          const gearLoad = connected*(drive + release*(.2+.3*back));
+          this.cover += (gearLoad-this.cover)*this.t100*(gearLoad>this.cover ? .98 : 2.27);
+          this.tension += (drive-this.tension)*this.t100*(drive>this.tension ? 4.1 : 1.51);
+          const loaded = this.tension, tall = this.cover, torque = drive-loaded;
+          const strike = Math.min(1.5,Math.abs(torque)+.9*this.takeup+.56*this.lash);
+          const buzz = .79+.44*this.casePull+.12*this.bankPressure+.33*(a-b);
+          const bend = .24*this.rock + .66*this.bankPressure;
+          const bank = sin(9*angle + bend), head = sin(18*angle + .52*this.casePull);
+          const teeth = sin(15*angle+.48*this.rock+.64*this.casePull);
+          const hub = sin(5*angle - bend), shell = sin(6*angle+.31*this.rock);
+          const edge = sin(12*angle-.29*this.casePull);
+          const cut = (1-.32*tall)*(.72*head+.51*edge);
+          const snap = strike*(.36*hard+(.26*this.rock+.55*rush+.11*push)*cut);
+          const contact = (.51+.35*back-.24*loaded)*release;
+          // Under torque the short, hard ring gives way to the firing
+          // order. Leave the lower shaft vibration when ignition cuts.
+          const clampLoad = clamp((drive-.11)*1.19,0,1);
+          const hollow = .50 + .50*clampLoad;
+          const loadPath = shell*(.20+.25*loaded + .21*tall) + hub*(.27+.32*contact+.22*tall)
+            + bank*(.34+.25*contact+.13*driven) + lift*(.10+.13*drive)
+            + hollow*(head*(.16-.06*loaded) + edge*(.19-.07*tall));
+          small += strain*high*(1-parked)*buzz*(.95*loadPath + (.40+.29*this.casePull)*tall*teeth*hollow
+            + .22*contact*cut + snap);
+        }
       }
       this.hp[2] += this.kHp * (small - this.hp[2]); aux[i] = tanh((small - this.hp[2]) * 1.4) * 0.88;
     }

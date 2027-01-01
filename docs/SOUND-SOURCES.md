@@ -65,3 +65,43 @@ These four recordings total 975,588 bytes on disk. At 48 kHz their combined mono
 | ground.mp3 | 278,253 | `c944ae07e7b50073ca60259306f98e1bdfb54df9eb9e7f4323ab72c6907b5766` |
 | stands.mp3 | 254,733 | `739b2c03ca6fc693eb925c8ab9dca951244123218a2552740abb5e60f7da0da7` |
 | storm.mp3 | 159,981 | `0debfc173c37fb52b3f7a0639ca747e784ba609d99f74d4e89807e737e476c8c` |
+
+## Melbourne listening reference and idle studies · 30 December 2026
+
+| Source | Access and limits | SHA-256 | Use |
+| --- | --- | --- | --- |
+| [George Russell's 2026 Australian pole onboard](https://www.formula1.com/en/video/onboard-george-russells-pirelli-pole-position-award-lap-at-the-australian-grand-prix.1858990719444929099) · Formula 1 · 7 March 2026 | Public playback on 30 December 2026. Copyright retained. Private listening and measurements only. | 16.70 s local stereo observation `54249e65cf1f3c59714f90fd68d122c712cd086ad7992df8587c4b6e744aed4f`. Independent side channel observation `5dafefb2d4379c44ec809b25dd46376b7fbcb63a31258aea1e15cd965fe8a7cf`. These hashes identify local measurement inputs. | Pitch relative to RPM, order balance by channel and three blind mono listening pairs. No driver audio, samples, loops, transfer functions, impulse responses or training data enter the game or the listening pack. |
+| [OpenF1 qualifying lap](https://api.openf1.org/v1/laps?session_key=11230&driver_number=63&lap_number=21) and [car data](https://api.openf1.org/v1/car_data?session_key=11230&driver_number=63) · session 11230, car 63 | Original timing source. Keep local input outside the repo. | Car data export `0687e2e066c8d041d08553b7977adfa192ba845c6f6dc7faf72a3f14af5ca283` | Controls only. Lap 21 lasted 78.518 s, matching the official video. Interpolated RPM, gear, speed, throttle and brake are diagnostic inputs. No location or tyre telemetry. |
+| OpenAI Sound · fast stationary V6 · 8 s | Generated study on 30 December 2026. Private audition. | `676625c16117a280bb45cb6768b73794a3a2a335b9b12fef942ad4178c0f7e51` | Listen to grouping and airbox texture only. The dominant approximately 64 Hz component does not establish idle RPM. No bank. |
+| OpenAI Sound · throttle and wall · 8 s | Generated study on 30 December 2026. Private audition. | `7177d9603a5c875b30dde70d6383351b28353251514ee94ae8dd4dadd987ddd1` | Unequal rev envelopes, onset and air hiss. The long second hold differed from the requested short blip. Do not use it as a timing or spatial reference. No bank. |
+
+## Additional private timing studies, 30 December 2026, Mountain time
+
+| OpenAI Sound study | Local observation | WAV SHA-256 | Decision |
+|---|---|---|---|
+| Gearbox under drive and coast · 8 s · 22:49 | `music-8s-4f6e838e78d1.wav` | `d1abdea379e0ee5def2e2883dec0eed415779502fe4be1a9683ef5af8eff5535` | The audible onset grows into one long whine. It misses the two distinct gear changes. Reject as a timing reference. |
+| Timing cover at idle · 10 s · 23:02 | `music-10s-95e2eddefe67.wav` | `135aeb2ad6ac4682774f87a5e32229473edea95ed78fc04823a613fa5f235019` | Listen for changing strength in groups of valve ticks. Compare firing-locked excitation with an independent resonator. |
+| Garage side of pit lane · 10 s · 23:31 | `music-10s-bca2da40e127.wav` | `7d8c8dc0f3ad897893123d677806e9e2c710efb97adfce35af4914963a72af55` | Useful contrast between the low pulses and mechanical rattle. Weakly defined revs. Keep measured lane geometry and real pedal traces for the timing. |
+
+All three are original sound effects generated for internal listening. The filenames are supplied by the tool. No study audio or latent data is in the game or the review exports. These studies cannot validate the sound of a real car.
+
+## 1 January 2027 UTC · Pit and on-board studies
+
+OpenAI Sound generated these original effects for listening only. No study audio, data sidecar or external reference is bundled. Prompt history is in [SOUND-GENERATION.md](SOUND-GENERATION.md).
+
+| Study | Local WAV | SHA-256 | Observation |
+|---|---|---|---|
+| 102 · Pit lane | `music-11.2s-086b4784dc88.wav` | `6cbef02d19ff44fd221943417bcfc73818ff975a529188971e6a51f496a4f06b` | The first four seconds are a string of isolated ticks. There is too little motor sound to judge pressure or pitch. |
+| 103 · Throttle at rest | `music-8.5s-b51779213b02.wav` | `6f08313565a01ec12086bb1803752284974fa10b961bcb3dc3acabf70976f1f4` | A low rumble breaks into three nearly identical short attacks. Use this to test how much each attack should depend on stored charge. |
+| 104 · Outdoor idle | `music-9s-eb84ac65ccbb.wav` | `0aec394140418e0361077774e3bfa0c1921876ff29b87aca694bdbdffb5251e2` | The long, quiet rattle after one strong hit suggests a way to separate case vibration from the exhaust. |
+| 106 · Accelerating in gear | `music-9s-e4c6b896bac7.wav` | `04639cc4b53a8f51d65215fbd2d111ba7632470f52cfcc0f3cfd0c1afadf2530` | The rise sounds like a car moving past the microphone. Keep the real gear transitions as the timing guide. |
+| 112 · Helmet and airbox | `music-9s-0c144b2e918b.wav` | `8116d82c259ad7a6827538b7c3391ba25018d291fbf85f81878023aa8f58ccd6` | The fine high note is audible above the rumble. The source seems to approach the listener. This gives no evidence of actual levels at the ear. |
+| 114 · Transmission case | `music-7s-c0e887ab7805.wav` | `516717cda32d5c6b1fc4173b98a183bcab94cdf1d663123741dd1f667c0e178c` | The rattle changes density before its pitch moves. Try exciting the housing with torque changes. The pitch stays too low to represent a full-throttle straight. |
+| 116 · Pit canopy | `music-8s-825f598936b4.wav` | `7e2c13223f1ebe1cc61b444eec35d131769b66daa88bb3cf7b03f4e4d3f7b8f3` | The air rush begins before the main attack. The lower rattle returns between taps with a different envelope. Compare immediate pressure at the mounts with the slower return of inlet air. |
+| 120 · Load on the straight | `music-8s-f73c526415bf.wav` | `9dd0b3cd31130df66aa57b0346bc3080f4eee562d431bb0b80f546e943db769e` | A coherent rising line, but one uninterrupted note. Keep its weight while restoring the two changes of load. |
+| 122 · The first firing | `music-7s-db9e875345da.wav` | `183273a71a5b7cc151bf022feaba2fe0c2a0d446b52ee5284d8517c43fea6a70` | Several dry mechanical noises precede a rough sustained rattle. The rattle is too exposed to sit above the crank at idle. |
+| 124 · Garage opening | `music-8s-a07fd92a5c8c.wav` | `2357a787be4ce037cbd5cd94bcea63c29091e957998ef4bc1d4bbd081703631a` | Mostly quiet with a small early click. Rejected as an engine reference. |
+| 125 · Unequal applications of throttle | `music-6s-6fe8bf6dd11f.wav` | `1d02878d3595ecb0c85bcdac353012a3f1be2006ac64bef8350e1d4c47954c05` | Uneven gaps and different attack lengths. The rough breath after the last one works better than repeated copies of the same tail. |
+| 126 · Upper gears between walls | `music-8s-982c4cea4dec.wav` | `96c58b93c79c2bee8d1cb0164eafdd28a3eefe270047ac3a83d7e4f94e47a353` | One large sweep with a hard ending. It lacks three distinct shifts. Use telemetry for the timing and check the relationship between the noise floor and the upper note. |
+| 136 · Gear engagement | `music-4.5s-950b2936b205.wav` | `fbbf22c5b25ae1a883f8912727d355c075097ccd0e57d65a610d8631178492f4` | Two close mechanical hits and a short loose rattle. The spacing is unsuitable for clocking the gearbox. Keep the short, dry contact and let shaft speed time the recovery in the model. |
+| 141 · Two changes under full load | `music-8s-312891fcfdba.wav` | `686e74ed94aea29788a9a7035d9f2e675a7fe8c359911a3abc239090726fac00` | The generated sound climbs as a single narrow vowel, then fades very quickly. The short rattle across the fall is a useful idea for re-engagement. Keep shaft speed and torque timing in the worklet. No sample used. |
