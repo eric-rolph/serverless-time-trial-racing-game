@@ -820,7 +820,7 @@ class Crew {
     this.px = this.py = this.pz = 0; this.yaw = this.face = 0; this.v = this.now = 0; this.moving = false; this.hint = -1; this.s = this.lat = this.vl = 0;
     // where they are going
     this.x = this.z = this.goal = 0; this.rest = 0; this.restOf = -1; this.tuck = 0; this.speed = 1.5; this.near = false; this.gait = 0; this.leg = 1; this.ax = this.az = 0; this.plantTurn = false; this.first = this.lined = this.mid = this.sat = this.under = false; this.turns = this.lost = this.barsT = this.swap = this.aside = this.asideT = this.spin = this.spinT = 0; this.front = false; this.there = false; this.free = false; this.back = 0; this.heat = false;
-    this.waited = 0; this.homing = 0; this.ringed = false; this.stoop = 0; this.stoopHow = 0; this.stoopFor = ""; this.stoopYaw = 0;
+    this.waited = 0; this.homing = 0; this.ringed = false; this.leftKit = this.kitGrip = null; this.stoop = 0; this.stoopHow = 0; this.stoopFor = ""; this.stoopYaw = 0;
     this.wayN = this.wayI = 0; this.plan = 0; this.stall = 0; this.mx = this.mz = this.my = 0; this.tries = 0; this.halt = 0; this.ofx = this.ofz = this.ofy = this.ofT = 0; this.squeeze = 0; this.sqx = this.sqz = 0; this.sidle = this.sidleT = this.side = 0; this.jamT = 0; this.jx = this.jz = 0;
     // what they are doing
     this.wv = this.mvx = this.mvz = this.runs = this.goes = 0; this.task = T_NONE; this.arg = 0; this.skip = T_NONE; this.skipT = 0; this.scan = 0; this.scanning = false; this.kind = "stand"; this.t = 0; this.age = 0; this.think = 0; this.wait = 0; this.until = 0; this.stage = 0;
@@ -2662,6 +2662,15 @@ void main() {
     if (side) { if (!(c.tuckT > 0)) c.tuck = side; c.tuckT = 0.35; } else c.tuckT = Math.max(0, (c.tuckT || 0) - dt);
     return side !== 0;
   }
+  _faceToFace(c) {
+    const s = Math.sin(c.yaw), k = Math.cos(c.yaw);
+    for (const o of this.crew) {
+      if (o === c || o.phase <= C_SEAT || o.sat) continue;
+      const dx = o.px - c.px, dz = o.pz - c.pz;
+      if (dx * dx + dz * dz < .68 ** 2 && dx * s + dz * k > .35 && Math.abs(dx * k - dz * s) < .38) return true;
+    }
+    return false;
+  }
   _elbowBeside(c) {
     const driver = c.scene?.drv;
     if (!driver?.out || (driver.x - c.px) ** 2 + (driver.z - c.pz) ** 2 > 1.1 ** 2) return false;
@@ -2692,7 +2701,14 @@ void main() {
     P.fill(0);
     if (!load) { // close to the car the arms stay down, and who passes somebody takes the arm on that side before his body
       P[5] = -0.08 * s * g; P[8] = 0.08 * s * g; P[7] = P[10] = 0.22;
-      if (c.tuckT > 0) tuckArm(P, c.tuck, this._elbowBeside(c));
+      // Side-stepping through a queue can put somebody directly
+      // ahead. Folding an arm across the chest then puts the wrist
+      // into their sleeve. Keep both hands low against the hips.
+      if (c.sidle && this._faceToFace(c)) {
+        P[5] = P[8] = -.14;
+        P[6] = P[9] = -.07;
+        P[7] = P[10] = .24;
+      } else if (c.tuckT > 0) tuckArm(P, c.tuck, this._elbowBeside(c));
     }
     else if (c.front) { P[0] = 0.05; P[5] = P[8] = 0.40; P[6] = -0.45; P[9] = -0.55; P[7] = P[10] = 1.35; }
     else { // from a walk to a run and back without a jump: how much of each
@@ -2739,6 +2755,7 @@ void main() {
 
   /** Which outline somebody has at this moment. */
   _outline(c) {
+    if (c.kitGrip) return "reach";
     if (c.moving) return c.now > 2.4 ? "run" : !c.tight && (c.prop === "BAG" || c.prop === "EXTINGUISHER") ? "carry" : "walk";
     return c.there ? c.kind : "stand";
   }
@@ -2814,6 +2831,12 @@ void main() {
     if ((c.phase === C_WORK || c.phase === C_BACK) && (c.heat || sc.flames.length) && this._withdraw(c, sc, dt)) return;
     if (c.wait > 0) { c.wait -= dt; if (c.phase === C_SEAT) { this._sit(c); if (c.wait <= 0 && this._traffic(c)) c.wait = 0.4; } else this._step(c, 0, 0, c.yaw, dt, false); return; }
     if ((c.phase === C_WORK || c.phase === C_BACK) && this.things.step(c, dt)) return;
+    // After a squeeze, recover the case as soon as the medic has
+    // room to turn back and take the handle again.
+    const item = c.leftKit;
+    if (item?.on && !c.prop && !c.sidle && c.phase === C_WORK && c.carry === item.name &&
+        c.hold <= 0 && !c.near && c.back <= 0 && Math.hypot(item.x - c.px, item.z - c.pz) < 0.53 &&
+        this.things.collect(c, dt)) return;
     switch (c.phase) {
       case C_SEAT: {
         const v = c.veh;
@@ -2836,6 +2859,7 @@ void main() {
         c.t += dt;
         const v = c.veh;
         if (v.state !== V_PARKED) { this._free(c, false); return; } // it has gone without them
+        if (this.things.collect(c, dt)) return;
         if (c.first || (c.first = this._mayBoard(c))) this._doorWay(v, c.door, true); else this._queueAt(c);
         if ((W[6] - c.x) ** 2 + (W[7] - c.z) ** 2 > 0.01) { const t = c.t; this._go(c, W[6], W[7], Math.atan2(v.x - W[6], v.z - W[7]), c.speed); c.t = t; }
         if (!c.there) {
@@ -2864,7 +2888,7 @@ void main() {
         // Keep the same case in the same hand on the approach. The
         // medic is still several steps outside when the door opens.
         c.cabBag = v.kind === "medicalCar" && c.door < 2 && c.prop === "BAG";
-        if (!c.cabBag && this.things.stow(c)) return;
+        if (!c.cabBag && c.stoop > 0) return;
         c.phase = C_IN; c.t = c.stall = 0; c.free = true; c.wayI = 0;
         if (!c.cabBag) this._prop(c, "");
         c.mid = mid;
